@@ -414,8 +414,8 @@ boundary credit.
 - `crates/ripr/src/analysis/classify/owner_pin/tests/helper_pins.rs::the_loan_maps_only_plain_parameters_and_lone_eager_calls`
 - `fixtures/split_test_boundary_oracle` (the `return_value` probe too, #16114)
 - `fixtures/returned_comparison_same_test_boundary_pin`
-- `crates/ripr/tests/returned_comparison_boundary.rs`
-- `crates/ripr/tests/check_helper_argument_pins.rs`
+- `crates/ripr/tests/return_value_contracts/returned_comparison_boundary.rs`
+- `crates/ripr/tests/assertion_contracts/check_helper_argument_pins.rs`
 - `fixtures/predicate_boundary_oracle_refused`
 - `fixtures/predicate_boundary_oracle_admitted`
 - `fixtures/predicate_pairing_reassigned_binding`

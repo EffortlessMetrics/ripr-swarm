@@ -2,8 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0153"
 tests = [
-  "crates/ripr/tests/assertion_helper_credit.rs::a_test_file_declared_only_by_an_unbuilt_module_does_not_expose",
-  "crates/ripr/tests/assertion_helper_credit.rs::a_test_file_declared_through_a_built_chain_still_exposes",
+  "crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs::a_test_file_declared_only_by_an_unbuilt_module_does_not_expose",
+  "crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs::a_test_file_declared_through_a_built_chain_still_exposes",
 ]
 code = [
   "crates/ripr/src/analysis/language/rust/mod.rs",

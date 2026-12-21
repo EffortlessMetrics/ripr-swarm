@@ -2,13 +2,13 @@
 [[extend]]
 id = "RIPR-SPEC-0186"
 tests = [
-  "crates/ripr/tests/returned_comparison_boundary.rs::a_far_pin_in_one_test_and_a_bare_boundary_call_in_another_do_not_expose_the_return",
-  "crates/ripr/tests/returned_comparison_boundary.rs::a_boundary_input_and_a_whole_return_pin_in_one_test_keep_the_return_exposed",
-  "crates/ripr/tests/returned_comparison_boundary.rs::a_bare_boundary_assert_in_one_test_and_a_far_pin_in_another_do_not_expose_the_return",
-  "crates/ripr/tests/returned_comparison_boundary.rs::an_intermediate_input_separates_a_multi_value_tail_threshold_move",
+  "crates/ripr/tests/return_value_contracts/returned_comparison_boundary.rs::a_far_pin_in_one_test_and_a_bare_boundary_call_in_another_do_not_expose_the_return",
+  "crates/ripr/tests/return_value_contracts/returned_comparison_boundary.rs::a_boundary_input_and_a_whole_return_pin_in_one_test_keep_the_return_exposed",
+  "crates/ripr/tests/return_value_contracts/returned_comparison_boundary.rs::a_bare_boundary_assert_in_one_test_and_a_far_pin_in_another_do_not_expose_the_return",
+  "crates/ripr/tests/return_value_contracts/returned_comparison_boundary.rs::an_intermediate_input_separates_a_multi_value_tail_threshold_move",
   "crates/ripr/tests/record_literal_argument_field_inputs.rs::an_owner_that_overwrites_the_read_field_is_no_boundary_input",
-  "crates/ripr/tests/check_helper_argument_pins.rs::a_propagated_fallible_helper_call_reads_a_boolean_literal_expected_value",
-  "crates/ripr/tests/check_helper_argument_pins.rs::a_boolean_owner_pin_pairs_only_the_tests_sole_bound_boundary_call",
+  "crates/ripr/tests/assertion_contracts/check_helper_argument_pins.rs::a_propagated_fallible_helper_call_reads_a_boolean_literal_expected_value",
+  "crates/ripr/tests/assertion_contracts/check_helper_argument_pins.rs::a_boolean_owner_pin_pairs_only_the_tests_sole_bound_boundary_call",
   "crates/ripr/tests/display_placeholder_edit.rs::a_brace_fill_character_does_not_hide_a_literal_only_edit",
 ]
 fixtures = [

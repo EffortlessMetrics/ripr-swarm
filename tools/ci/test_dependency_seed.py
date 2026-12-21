@@ -543,7 +543,9 @@ class WorkflowControls(unittest.TestCase):
                  "Upload dependency seed candidate"]
         offsets = [shard.index(f"      - name: {name}\n") for name in names]
         self.assertEqual(offsets, sorted(offsets))
-        advisory_names = [names[0], names[2], names[3], names[5]]
+        scoreboard_names = ["Authorize native product for scoreboard and debug pilot fixtures",
+                            "Report scoreboard and debug pilot product selections"]
+        advisory_names = [names[0], names[2], names[3], names[5]] + scoreboard_names
         for name in advisory_names:
             advisory = self.step(shard, name)
             self.assertEqual(re.findall(r"(?m)^\s*continue-on-error:.*$", advisory),
@@ -551,6 +553,18 @@ class WorkflowControls(unittest.TestCase):
         for source in (workflow, shard):
             self.assertEqual(len(re.findall(r"(?m)^\s*continue-on-error:", source)),
                              len(advisory_names))
+        for name, operation, budget in zip(scoreboard_names, ("freeze", "report"), (2, 1)):
+            step = self.step(shard, name)
+            self.assertIn(f"        timeout-minutes: {budget}\n", step)
+            self.assertIn(f"        run: python3 -I tools/ci/scoreboard-product.py {operation} || echo ", step)
+            offset = shard.index(f"      - name: {name}\n")
+            self.assertLess(offsets[1], offset)
+            if operation == "freeze":
+                self.assertLess(offset, offsets[4])
+            else:
+                self.assertIn("        if: ${{ !cancelled() }}\n", step)
+                self.assertLess(offsets[4], offset)
+                self.assertLess(offset, shard.index("      - name: Upload shard results\n"))
         self.assertNotIn("continue-on-error:", self.job(workflow, "rust-test-shards-verify"))
         restore, freeze, upload = (self.step(shard, name) for name in (names[0], names[2], names[5]))
         for step in (restore, freeze, upload):
@@ -598,6 +612,25 @@ class WorkflowControls(unittest.TestCase):
         moved = removed.replace(upload, block + "\n" + upload, 1)
         with self.assertRaises(AssertionError):
             self.check_workflow(moved)
+
+    def test_scoreboard_advisories_cannot_relax_or_replace_native_proof(self):
+        workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()
+        names = ["Authorize native product for scoreboard and debug pilot fixtures",
+                 "Report scoreboard and debug pilot product selections"]
+        for name in names:
+            block = f"      - name: {name}\n" + self.step(workflow, name)
+            changes = [
+                workflow.replace(block, block.replace("        continue-on-error: true\n", ""), 1),
+                workflow.replace(block, block.replace("continue-on-error: true", "continue-on-error: false"), 1),
+                workflow.replace(block, block.replace("run: python3", "run: true # python3"), 1),
+                workflow.replace(block, block + "\n" + block, 1),
+                workflow.replace(block, "", 1) + "\n" + block,
+            ]
+            for index, changed in enumerate(changes):
+                self.assertNotEqual(changed, workflow)
+                with self.subTest(step=name, change=index):
+                    with self.assertRaises((ValueError, AssertionError)):
+                        self.check_workflow(changed)
 
     def test_literal_build_keeps_native_exit_and_separates_cargo_json(self):
         workflow = (ROOT / ".github/workflows/rust-test-shards.yml").read_text()

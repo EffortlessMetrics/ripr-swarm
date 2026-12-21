@@ -22,15 +22,17 @@ fn analyze_output(definition: &str, body: &str) -> Result<CheckOutput, String> {
     for (path, text) in [
         (
             "Cargo.toml",
-            include_str!("../../../fixtures/match_arm_shadowed_assert/input/Cargo.toml").to_owned(),
+            include_str!("../../../../fixtures/match_arm_shadowed_assert/input/Cargo.toml")
+                .to_owned(),
         ),
         (
             "src/lib.rs",
-            include_str!("../../../fixtures/match_arm_shadowed_assert/input/src/lib.rs").to_owned(),
+            include_str!("../../../../fixtures/match_arm_shadowed_assert/input/src/lib.rs")
+                .to_owned(),
         ),
         (
             "diff.patch",
-            include_str!("../../../fixtures/match_arm_shadowed_assert/diff.patch").to_owned(),
+            include_str!("../../../../fixtures/match_arm_shadowed_assert/diff.patch").to_owned(),
         ),
         (
             "src/tests.rs",

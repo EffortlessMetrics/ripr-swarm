@@ -2,8 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0153"
 tests = [
-  "crates/ripr/tests/assertion_helper_credit.rs::submodule_of_a_shadowed_integration_root_does_not_expose",
-  "crates/ripr/tests/assertion_helper_credit.rs::submodule_of_a_built_integration_root_still_exposes",
+  "crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs::submodule_of_a_shadowed_integration_root_does_not_expose",
+  "crates/ripr/tests/assertion_contracts/assertion_helper_credit.rs::submodule_of_a_built_integration_root_still_exposes",
 ]
 code = [
   "crates/ripr/src/analysis/language/rust/mod.rs",
