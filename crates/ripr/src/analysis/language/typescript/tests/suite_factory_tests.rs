@@ -435,6 +435,212 @@ fn callback_parameter_wrappers_require_active_body_forwarding() -> Result<(), St
     Ok(())
 }
 
+/// pathe's `test/glob.spec.ts` wrapper, reduced: a literal title guard ahead
+/// of the forwarded registration, and a `skip` member on the helper.
+const GUARDED_WRAPPER: &str = "const describe = (name, fn) => vDescribe(name, () => {\n  const register = (label, body) => {\n    if (/partial|memoization/.test(label)) { vIt.skip(label, () => {}); return; }\n    vIt(label, body);\n  };\n  register.skip = (label, _body) => vIt.skip(label, () => {});\n  fn(register);\n});\n";
+const ADDS: &str = "() => { expect(sumAll([2, 3, 4])).toBe(9); }";
+
+fn guarded(wrapper: &str, registrations: &[String]) -> String {
+    let body: String = registrations
+        .iter()
+        .map(|registration| format!("  {registration};\n"))
+        .collect();
+    format!("{CALLBACK_HEADER}{wrapper}describe('sum', it => {{\n{body}}});\n")
+}
+
+#[test]
+fn callback_wrapper_decides_a_literal_title_skip_guard_per_call() -> Result<(), String> {
+    let written = written_out_class()?;
+    let no_member = GUARDED_WRAPPER.replace(
+        "  register.skip = (label, _body) => vIt.skip(label, () => {});\n",
+        "",
+    );
+    assert_ne!(no_member, GUARDED_WRAPPER);
+    let runs = format!("it('adds', {ADDS})");
+    let matches = format!("it('adds partial sums', {ADDS})");
+    let member = format!("it.skip('adds', {ADDS})");
+    for wrapper in [GUARDED_WRAPPER, no_member.as_str()] {
+        // A title the guard does not match registers and runs.
+        let source = guarded(wrapper, std::slice::from_ref(&runs));
+        assert_eq!(class_of("guarded-runs", &source)?, written, "{wrapper}");
+        assert!(pipeline("guarded-runs", &source, &[])?.gap.is_none());
+        // The guard is case-sensitive, as the regex is.
+        let source = guarded(wrapper, &[format!("it('adds Partial sums', {ADDS})")]);
+        assert_eq!(class_of("guarded-case", &source)?, written, "{wrapper}");
+        // A title it matches is registered skipped: nothing reaches the owner.
+        let source = guarded(wrapper, std::slice::from_ref(&matches));
+        assert_eq!(
+            class_of("guarded-matches", &source)?,
+            ExposureClass::NoStaticPath,
+            "{wrapper}"
+        );
+        let source = guarded(wrapper, &[format!("it('memoization', {ADDS})")]);
+        assert_eq!(
+            class_of("guarded-second-alternative", &source)?,
+            ExposureClass::NoStaticPath,
+            "{wrapper}"
+        );
+        // One running registration beside skipped ones is read.
+        let source = guarded(wrapper, &[matches.clone(), runs.clone()]);
+        assert_eq!(class_of("guarded-mixed", &source)?, written, "{wrapper}");
+        assert!(pipeline("guarded-mixed", &source, &[])?.gap.is_none());
+    }
+    // `it.skip(...)` through the member the wrapper defines is skipped too.
+    let source = guarded(GUARDED_WRAPPER, std::slice::from_ref(&member));
+    assert_eq!(
+        class_of("guarded-skip-member", &source)?,
+        ExposureClass::NoStaticPath
+    );
+    let source = guarded(GUARDED_WRAPPER, &[member, runs]);
+    assert_eq!(class_of("guarded-skip-member-mixed", &source)?, written);
+    Ok(())
+}
+
+#[test]
+fn callback_wrapper_refuses_a_skip_guard_it_cannot_decide() -> Result<(), String> {
+    const GUARD: &str =
+        "if (/partial|memoization/.test(label)) { vIt.skip(label, () => {}); return; }";
+    const MEMBER: &str = "register.skip = (label, _body) => vIt.skip(label, () => {});";
+    let runs = format!("it('adds', {ADDS})");
+    for (label, from, to) in [
+        (
+            "regex-flag",
+            "/partial|memoization/",
+            "/partial|memoization/i",
+        ),
+        ("regex-wildcard", "/partial|memoization/", "/part.*/"),
+        ("regex-anchor", "/partial|memoization/", "/^partial/"),
+        (
+            "regex-empty-alternative",
+            "/partial|memoization/",
+            "/partial|/",
+        ),
+        ("regex-group", "/partial|memoization/", "/(partial)/"),
+        ("regex-escape", "/partial|memoization/", "/partial\\b/"),
+        ("guard-on-another-name", ".test(label)", ".test(name)"),
+        ("guard-negated", "if (/", "if (!/"),
+        (
+            "guard-without-skip",
+            "vIt.skip(label, () => {}); return;",
+            "return;",
+        ),
+        ("guard-without-return", " return; }", " }"),
+        ("guard-returns-a-value", " return; }", " return 1; }"),
+        (
+            "guard-with-else",
+            " return; }",
+            " return; } else { return; }",
+        ),
+        (
+            "guard-skips-another-title",
+            "vIt.skip(label,",
+            "vIt.skip(name,",
+        ),
+        (
+            "guard-skip-runs-the-body",
+            "vIt.skip(label, () => {});",
+            "vIt.skip(label, body);",
+        ),
+        (
+            "guard-by-function",
+            "/partial|memoization/.test(label)",
+            "shouldSkip(label)",
+        ),
+        (
+            "guard-by-string-method",
+            "/partial|memoization/.test(label)",
+            "label.includes('partial')",
+        ),
+        (
+            "two-guards",
+            GUARD,
+            "if (/partial/.test(label)) { vIt.skip(label, () => {}); return; }\n    if (/adds/.test(label)) { vIt.skip(label, () => {}); return; }",
+        ),
+        (
+            "label-rebound-first",
+            GUARD,
+            "label = 'partial';\n    if (/partial/.test(label)) { vIt.skip(label, () => {}); return; }",
+        ),
+        (
+            "member-runs-the-body",
+            MEMBER,
+            "register.skip = (label, body) => vIt(label, body);",
+        ),
+        (
+            "member-of-another-name",
+            MEMBER,
+            "register.only = (label, _body) => vIt.skip(label, () => {});",
+        ),
+        (
+            "member-then-cleared",
+            MEMBER,
+            "register.skip = (label, _body) => vIt.skip(label, () => {});\n  register.skip = null;",
+        ),
+    ] {
+        let wrapper = GUARDED_WRAPPER.replace(from, to);
+        assert_ne!(wrapper, GUARDED_WRAPPER, "{label}");
+        let source = guarded(&wrapper, std::slice::from_ref(&runs));
+        assert_eq!(
+            class_of(label, &source)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+        assert!(pipeline(label, &source, &[])?.tests.is_empty(), "{label}");
+    }
+    // The title must be a string literal, and only `skip` is read as a member.
+    for (label, registration) in [
+        ("template-title", format!("it(`adds`, {ADDS})")),
+        ("built-title", format!("it('ad' + 'ds', {ADDS})")),
+        ("only-member", format!("it.only('adds', {ADDS})")),
+    ] {
+        let source = guarded(GUARDED_WRAPPER, &[registration]);
+        assert_eq!(
+            class_of(label, &source)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+    }
+    // Without the member, `it.skip` is not a registration this reading knows.
+    let no_member = GUARDED_WRAPPER.replace(&format!("  {MEMBER}\n"), "");
+    assert_ne!(no_member, GUARDED_WRAPPER);
+    let source = guarded(&no_member, &[format!("it.skip('adds', {ADDS})"), runs]);
+    assert_eq!(
+        class_of("skip-without-member", &source)?,
+        ExposureClass::NoStaticPath
+    );
+    Ok(())
+}
+
+#[test]
+fn a_unicode_escape_inside_a_literal_does_not_stop_expansion() -> Result<(), String> {
+    let written = written_out_class()?;
+    for (label, data) in [
+        ("string", "const data = \"\\u{5}\";"),
+        ("template", "const data = `\\u{5}`;"),
+        ("regex", "const data = /\\u0041/;"),
+    ] {
+        let source = format!(
+            "{CALLBACK_HEADER}{CALLBACK_WRAPPER}describe('sum', it => {{ it('adds', () => {{ {data} expect(sumAll([2, 3, 4])).toBe(9); }}); }});\n"
+        );
+        assert!(source.contains("\\u"), "{label}");
+        assert_eq!(class_of(label, &source)?, written, "{label}");
+    }
+    // An escape that can spell a name (an identifier, or a comment, which is
+    // not told apart) still stops every expansion of the file.
+    for (label, line) in [
+        ("identifier", "const \\u0061lias = 1;\n"),
+        ("comment", "// d\\u0065scribe\n"),
+    ] {
+        let source = format!("{CALLBACK_HEADER}{line}{CALLBACK_WRAPPER}{CALLBACK_CALL}");
+        assert_eq!(
+            class_of(label, &source)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
 const SNAPSHOT_FACTORY: &str = "import { sumAll } from '../src/sum';\n\nfunction runSuite(name: string, impl: (values: number[]) => number) {\n  describe(name, () => {\n    test('adds', () => {\n      expect(impl([2, 3, 4])).toMatchSnapshot();\n    });\n  });\n}\n";
 
 #[test]

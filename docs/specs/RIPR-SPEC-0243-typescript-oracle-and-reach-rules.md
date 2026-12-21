@@ -314,7 +314,9 @@ when all of the following conditions hold:
 - no parameter is spelled inside a string, template or comment of the body,
   and the body has no bare `/` (a regex or division), so the renaming never
   changes an expected value or a title;
-- the file contains no `\u` escape, and at most eight calls expand per file.
+- the file contains no `\u` escape outside a string, template or regex
+  literal (inside one it spells no name; a comment is not told apart and
+  still stops expansion), and at most eight calls expand per file.
 
 A top-level call with an inline arrow callback also expands when its same-file
 wrapper invokes that callback exactly once with a named runner import
@@ -325,9 +327,24 @@ title through unchanged. The supplied callback must contain only direct
 registrations through its parameter, with literal titles and inline bodies.
 An adapter that instead calls the supplied body with a plain object of
 functions from inside the runner callback supplies reach only: no assertion in
-that body is credited, and its assertion admission is unresolved. Guards,
-substituted or dropped bodies, rebinding, unresolved forwarding and cross-file
-wrappers do not expand. Unindexed runner calls keep their existing disclosure;
+that body is credited, and its assertion admission is unresolved.
+
+One guard is decided instead of refused (#10439, unjs/pathe
+`test/glob.spec.ts`). A helper declared inside the wrapper's suite callback may
+open with `if (/a|b/.test(label)) { RUNNER.skip(label, () => {}); return; }`
+when the regex has no flag, every alternative is made of letters, digits,
+`_`, `-` and spaces only, `label` is the helper's title parameter and `RUNNER`
+is the import the helper forwards to. A title then matches exactly when it
+contains one of the alternatives, so each registration is decided from its
+literal title: a matching one expands to `RUNNER.skip(title, () => {})`, any
+other as without the guard. Between that helper and the call that hands it
+over, the suite callback may hold
+`helper.skip = (label, body) => RUNNER.skip(label, () => {});`; a registration
+written `it.skip(title, body)` through the callback parameter then expands to
+a skipped registration as well. A skipped registration reaches nothing.
+
+Any other guard, substituted or dropped bodies, rebinding, unresolved
+forwarding and cross-file wrappers do not expand. Unindexed runner calls keep their existing disclosure;
 a relative wrapper called with a titled inline callback that uses an `it` or
 `test` parameter in registration position is disclosed without resolving the
 other file. These calls share the same eight-expansion budget.
