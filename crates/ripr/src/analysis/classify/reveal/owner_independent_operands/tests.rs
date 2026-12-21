@@ -31,6 +31,11 @@ fn literal_values_and_fresh_literal_locals_are_owner_independent() {
             "let seed = vec![20];\n    let other = Bag { items: seed };",
             "assert_eq!(other.items, vec![20]);",
         ),
+        // A move of such a local is the same fresh value.
+        (
+            "let other = Bag { items: vec![20] };\n    let moved = other;",
+            "assert_eq!(moved.items, vec![20]);",
+        ),
         ("", "assert_eq!(vec![20], vec![20]);"),
         ("", "assert_eq!(Some(String::new()), None);"),
     ] {
@@ -71,12 +76,8 @@ fn any_value_that_may_hold_the_owner_state_keeps_the_plain_verdict() {
             fresh,
             r#"assert_eq!(format!("{other:?}"), format!("{:?}", c));"#,
         ),
-        // A local the test names elsewhere, declares twice, binds `mut`,
+        // A local the test also hands to a call, declares twice, binds `mut`,
         // annotates or never binds.
-        (
-            "let other = Bag { items: vec![20] };\n    let moved = other;",
-            "assert_eq!(moved.items, vec![20]);",
-        ),
         (
             "let other = Bag { items: vec![20] };\n    c.merge(&other);",
             "assert_eq!(other.items, vec![20]);",
