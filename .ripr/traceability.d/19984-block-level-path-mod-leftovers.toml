@@ -1,0 +1,40 @@
+# A block-level #[path] mod names the file rustc loads and removes no credit from a file libtest runs (#19984, #19985).
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_inside_an_inline_module_of_a_crate_root_is_withheld",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_inside_an_inline_module_of_a_main_rs_root_is_withheld",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_inside_two_inline_modules_is_withheld",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_inside_an_inline_module_of_a_path_loaded_file_is_withheld",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::child_of_a_file_a_nested_block_loads_is_withheld",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::same_literal_in_an_inline_module_does_not_hide_a_block_loader",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::disabled_inline_module_item_does_not_hide_a_nested_block_loader",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_loader_of_a_shadowed_test_root_is_withheld",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::item_level_loader_in_another_target_keeps_credit",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::child_of_a_host_another_target_loads_at_item_level_keeps_credit",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_loader_of_a_built_test_root_keeps_the_roots_credit",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::dual_loaded_file_keeps_credit_when_the_spellings_differ",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::nested_block_keeps_credit_when_the_inline_module_also_loads_the_file",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::nested_block_keeps_credit_when_a_default_mod_beside_it_loads_the_file",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::nested_block_keeps_credit_when_the_item_level_loader_is_cfg_test",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::nested_block_is_withheld_when_the_item_level_loader_is_feature_gated",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_loader_keeps_the_children_of_a_default_loaded_host",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_loader_of_another_packages_test_root_is_withheld",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::item_level_loader_in_a_file_nothing_loads_does_not_cancel_a_block",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::item_level_loader_in_a_module_file_does_not_cancel_a_block",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::main_rs_root_keeps_credit_for_a_default_module_a_block_also_names",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_loader_of_a_main_rs_test_root_keeps_the_roots_credit",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::path_whose_file_name_spells_cfg_is_not_read_as_a_cfg",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_loader_of_a_main_rs_a_renamed_table_switches_off_is_withheld",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::item_level_loader_in_a_main_rs_a_renamed_table_switches_off_does_not_cancel_a_block",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::inner_cfg_on_an_inline_module_does_not_hide_a_nested_block_loader",
+  "crates/ripr/src/analysis/syntax/module_tree/tests.rs::block_level_path_mod_records_its_enclosing_inline_modules",
+  "crates/ripr/src/analysis/syntax/module_tree/tests.rs::block_level_path_mod_below_a_moved_inline_module_declares_no_edge",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/module_tree.rs",
+  "crates/ripr/src/analysis/syntax/ra.rs",
+  "crates/ripr/src/analysis/facts/role_composition.rs",
+  "crates/ripr/src/analysis/facts/member_crates.rs",
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+]

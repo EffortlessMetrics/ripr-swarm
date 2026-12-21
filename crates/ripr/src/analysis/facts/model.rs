@@ -645,6 +645,12 @@ pub struct ModuleDeclarationFact {
     /// collect `#[test]` items in a module loaded only through such edges.
     #[serde(default)]
     pub block_level: bool,
+    /// For a block-level declaration, the inline modules that enclose the
+    /// block, outermost first (`mod a { fn f() { #[path = "x.rs"] mod x; } }`
+    /// gives `["a"]`). rustc reads the literal below the directory those
+    /// modules own, not beside the declaring file (#19984). Empty otherwise.
+    #[serde(default)]
+    pub block_inline: Vec<String>,
 }
 
 /// The `#[path]` target shape of one out-of-line module declaration (#3533).

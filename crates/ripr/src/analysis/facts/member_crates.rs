@@ -631,6 +631,58 @@ impl MemberCrates {
         })
     }
 
+    /// Whether `file` (root-relative, `tests/<name>/main.rs`) is an
+    /// integration test target Cargo discovers and runs through libtest
+    /// (#19985). Discovery follows the rules of the flat `tests/<name>.rs`
+    /// form ([`Self::is_plainly_built_test_root`]); on top of those, no target
+    /// table of any kind may place its `path` on the file, because a table
+    /// under another name (`harness = false`, `test = false`,
+    /// `required-features`) then replaces the discovered target. A `path`
+    /// that is not plain text answers no. The caller checks that the flat
+    /// twin does not exist.
+    pub(crate) fn is_plainly_built_main_rs_test_root(&self, file: &Path) -> bool {
+        if file.file_name().is_none_or(|name| name != "main.rs") {
+            return false;
+        }
+        let Some(directory) = file.parent() else {
+            return false;
+        };
+        let (Some(tests), Some(name)) = (
+            directory.parent(),
+            directory.file_name().and_then(|name| name.to_str()),
+        ) else {
+            return false;
+        };
+        if !self.is_plainly_built_test_root(&tests.join(format!("{name}.rs"))) {
+            return false;
+        }
+        let Some(root) = self.root.as_deref().and_then(snapshot_root) else {
+            return false;
+        };
+        let Some(package_directory) = tests.parent() else {
+            return false;
+        };
+        let package_directory = lexical(&root.join(package_directory));
+        let Some((package, _)) = nearest_package_snapshot(&root, &package_directory, true) else {
+            return false;
+        };
+        let file_abs = lexical(&root.join(file));
+        let leaves_the_file = |target: &toml::Value| {
+            target.get("path").is_none_or(|path| {
+                path.as_str()
+                    .is_some_and(|path| lexical(&package.directory.join(path)) != file_abs)
+            })
+        };
+        package.manifest.get("lib").is_none_or(leaves_the_file)
+            && ["bin", "test", "bench", "example"].iter().all(|kind| {
+                package.manifest.get(*kind).is_none_or(|targets| {
+                    targets
+                        .as_array()
+                        .is_some_and(|targets| targets.iter().all(leaves_the_file))
+                })
+            })
+    }
+
     /// Whether `file` (root-relative) and every directory between the analysis
     /// root and it are real, not symbolic links (#19210). A link can land the
     /// file's bytes anywhere, so a reading that grants credit by where a file
