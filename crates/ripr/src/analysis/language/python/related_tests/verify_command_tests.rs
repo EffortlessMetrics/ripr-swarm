@@ -608,7 +608,7 @@ fn method_repair_card_withheld_when_the_class_is_rewritten() -> Result<(), Strin
 }
 
 #[test]
-fn method_repair_card_withheld_for_a_package_init_rewrite() {
+fn method_repair_card_withheld_for_a_package_init_rewrite() -> Result<(), String> {
     // #19942: `pkg/__init__.py` replaces the method of a class in `pkg/impl.py`.
     let owner_source = "class Packaged:\n    def is_dir(self) -> bool:\n        return True\n";
     let init_source = "from .impl import Packaged\n\nPackaged.is_dir = lambda self: False\n";
@@ -625,8 +625,9 @@ fn method_repair_card_withheld_for_a_package_init_rewrite() {
     let owner = owners
         .iter()
         .find(|owner| owner.qualified_name == "Packaged.is_dir")
-        .expect("expected the Packaged.is_dir owner");
+        .ok_or("expected the Packaged.is_dir owner")?;
     assert!(owner.class_facts.repair_blocked_by_class_rewrite);
+    Ok(())
 }
 
 #[test]
