@@ -288,6 +288,15 @@ fn a_suffix_concat_anchors_the_head_of_a_longer_needle() -> Result<(), String> {
     )
     .ok_or("appended replace not read")?;
     assert!(prefix.suffix_anchors.is_empty());
+    assert_eq!(found.suffix_text.as_deref(), Some("b"));
+    // The final-sigma control in the integration matrix reaches the anchor
+    // path, so its withheld reading comes from evaluating the join.
+    let sigma = ts_added_alternative(
+        r#"return (s + "b").toLowerCase();"#,
+        r#"return (s + "b").toLowerCase().replace(/ςb/g, "X");"#,
+    )
+    .ok_or("appended replace not read")?;
+    assert_eq!(sigma.suffix_anchors, vec!["ς".to_string()]);
     Ok(())
 }
 
