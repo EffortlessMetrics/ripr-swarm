@@ -55,7 +55,7 @@ pub(super) fn assoc_callee_type<'a>(
 pub(super) fn assoc_callee_is_unique_for_type(name: &str, ty: &str, index: &RustIndex) -> bool {
     index
         .call_identity_memos
-        .assoc_flag(format!("assoc_unique:{name}:{ty}"), || {
+        .memo_flag(format!("assoc_unique:{name}:{ty}"), || {
             assoc_callee_is_unique_for_type_uncached(name, ty, index)
         })
 }

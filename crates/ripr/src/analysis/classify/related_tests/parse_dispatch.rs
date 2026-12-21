@@ -105,21 +105,22 @@ pub(in crate::analysis::classify) fn sole_std_impl_type<'a>(
     index: &RustIndex,
 ) -> Option<&'a str> {
     let impl_type = from_str_impl_type(owner)?;
-    let admitted = index
-        .call_identity_memos
-        .assoc_flag(format!("sole_std_from_str:{}", owner.id.0), || {
-            parse_owner(owner, index).is_some()
-                && index
-                    .functions()
-                    .iter()
-                    .filter(|function| function.name == "from_str")
-                    .all(|function| match &function.item.container {
-                        crate::analysis::facts::FunctionContainer::Inherent { self_ty } => {
-                            self_ty != impl_type && names_another_declared_type(self_ty, index)
-                        }
-                        _ => true,
-                    })
-        });
+    let admitted =
+        index
+            .call_identity_memos
+            .memo_flag(format!("sole_std_from_str:{}", owner.id.0), || {
+                parse_owner(owner, index).is_some()
+                    && index
+                        .functions()
+                        .iter()
+                        .filter(|function| function.name == "from_str")
+                        .all(|function| match &function.item.container {
+                            crate::analysis::facts::FunctionContainer::Inherent { self_ty } => {
+                                self_ty != impl_type && names_another_declared_type(self_ty, index)
+                            }
+                            _ => true,
+                        })
+            });
     admitted.then_some(impl_type)
 }
 

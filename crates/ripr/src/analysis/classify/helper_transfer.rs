@@ -1734,7 +1734,8 @@ fn tests_call_any(index: &RustIndex, entries: &[&FunctionSummary]) -> bool {
                 })
                 .count()
                 == 1;
-        let ignore_private_calls = private_entry && PRIVATE_ENTRY_RULE.with(|rule| rule.get().enabled);
+        let ignore_private_calls =
+            private_entry && PRIVATE_ENTRY_RULE.with(|rule| rule.get().enabled);
         index.tests().iter().any(|test| {
             if ignore_private_calls && super::call_identity::is_plain_integration_test(index, test)
             {

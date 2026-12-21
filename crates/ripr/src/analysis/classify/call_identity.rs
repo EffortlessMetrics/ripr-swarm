@@ -223,11 +223,12 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
-    /// #5334: per-key answers of the associated-function entry readings
-    /// (the sole std `from_str` impl of an owner, the typed uniqueness of an
-    /// associated callee), each a pure function of the index sources, so the
-    /// chain climb asks once per key instead of rescanning every function.
-    assoc_flags: crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<bool>>>,
+    /// Per-key boolean answers that are pure functions of the index sources
+    /// (#5334: the sole std `from_str` impl of an owner, the typed uniqueness
+    /// of an associated callee, a module name's declaration ambiguity), so a
+    /// chain climb or a per-test route asks once per key instead of rescanning
+    /// every function or file.
+    memo_flags: crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<bool>>>,
     /// #10701: every indexed source with comments and strings masked, built
     /// once per index for the repair-start Drop-type gate.
     masked_sources: std::sync::OnceLock<Vec<String>>,
@@ -607,13 +608,13 @@ impl CallIdentityMemos {
     }
 
     /// The memoized answer for `key`, computed by `compute` outside the lock
-    /// on first use (#5334).
-    pub(in crate::analysis) fn assoc_flag(
+    /// on first use.
+    pub(in crate::analysis) fn memo_flag(
         &self,
         key: String,
         compute: impl FnOnce() -> bool,
     ) -> bool {
-        *self.assoc_flags.get_or_build(&key, compute)
+        *self.memo_flags.get_or_build(&key, compute)
     }
 
     /// The memoized type-name declaration counts, built by `build` on first use.
@@ -3995,6 +3996,22 @@ fn library_declaration_chain_reaches_file(
 /// text scan by a comment or string is still seen; an unparsable file
 /// refuses.
 fn module_declaration_is_ambiguous(index: &RustIndex, segment: &str, library_only: bool) -> bool {
+    // A pure function of the index sources that reads and parses every
+    // indexed file: asked once per (segment, form) per index, not once per
+    // test call of a hop's caller (#5334 measurement: the module-helper hop
+    // multiplied the asks by every test that calls the helper).
+    index
+        .call_identity_memos
+        .memo_flag(format!("module_ambiguous:{library_only}:{segment}"), || {
+            module_declaration_is_ambiguous_uncached(index, segment, library_only)
+        })
+}
+
+fn module_declaration_is_ambiguous_uncached(
+    index: &RustIndex,
+    segment: &str,
+    library_only: bool,
+) -> bool {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     let mut declarations = 0usize;
     // #19134: a root-package file outside `src/` (a bench, an example, a fuzz
