@@ -3121,7 +3121,12 @@ disagrees with the chain's folded state, the widening fails closed (#19614). A p
 base `(s + "text")` or `("text" + s)` that joins a
 plain string to the name puts that text in every result, so when the text
 holds a needle every input activates the call; a text that holds none adds
-nothing, and with a longer needle the join keeps the plain reading. So `s.replace(/&/g, "&amp;")` gaining
+nothing, and with a longer needle the join keeps the plain reading, except
+for a suffix join `(s + "text")` reached through only trims and case changes:
+the result then holds a longer needle exactly when the input does or ends in
+the needle's head while `text` starts with the rest, so a literal input ending
+in such a head activates the call (`(s + "b")` gaining `.replace(/ab/g, "X")`
+is activated by `"a"`, not by `"A"` or `"a-"`; #20047). So `s.replace(/&/g, "&amp;")` gaining
 `.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
 witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
 `.replace(/A/g, "x")` is never activated. A base that is not a name or member
