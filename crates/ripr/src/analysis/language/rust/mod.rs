@@ -799,7 +799,10 @@ fn mentioned_module_names<'a>(
         // The exact files this file's module edges resolve to (#19984), so
         // the spare above can compare resolved targets instead of names.
         let directory = path.parent().unwrap_or_else(|| Path::new(""));
-        let scan = crate::analysis::syntax::rust_module_tree_scan(&String::from_utf8_lossy(bytes));
+        let scan = crate::analysis::syntax::rust_module_tree_scan_for_file(
+            &String::from_utf8_lossy(bytes),
+            path,
+        );
         let mut targets: Vec<PathBuf> = Vec::new();
         for edge in &scan.edges {
             use crate::analysis::syntax::RustModuleTreeEdge;
@@ -858,22 +861,30 @@ fn mentioned_module_names<'a>(
 }
 
 /// Lexically joins `target` onto `directory`, resolving `.` and `..`
-/// segments the way a relative `#[path]` resolution does.
+/// segments the way a relative `#[path]` resolution does. A `..` that
+/// climbs past the directory's depth is kept, not discarded.
 fn normalized_join(directory: &Path, target: &Path) -> PathBuf {
-    let mut out = directory.to_path_buf();
-    for component in target.components() {
+    if target.is_absolute() {
+        return target.to_path_buf();
+    }
+    let mut parts: Vec<std::path::Component> = Vec::new();
+    for component in directory.components().chain(target.components()) {
         match component {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                out.pop();
+                if matches!(parts.last(), Some(std::path::Component::Normal(_))) {
+                    parts.pop();
+                } else if !matches!(
+                    parts.last(),
+                    Some(std::path::Component::RootDir | std::path::Component::Prefix(_))
+                ) {
+                    parts.push(component);
+                }
             }
-            std::path::Component::Normal(part) => out.push(part),
-            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
-                return target.to_path_buf();
-            }
+            _ => parts.push(component),
         }
     }
-    out
+    parts.iter().collect()
 }
 
 /// The outer attributes written directly before the item keyword at `at`,

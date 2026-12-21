@@ -42,7 +42,7 @@ use ra_ap_syntax::{
     ast::{self, HasAttrs, HasName},
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use super::nesting::parse_clean_source_file;
@@ -173,14 +173,52 @@ static SCAN_MEMO: Mutex<Option<ScanMemo>> = Mutex::new(None);
 /// second parse. The memo is keyed by the full text (equality, never a hash)
 /// and keeps only the tiny scan result plus the key; when the key budget is
 /// spent the memo starts over, so a long-lived editor process stays bounded.
+/// The stem directory a non-root, non-`mod.rs` declaring file contributes
+/// to an inline `#[path]` resolution: `src/foo.rs` resolves an inline
+/// literal below `foo/`, while a crate root (`lib.rs`, `main.rs`, a file
+/// directly under `tests`/`benches`/`examples` or `src/bin`), a `mod.rs`,
+/// contributes none (#20040). `None` when no stem applies.
+pub(crate) fn declaring_stem_prefix(file: &Path) -> Option<String> {
+    let file_name = file.file_name()?.to_str()?;
+    if matches!(file_name, "mod.rs" | "lib.rs" | "main.rs") {
+        return None;
+    }
+    let parent = file.parent()?;
+    let parent_name = parent.file_name().and_then(|name| name.to_str());
+    if matches!(parent_name, Some("tests" | "benches" | "examples")) {
+        return None;
+    }
+    if parent_name == Some("bin")
+        && parent
+            .parent()
+            .and_then(|grand| grand.file_name())
+            .and_then(|name| name.to_str())
+            == Some("src")
+    {
+        return None;
+    }
+    file.file_stem()?.to_str().map(str::to_string)
+}
+
+/// Like [`rust_module_tree_scan`], but for a known declaring file: an
+/// inline `#[path]` in a non-root file resolves below
+/// `<stem>/<inline>/`, not just `<inline>/` (#20040). A stem-prefixed scan
+/// is a function of text and stem, so it bypasses the text-only memo.
+pub(crate) fn rust_module_tree_scan_for_file(text: &str, file: &Path) -> RustModuleTreeScan {
+    match declaring_stem_prefix(file) {
+        Some(stem) => scan_module_tree(text, Some(&stem)),
+        None => rust_module_tree_scan(text),
+    }
+}
+
 pub(crate) fn rust_module_tree_scan(text: &str) -> RustModuleTreeScan {
     if text.len() > SCAN_MEMO_MAX_TEXT_BYTES {
-        return scan_module_tree(text);
+        return scan_module_tree(text, None);
     }
     if let Some(found) = scan_memo_lookup(text) {
         return found;
     }
-    let scan = scan_module_tree(text);
+    let scan = scan_module_tree(text, None);
     scan_memo_insert(text, &scan);
     scan
 }
@@ -218,7 +256,7 @@ fn module_disabled_in_every_build(node: &ra_ap_syntax::SyntaxNode) -> bool {
         })
 }
 
-fn scan_module_tree(text: &str) -> RustModuleTreeScan {
+fn scan_module_tree(text: &str, stem_prefix: Option<&str>) -> RustModuleTreeScan {
     #[cfg(test)]
     tests::UNCACHED_SCANS.with(|count| count.set(count.get() + 1));
     let Some(parse) = parse_clean_source_file(text) else {
@@ -252,13 +290,22 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
             continue;
         };
         let (inline, block_level) = inline_module_context(&module);
+        // An inline literal in a non-root file resolves below the stem too.
+        let inline_prefix = |target: &mut PathBuf| {
+            if !inline.is_empty() {
+                if let Some(stem) = stem_prefix {
+                    target.push(stem);
+                }
+                for part in &inline {
+                    target.push(part);
+                }
+            }
+        };
         if block_level {
             match path_target {
                 ModulePathTarget::Literal(path) if !path.contains('\\') => {
                     let mut target = PathBuf::new();
-                    for part in &inline {
-                        target.push(part);
-                    }
+                    inline_prefix(&mut target);
                     target.push(path);
                     scan.edges.push(RustModuleTreeEdge::BlockPath(target));
                 }
@@ -287,9 +334,7 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                 // rustc resolves the literal below the inline modules'
                 // directories, not beside the declaring file (#19984).
                 let mut target = PathBuf::new();
-                for part in &inline {
-                    target.push(part);
-                }
+                inline_prefix(&mut target);
                 target.push(path);
                 scan.edges.push(RustModuleTreeEdge::Path(target));
             }

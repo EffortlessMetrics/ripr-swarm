@@ -247,6 +247,58 @@ fn same_literal_top_item_and_inline_block_loaders_resolving_apart() -> Result<()
 }
 
 #[test]
+fn non_root_file_inline_path_loader_still_credits() -> Result<(), String> {
+    // #20040: `tests/sub/foo.rs` is not a root, so rustc loads the inline
+    // `#[path]` below `tests/sub/foo/m/`, not beside it.
+    let finding = gate_finding(&repo(&[
+        ("tests/real.rs", "#[path = \"sub/foo.rs\"]\nmod foo;\n"),
+        (
+            "tests/sub/foo.rs",
+            "pub mod m {\n    #[path = \"x/strong.rs\"]\n    pub mod strong;\n}\n",
+        ),
+        ("tests/sub/foo/m/x/strong.rs", STRONG),
+        ("tests/sub/m/x/strong.rs", WEAK),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert!(!finding.related_tests.is_empty());
+    Ok(())
+}
+
+#[test]
+fn non_root_file_inline_path_loader_does_not_credit_decoy() -> Result<(), String> {
+    // The strong decoy sits where the pre-#20040 resolution looked
+    // (`tests/sub/m/...`); rustc loads the weak file under `tests/sub/foo/m/...`.
+    let finding = gate_finding(&repo(&[
+        ("tests/real.rs", "#[path = \"sub/foo.rs\"]\nmod foo;\n"),
+        (
+            "tests/sub/foo.rs",
+            "pub mod m {\n    #[path = \"x/strong.rs\"]\n    pub mod strong;\n}\n",
+        ),
+        ("tests/sub/foo/m/x/strong.rs", WEAK),
+        ("tests/sub/m/x/strong.rs", STRONG),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
+fn non_root_file_block_path_inside_inline_withholds() -> Result<(), String> {
+    let finding = gate_finding(&repo(&[
+        ("tests/real.rs", "#[path = \"sub/foo.rs\"]\nmod foo;\n"),
+        (
+            "tests/sub/foo.rs",
+            "pub mod m {\n    pub fn f() {\n        #[path = \"x/strong.rs\"]\n        pub mod strong;\n    }\n}\n",
+        ),
+        ("tests/sub/foo/m/x/strong.rs", STRONG),
+        ("tests/sub/m/x/strong.rs", WEAK),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
 fn dual_loaded_file_still_credits_when_item_level_path_exists() -> Result<(), String> {
     let finding = gate_finding(&repo(&[
         (

@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::module_tree::inline_module_context;
+use super::module_tree::{declaring_stem_prefix, inline_module_context};
 
 use super::super::extract::ShadowAuthority;
 use super::super::extract::arrow_row_oracles_for_fn;
@@ -940,7 +940,7 @@ fn summarize_file_with_collectors(
     // below share spans of it instead of copying substrings.
     let shared_source: Arc<str> = Arc::from(text);
     let empty_invocations = super::owner_pin::empty_local_macro_invocation_ranges(source.syntax());
-    let module_declarations = module_declaration_facts(&source, &line_index);
+    let module_declarations = module_declaration_facts(&source, &line_index, Some(path));
     let mut functions = Vec::new();
     let mut tests = Vec::new();
     let mut file_returns = Vec::new();
@@ -1151,6 +1151,7 @@ fn summarize_file_with_collectors(
 fn module_declaration_facts(
     source: &SourceFile,
     line_index: &LineIndex,
+    declaring_file: Option<&Path>,
 ) -> Vec<ModuleDeclarationFact> {
     let mut declarations = Vec::new();
     for module in source.syntax().descendants().filter_map(ast::Module::cast) {
@@ -1179,7 +1180,15 @@ fn module_declaration_facts(
                 // on the file rustc loads (#19984).
                 ModulePathTarget::Literal(literal) => {
                     if !inline.is_empty() {
-                        let mut prefixed = inline.join("/");
+                        // A non-root declaring file contributes its stem
+                        // too: `src/foo.rs` loads `src/foo/m/x.rs` (#20040).
+                        let mut parts: Vec<&str> = Vec::new();
+                        let stem = declaring_file.and_then(declaring_stem_prefix);
+                        if let Some(stem) = &stem {
+                            parts.push(stem);
+                        }
+                        parts.extend(inline.iter().map(String::as_str));
+                        let mut prefixed = parts.join("/");
                         prefixed.push('/');
                         prefixed.push_str(literal);
                         path_target = ModulePathTarget::Literal(prefixed);
@@ -1231,8 +1240,10 @@ fn module_declaration_facts(
 
 /// Lexically resolves `.` and `..` segments of a `/`-separated path literal,
 /// so two spellings of one target compare equal. A leading `..` that cannot
-/// be resolved lexically is kept.
+/// be resolved lexically is kept, and a leading slash is kept so an absolute
+/// literal never compares equal to a relative one.
 fn normalized_path_literal(literal: &str) -> String {
+    let leading_slash = literal.starts_with(['/', '\\']);
     let mut parts: Vec<&str> = Vec::new();
     for part in literal.split(['/', '\\']) {
         match part {
@@ -1247,7 +1258,11 @@ fn normalized_path_literal(literal: &str) -> String {
             _ => parts.push(part),
         }
     }
-    parts.join("/")
+    if leading_slash {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
 }
 
 /// Returns `(X, negated)` when the attributes contain exactly one cfg-like
@@ -1479,7 +1494,7 @@ pub(crate) fn module_path_targets(source: &str) -> Option<Vec<ModulePathTarget>>
     let parse = parse_clean_source_file(source)?;
     let line_index = LineIndex::new(source);
     Some(
-        module_declaration_facts(&parse.tree(), &line_index)
+        module_declaration_facts(&parse.tree(), &line_index, None)
             .into_iter()
             .map(|declaration| declaration.path_target)
             .collect(),

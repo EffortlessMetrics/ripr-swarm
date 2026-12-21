@@ -25,7 +25,7 @@ fn memoized_scan_equals_a_fresh_scan_for_complete_and_incomplete_sources() {
         "mod broken {",
         "cfg_if::cfg_if! { if #[cfg(unix)] { mod unix; } }\n",
     ] {
-        let fresh = scan_module_tree(source);
+        let fresh = scan_module_tree(source, None);
         assert_eq!(rust_module_tree_scan(source), fresh, "{source}");
         assert_eq!(rust_module_tree_scan(source), fresh, "repeat {source}");
     }
@@ -156,6 +156,28 @@ fn inline_module_path_mod_resolves_below_the_inline_directory() {
         vec![RustModuleTreeEdge::Path(PathBuf::from(
             "wrapper/Q/strong.rs"
         ))],
+    );
+}
+
+#[test]
+fn non_root_file_inline_path_mod_resolves_below_stem_and_inline() {
+    // #20040: `src/foo.rs` loads `src/foo/m/x.rs`, not `src/m/x.rs`.
+    let source = "pub mod m {\n    #[path = \"x.rs\"]\n    pub mod y;\n}\n";
+    let scan = rust_module_tree_scan_for_file(source, Path::new("src/foo.rs"));
+    assert_eq!(
+        scan.edges,
+        vec![RustModuleTreeEdge::Path(PathBuf::from("foo/m/x.rs"))],
+    );
+    // A crate root keeps only the inline directory.
+    let root = rust_module_tree_scan_for_file(source, Path::new("src/lib.rs"));
+    assert_eq!(
+        root.edges,
+        vec![RustModuleTreeEdge::Path(PathBuf::from("m/x.rs"))],
+    );
+    let test_root = rust_module_tree_scan_for_file(source, Path::new("tests/real.rs"));
+    assert_eq!(
+        test_root.edges,
+        vec![RustModuleTreeEdge::Path(PathBuf::from("m/x.rs"))],
     );
 }
 

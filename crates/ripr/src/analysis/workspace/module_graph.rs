@@ -61,7 +61,11 @@ use super::source_role::SourceRoleContext;
 use crate::analysis::seam_cache::{
     MODULE_TREE_SCAN_CACHE_MAX_ENTRIES, RepoModuleTreeScanCache, module_tree_scan_key,
 };
-use crate::analysis::syntax::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
+#[cfg(test)]
+use crate::analysis::syntax::rust_module_tree_scan;
+use crate::analysis::syntax::{
+    RustModuleTreeEdge, RustModuleTreeScan, declaring_stem_prefix, rust_module_tree_scan_for_file,
+};
 
 /// Files one package walk may visit before it stops and reports itself
 /// incomplete.
@@ -884,7 +888,7 @@ impl EscapingReach {
             {
                 continue;
             }
-            let scan = scan_store(workspace_root).scan(&source);
+            let scan = scan_store(workspace_root).scan(&source, file);
             // Any unresolved construct (a dependency's item macro can expand
             // to `#[path = "../../b/src/x.rs"] mod x;` without spelling it)
             // leaves every verdict unknown.
@@ -2452,15 +2456,21 @@ impl ScanStore {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn scan(&self, text: &str) -> RustModuleTreeScan {
-        let key = module_tree_scan_key(text);
+    fn scan(&self, text: &str, file: &Path) -> RustModuleTreeScan {
+        // A stem-prefixed scan depends on the declaring file too, so its
+        // cache key names the stem; the text-only disk bundle stays valid
+        // for the unprefixed key (#20040).
+        let key = match declaring_stem_prefix(file) {
+            Some(stem) => format!("{}|stem:{stem}", module_tree_scan_key(text)),
+            None => module_tree_scan_key(text),
+        };
         {
             let state = self.state();
             if let Some(found) = state.used.get(&key).or_else(|| state.loaded.get(&key)) {
                 return found.clone();
             }
         }
-        let scan = rust_module_tree_scan(text);
+        let scan = rust_module_tree_scan_for_file(text, file);
         let mut state = self.state();
         // A write that keeps failing must not let this run's scans grow
         // without bound; past the cap the scan is simply not kept.
@@ -2530,7 +2540,9 @@ enum ModuleRead {
 
 fn read_module(workspace_root: &Path, file: &Path) -> ModuleRead {
     match read_source(workspace_root, file) {
-        SourceRead::Text(source) => ModuleRead::Scanned(scan_store(workspace_root).scan(&source)),
+        SourceRead::Text(source) => {
+            ModuleRead::Scanned(scan_store(workspace_root).scan(&source, file))
+        }
         SourceRead::Absent => ModuleRead::Absent,
         SourceRead::Unreadable => ModuleRead::Unreadable,
     }
