@@ -6049,6 +6049,7 @@ fn seam_repair_card_binds_only_through_the_complete_raw_candidates() -> Result<(
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: crate::analysis::seams::SeamGripClass::WeaklyGripped,
         }
@@ -19115,6 +19116,7 @@ fn sample_classified_seam() -> crate::analysis::ClassifiedSeam {
                 drafted_boundary: None,
             }],
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
             statically_contradicted_related_tests: 0,
         },
         class: SeamGripClass::WeaklyGripped,
@@ -19155,6 +19157,7 @@ fn sample_side_effect_seam_without_related_tests() -> crate::analysis::Classifie
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::Ungripped,
     }
@@ -30500,7 +30503,9 @@ fn incomplete_analysis_marker_count(params: &serde_json::Value) -> Option<usize>
 /// incomplete-analysis scope marker (#13562) rather than the empty-scope one.
 /// A file-mode flip (#17359) or an asset no adapter routes, such as a
 /// `logo.png` (#17362), is no longer such a fixture: neither changes a source
-/// byte, so each is an empty scope.
+/// byte, so each is an empty scope. Only the Unix-gated framed push-client
+/// tests use this fixture.
+#[cfg(unix)]
 fn incomplete_binary_only_push_root(name: &str) -> Result<TempLspRoot, String> {
     let temp = boundary_gap_git_fixture_root(name)?;
     commit_and_edit_binary_asset(temp.path())?;

@@ -126,9 +126,10 @@ pub(in crate::analysis) use binding_return_flow::{
     evaluate_binding_return_flow, same_file_binding_helpers,
 };
 pub(in crate::analysis) use boundary_pairing::{
-    WrapperEntryPairing, assertion_is_discriminating, has_same_test_boundary_oracle_pairing,
-    observed_owner_call_rows_on_line, same_test_pairing_missing_summary,
-    threshold_move_oracle_pairs, unpaired_return_gate, wrapper_return_boundary_pinned,
+    WrapperEntryPairing, assertion_is_discriminating, every_owner_call_casts_an_argument,
+    has_same_test_boundary_oracle_pairing, observed_owner_call_rows_on_line,
+    same_test_pairing_missing_summary, threshold_move_oracle_pairs, unpaired_return_gate,
+    wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{
     constructor_starts_empty, function_returns_value, getter_plainly_reads,
@@ -329,7 +330,7 @@ pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
 pub(in crate::analysis) use text::{
     changed_error_variant, enclosing_err_construction, enum_variant_values,
     error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
-    exact_error_variant, one_line_call_text, rust_string_literals,
+    exact_error_variant, is_wildcard_discard_binding, one_line_call_text, rust_string_literals,
 };
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the

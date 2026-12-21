@@ -178,6 +178,11 @@ pub(super) fn collect_owners_from_statements(
                 {
                     owner.class_facts.plain = plain;
                     owner.class_facts.no_bases = no_bases;
+                    if owner.class_facts.constructs_own_class
+                        && !super::module_callees::scope_binds_once(&class.body, &owner.name)
+                    {
+                        owner.class_facts.constructs_own_class = false;
+                    }
                 }
                 out.push(owner_from_class(
                     PythonOwnerContext {
@@ -824,7 +829,7 @@ fn owner_from_function(
             direct_statements: direct_expression_statements(context.source, body),
             direct_class_return: direct_class_return(body),
             constructs_own_class,
-            bound_names: super::module_constants::function_bound_names(
+            bound_names: super::module_constants::closure_owner_scope_names(
                 args,
                 body,
                 &text_for_range(context.source, range),

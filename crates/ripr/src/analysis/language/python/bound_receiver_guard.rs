@@ -1160,8 +1160,20 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     });
     super::module_constants::visit_exprs_in_statements(&body, &mut |expr| {
         if let Expr::Call(call) = expr
-            && callee_text(&call.func).is_some_and(|callee| names_patch_api(&callee))
+            && let Some(callee) = callee_text(&call.func)
+            && names_patch_api(&callee)
         {
+            // #19495 item 3: `patch.multiple(c, add=...)` names the method as
+            // a keyword (other patch keywords such as `patch.dict(d,
+            // clear=True)` are options), and `setattr(c, name, f)` hides it
+            // behind a name ripr cannot read.
+            let multiple = callee.rsplit('.').next() == Some("multiple");
+            replaced |= (multiple
+                && call
+                    .keywords
+                    .iter()
+                    .any(|keyword| keyword.arg.as_deref() == Some(method)))
+                || unreadable_setattr_name(&callee, &call.args, &call.keywords);
             for argument in call
                 .args
                 .iter()
@@ -1180,6 +1192,31 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     replaced
 }
 
+/// Whether `callee(args)` is a `setattr`-style call (`setattr`,
+/// `object.__setattr__`, `monkeypatch.setattr`) whose attribute-name argument
+/// is not a string constant, so the attribute it replaces cannot be read.
+/// `monkeypatch.setattr("pkg.Ledger.add", f)` names a dotted target in its
+/// first argument and is read by the string-constant scan.
+fn unreadable_setattr_name(callee: &str, args: &[Expr], keywords: &[ast::Keyword]) -> bool {
+    let last = callee.rsplit('.').next().unwrap_or(callee);
+    if !matches!(last, "setattr" | "__setattr__") {
+        return false;
+    }
+    let is_str = |expr: &Expr| matches!(expr, Expr::Constant(constant) if matches!(constant.value, Constant::Str(_)));
+    // `monkeypatch.setattr(c, name="offset", value=2)` passes the name as a
+    // keyword; the string-constant scan reads it.
+    let keyword_name = keywords
+        .iter()
+        .find(|keyword| keyword.arg.as_deref() == Some("name"))
+        .map(|keyword| &keyword.value);
+    match (args, keyword_name) {
+        (_, Some(name)) => !is_str(name),
+        ([first, ..], None) if is_str(first) && args.len() <= 2 => false,
+        ([_, name, ..], None) => !is_str(name),
+        _ => true,
+    }
+}
+
 /// Whether text names a patching API as a whole identifier (`setattr`,
 /// `__setattr__`, `patch`, `monkeypatch`, as in `mocker.patch.object`), so
 /// `dispatch` does not.
@@ -1188,13 +1225,37 @@ fn names_patch_api(text: &str) -> bool {
         .any(|word| matches!(word, "setattr" | "__setattr__" | "patch" | "monkeypatch"))
 }
 
-/// Whether the target tree holds `<anything>.<method>` as an assigned name.
+/// Whether the target tree holds `<anything>.<method>` as an assigned name,
+/// or writes an instance dict (`c.__dict__[..]`, `vars(c)[..]`) under the
+/// method's name or a key ripr cannot read (#19495 item 3).
 fn target_has_attr(target: &Expr, method: &str) -> bool {
     match target {
         Expr::Attribute(attribute) => attribute.attr.as_str() == method,
+        Expr::Subscript(subscript) if is_instance_dict(&subscript.value) => {
+            match subscript.slice.as_ref() {
+                Expr::Constant(constant) => match &constant.value {
+                    Constant::Str(key) => key.as_str() == method,
+                    _ => false,
+                },
+                _ => true,
+            }
+        }
         Expr::Tuple(tuple) => tuple.elts.iter().any(|elt| target_has_attr(elt, method)),
         Expr::List(list) => list.elts.iter().any(|elt| target_has_attr(elt, method)),
         Expr::Starred(starred) => target_has_attr(&starred.value, method),
+        _ => false,
+    }
+}
+
+/// Whether `expr` reads an object's attribute dict: `<x>.__dict__` or
+/// `vars(<x>)`.
+fn is_instance_dict(expr: &Expr) -> bool {
+    match expr {
+        Expr::Attribute(attribute) => attribute.attr.as_str() == "__dict__",
+        Expr::Call(call) => {
+            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "vars")
+                && call.args.len() == 1
+        }
         _ => false,
     }
 }

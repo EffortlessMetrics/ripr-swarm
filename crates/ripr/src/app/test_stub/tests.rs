@@ -24,6 +24,7 @@ fn narrowed_ambiguity(
 
 use super::*;
 use crate::domain::DiscriminatorShape;
+use std::collections::BTreeMap;
 
 #[test]
 fn code_lines_blank_strings_and_comments_but_keep_dereferences() {
@@ -172,6 +173,7 @@ fn classified_at(file: &str, line: usize, class: SeamGripClass) -> ClassifiedSea
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,

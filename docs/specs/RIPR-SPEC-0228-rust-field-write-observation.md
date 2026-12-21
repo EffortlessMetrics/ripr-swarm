@@ -245,6 +245,12 @@ a later assertion does not lift it, and the wrapped operands do not read as a
 rewrite of the binding for a later pin, because a later argument of a
 formatting or assertion macro (`format!("{:?}", c.items)`), `.as_slice()` and
 a literal index (`c.items[0]`) are reads in rule 3's window (#19658). A
+wrapped comparison a same-file test helper holds (`check(&c)` with
+`fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names the
+helper's parameter, which no owner call in the test binds, so it is refused
+unless the other side holds only literals (`vec![21]`, numbers, strings);
+an expected value passed in as another helper argument is refused too, a
+known over-withhold (#19658). A
 wrapper on one side
 only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs

@@ -7106,6 +7106,7 @@ tests = [
   "editors/vscode/test/suite/extension.test.ts::real extension actionable gap queue commands copy bounded packets for safe artifacts",
   "editors/vscode/test/suite/extension.test.ts::real extension actionable gap queue commands fail closed for unsafe artifacts",
   "editors/vscode/test/suite/extension.test.ts::editor adoption baseline keeps setup receipt and first-pr projection read-only",
+  "editors/vscode/test/suite/gap_queue.test.ts",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -7117,6 +7118,7 @@ code = [
   "editors/vscode/package.json",
   "editors/vscode/src/extension.ts",
   "editors/vscode/src/client.ts",
+  "editors/vscode/src/gapQueue.ts",
   "xtask/src/main.rs",
 ]
 outputs = [
@@ -14005,6 +14007,9 @@ tests = [
   "crates/ripr/tests/pub_api_method_entry_reach.rs::a_macro_binding_that_can_reach_the_test_crate_stays_unrelated",
   "crates/ripr/tests/pub_api_method_entry_reach.rs::a_glob_of_the_test_crates_own_trait_free_module_keeps_the_entry_route",
   "crates/ripr/tests/pub_api_method_entry_reach.rs::a_glob_that_can_supply_a_trait_or_the_type_stays_unrelated",
+  "crates/ripr/tests/pub_api_method_entry_reach.rs::a_twin_type_behind_a_declared_custom_cfg_keeps_the_entry_route",
+  "crates/ripr/tests/pub_api_method_entry_reach.rs::a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated",
+  "crates/ripr/src/analysis/language/rust/default_build_view.rs::tests",
   "crates/ripr/tests/one_hop_field_projection.rs",
   "crates/ripr/src/analysis/classify/helper_transfer/field_projection.rs::tests",
   "crates/ripr/tests/free_call_return_pin.rs::free_call_entry_that_shifts_the_owner_by_an_integer_literal_is_credited",
@@ -16154,6 +16159,14 @@ tests = [
   "crates/ripr/tests/member_reexport_owner_call.rs::an_uncommitted_dependency_retarget_grants_nothing_in_committed_mode",
   "crates/ripr/tests/closure_literal_row_tables.rs::closures_over_literal_rows_read_like_the_for_table_and_the_helper_fn",
   "crates/ripr/tests/closure_literal_row_tables.rs::a_for_each_table_without_the_boundary_row_reads_like_the_for_table",
+  "crates/ripr/tests/literal_row_honesty.rs::literal_rows_that_cannot_tell_the_versions_apart_never_read_exposed",
+  "crates/ripr/tests/literal_row_honesty.rs::literal_rows_that_tell_the_versions_apart_stay_exposed",
+  "crates/ripr/src/analysis/classify/boundary_pairing/folded_operand/tests.rs::a_literal_zero_multiplier_or_mask_discards_the_call",
+  "crates/ripr/src/analysis/classify/boundary_pairing/folded_operand/tests.rs::a_step_that_keeps_the_value_does_not_collapse",
+  "crates/ripr/src/analysis/classify/boundary_pairing/folded_operand/tests.rs::a_zero_in_any_integer_or_float_spelling_discards_the_call",
+  "crates/ripr/src/analysis/classify/boundary_pairing/folded_operand/tests.rs::a_name_bound_to_the_owner_call_reads_as_the_call",
+  "crates/ripr/src/analysis/classify/boundary_pairing/literal_cast/tests.rs::a_literal_the_target_type_keeps_is_exact",
+  "crates/ripr/src/analysis/classify/boundary_pairing/literal_cast/tests.rs::a_cast_that_wraps_truncates_or_is_unread_is_not_exact",
   "crates/ripr/tests/closure_literal_row_tables.rs::a_bound_closure_reads_like_the_for_table_and_the_helper_fn_on_any_rows",
   "crates/ripr/tests/build_env_macro_in_test.rs::a_test_that_reads_its_build_environment_pins_like_one_that_does_not",
   "crates/ripr/tests/build_env_macro_in_test.rs::a_rebound_build_environment_macro_keeps_the_assertion_uncredited",
@@ -17235,6 +17248,20 @@ id = "RIPR-SPEC-0201"
 name = "python same-class transitive-reach limitation"
 spec = "docs/specs/RIPR-SPEC-0201-python-same-class-transitive-reach-limitation.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::returned_closure_names_the_enclosing_factory_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::returned_closure_without_a_factory_test_keeps_plain_no_static_path",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::callback_nested_function_reached_through_a_caller_names_the_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::callback_nested_function_with_a_direct_test_of_its_parent_names_the_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::callback_nested_function_with_no_test_of_its_callers_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::decorator_wrapper_two_deep_names_the_outer_factory",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::decorator_wrapper_without_a_factory_test_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::nested_function_in_a_tested_method_names_the_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::callback_witness_is_the_earliest_test_and_counts_the_others",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::nested_function_called_by_its_parent_keeps_its_related_test",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::enclosing_function_climb_is_bounded",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::factory_mentioned_without_a_call_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::skipped_factory_test_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_named_method_of_another_class_stays_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::construction_plus_self_path_names_limitation",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::import_alias_construction_names_limitation",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::module_import_construction_names_limitation",
@@ -17292,6 +17319,9 @@ fixtures = [
   "fixtures/python_dunder_truthiness_foreign_import",
   "fixtures/python_staticmethod_type_self_alias_names_limitation",
   "fixtures/python_staticmethod_type_of_argument_alias_control",
+  "fixtures/python_nested_callback_caller_reach_names_limitation",
+  "fixtures/python_returned_closure_factory_test_names_limitation",
+  "fixtures/python_returned_closure_no_factory_test_control",
 ]
 code = [
   "crates/ripr-contract/src/domain/language.rs",

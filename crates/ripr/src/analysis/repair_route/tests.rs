@@ -20,6 +20,7 @@ use crate::domain::{
     Confidence, DiscriminatorShape, MissingDiscriminatorFact, OracleKind, OracleStrength,
     RelationReason, StageEvidence, StageState,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn stage(state: StageState) -> StageEvidence {
@@ -127,6 +128,7 @@ fn classified_with(
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class,
     }

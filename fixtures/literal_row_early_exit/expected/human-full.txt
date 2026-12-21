@@ -1,0 +1,84 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/literal_row_early_exit/input
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 2 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach over: a_helper_ends_the_run_before_the_pins
+  E2 [findings 1, 2]: observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  E3 [findings 1, 2]: discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  E4 [findings 1, 2]: local flow reaches returned value: qty >= 10 (line 2)
+  E5 [findings 1, 2]: related test tests/exit.rs:8 a_helper_ends_the_run_before_the_pins uses no oracle; misses: assertion inert: this test's assertion is inside a block that an earlier `return` can skip
+  E6 [findings 1, 2]: source assertion argument value true at line 10
+  E7 [findings 1, 2]: source function argument value qty = 10 at line 10
+  E8 [findings 1, 2]: source function argument value qty == 10 at line 10
+  E9 [findings 1, 2]: source assertion argument value false at line 11
+  E10 [findings 1, 2]: source function argument value qty = 9 at line 11
+  E11 [findings 1, 2]: assertion not credited: `assert_eq!` in a_helper_ends_the_run_before_the_pins at tests/exit.rs:10: the assertion is inside a block that an earlier `return` can skip
+  N1 [findings 1, 2]: ripr did not credit the `assert_eq!` in a_helper_ends_the_run_before_the_pins at tests/exit.rs:10; the "not credited" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass
+
+Finding 1: WARNING ./src/lib.rs:2
+  id: probe:src_lib.rs:predicate:63b83c61
+Changed
+  before: qty > 10
+  after:  qty >= 10
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::over
+  gap id (for scripts): gap:rust:src/lib.rs:over:predicate_boundary:predicate:qty==10
+Static exposure
+  reachable_unrevealed (warning, confidence 0.79)
+Evidence
+  shared evidence: E1
+  - infection yes: Detected related test input at the changed boundary
+  - propagation yes: Changed behavior appears to influence returned value: qty >= 10
+  shared evidence: E2, E3, E4, E5, E6, E7, E8, E9, E10, E11
+Weakness
+  - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - No strong discriminator was detected
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/literal_row_early_exit/input --diff <cwd>/fixtures/literal_row_early_exit/diff.patch --mode fast probe:src_lib.rs:predicate:63b83c61
+  ripr context --root <cwd>/fixtures/literal_row_early_exit/input --diff <cwd>/fixtures/literal_row_early_exit/diff.patch --mode fast --at probe:src_lib.rs:predicate:63b83c61
+
+Finding 2: WARNING ./src/lib.rs:2
+  id: probe:src_lib.rs:return_value:23a22a72
+Changed
+  before: qty > 10
+  after:  qty >= 10
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::over
+  gap id (for scripts): gap:rust:src/lib.rs:over:return_value:return_value:qty>=10
+Static exposure
+  reachable_unrevealed (warning, confidence 0.79)
+Evidence
+  shared evidence: E1
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: qty >= 10
+  shared evidence: E2, E3, E4, E5, E6, E7, E8, E9, E10, E11
+Weakness
+  - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - No strong discriminator was detected
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/literal_row_early_exit/input --diff <cwd>/fixtures/literal_row_early_exit/diff.patch --mode fast probe:src_lib.rs:return_value:23a22a72
+  ripr context --root <cwd>/fixtures/literal_row_early_exit/input --diff <cwd>/fixtures/literal_row_early_exit/diff.patch --mode fast --at probe:src_lib.rs:return_value:23a22a72
