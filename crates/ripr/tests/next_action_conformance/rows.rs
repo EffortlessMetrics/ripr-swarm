@@ -1331,8 +1331,10 @@ pub fn mcp_projection_parity(fixture: &BoundaryFixture) -> RowReport {
         .unwrap_or_default()
         .to_string();
     if cli_id.is_empty() {
+        // Parity cannot be established without a CLI subject; the fixture
+        // setup failed to produce one, so the row must not pass.
         return fail(
-            RowResult::HonestLimitation,
+            RowResult::InstrumentFailure,
             "check produced no finding to project through MCP",
             "no cli finding",
             "",
@@ -1370,8 +1372,10 @@ pub fn mcp_projection_parity(fixture: &BoundaryFixture) -> RowReport {
             .and_then(Value::as_u64)
             .is_none_or(|total| total == 0)
     {
+        // The CLI subject exists, so an MCP surface that analyzed nothing
+        // has failed parity; it must not pass as a limitation.
         return fail(
-            RowResult::HonestLimitation,
+            RowResult::WrongSubject,
             "mcp refresh analyzed nothing on the worktree source",
             "not_analyzed or zero items",
             &cli_id,
