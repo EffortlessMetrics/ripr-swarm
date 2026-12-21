@@ -1251,15 +1251,8 @@ fn single_owner_call_in_assertion(
     test: &TestSummary,
 ) -> bool {
     let pairing_text = pairing_assertion_subject_text(assertion, &owner.name, test);
-    let sole_owner = |text: &str| {
-        owner_call_sites(text, owner).len() == 1 && free_owner_calls_in_text(text, owner) == 1
-    };
-    sole_owner(&pairing_text)
-        || sole_owner(
-            boundary_owner_call_at_assertion(assertion, test, owner)
-                .text
-                .as_str(),
-        )
+    owner_call_sites(&pairing_text, owner).len() == 1
+        && free_owner_calls_in_text(&pairing_text, owner) == 1
 }
 
 /// `assert_eq!(owner(..), owner(..))` without a literal/identifier discriminant

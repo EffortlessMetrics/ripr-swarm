@@ -3167,6 +3167,38 @@ fn later_owner_call_outside_assertion_span_does_not_attach_to_opening_oracle() {
 }
 
 #[test]
+fn callback_assertion_without_owner_does_not_line_fallback_pair() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(open, true); check(gate(10));";
+    let mut gate_call = call("gate", "check(gate(10));");
+    gate_call.line = 2;
+    let mut test = test_summary(
+        "callback",
+        body,
+        vec![gate_call],
+        vec![exact("assert_eq!(open, true);")],
+        &["10"],
+    );
+    test.assertions[0].line = 2;
+    test.end_line = 3;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 2,
+            text: "check(gate(10)); | exact input input = 10; literal operand 10 = 10".to_string(),
+            value: "input == 10".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        !pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        "a callback oracle must not pair via line fallback when it never names the owner call"
+    );
+}
+
+#[test]
 fn wrapped_assertions_on_a_different_call_stay_unpaired() {
     let probe = predicate_probe("input >= 10");
     let owner = gate_owner();
