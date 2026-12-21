@@ -782,3 +782,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (49)
+
+Reason:
+RIPR-SPEC-0243: mocked_module limitation sample cites the mock call site (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

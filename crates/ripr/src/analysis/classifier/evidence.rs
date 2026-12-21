@@ -20,10 +20,11 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, returned_array_construction_plain, returned_comparison_view,
-    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
-    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
-    use_may_rebind_owner, wrapper_return_boundary_pinned,
+    reach_evidence_with_diff, removed_exit_guard, returned_array_construction_plain,
+    returned_comparison_view, reveal_outcome, same_test_pairing_missing_summary,
+    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
+    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
+    wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -446,6 +447,7 @@ impl ClassifiedProbeEvidence {
                 crate::analysis::classify::early_return_literal_witness(
                     context.probe,
                     owner,
+                    context.index,
                     &flow_sinks,
                 )
             })
@@ -573,10 +575,23 @@ impl ClassifiedProbeEvidence {
             })
             .unwrap_or_else(|| test_summaries.to_vec());
         let withheld_activation_tests = test_summaries.len() - activation_credited.len();
+        // #19595: the activation and infect stages read each related test
+        // without the assertions it may never run.
+        let reached_views = crate::analysis::classify::reached_test_views(
+            &test_summaries,
+            pin_syntax,
+            context.index,
+        );
+        let reached_inputs: Vec<&TestSummary> = activation_credited
+            .iter()
+            .map(|test| {
+                crate::analysis::classify::reached_view_of(&test_summaries, &reached_views, test)
+            })
+            .collect();
         let mut gathered = activation_and_boundary_input(
             context.boundary_probe(),
             context.owner_fn,
-            &activation_credited,
+            &reached_inputs,
             &flow_sinks,
             context.helper_chain.as_ref(),
             context.index,
@@ -736,9 +751,14 @@ impl ClassifiedProbeEvidence {
                     owner,
                 )
             });
+        let reached_tests: Vec<&TestSummary> = test_summaries
+            .iter()
+            .zip(&reached_views)
+            .map(|(test, view)| view.as_ref().unwrap_or(*test))
+            .collect();
         let infect = infection_evidence_for_owner(
             context.probe,
-            &test_summaries,
+            &reached_tests,
             &activation,
             gathered.unresolved_boundary.as_deref(),
             OwnerInputs {
@@ -1892,6 +1912,18 @@ impl ClassifiedProbeEvidence {
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
         };
+        // #18663: only a workspace the index read completely, and an owner
+        // whose sole change is a plain `return Err(..)` line, can name the
+        // guard whose entry makes a pin of the removed variant observe it.
+        let removed_exit_guard = context
+            .owner_fn
+            .zip(context.owner_sole_change.as_deref())
+            .filter(|_| {
+                context.workspace_complete && matches!(context.probe.family, ProbeFamily::ErrorPath)
+            })
+            .and_then(|(owner, old_line)| {
+                removed_exit_guard(context.probe, owner, old_line, context.index)
+            });
         let self_copy_authority = context.owner_fn.and_then(|owner| {
             crate::analysis::classify::SelfCopyComparisonAuthority::establish(
                 context.probe,
@@ -2278,6 +2310,11 @@ impl ClassifiedProbeEvidence {
                 },
                 call_cannot_store: &|impl_type, method, field, expected| {
                     method_cannot_store(context.index, impl_type, method, field, expected)
+                },
+                removed_exit_entered: &|test| {
+                    removed_exit_guard
+                        .as_ref()
+                        .is_some_and(|guard| guard.enters_on_every_call(test))
                 },
                 captured_log_exact_membership_confirms: &|test, assertion| {
                     let Some(owner_id) = context.probe.owner.as_ref() else {
