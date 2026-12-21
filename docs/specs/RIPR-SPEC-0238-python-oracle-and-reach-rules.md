@@ -1363,10 +1363,13 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    own key, `r"k"` and `u"k"` spell `"k"`, and an f-string key is no key,
    #18742), or, for a changed condition, one
    its own branches store and no unconditional later store at the
-   condition's depth overwrites, or, for a changed `name = ...`, one whose
+   condition's depth overwrites: a header split across lines before its
+   closing `):` (`if (status >= 500` / `):`) still reaches those branch
+   stores, #19558, or, for a changed `name = ...`, one whose
    stored value reads `name` before a later rebinding of `name` that does
    not read `name` itself, or that the branches of a later condition naming
-   `name` store, #18730, #18742; a key the changed line writes does not
+   `name` store, including when the read sits only on a continuation line
+   of the store's parenthesized right-hand side, #19558, #18730, #18742; a key the changed line writes does not
    count when a later write replaces it before the owner can return: a
    later duplicate key in the same display, or a later plain
    `name[KEY] = ...` or `name.attr = ...` store into the name the changed
@@ -1423,7 +1426,11 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `self.<field>` can reach the returned value: the read sits in a `return` or
    `yield` expression, or in the right side of the one assignment to a local
    name that such an expression reads (`t = self.total` then `return t`), or
-   the owner returns `self` (alone or inside a tuple or list). A read of
+   the owner returns `self` (alone or inside a tuple or list). When only a
+   returned `self` carries the stored field, the assertion must read it as
+   an attribute (`r.total`, `c.add(3).total`): comparing the returned
+   receiver with itself (`r == c`, `c.add(3) is c`) passes on both versions
+   and keeps the credit withheld (#19495 item 2). A read of
    `self.<member>` in that position counts as a read of the field when the
    owner's own class defines `<member>` once, as an exact `@property` read
    bare or an undecorated method called (`self.doubled()`), and the member's

@@ -745,6 +745,14 @@ struct PythonOwner {
     /// `module_callees` is.
     #[serde(default)]
     alias_callees: Vec<String>,
+    /// The `from M import name` statements of this function's own scope
+    /// whose local name its body calls bare and nothing else in it binds
+    /// (`from ._impl import _pick` then `_pick(...)`, #19926). Read only by
+    /// the cross-module caller relation (#12955), which follows such a call
+    /// as it follows a call under a module-level import: reach, never an
+    /// oracle. Empty for routed handlers and where `module_callees` is.
+    #[serde(default)]
+    local_import_callees: Vec<PythonImport>,
     /// `receiver.name` spellings this function/method body calls as
     /// `receiver.name(`, where `receiver` is one bare name that is not a
     /// parameter and that the body does not rebind. Read only to follow a
@@ -2999,6 +3007,9 @@ mod enclosing_exit_tests;
 mod handler_entry_tests;
 #[cfg(test)]
 mod integer_expression_tests;
+
+#[cfg(test)]
+mod local_helper_reach_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;

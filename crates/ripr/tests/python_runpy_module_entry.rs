@@ -26,25 +26,111 @@ class ModuleEntry(unittest.TestCase):
 const ENTRY: &str =
     "def main():\n    print(\"entry reached\")\n\n\nif __name__ == \"__main__\":\n    main()\n";
 const DIFF: &str = "--- a/probe/entry.py\n+++ b/probe/entry.py\n@@ -1,2 +1,6 @@\n def main():\n     print(\"entry reached\")\n+\n+\n+if __name__ == \"__main__\":\n+    main()\n";
+const DOCSTRING_ENTRY: &str = "\"\"\"Defines the main() entry point.\"\"\"\n\n\
+def main():\n    print(\"entry reached\")\n\n\n\
+if __name__ == \"__main__\":\n    main()\n";
+const DOCSTRING_DIFF: &str = include_str!("fixtures/runpy_docstring_paren.diff");
+const DOCSTRING_IMPORT_ENTRY: &str = "\"\"\"Re-exports via import helpers.\"\"\"\n\n\
+def main():\n    print(\"entry reached\")\n\n\n\
+if __name__ == \"__main__\":\n    main()\n";
+const DOCSTRING_IMPORT_DIFF: &str = include_str!("fixtures/runpy_docstring_import_word.diff");
+const DOCSTRING_MULTILINE_ENTRY: &str = "\"\"\"Describes main() and import paths.\n\n\
+Not executed at import.\"\"\"\n\n\
+def main():\n    print(\"entry reached\")\n\n\n\
+if __name__ == \"__main__\":\n    main()\n";
+const DOCSTRING_MULTILINE_DIFF: &str = include_str!("fixtures/runpy_docstring_multiline.diff");
+const HEADER_IMPORT_ENTRY: &str = "import os\n\n\
+def main():\n    print(\"entry reached\")\n\n\n\
+if __name__ == \"__main__\":\n    main()\n";
+const HEADER_IMPORT_DIFF: &str = include_str!("fixtures/runpy_header_import.diff");
+const HEADER_CALL_ENTRY: &str = "print(\"import (not a docstring)\")\n\n\
+def main():\n    print(\"entry reached\")\n\n\n\
+if __name__ == \"__main__\":\n    main()\n";
+const HEADER_CALL_DIFF: &str = include_str!("fixtures/runpy_header_call.diff");
+const OTHER_PROBE_ENTRY_DIFF: &str = include_str!("fixtures/runpy_other_probe_entry.diff");
+const PROBE_INIT_DIFF: &str = include_str!("fixtures/runpy_probe_init.diff");
+const PROBE_PACKAGE_RUNNER: &str = r#"import io
+import runpy
+import unittest
+from contextlib import redirect_stdout
+
+
+class ModuleEntry(unittest.TestCase):
+    def test_executes(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            runpy.run_module("probe", run_name="__main__")
+        self.assertEqual(output.getvalue(), "entry reached\n")
+
+    def test_quiet(self):
+        runpy.run_module("probe", run_name="probe")
+
+    def test_import(self):
+        import probe
+"#;
+
+struct Workspace<'a> {
+    entry_path: &'a str,
+    entry: &'a str,
+    diff: &'a str,
+    extra_files: &'a [(&'a str, &'a str)],
+}
+
+impl Workspace<'_> {
+    fn flat() -> Self {
+        Self {
+            entry_path: "probe/entry.py",
+            entry: ENTRY,
+            diff: DIFF,
+            extra_files: &[],
+        }
+    }
+}
 
 fn report(
     source: &str,
-    extra: Option<&str>,
-    entry: &str,
-    diff: &str,
+    shadow: Option<&str>,
+    workspace: &Workspace<'_>,
 ) -> Result<Value, Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    fs::create_dir(root.join("probe"))?;
-    fs::write(root.join("probe/__init__.py"), "")?;
-    fs::write(root.join("probe/entry.py"), entry)?;
+    let entry = root.join(workspace.entry_path);
+    if let Some(parent) = entry.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if workspace.entry_path.starts_with("probe/") {
+        fs::create_dir_all(root.join("probe"))?;
+        fs::write(root.join("probe/__init__.py"), "")?;
+    }
+    if workspace.entry_path.starts_with("src/probe/") {
+        fs::create_dir_all(root.join("src/probe"))?;
+        fs::write(root.join("src/probe/__init__.py"), "")?;
+    }
+    if workspace.entry_path.starts_with("other/probe/") {
+        fs::create_dir_all(root.join("other/probe"))?;
+        fs::write(root.join("other/probe/__init__.py"), "")?;
+    }
+    if workspace.entry_path == "probe/__init__.py" {
+        fs::write(
+            root.join("probe/entry.py"),
+            "def main():\n    print(\"entry reached\")\n",
+        )?;
+    }
+    fs::write(entry, workspace.entry)?;
     fs::write(root.join("test_entry.py"), source)?;
     fs::write(
         root.join("ripr.toml"),
         "[languages]\nenabled = [\"python\"]\n",
     )?;
-    fs::write(root.join("entry.diff"), diff)?;
-    if let Some(path) = extra {
+    fs::write(root.join("entry.diff"), workspace.diff)?;
+    for (path, contents) in workspace.extra_files {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, contents)?;
+    }
+    if let Some(path) = shadow {
         let path = root.join(path);
         fs::create_dir_all(path.parent().ok_or("extra file needs a parent")?)?;
         fs::write(path, "")?;
@@ -75,12 +161,20 @@ fn report(
     Ok(report)
 }
 
-fn check(source: &str, extra: Option<&str>, linked: bool) -> Result<(), Box<dyn Error>> {
-    let report = report(source, extra, ENTRY, DIFF)?;
+fn check_linked(
+    source: &str,
+    shadow: Option<&str>,
+    workspace: &Workspace<'_>,
+    lines: [u64; 2],
+    linked: bool,
+) -> Result<(), Box<dyn Error>> {
+    let report = report(source, shadow, workspace)?;
     let findings = report["findings"].as_array().ok_or("missing findings")?;
-    assert_eq!(findings.len(), 2, "{report}");
-    for (finding, line) in findings.iter().zip([5, 6]) {
-        assert_eq!(finding["probe"]["line"], line, "{finding}");
+    for line in lines {
+        let finding = findings
+            .iter()
+            .find(|finding| finding["probe"]["line"] == line)
+            .ok_or_else(|| format!("missing finding on line {line}: {report}"))?;
         let rows = finding["related_tests"]
             .as_array()
             .ok_or("missing test rows")?;
@@ -107,9 +201,132 @@ fn check(source: &str, extra: Option<&str>, linked: bool) -> Result<(), Box<dyn 
     Ok(())
 }
 
+fn check(source: &str, extra: Option<&str>, linked: bool) -> Result<(), Box<dyn Error>> {
+    check_linked(source, extra, &Workspace::flat(), [5, 6], linked)
+}
+
 #[test]
 fn literal_module_as_main_reaches_both_entry_lines() -> Result<(), Box<dyn Error>> {
     check(TEST, None, true)
+}
+
+#[test]
+fn module_docstring_with_parenthesis_or_import_still_relates() -> Result<(), Box<dyn Error>> {
+    check_linked(
+        TEST,
+        None,
+        &Workspace {
+            entry_path: "probe/entry.py",
+            entry: DOCSTRING_ENTRY,
+            diff: DOCSTRING_DIFF,
+            extra_files: &[],
+        },
+        [7, 8],
+        true,
+    )?;
+    check_linked(
+        TEST,
+        None,
+        &Workspace {
+            entry_path: "probe/entry.py",
+            entry: DOCSTRING_IMPORT_ENTRY,
+            diff: DOCSTRING_IMPORT_DIFF,
+            extra_files: &[],
+        },
+        [7, 8],
+        true,
+    )?;
+    check_linked(
+        TEST,
+        None,
+        &Workspace {
+            entry_path: "probe/entry.py",
+            entry: DOCSTRING_MULTILINE_ENTRY,
+            diff: DOCSTRING_MULTILINE_DIFF,
+            extra_files: &[],
+        },
+        [9, 10],
+        true,
+    )
+}
+
+#[test]
+fn src_layout_pythonpath_resolves_literal_module() -> Result<(), Box<dyn Error>> {
+    let entry = ENTRY;
+    let diff = "--- a/src/probe/entry.py\n+++ b/src/probe/entry.py\n@@ -1,2 +1,6 @@\n def main():\n     print(\"entry reached\")\n+\n+\n+if __name__ == \"__main__\":\n+    main()\n";
+    let pyproject = "[tool.pytest.ini_options]\npythonpath = [\"src\"]\n";
+    check_linked(
+        TEST,
+        None,
+        &Workspace {
+            entry_path: "src/probe/entry.py",
+            entry,
+            diff,
+            extra_files: &[("pyproject.toml", pyproject)],
+        },
+        [5, 6],
+        true,
+    )
+}
+
+#[test]
+fn non_admitted_module_root_stays_unrelated() -> Result<(), Box<dyn Error>> {
+    check_linked(
+        TEST,
+        None,
+        &Workspace {
+            entry_path: "other/probe/entry.py",
+            entry: ENTRY,
+            diff: OTHER_PROBE_ENTRY_DIFF,
+            extra_files: &[],
+        },
+        [5, 6],
+        false,
+    )
+}
+
+#[test]
+fn package_init_is_not_a_run_module_probe_target() -> Result<(), Box<dyn Error>> {
+    check_linked(
+        PROBE_PACKAGE_RUNNER,
+        None,
+        &Workspace {
+            entry_path: "probe/__init__.py",
+            entry: ENTRY,
+            diff: PROBE_INIT_DIFF,
+            extra_files: &[],
+        },
+        [5, 6],
+        false,
+    )
+}
+
+#[test]
+fn header_code_before_entry_guard_stays_unrelated() -> Result<(), Box<dyn Error>> {
+    check_linked(
+        TEST,
+        None,
+        &Workspace {
+            entry_path: "probe/entry.py",
+            entry: HEADER_IMPORT_ENTRY,
+            diff: HEADER_IMPORT_DIFF,
+            extra_files: &[],
+        },
+        [7, 8],
+        false,
+    )?;
+    check_linked(
+        TEST,
+        None,
+        &Workspace {
+            entry_path: "probe/entry.py",
+            entry: HEADER_CALL_ENTRY,
+            diff: HEADER_CALL_DIFF,
+            extra_files: &[],
+        },
+        [7, 8],
+        false,
+    )
 }
 
 #[test]
@@ -172,7 +389,16 @@ fn ordinary_candidate_survives_a_runner_in_the_same_test() -> Result<(), Box<dyn
         (both.replace("'__main__'", "'probe.entry'"), true),
         (both.replace("main() == 7", "1 == 1"), false),
     ] {
-        let result = report(&source, None, &entry, &diff)?;
+        let result = report(
+            &source,
+            None,
+            &Workspace {
+                entry_path: "probe/entry.py",
+                entry: &entry,
+                diff: &diff,
+                extra_files: &[],
+            },
+        )?;
         let findings = result["findings"].as_array().ok_or("missing findings")?;
         assert_eq!(findings.len(), 3);
         for line in [2, 5, 6] {

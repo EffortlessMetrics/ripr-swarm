@@ -102,6 +102,8 @@ pub(super) struct RowMissChange<'a> {
     pub(super) result_selectors: Option<&'a [String]>,
     /// The changed line is a `self` field store the returned value cannot carry (#19409).
     pub(super) unreturned_field_store: bool,
+    /// The fields only a returned `self` carries (#19495 item 2).
+    pub(super) self_returned_fields: &'a [String],
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -293,6 +295,7 @@ fn strong_row_miss(
             module_globals: change.module_globals,
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
+            self_returned_fields: change.self_returned_fields,
         },
         SinkAlignmentChange {
             line_text: change.line_text,
@@ -329,6 +332,7 @@ fn strong_row_miss(
             module_globals: change.module_globals,
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
+            self_returned_fields: change.self_returned_fields,
         },
     );
     match row_states.first().map(|state| state.state) {

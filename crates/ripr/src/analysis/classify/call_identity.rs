@@ -58,6 +58,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// What the root items of a test's home file bind an owner's bare name to
+/// (#14466), before any one test's own scope is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum TestFileRootBinding {
+    /// A root `fn`, `const`, `static` or macro call rebinds the name.
+    Rebound,
+    /// No root item or explicit root import binds the name.
+    Unbound,
+    /// An explicit root import binds the name. `rival_when_unsettled` is the
+    /// textual reading used when the call identity does not settle it.
+    Imported { rival_when_unsettled: bool },
+}
+
 /// What a test's calls of the owner's name settle on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::analysis) enum CallTarget {
@@ -132,6 +145,11 @@ pub(crate) struct CallIdentityMemos {
     /// #19134: each indexed file's crate roots by the execution-context
     /// authority (`None` when its module ancestry is unresolved).
     crate_roots_by_file: std::sync::OnceLock<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
+    /// #14466: what a test file's root items bind an owner's name to, per
+    /// (test file, owner). The value checks ask once per (seam, related test,
+    /// assertion), and each ask read and walked the whole test file.
+    pub(in crate::analysis) test_file_root_bindings:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), TestFileRootBinding>>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
@@ -953,6 +971,17 @@ fn shared_call_identity(
         return identities.entry(key).or_insert(built).clone();
     }
     built
+}
+
+/// [`shared_owner_call_identity`], or the solo identity when the owner has no
+/// same-named rival in its crate: a bare call then settles on the owner
+/// exactly when the name in scope is bound to the owner's module (#14466).
+pub(in crate::analysis) fn owner_or_solo_call_identity(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+) -> Option<std::sync::Arc<OwnerCallIdentity>> {
+    shared_owner_call_identity(index, owner)
+        .or_else(|| shared_solo_owner_call_identity(index, owner))
 }
 
 /// [`shared_owner_call_identity`] for an owner that may have no rival

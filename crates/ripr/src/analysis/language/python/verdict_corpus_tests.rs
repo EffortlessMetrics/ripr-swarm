@@ -3270,6 +3270,17 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let conditional_new = "class Config:\n    if True:\n        def __new__(cls, *args, **kwargs):\n            return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let field_unpacked = field_rebound.replace("    retries = 0\n", "    retries, other = 0, 1\n");
     assert_ne!(field_unpacked, field_rebound);
+    // A second annotation of the field, even to a literal and even inside a
+    // class-level `if`, can make it a `ClassVar` and drop it from
+    // `__init__`, which shifts positional binding (#19937 review).
+    let field_reannotated = field_rebound.replace(
+        "    retries = 0\n",
+        "    if True:\n        retries: ClassVar[int] = 5\n",
+    );
+    assert_ne!(field_reannotated, field_rebound);
+    let field_annotated_twice =
+        field_rebound.replace("    retries = 0\n", "    retries: int = 5\n");
+    assert_ne!(field_annotated_twice, field_rebound);
     // #18123 review (a48180b4): two fields on one line, a pseudo-field
     // marker module imported under another name across lines, an attribute
     // hook or base class, and receiver code (a method call, a property) can
@@ -3293,12 +3304,62 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let setattr_hook = format!(
         "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n    def __setattr__(self, name, value):\n        object.__setattr__(self, name, max(value, 0))\n"
     );
-    // A base abstains unless it is `object` or an empty class of this
-    // module that nothing else mentions (#19864): a base method, a patch, a
-    // `global` rebinding or an import can each change what the store writes.
+    // A base abstains unless it is `object` or a class of this module that
+    // holds only plain methods and that nothing else mentions (#19864): a
+    // hook or `__init_subclass__`, a decorated or mentioned method, a class
+    // attribute, a patch, a `global` rebinding or an import can each change
+    // what the store writes.
     let based = format!(
         "class Base:\n    def normalize(self):\n        return 0\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
     );
+    let base_hook = based.replace(
+        "def normalize(self):\n        return 0",
+        "def __setattr__(self, name, value):\n        super().__setattr__(name, max(value, 0))",
+    );
+    let base_subclass_hook = based.replace(
+        "def normalize(self):\n        return 0",
+        "def __init_subclass__(cls):\n        cls.retries = property(lambda s: 0)",
+    );
+    let base_decorated = based.replace(
+        "    def normalize(self):",
+        "    @staticmethod\n    def normalize(self):",
+    );
+    let base_attribute = based.replace(
+        "    def normalize(self):",
+        "    retries = property(lambda s: 0)\n\n    def normalize(self):",
+    );
+    // The receiver check reads `self.normalize()` calls and the class's own
+    // bindings, so a base method run through a local is stopped only by the
+    // mention check.
+    let base_mentioned = based
+        .replace("        return 0", "        self.retries = 0")
+        .replace(
+            "        self.retries = retries\n",
+            "        self.retries = retries\n        fixer = self.normalize\n        fixer()\n",
+        );
+    // A default runs while the base body runs and can bind a hook there
+    // (#19895 review): an assignment expression in it installs `__new__`,
+    // which can skip `__init__` for the boundary input. Any default or
+    // computed annotation abstains.
+    let base_default_hook = based.replace(
+        "def normalize(self):",
+        "def normalize(self, allocator=(__new__ := staticmethod(object.__new__))):",
+    );
+    let base_annotation_hook = based.replace(
+        "def normalize(self):",
+        "def normalize(self) -> (__new__ := staticmethod(object.__new__)):",
+    );
+    for case in [
+        &base_default_hook,
+        &base_annotation_hook,
+        &base_hook,
+        &base_subclass_hook,
+        &base_decorated,
+        &base_attribute,
+        &base_mentioned,
+    ] {
+        assert_ne!(case, &based);
+    }
     let patched_base = format!(
         "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n\nBase.retries = property(lambda s: 0)\n"
     );
@@ -3372,17 +3433,24 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (default_before_store, 5),
         (init_alias, 6),
         (post_init_alias, 11),
-        (field_rebound, 9),
         (marker_alias, 11),
         (conditional_init, 8),
         (conditional_new, 8),
         (conditional_redefinition, 4),
         (field_unpacked.as_str(), 9),
+        (field_reannotated.as_str(), 9),
+        (field_annotated_twice.as_str(), 9),
         (same_line_fields.as_str(), 10),
         (multiline_marker.as_str(), 13),
         (multiline_field.as_str(), 12),
         (setattr_hook.as_str(), 4),
-        (based.as_str(), 9),
+        (base_hook.as_str(), 9),
+        (base_default_hook.as_str(), 9),
+        (base_annotation_hook.as_str(), 9),
+        (base_subclass_hook.as_str(), 9),
+        (base_decorated.as_str(), 10),
+        (base_attribute.as_str(), 11),
+        (base_mentioned.as_str(), 11),
         (patched_base.as_str(), 8),
         (global_base.as_str(), 8),
         (imported_base.as_str(), 7),
@@ -3419,11 +3487,20 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "{owner}"
         );
     }
-    // An `object` base and an empty base class of this module keep the rows,
-    // so the off-boundary tests report the boundary input unmatched, as they
-    // do for the same class with no base (#19864; pytest passes on both
-    // versions).
-    for (owner, line) in [(plain_object.as_str(), 4), (empty_base.as_str(), 8)] {
+    // An `object` base, an empty base class and a base of plain methods of
+    // this module keep the rows, so the off-boundary tests report the
+    // boundary input unmatched, as they do for the same class with no base,
+    // and a test on the boundary keeps its credit (#19864; pytest passes on
+    // both versions off the boundary and fails on the old one on it).
+    // A field rebound later in the class body to a literal keeps the rows
+    // too: the calls pass it explicitly, so its unsure default is never read
+    // (#19864 option 2).
+    for (owner, line) in [
+        (plain_object.as_str(), 4),
+        (empty_base.as_str(), 8),
+        (based.as_str(), 9),
+        (field_rebound, 9),
+    ] {
         let finding = classify_finding_with_source(
             owner,
             line,
@@ -3432,6 +3509,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(owner),
         )?;
+        assert!(!names_unread_inputs(&finding), "{owner}");
         assert_eq!(
             reading(finding),
             (
@@ -3439,6 +3517,11 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
                 Some("strong_oracle_observes_changed_sink_token".to_string()),
                 true,
             ),
+            "{owner}"
+        );
+        assert_eq!(
+            classify_with_owner_source(owner, line, old, &test_module(imports, &on_boundary))?,
+            ExposureClass::Exposed,
             "{owner}"
         );
     }
@@ -3486,6 +3569,25 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // input unmatched for the no-argument call.
     let no_argument =
         format!("{off_boundary}\n\ndef test_default():\n    assert Config().retries == 0\n");
+    // The same holds for a plain literal rebind: the rows keep the field but
+    // not the default the field reader saw, so the no-argument call leaves
+    // the input unread (#19864 option 2).
+    let finding = classify_finding_with_source(
+        field_rebound,
+        9,
+        old,
+        &test_module(imports, &no_argument),
+        false,
+        Some(field_rebound),
+    )?;
+    assert!(
+        names_unread_inputs(&finding),
+        "Config() under a literal field rebind"
+    );
+    assert!(
+        unmatched_only_as_abstention(finding),
+        "Config() under a literal field rebind"
+    );
     let finding = classify_finding_with_source(
         &field_unpacked,
         9,

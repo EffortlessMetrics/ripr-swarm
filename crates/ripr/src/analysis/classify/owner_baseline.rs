@@ -75,7 +75,14 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
     } = sole_replaced_line(owner, changed, line)?;
     let constructors = receiver_constructors(owner, index);
     let agreement = if matches!(
-        owner_change_visibility_at_receiver(owner, &baseline, tests, false, constructors.as_ref()),
+        owner_change_visibility_at_receiver(
+            owner,
+            &baseline,
+            tests,
+            false,
+            constructors.as_ref(),
+            Some(index),
+        ),
         RangeChangeVisibility::EveryAssertedInputAgrees(_)
     ) {
         OwnerBaseline::AgreeingInputs(baseline)
@@ -217,6 +224,7 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
                     tests,
                     owner_has_other_callers,
                     receiver_constructors(owner, index).as_ref(),
+                    Some(index),
                 )
             else {
                 return None;

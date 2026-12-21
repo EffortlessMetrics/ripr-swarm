@@ -1116,6 +1116,10 @@ pub(super) struct AlignmentSite<'a> {
     /// The changed line is a `self.<field>` store that no `return`/`yield`
     /// able to follow it reads, so the returned value cannot carry it (#19409).
     pub(super) unreturned_field_store: bool,
+    /// The fields the changed line stores when only a returned `self`
+    /// carries them (#19495 item 2); empty otherwise. A bound-receiver
+    /// assertion observes the store only when it reads one of them.
+    pub(super) self_returned_fields: &'a [String],
 }
 
 /// Changed-line text and optional message-pin context for sink alignment.
@@ -1562,6 +1566,7 @@ pub(super) fn sink_alignment_and_rows(
         module_globals,
         feeds_return,
         unreturned_field_store,
+        self_returned_fields,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -2322,6 +2327,13 @@ pub(super) fn sink_alignment_and_rows(
                     // store the result does not carry is not observed by it
                     // (#19409, RIPR-SPEC-0238).
                     && !unreturned_field_store
+                    // A returned receiver tells the store apart only through
+                    // a read of the stored field (#19495 item 2).
+                    && (self_returned_fields.is_empty()
+                        || super::bound_receiver_guard::assertion_reads_field(
+                            &unit.text,
+                            self_returned_fields,
+                        ))
                     && !unit.test.is_some_and(|test| {
                         method_name_token.as_ref().is_some_and(|method| {
                             super::bound_receiver_guard::test_replaces_method(test, method)

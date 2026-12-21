@@ -730,6 +730,35 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     found
 }
 
+/// Whether a [`receiver_method_callees`] entry names `owner`. An unqualified
+/// `Class.method` callee is trusted only when `caller_file` is `owner.file`;
+/// an import-qualified `M::Class.method` must match `owner` under
+/// [`import_source_module_matches_owner`].
+fn receiver_import_method_callee_names_owner(
+    callee: &str,
+    owner: &PythonOwner,
+    caller_file: &Path,
+) -> bool {
+    use super::receiver_attribute_calls::RECEIVER_IMPORT_CALLEE_SEP;
+
+    let (qualified, source_module) = match callee.split_once(RECEIVER_IMPORT_CALLEE_SEP) {
+        Some((module_path, rest)) => (rest, Some(module_path)),
+        None => (callee, None),
+    };
+    if qualified != owner.qualified_name {
+        return false;
+    }
+    let Some(module_path) = source_module else {
+        return caller_file == owner.file;
+    };
+    let import = PythonImport {
+        alias: String::new(),
+        imported: owner.class_path.clone(),
+        source_module: module_path.to_string(),
+    };
+    import_source_module_matches_owner(&import, owner, caller_file)
+}
+
 /// The functions of the owner's module that call the method `owner` through
 /// an attribute of a typed receiver (`receiver_method_callees`, #19633), and
 /// the callers the helper walk finds above each that is a top-level function
@@ -761,13 +790,27 @@ fn receiver_attribute_caller_chain<'o>(
             .class_facts
             .receiver_method_callees
             .iter()
-            .any(|callee| callee == &owner.qualified_name)
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
         {
             direct.push(candidate);
         }
     }
     if namesakes != 1 {
         return chain;
+    }
+    for candidate in owners.iter().filter(|other| other.file != owner.file) {
+        if !top_level_function(candidate) {
+            continue;
+        }
+        if candidate
+            .class_facts
+            .receiver_method_callees
+            .iter()
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
+            && !direct.iter().any(|seen| std::ptr::eq(*seen, candidate))
+        {
+            direct.push(candidate);
+        }
     }
     // Only a top-level function is a direct caller here. A method that makes
     // the call is matched by tests on its bare method name, which this
@@ -785,9 +828,13 @@ fn receiver_attribute_caller_chain<'o>(
         .min();
     let mut callers: Vec<HelperCaller<'o>> = direct
         .iter()
-        .map(|caller| (*caller, false, Vec::new()))
+        .map(|caller| {
+            let crossed = caller.file != owner.file;
+            (*caller, crossed, Vec::new())
+        })
         .collect();
     for caller in direct {
+        let caller_crossed = caller.file != owner.file;
         if !helper_owner_is_unique_top_level_function(caller, owners) {
             // Which binding of the name a caller further up runs is not read.
             chain.rebound_unfollowed = true;
@@ -819,7 +866,7 @@ fn receiver_attribute_caller_chain<'o>(
                 .into_iter()
                 .chain(std::iter::once(caller.name.clone()))
                 .collect();
-            callers.push((further, crossed, through));
+            callers.push((further, caller_crossed || crossed, through));
         }
     }
     // Same-module callers first, so the cap drops a cross-module one first.
@@ -1548,7 +1595,9 @@ fn cross_module_owner_binding<'o>(
 }
 
 /// Top-level functions of other modules that bare-call an exact binding of
-/// the owner (#12955), in workspace order. A method is not an entry: a test's
+/// the owner (#12955), in workspace order. The binding is a module-level
+/// import ([`cross_module_owner_binding`]) or one in the function's own body
+/// ([`calls_owner_through_local_import`], #19926). A method is not an entry: a test's
 /// bare call of its name is not shown to reach it. Empty unless the owner is a unique
 /// top-level function of its file.
 pub(super) fn cross_module_callers<'o>(
@@ -1564,10 +1613,25 @@ pub(super) fn cross_module_callers<'o>(
             top_level_function(caller)
                 && (cross_module_owner_binding(caller, owner, owners).is_some_and(|local| {
                     caller.module_callees.iter().any(|callee| callee == local)
-                }) || cross_module_attribute_binding(caller, owner, owners)
-                    .is_some_and(|spelled| caller.module_attribute_callees.contains(&spelled)))
+                }) || calls_owner_through_local_import(caller, owner)
+                    || cross_module_attribute_binding(caller, owner, owners)
+                        .is_some_and(|spelled| caller.module_attribute_callees.contains(&spelled)))
         })
         .collect()
+}
+
+/// Whether `caller`, in another file, calls the owner through a `from <owner
+/// module> import <owner> [as local]` of its own body that nothing else in it
+/// binds (`local_import_callees`, #19926): the import's source module must
+/// name the owner under [`import_source_module_matches_owner`], as for a
+/// module-level import. Such a local shadows any module-level binding of the
+/// same name, so the module's own bindings do not matter here.
+fn calls_owner_through_local_import(caller: &PythonOwner, owner: &PythonOwner) -> bool {
+    caller.file != owner.file
+        && caller.local_import_callees.iter().any(|import| {
+            import.imported == owner.name
+                && import_source_module_matches_owner(import, owner, &caller.file)
+        })
 }
 
 /// The `module.owner` spelling a function of another module calls the owner
