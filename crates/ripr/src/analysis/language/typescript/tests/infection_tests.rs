@@ -222,6 +222,12 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
         ),
         ("noop", "  return n;", "  return n + 0;", "arithmetic_noop"),
         (
+            "respell",
+            "  return n === 5;",
+            "  return n === 5.0;",
+            "literal_respell",
+        ),
+        (
             "floor-factor",
             "  return Math.floor(n * 0.9);",
             "  return Math.floor(n * 0.8);",
