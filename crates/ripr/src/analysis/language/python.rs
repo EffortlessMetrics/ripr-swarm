@@ -3003,6 +3003,9 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 
 #[cfg(test)]
+mod local_helper_reach_tests;
+
+#[cfg(test)]
 mod membership_activation_tests;
 #[cfg(test)]
 mod membership_constant_tests;
