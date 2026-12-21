@@ -25,4 +25,4 @@ The changed `return 0.0` reads `exposed`. The empty literals provably take the g
 
 ## Must Not
 
-Credit the macro when its delta accepts both versions (see `rust_tolerance_macro_early_return_wide_delta_weak`).
+Credit the macro when its delta accepts both versions (row `math_wide_delta_accepts_both` in `crates/ripr/tests/early_return_tolerance_macro.rs`).

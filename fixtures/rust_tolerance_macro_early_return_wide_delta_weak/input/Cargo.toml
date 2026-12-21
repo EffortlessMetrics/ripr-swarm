@@ -1,8 +1,0 @@
-[package]
-name = "tolerance_macro_early_return_wide_delta_weak_fixture"
-version = "0.1.0"
-edition = "2024"
-
-[lib]
-name = "tolerance_macro_early_return_wide_delta_weak_fixture"
-path = "src/lib.rs"

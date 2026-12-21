@@ -3508,8 +3508,8 @@ Recorded limits: a macro defined inside a function, behind `#[macro_export]` or
 another file are not read. Doctest, proptest and lexical-fallback subjects are
 refused by code but have no control row. Controls, with the class each read
 before this reading, are in `crates/ripr/tests/early_return_tolerance_macro.rs`;
-fixtures `rust_tolerance_macro_early_return_exposed` and
-`rust_tolerance_macro_early_return_wide_delta_weak` are the corpus cases.
+fixture `rust_tolerance_macro_early_return_exposed` is the corpus case, and the
+`math_wide_delta_accepts_both` row pins a delta that accepts both versions.
 
 ### Manifest-rebound standard assertion roots (#10150)
 

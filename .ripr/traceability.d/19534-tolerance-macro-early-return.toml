@@ -24,5 +24,4 @@ code = [
 ]
 fixtures = [
   "fixtures/rust_tolerance_macro_early_return_exposed",
-  "fixtures/rust_tolerance_macro_early_return_wide_delta_weak",
 ]
