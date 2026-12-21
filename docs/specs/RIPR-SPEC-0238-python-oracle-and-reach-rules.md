@@ -1482,7 +1482,14 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    names the method as a keyword (`patch.multiple(c, add=f)`), and a
    `setattr`-style call whose name argument is not a string constant
    (`setattr(c, name, f)`) (#19495 item 3). A replacement made inside a
-   fixture or helper the test calls is not read. A test body that cannot
+   helper the test calls is read the same way: each module-level function
+   the test calls by bare name and each method of the test's own class it
+   calls through `self.`, followed through those helpers' own such calls (at
+   most 16), is parsed like the test body, and every definition of a twice
+   defined name counts. The method-result credit
+   (`strong_oracle_observes_owner_method_result`) uses the same reading
+   (#19495). A helper imported from another module is not followed, and a
+   fixture's own replacement is decided by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
    line with several targets keeps its credit when any of their fields
