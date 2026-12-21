@@ -1254,8 +1254,14 @@ pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mu
         let mut taken: Vec<usize> = Vec::new();
         let mut pending: Vec<String> = vec![test.body_text.clone()];
         while let Some(text) = pending.pop() {
+            if taken.len() >= MAX_REPLACING_HELPERS {
+                break;
+            }
             for (at, (class, name, body)) in functions.iter().enumerate() {
-                if taken.len() >= MAX_REPLACING_HELPERS || taken.contains(&at) {
+                if taken.len() >= MAX_REPLACING_HELPERS {
+                    break;
+                }
+                if taken.contains(&at) {
                     continue;
                 }
                 let qualified = if class.is_empty() {
