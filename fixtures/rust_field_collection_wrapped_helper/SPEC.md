@@ -16,7 +16,11 @@ same `format!("{:?}", ..)` or `.as_slice()` wrapper around such a helper
 read (#19582), including a wrapped helper read bound to a local first
 (`let exp = format!("{:?}", make_bag(20).items);`, #19658), or when the owner-fed
 side is a `.len()` read and the expected side reaches the same helper inside a
-block, `if` or `match` (#19093).
+block, `if` or `match` (#19093). A later assertion in the same test
+(`assert!(!c.items.is_empty())`, `assert!(true)`) does not lift either
+refusal (#19658), and neither does moving the wrapped comparison into a
+same-file test helper the test calls with its receiver
+(`check_formatted_against_helper(&c)`, #19658).
 
 ## Then
 

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: method calls on a typed receiver inside an admitted `block_on(async { .. })` block in a synchronous test now earn `direct_owner_call` reach like the same call in the test body, instead of reading only a name token inside an unexecuted `async` block. Unlisted executors, renamed crate imports, unpolled `async` blocks and another type's receiver stay refused (#17398).

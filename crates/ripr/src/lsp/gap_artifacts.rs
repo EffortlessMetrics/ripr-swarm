@@ -1993,6 +1993,16 @@ pub(super) fn workspace_root_flag_for(root: &Path, windows: bool) -> Option<Stri
 /// the existing tokenizer so a Linux run can prove both hosts (#8153).
 fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Option<String> {
     let trimmed = command.trim();
+    // The `'\''` apostrophe escape is a bash quoting construct no Windows
+    // console reads either, and the token scan cannot follow it on any
+    // host, so a command carrying it is withheld rather than guessed at
+    // (#8509). Detect it on the raw spelling, ahead of the safety check:
+    // under Windows literal-`\` tokenization the idiom unbalances the quote
+    // walk (its closer reads as an opener), so the token scan cannot be
+    // the detector there.
+    if trimmed.contains("'\\''") {
+        return None;
+    }
     if !command_payload_is_safe_for(root, trimmed, windows) {
         return Some(command.to_string());
     }
@@ -2007,14 +2017,14 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
     // inside a quoted argument (a recorded `--verify-command '...'`) is data.
     // A whole token written `'.'` is the same root once the shell unquotes it.
     // The bash token scan does not decode `\` escapes (a producer's `'\''` for
-    // an apostrophe reopens a quote), so a body carrying one is not split: its
-    // `--root .` route, if any, is withheld rather than guessed at. The
-    // Windows console form treats `\` as a literal separator, so a plain
-    // separator backslash does not trigger this withhold there (#8153). The
-    // `'\''` apostrophe escape is a bash quoting construct no Windows console
-    // reads either, and the scan cannot follow it on any host, so a body
-    // carrying it is withheld on both (#8509).
-    if body.contains('\\') && (!windows || body.contains("'\\''")) {
+    // an apostrophe reopens a quote), so a bash body carrying one is not
+    // split here: its `--root .` route, if any, is withheld rather than
+    // guessed at. Windows bodies skip this branch and read the same
+    // literal-`\` tokens in the dot scan below (#8153); the `'\''`
+    // apostrophe escape is a bash quoting construct no Windows console
+    // reads either, and it is withheld up front on the raw spelling (#8509),
+    // so this branch needs no idiom clause.
+    if body.contains('\\') && !windows {
         // Literal forms catch producer `--root .` / simply quoted `.`. Mixed-quote
         // spellings such as `"--root"'' .` are not those substrings, so also
         // consult the same unquoted tokens `command_payload_is_safe` uses.
@@ -2479,6 +2489,12 @@ fn windows_console_words_allowing_quoted_operators(command: &str) -> Vec<String>
                 current.push('"');
                 let _ = chars.next();
             }
+            // This walk is Windows-only (see `command_tokens_for`): the
+            // console keeps an unquoted backslash literal, matching
+            // `shell_words_for(..., true)`, so a pasted native path stays
+            // one token. The `escaped` state survives only for parity with
+            // that parser's shape; no arm sets it on this host.
+            (None, '\\') => current.push(character),
             (_, '\\') => escaped = true,
             (Some(active), value) if value == active => quote = None,
             (Some(_), value) => current.push(value),
