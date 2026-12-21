@@ -533,13 +533,13 @@ fn callback_wrapper_refuses_a_skip_guard_it_cannot_decide() -> Result<(), String
         ),
         (
             "guard-skips-another-title",
-            "vIt.skip(label,",
-            "vIt.skip(name,",
+            "{ vIt.skip(label,",
+            "{ vIt.skip(name,",
         ),
         (
             "guard-skip-runs-the-body",
-            "vIt.skip(label, () => {});",
-            "vIt.skip(label, body);",
+            "{ vIt.skip(label, () => {});",
+            "{ vIt.skip(label, body);",
         ),
         (
             "guard-by-function",

@@ -345,9 +345,10 @@ a skipped registration as well. A skipped registration reaches nothing.
 
 The guard trusts the regex built-in, so it is decided only when loading the
 file runs nothing else before the registrations: every top-level statement is
-an import, a type alias or interface, a function declaration, a `const`/`let`
-of plain names bound to a function or a string, number, boolean or `null`
-literal, or a call of the wrapper, and every one of those calls expands. Any
+an import, a type alias or interface, a function declaration, a `const`,
+`let` or `var` of plain names each left without an initializer or bound to a
+function or a string, number, boolean or `null` literal, or a call of the
+wrapper, and every one of those calls expands. Any
 other statement (an assignment, another call, a class, a block, an export)
 stops the expansion as any other guard does.
 

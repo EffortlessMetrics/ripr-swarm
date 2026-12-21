@@ -20,8 +20,8 @@ pub(super) struct Expansion {
 
 /// Loading the file runs nothing ahead of its registrations but imports and
 /// top-level calls of `wrapper`: every other statement is a type, a function
-/// declaration, or a `const`/`let` of plain names bound to a function or a
-/// plain literal. Nothing in such a file can replace a built-in before a
+/// declaration, or a `const`/`let`/`var` of plain names, each without an
+/// initializer or bound to a function or a plain literal. Nothing in such a file can replace a built-in before a
 /// helper's guard is evaluated.
 fn runs_only_calls_of(program: &[Statement<'_>], wrapper: &str) -> bool {
     program.iter().all(|stmt| match stmt {
