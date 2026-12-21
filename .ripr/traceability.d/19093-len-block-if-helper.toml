@@ -1,11 +1,10 @@
-# A helper-fed `.len()` expected side inside a block, `if` or `match` is withheld on the last assertion (#19093).
+# A helper-fed `.len()` expected side inside a block, `if` or `match` is withheld wherever it sits (#19093, #19658).
 [[extend]]
 id = "RIPR-SPEC-0228"
 tests = [
   "crates/ripr/src/analysis/classify/reveal/tests.rs::compared_side_wrapping_an_owner_helper_is_owner_dependent",
-  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_len_helper_compare_before_a_later_assertion_is_not_withheld",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_len_helper_compare_before_a_later_assertion_is_withheld",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::identically_wrapped_operands_are_judged_unwrapped",
-  "crates/ripr/src/analysis/classify/reveal/tests.rs::test_last_assertion_uses_line_and_text_not_pointer_identity",
 ]
 code = [
   "crates/ripr/src/analysis/classify/reveal.rs",
