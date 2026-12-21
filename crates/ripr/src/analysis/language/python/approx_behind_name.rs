@@ -74,7 +74,7 @@ pub(super) fn resolve_explicit_pytest_approx_expression(
             return Some(expr.clone());
         }
         if let Some(name) = call.func.as_ref().name_id() {
-            let source = helper_explicit_approx_source(name, call, test)?;
+            let source = helper_explicit_approx_source(name, call, test, call_offset)?;
             return parse_expression(&source)
                 .filter(|parsed| explicit_pytest_approx_call(parsed, test));
         }
@@ -99,7 +99,7 @@ fn resolve_bound_approx_source(
                 return Some(format_approx_call(call));
             }
             let name = call.func.as_ref().name_id()?;
-            helper_explicit_approx_source(name, call, test)
+            helper_explicit_approx_source(name, call, test, call_offset)
         }
         _ => None,
     }
@@ -169,11 +169,29 @@ fn parametrize_binding(test: &PythonTest, name: &str) -> Option<String> {
     values.first().map(|value| value.trim().to_string())
 }
 
+/// Whether a recorded value helper's straight-line body returns an explicit
+/// `pytest.approx` band (#17967). Used to narrow admission's local-name
+/// heuristic without exempting unrelated value helpers.
+pub(super) fn value_helper_returns_explicit_approx_band(
+    helper: &PythonValueHelper,
+    test: &PythonTest,
+) -> bool {
+    helper_return(helper)
+        .is_some_and(|(_, return_expr)| explicit_pytest_approx_call(&return_expr, test))
+}
+
 fn helper_explicit_approx_source(
     helper: &str,
     call: &ast::ExprCall,
     test: &PythonTest,
+    call_offset: usize,
 ) -> Option<String> {
+    if test.constant_rebinding.rebinds(helper) {
+        return None;
+    }
+    if test_local_value(test, helper, call_offset, |_| Some(String::new())).is_some() {
+        return None;
+    }
     let helper_def = test
         .value_helpers
         .iter()
@@ -197,6 +215,7 @@ fn expand_helper_approx(
         return None;
     }
     let actual = scalar_argument_source(call.args.first()?)?;
+    let callee = approx_callee_source(&approx_call.func)?;
     let mut parts = vec![actual];
     for argument in approx_call.args.iter().skip(1) {
         parts.push(scalar_argument_source(argument)?);
@@ -208,8 +227,22 @@ fn expand_helper_approx(
             scalar_argument_source(&keyword.value)?
         ));
     }
-    let source = format!("pytest.approx({})", parts.join(", "));
+    let source = format!("{callee}({})", parts.join(", "));
+    if explicit_pytest_approx_call(&return_expr, test) {
+        return Some(source);
+    }
     validated_approx_source(&source, test)
+}
+
+fn approx_callee_source(func: &Expr) -> Option<String> {
+    match func {
+        Expr::Name(name) => Some(name.id.to_string()),
+        Expr::Attribute(attribute) => {
+            let root = approx_callee_source(attribute.value.as_ref())?;
+            Some(format!("{root}.{}", attribute.attr))
+        }
+        _ => None,
+    }
 }
 
 fn helper_return(helper: &PythonValueHelper) -> Option<(Vec<String>, Expr)> {

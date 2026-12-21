@@ -77,6 +77,17 @@ fn extract_records_module_approx_bands_and_value_helpers() -> Result<(), String>
     {
         return Err("value helper `near` should be recorded".to_string());
     }
+    let near = helper_test
+        .value_helpers
+        .iter()
+        .find(|helper| helper.name == "near")
+        .ok_or_else(|| "expected near helper".to_string())?;
+    if !super::approx_behind_name::value_helper_returns_explicit_approx_band(near, helper_test) {
+        return Err(format!(
+            "near helper should return an explicit approx band; body={:?}",
+            near.body_text
+        ));
+    }
     Ok(())
 }
 
@@ -120,11 +131,17 @@ fn explicit_approx_band_behind_a_parametrize_row_matches_inline_abstention() -> 
 
 #[test]
 fn explicit_approx_band_behind_a_one_line_helper_matches_inline_abstention() -> Result<(), String> {
-    let source = test_module(
+    for module_lines in [
         "def near(x):\n    return pytest.approx(x, abs=1)\n",
-        "    assert f(2) == near(6.5)\n",
-    );
-    assert_eq!(classify_edit(&source, IN_BAND_RETURN)?, GAP);
+        "from pytest import approx\n\ndef near(x):\n    return approx(x, abs=1)\n",
+    ] {
+        let source = test_module(module_lines, "    assert f(2) == near(6.5)\n");
+        assert_eq!(
+            classify_edit(&source, IN_BAND_RETURN)?,
+            GAP,
+            "{module_lines}"
+        );
+    }
     Ok(())
 }
 
@@ -194,6 +211,16 @@ fn a_shadowed_local_band_name_keeps_the_exact_reading() -> Result<(), String> {
     let source = test_module(
         "",
         "    want = pytest.approx(6.5, abs=1)\n    want = 6.0\n    assert f(2) == want\n",
+    );
+    assert_eq!(classify_edit(&source, OUT_BAND_RETURN)?, CREDIT);
+    Ok(())
+}
+
+#[test]
+fn a_shadowed_approx_value_helper_keeps_the_exact_reading() -> Result<(), String> {
+    let source = test_module(
+        "def near(x):\n    return pytest.approx(x, abs=1)\n",
+        "    near = lambda x: x\n    assert f(2) == near(6.5)\n",
     );
     assert_eq!(classify_edit(&source, OUT_BAND_RETURN)?, CREDIT);
     Ok(())

@@ -2181,7 +2181,12 @@ fn test_may_use_local_name(
                 .module_approx_bands
                 .iter()
                 .any(|constant| constant.name == word)
-                || test.value_helpers.iter().any(|helper| helper.name == word)
+                || test.value_helpers.iter().any(|helper| {
+                    helper.name == word
+                        && super::approx_behind_name::value_helper_returns_explicit_approx_band(
+                            helper, test,
+                        )
+                })
             {
                 return false;
             }
