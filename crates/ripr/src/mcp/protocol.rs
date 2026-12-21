@@ -1004,7 +1004,7 @@ pub(super) fn tool_failure(
     // The detail is a clause without a final stop in most producers; close it
     // so the text reads as two sentences rather than "...this session
     // Recovery: ..." (#19449).
-    let stop = if failure.detail.ends_with(['.', '!', '?']) {
+    let stop = if failure.detail.is_empty() || failure.detail.ends_with(['.', '!', '?']) {
         ""
     } else {
         "."
