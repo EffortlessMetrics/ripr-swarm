@@ -99,6 +99,8 @@ struct ToleranceFacts {
     refusal: Option<AssertionContextRefusal>,
     assertions: BTreeMap<AssertionKey, Result<(), AssertionContextRefusal>>,
     calls: Vec<ToleranceCall>,
+    /// The macros the function invokes; they must be unambiguous too.
+    macros: BTreeSet<String>,
 }
 
 /// The second text a test's facts may carry (#14558): each call through a
@@ -350,7 +352,7 @@ impl OwnerPinAssertions {
             if facts.body != BodyFingerprint::of(body) {
                 return Some(AssertionContextRefusal::StaleSource);
             }
-            if let Some(name) = facts.macros.intersection(ambiguous_macros).next() {
+            if let Some(name) = tolerance.macros.intersection(ambiguous_macros).next() {
                 return Some(AssertionContextRefusal::MacroBinding(name.clone()));
             }
             return verdict.clone().err();
@@ -5464,6 +5466,7 @@ fn tolerance_function_facts(
         refusal,
         assertions: admitted_assertions(candidates, function, first_return),
         calls: own.iter().map(|(call, _)| call.clone()).collect(),
+        macros: invoked_macro_names(function.syntax()),
     })
 }
 
