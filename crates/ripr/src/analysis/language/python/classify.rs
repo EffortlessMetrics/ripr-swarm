@@ -3644,18 +3644,20 @@ fn classify_change_for_owner_inner<'a>(
         // when a related test actually calls the method on a receiver bound
         // to the owner's class; a same-name call on another class is not a
         // test to strengthen.
-        let has_bound_method_call = owner.qualified_name.rsplit_once('.').is_some_and(
-            |(class_name, method)| {
-                related_candidates.iter().any(|candidate| {
-                    body_calls_method_on_owner_bound_receiver(
-                        &candidate.test.body_text,
-                        class_name,
-                        method,
-                    ) || !owner_method_bound_locals(candidate.test, owner, class_name, method)
-                        .is_empty()
-                })
-            },
-        );
+        let has_bound_method_call =
+            owner
+                .qualified_name
+                .rsplit_once('.')
+                .is_some_and(|(class_name, method)| {
+                    related_candidates.iter().any(|candidate| {
+                        body_calls_method_on_owner_bound_receiver(
+                            &candidate.test.body_text,
+                            class_name,
+                            method,
+                        ) || !owner_method_bound_locals(candidate.test, owner, class_name, method)
+                            .is_empty()
+                    })
+                });
         python_recommended_next_step(
             &class,
             owner,
