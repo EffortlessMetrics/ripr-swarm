@@ -288,6 +288,7 @@ Authority rows without a `--live-replay` producer (integration-test authority on
 | `schemas/ripr/context-refusal.schema.json` | context_json_refusals_conform_to_the_published_schema in crates/ripr/tests/refusal_enve... |
 | `schemas/ripr/context.schema.json` | context_json_conforms_for_every_finding_of_the_covering_fixtures in crates/ripr/tests/c... |
 | `schemas/ripr/pr-evidence-ledger.schema.json` | recorded_pr_evidence_ledgers_conform_to_the_published_schema in crates/ripr/tests/pr_ev... |
+| `schemas/ripr/readiness-rehearsal-plan.schema.json` | rehearsal_plan_producer_output_conforms_to_the_published_schema in xtask/src/readiness_sn... |
 | `schemas/ripr/repo-seams.schema.json` | repo_seams_json_conforms_to_the_published_schema in crates/ripr/tests/repo_seams_json_s... |
 | `schemas/ripr/repo-exposure.schema.json` | repo_exposure_json_conforms_to_the_published_schema in crates/ripr/tests/repo_exposure_... |
 | `schemas/ripr/gap-decision-ledger.schema.json` | gap_decision_ledger_json_conforms_to_the_published_schema in crates/ripr/tests/gap_deci... |
