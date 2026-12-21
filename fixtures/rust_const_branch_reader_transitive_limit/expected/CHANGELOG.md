@@ -25,3 +25,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_const_branch_reader_transitive_limit (3)
+
+Reason:
+RIPR-SPEC-0159: the spelled associated-function entry Req::parse(..) now relates the test to owner count through the helper chain (#5334; reach only, class stays static_unknown)
+
+Command:
+`cargo xtask goldens bless rust_const_branch_reader_transitive_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
