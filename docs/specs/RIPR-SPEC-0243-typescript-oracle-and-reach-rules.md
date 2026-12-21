@@ -343,6 +343,13 @@ over, the suite callback may hold
 written `it.skip(title, body)` through the callback parameter then expands to
 a skipped registration as well. A skipped registration reaches nothing.
 
+The guard is decided only when the file cannot have replaced the regex
+built-in's `test` or `exec`: it names none of `RegExp`, `Object`, `Reflect`,
+`Function`, `globalThis`, `window`, `self`, `global`, `__proto__`,
+`constructor` and `prototype` (as an identifier, a property name or a whole
+string literal), and every computed member or property key is a string or
+number literal. Otherwise the guard stops the expansion as any other guard.
+
 Any other guard, substituted or dropped bodies, rebinding, unresolved
 forwarding and cross-file wrappers do not expand. Unindexed runner calls keep their existing disclosure;
 a relative wrapper called with a titled inline callback that uses an `it` or

@@ -97,6 +97,37 @@ struct Names<'a> {
     references: BTreeMap<&'a str, usize>,
     bindings: BTreeMap<&'a str, usize>,
     sole_arguments: BTreeMap<&'a str, usize>,
+    /// The file names a way to a built-in's prototype (see
+    /// [`names_a_builtin_route`]), so `/a|b/.test(label)` may not be the
+    /// built-in test.
+    builtin_route: bool,
+}
+
+/// Words that lead from a value to its prototype or to the global object. A
+/// file without them, without `eval` and without a computed key that is not
+/// a literal cannot replace `RegExp.prototype.test` or `exec` itself.
+fn names_a_builtin_route(word: &str) -> bool {
+    matches!(
+        word,
+        "RegExp"
+            | "Object"
+            | "Reflect"
+            | "Function"
+            | "globalThis"
+            | "window"
+            | "self"
+            | "global"
+            | "__proto__"
+            | "constructor"
+            | "prototype"
+    )
+}
+
+fn literal_key(key: &Expression<'_>) -> bool {
+    matches!(
+        key,
+        Expression::StringLiteral(_) | Expression::NumericLiteral(_)
+    )
 }
 
 impl Names<'_> {
@@ -109,6 +140,28 @@ impl Names<'_> {
 impl<'a> Visit<'a> for Names<'a> {
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         *self.references.entry(id.name.as_str()).or_default() += 1;
+        self.builtin_route |= names_a_builtin_route(id.name.as_str());
+    }
+
+    fn visit_identifier_name(&mut self, id: &oxc_ast::ast::IdentifierName<'a>) {
+        self.builtin_route |= names_a_builtin_route(id.name.as_str());
+    }
+
+    fn visit_string_literal(&mut self, literal: &oxc_ast::ast::StringLiteral<'a>) {
+        self.builtin_route |= names_a_builtin_route(literal.value.as_str());
+    }
+
+    fn visit_computed_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::ComputedMemberExpression<'a>,
+    ) {
+        self.builtin_route |= !literal_key(&member.expression);
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    fn visit_property_key(&mut self, key: &oxc_ast::ast::PropertyKey<'a>) {
+        self.builtin_route |= key.as_expression().is_some_and(|key| !literal_key(key));
+        walk::walk_property_key(self, key);
     }
 
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
@@ -308,7 +361,8 @@ fn expand_call<'a>(
         if name != register || name == callback {
             return None;
         }
-        let forwarded = forwarding_runner(&adapter, &params, runners, Some(&mut skipped_titles))?;
+        let forwarded =
+            forwarding_runner(&adapter, &params, runners, names, Some(&mut skipped_titles))?;
         if forwarded.0 == name {
             return None;
         }
@@ -335,7 +389,7 @@ fn expand_call<'a>(
         if sole_use {
             covered.push(adapter.span);
         }
-        forwarding_runner(adapter, &[], runners, None)?
+        forwarding_runner(adapter, &[], runners, names, None)?
     } else {
         (register, false)
     };
@@ -556,6 +610,7 @@ fn forwarding_runner<'a>(
     adapter: &Definition<'a>,
     outer: &[&str],
     runners: &Runners<'a>,
+    names: &Names<'a>,
     skipped_titles: Option<&mut Vec<&'a str>>,
 ) -> Option<(&'a str, bool)> {
     let params = adapter.view.params()?;
@@ -587,6 +642,9 @@ fn forwarding_runner<'a>(
             || exit.argument.is_some()
             || skip_registration(skip, label) != Some(runner)
         {
+            return None;
+        }
+        if names.builtin_route {
             return None;
         }
         *skipped_titles = title_guard(&guard.test, label)?;

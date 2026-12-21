@@ -600,6 +600,58 @@ fn callback_wrapper_refuses_a_skip_guard_it_cannot_decide() -> Result<(), String
             "{label}"
         );
     }
+    // A file that names a way to the regex built-in may have replaced its
+    // `test`, so the guard is not decided: with `test` patched to answer
+    // true, `adds` is registered skipped.
+    for (label, patch) in [
+        ("regexp-test", "RegExp.prototype.test = () => true;"),
+        ("regexp-exec", "RegExp.prototype.exec = () => ['x'];"),
+        (
+            "define-property",
+            "Object.defineProperty(RegExp.prototype, 'test', { value: () => true });",
+        ),
+        ("proto-member", "/x/.__proto__.test = () => true;"),
+        (
+            "constructor-member",
+            "/x/.constructor.prototype.test = () => true;",
+        ),
+        ("string-key", "/x/['__proto__'].test = () => true;"),
+        (
+            "built-key",
+            "const key = '__pro' + 'to__'; /x/[key].test = () => true;",
+        ),
+        (
+            "pattern-key",
+            "const { __proto__: P } = /x/; P.test = () => true;",
+        ),
+        (
+            "computed-pattern-key",
+            "const key = '__pro' + 'to__'; const { [key]: P } = /x/; P.test = () => true;",
+        ),
+        ("reflect", "Reflect.getPrototypeOf(/x/).test = () => true;"),
+        (
+            "global-key",
+            "globalThis['Reg' + 'Exp'].prototype.test = () => true;",
+        ),
+    ] {
+        let source = format!(
+            "{CALLBACK_HEADER}{patch}\n{GUARDED_WRAPPER}describe('sum', it => {{\n  {runs};\n}});\n"
+        );
+        assert_eq!(
+            class_of(label, &source)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+        // The same file without the guard still expands: the patch only
+        // matters to the guard's regex.
+        let unguarded = source.replace(&format!("    {GUARD}\n"), "");
+        assert_ne!(unguarded, source, "{label}");
+        assert_eq!(
+            class_of(label, &unguarded)?,
+            written_out_class()?,
+            "{label}"
+        );
+    }
     // Without the member, `it.skip` is not a registration this reading knows.
     let no_member = GUARDED_WRAPPER.replace(&format!("  {MEMBER}\n"), "");
     assert_ne!(no_member, GUARDED_WRAPPER);
