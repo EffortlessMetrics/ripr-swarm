@@ -8308,17 +8308,17 @@ fn use_statement_import_of_callee_is_foreign(
         }
         if segment_names_owner_crate_in_unit_tests(first_segment) {
             let rest = &segments[1..];
-            if let Some(&module) = rest.first() {
-                if local_module_names.contains(module) {
-                    if library_reexport_inline_modules.contains(module) {
-                        continue;
-                    }
-                    if inline_local_module_names.contains(module) {
-                        return true;
-                    }
-                    // Out-of-line module: same as bare `use module::callee` (#14466).
+            if let Some(&module) = rest.first()
+                && local_module_names.contains(module)
+            {
+                if library_reexport_inline_modules.contains(module) {
                     continue;
                 }
+                if inline_local_module_names.contains(module) {
+                    return true;
+                }
+                // Out-of-line module: same as bare `use module::callee` (#14466).
+                continue;
             }
             if rest == [callee] {
                 return true;

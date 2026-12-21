@@ -318,9 +318,9 @@ pub(in crate::analysis) use reveal::{
     predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    assertion_shares_only_constant_names, file_imports_foreign_callee_name,
-    file_imports_foreign_callee_name_in_test_file, file_use_statements, only_proximity_oracles,
-    reveal_outcome, test_body_shadows_owner, use_statement_binds_name,
+    assertion_shares_only_constant_names, file_imports_foreign_callee_name_in_test_file,
+    file_use_statements, only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+    use_statement_binds_name,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
