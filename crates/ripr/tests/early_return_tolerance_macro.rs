@@ -498,6 +498,10 @@ fn controls() -> Vec<Row> {
         file_level("id_macro_use_module", "#[macro_use]\nmod elsewhere {}"),
         file_level("id_include_in_the_file", "include!(\"more.rs\");"),
         file_level(
+            "id_qualified_include_in_the_file",
+            "core::include!(\"more.rs\");",
+        ),
+        file_level(
             "id_panic_redefined",
             "macro_rules! panic { ($($t:tt)*) => {}; }",
         ),
@@ -790,6 +794,45 @@ fn every_other_shape_keeps_the_reading_it_had() -> Result<(), String> {
                 row.name,
                 expected(row.name)
             ));
+        }
+    }
+    assert!(moved.is_empty(), "moved: {moved:#?}");
+    Ok(())
+}
+
+/// `macro_rules!` scope is textual and flows from a parent file into
+/// `mod tests;`, so a parent could rebind the `panic!` the macro spells. A
+/// test module in its own file is therefore not read, with or without such a
+/// definition in the parent.
+#[test]
+fn a_test_module_in_its_own_file_is_not_read() -> Result<(), String> {
+    let row = s("child_file", ("1.0", "0.0"), &delta("1.0", None));
+    let child = format!(
+        "use super::*;\n{MACRO}\n\n#[test]\nfn it_works() {{\n    {}\n}}\n",
+        row.asserts
+    );
+    let mut moved = Vec::new();
+    for (name, parent_items) in [
+        ("plain_parent", ""),
+        (
+            "parent_rebinds_panic",
+            "macro_rules! panic { ($($t:tt)*) => {}; }\n",
+        ),
+    ] {
+        let lib = format!(
+            "{}\n{DIST}{parent_items}#[cfg(test)]\nmod tests;\n",
+            row.after
+        );
+        let repo = TempRepo::create(&lib, &fn_diff(&row.before, &row.after))?;
+        std::fs::write(repo.root.join("src/tests.rs"), &child).map_err(|e| e.to_string())?;
+        let classes: Vec<ExposureClass> = repo
+            .findings()?
+            .into_iter()
+            .filter(|f| f.probe.family == ProbeFamily::ReturnValue)
+            .map(|f| f.class)
+            .collect();
+        if classes != [ExposureClass::ReachableUnrevealed] {
+            moved.push(format!("{name}: {classes:?}"));
         }
     }
     assert!(moved.is_empty(), "moved: {moved:#?}");

@@ -3478,7 +3478,10 @@ Every part fails closed (anything unproven keeps the row's earlier class):
   item position under the shared supported item context, with no attribute, no
   `r#` name, not a standard macro name, not imported, no `#[macro_use]`, no
   `include!` and no user `panic` macro anywhere in the file. The call is a bare plain statement
-  of a test function, in the definition's textual scope, without attributes;
+  of a test function, in the definition's textual scope, without attributes.
+  The test file must be its own target root (`src/lib.rs`, `tests/x.rs`): a
+  parent file's `macro_rules!` reaches a `mod child;` file textually and could
+  rebind `panic!`, so a test module in its own file is not read;
 - shape: the matchers are distinct `$x:expr` fragments. The three-fragment arm
   is exactly `if ($L - $R).abs() > $D { panic!(STRING ..); }` with `$D` its
   third fragment, `$L`/`$R` its first two in either order; the optional

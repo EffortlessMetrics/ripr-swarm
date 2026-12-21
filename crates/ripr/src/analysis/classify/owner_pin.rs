@@ -7534,18 +7534,23 @@ impl OwnerReturnPin {
         imports_foreign: ForeignImport<'_>,
         syntax: &OwnerPinSyntax,
     ) -> bool {
+        // The macro's expansion spells `panic!` by name. `macro_rules!` scope
+        // is textual and flows from a parent file into `mod child;`, so only a
+        // test file that is its own target root shows every definition that
+        // could rebind it.
         matches!(
             &self.path,
             ReturnPathGate::ClosedGuardReturn { change, .. }
                 if change.reads_strings() || change.reads_int_guards()
-        ) && self.admits_spelled(
-            test,
-            assertion,
-            index,
-            imports_foreign,
-            syntax,
-            TOLERANCE_SPELLING,
-        )
+        ) && syntax.target_roots(index).root(&test.file, index).as_ref() == Some(&test.file)
+            && self.admits_spelled(
+                test,
+                assertion,
+                index,
+                imports_foreign,
+                syntax,
+                TOLERANCE_SPELLING,
+            )
     }
 
     /// #8051: whether a bare `debug_assert_eq!` would pin the owner under
