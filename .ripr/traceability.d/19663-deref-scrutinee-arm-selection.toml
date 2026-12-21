@@ -14,3 +14,4 @@ tests = [
   "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_deref_scrutinee_over_an_unread_parameter_reads_as_before",
   "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_borrow_scrutinee_with_reference_patterns_is_left_alone",
 ]
+fixtures = ["fixtures/match_arm_deref_scrutinee_constant_not_credited"]
