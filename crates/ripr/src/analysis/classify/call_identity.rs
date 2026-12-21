@@ -4260,7 +4260,7 @@ fn declared_first_segments(source: &str) -> Option<BTreeSet<String>> {
                 names.insert(inline.into_iter().next().unwrap_or(name));
             }
             RustModuleTreeEdge::Path(_)
-            | RustModuleTreeEdge::BlockPath(_)
+            | RustModuleTreeEdge::BlockPath { .. }
             | RustModuleTreeEdge::Include(_)
             | RustModuleTreeEdge::UnresolvedPath { .. } => return None,
         }
