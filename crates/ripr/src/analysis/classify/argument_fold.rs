@@ -89,6 +89,13 @@ impl<'a> FoldScope<'a> {
         self.sees_declaration(&masked, at).then_some(value)
     }
 
+    /// Whether the one `const` of the file named `name` has the literal
+    /// initializer zero (#19595).
+    pub(super) fn zero_const(self, name: &str) -> bool {
+        self.const_value(name)
+            .is_some_and(|value| value.trim_start_matches('0').is_empty())
+    }
+
     /// The decimal value the one nullary free function `fn name() -> u64 { 1000 }`
     /// of the file returns, when its body is nothing but that literal. A
     /// second `fn name` anywhere in the file, an `impl` or `trait` method,

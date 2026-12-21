@@ -135,6 +135,16 @@ fn a_mod_no_build_enables_declares_no_edge_and_keeps_the_scan_complete() {
 }
 
 #[test]
+fn block_level_path_mod_records_a_block_path_edge() {
+    let scan =
+        rust_module_tree_scan("fn f() {\n    #[path = \"N/strong.rs\"]\n    mod strong;\n}\n");
+    assert_eq!(
+        scan.edges,
+        vec![RustModuleTreeEdge::BlockPath(PathBuf::from("N/strong.rs"))],
+    );
+}
+
+#[test]
 fn scan_is_incomplete_for_edges_it_cannot_resolve() {
     for source in [
         "#[path = concat!(\"a\", \".rs\")]\nmod dynamic;\n",
