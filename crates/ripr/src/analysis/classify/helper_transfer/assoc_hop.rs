@@ -31,7 +31,6 @@ use super::HelperHop;
 use crate::analysis::classify::{call_identity, related_tests};
 use crate::analysis::facts::{FunctionContainer, FunctionSourceRole, FunctionSummary, RustIndex};
 
-
 /// The type an associated-function callee is typed by when the chain climbs
 /// above it: the impl type of an inherent associated function, or the type of
 /// the one standard `FromStr` impl whose `from_str` it is.

@@ -1034,6 +1034,55 @@ the chain records one call site and no control-flow condition. That is
 acceptable because only a hop whose tail is exactly the call forwards a
 result, and such a tail has no loop, branch or arm around the call.
 
+## An associated-function entry, the standard `FromStr` hop and a sibling-module test helper (#5334)
+
+semver's `dot` edit read `no_static_path` although `tests/test_version.rs`
+catches it at runtime: the test calls `version("1.2.3")`, a helper in
+`tests/util/mod.rs` that is `Version::parse(text).unwrap()`; `Version::parse`
+is `Version::from_str(text)`; and the one `impl FromStr for Version` calls
+`dot`. Three edges had no route; each is reach only (the hops are marked
+reach-only, so no forwarding or binding rule reads them) and fail-closed:
+
+- **Associated-function entry.** A test relates as `helper_owner_call` when
+  it spells `Type::name(..)` for a chain hop that is an inherent associated
+  function without `self`. The one-segment path must settle on the entry
+  through the shared owner-call identity (`text_calls_only_owner`: a method
+  site, a bare call and a path naming another impl refuse), the test's type
+  name must bind to the entry's data type by the lexical authority the
+  receiver entry uses (`binds_assoc_entry_type`: the type imported unrenamed,
+  no rebinding, no `as _`, no trait declared in the file; other imports are
+  harmless because an inherent associated item is chosen before any trait
+  item on a `Type::name` path), the entry must be the one inherent function of
+  its name on a once-declared type with no trait, trait impl or unplaced
+  function of that name, and an integration test never reaches a private
+  entry.
+- **Standard `FromStr` hop.** The climb above `from_str` is typed by the impl
+  type, not the name five impls share. The callee is typed only when it is
+  the `from_str` of the one plain `impl FromStr for T` of std's trait (the
+  `str::parse` dispatch's authority, #5334) with no inherent `from_str` on
+  `T`. The caller binds only when it is a production method of an `impl T`
+  block that calls `T::from_str(..)` or `Self::from_str(..)` exactly once with
+  no macro, item or import in the body and no import of the type's name in
+  its file. A caller whose every call of the name is a method call or a path
+  through another once-declared type is not a caller of the typed function.
+- **Sibling-module test helper.** The same-file helper credit never lends a
+  helper of another file. A test in a test-crate root `tests/<file>.rs`
+  relates through a bare call of a helper that is a top-level, visible,
+  `cfg`-free free `fn` of the one module file (`tests/<m>.rs` xor
+  `tests/<m>/mod.rs`) the root mounts with an attribute-free out-of-line
+  `mod <m>;`, when the whole file has exactly one glob import and it is
+  `crate::<m>::*` or `self::<m>::*`, no item or import of the file is named
+  like the helper, and nothing shadows the call. The helper's own hop spells
+  `Type::name(..)` for a public associated function and binds the type in the
+  helper's file by the same identity as a test's.
+
+None of these raises a class by itself: a chain of these hops reads
+`infection_unknown` or the ordinary class the relation yields. The cross-file
+helper hop is read by the test-crate-root shape only; helpers reached by
+named imports, qualified calls (`util::version(..)`), nested modules or
+`#[path]` remaps keep their previous reading.
+Controls: `crates/ripr/tests/assoc_fn_entry_chain_reach.rs`.
+
 ## Relation to RIPR-SPEC-0114
 
 The 0114 transitive-reach walk is **lexical** (name-match only) and
@@ -1210,6 +1259,13 @@ method entry through a module-qualified hop: typed-receiver positives, and the
 untyped/constructor-factory, `str::matches`, second-method, foreign/renamed
 imports, foreign UFCS, sibling namesakes, crate/type aliases and Unicode
 qualifier refusals; the class stays below `exposed`);
+`crates/ripr/tests/assoc_fn_entry_chain_reach.rs` (#5334 associated-function
+entry, standard `FromStr` hop and sibling-module helper: the semver-shaped and
+direct positives, and the method-call, alias, missing-import, trait-function,
+cfg-twin, private-entry, inherent `from_str`, second standard impl, workspace
+`FromStr` trait, other-type call, invisible helper, nested glob, shadowing
+helper, attributed and inline module and foreign helper-type refusals; the
+class stays below `exposed`);
 `crates/ripr/tests/own_crate_test_helper_hop.rs` (#8387 own-library hop from an
 integration-test helper: the imported baseline, the qualified,
 public-wrapper and unrelated-import positives, the below-`exposed` bound, and
@@ -1262,6 +1318,10 @@ targeting-call, sibling-type, unknown-context, receiver, module-path and type-al
   `calls_helper_method_entry` — the inherent method entry (#8999).
 - `crates/ripr/src/analysis/classify/helper_transfer/own_crate_test_hop.rs` — the own-library
   hop from an integration-test helper (#8387).
+- `crates/ripr/src/analysis/classify/helper_transfer/assoc_hop.rs` — the typed
+  associated-function and standard `FromStr` hops and the test-helper hop;
+  `related_tests.rs` `assoc_entry_hops` and `related_tests/module_helper.rs` —
+  the entry and sibling-module helper relations (#5334).
 - `crates/ripr/src/analysis/classify/activation.rs` — transferred rows, call operands.
 - `crates/ripr/src/analysis/classify/context.rs` — the chain on `ProbeContext`.
 - `crates/ripr/src/analysis/classifier/evidence.rs` — the hop-propagation stop

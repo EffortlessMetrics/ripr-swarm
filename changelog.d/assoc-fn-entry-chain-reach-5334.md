@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test now relates to a changed private helper through an inherent associated-function entry (`Version::parse`), the one standard `FromStr` impl it calls, and an integration-test helper in a sibling module file mounted by a lone `use crate::util::*;` glob. The chain is reach only; the reading moves from `no_static_path` to `infection_unknown`, never to `exposed` (#5334).

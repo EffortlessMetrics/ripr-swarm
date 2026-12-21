@@ -596,11 +596,7 @@ fn a_call_spelled_through_another_type_does_not_enter_the_chain() -> Result<(), 
 fn a_helper_that_is_not_visible_to_the_glob_is_not_the_helper() -> Result<(), String> {
     assert_refused(
         Files::helper(),
-        Files::helper().edit(
-            "tests/util/mod.rs",
-            "pub(super) fn version(",
-            "fn version(",
-        ),
+        Files::helper().edit("tests/util/mod.rs", "pub(super) fn version(", "fn version("),
     )
 }
 

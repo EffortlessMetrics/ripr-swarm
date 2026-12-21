@@ -1448,7 +1448,8 @@ fn resolve_chain_typed(
     if let Some(ty) = callee_type
         && assoc_hop::assoc_callee_is_unique_for_type(callee_name, ty, index)
     {
-        callers.retain(|caller| !assoc_hop::caller_cannot_call_typed(caller, callee_name, ty, index));
+        callers
+            .retain(|caller| !assoc_hop::caller_cannot_call_typed(caller, callee_name, ty, index));
     }
     if callers.is_empty() && rival_named {
         // #19010: the macro-argument caller reads the bare name, which a
@@ -1661,8 +1662,8 @@ fn tests_call_any(index: &RustIndex, entries: &[&FunctionSummary]) -> bool {
             !callee_is_unique_cached(&entry.name, index) && inherent_entry_is_unique(entry, index);
         // #5334: an associated function without a receiver is entered as the
         // spelled path `Type::name(..)`, which no receiver reader types.
-        let assoc_type = inherent_self_type_of(entry)
-            .filter(|_| !entry.item.has_self_param && by_receiver_type);
+        let assoc_type =
+            inherent_self_type_of(entry).filter(|_| !entry.item.has_self_param && by_receiver_type);
         index.tests().iter().any(|test| {
             test.calls.iter().any(|call| {
                 call.name == entry.name

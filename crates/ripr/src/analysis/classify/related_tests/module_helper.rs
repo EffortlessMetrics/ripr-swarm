@@ -90,7 +90,10 @@ fn mounted_module_name(
         }
         relative => (relative.strip_suffix(".rs")?, false),
     };
-    if module.is_empty() || module.contains('/') || !crate::analysis::classify::helper_transfer::is_identifier(module) {
+    if module.is_empty()
+        || module.contains('/')
+        || !crate::analysis::classify::helper_transfer::is_identifier(module)
+    {
         return None;
     }
     let twin = if via_mod_rs {

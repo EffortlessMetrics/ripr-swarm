@@ -1559,7 +1559,8 @@ fn find_related_tests_with_candidates<'a>(
                 .map(|(_, hop)| &hop.caller)
                 .filter(|caller| {
                     caller.item.container == FunctionContainer::Free
-                        && caller.source_role == crate::analysis::facts::FunctionSourceRole::Production
+                        && caller.source_role
+                            == crate::analysis::facts::FunctionSourceRole::Production
                 })
                 .collect()
         })
@@ -7750,7 +7751,11 @@ pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
 /// call and a path naming another impl all refuse), the type name must bind
 /// to the entry's data type in the test's scope, and the test must not rebind
 /// the type. A private entry is unreachable from an integration test.
-fn test_calls_assoc_entry(test: &TestSummary, entry: &AssocEntryHop<'_>, index: &RustIndex) -> bool {
+fn test_calls_assoc_entry(
+    test: &TestSummary,
+    entry: &AssocEntryHop<'_>,
+    index: &RustIndex,
+) -> bool {
     if super::call_identity::is_plain_integration_test(index, test)
         && super::call_identity::owner_is_private_to_its_crate(index, entry.caller)
     {
