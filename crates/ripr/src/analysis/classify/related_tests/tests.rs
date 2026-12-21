@@ -3349,6 +3349,7 @@ fn given_out_of_line_test_when_parent_chain_is_unresolvable_then_name_only_relat
                     declaration: "include!(\"window_tests.rs\")".to_string(),
                     line: 1,
                     requires_test: false,
+                    block_level: false,
                 }],
                 earliest_unresolved_reason: None,
                 ..Default::default()
@@ -5999,6 +6000,7 @@ fn composed_module_edge(
         declaration: format!("mod {name};"),
         line,
         requires_test,
+        block_level: false,
     }
 }
 

@@ -80,7 +80,8 @@
         "97": "c.add(20);",
         "109": "c.add(20);",
         "116": "c.add(20);",
-        "124": "c.add(20);"
+        "124": "c.add(20);",
+        "136": "c.add(20);"
       },
       "activation": {
         "observed_values": [
@@ -220,11 +221,6 @@
             "context": "assertion_argument"
           },
           {
-            "line": 84,
-            "value": "true",
-            "context": "assertion_argument"
-          },
-          {
             "line": 97,
             "value": "x = 20",
             "context": "function_argument"
@@ -241,6 +237,11 @@
           },
           {
             "line": 124,
+            "value": "x = 20",
+            "context": "function_argument"
+          },
+          {
+            "line": 136,
             "value": "x = 20",
             "context": "function_argument"
           }
@@ -385,11 +386,6 @@
           "context": "assertion_argument"
         },
         {
-          "line": 84,
-          "value": "true",
-          "context": "assertion_argument"
-        },
-        {
           "line": 97,
           "value": "x = 20",
           "context": "function_argument"
@@ -408,12 +404,17 @@
           "line": 124,
           "value": "x = 20",
           "context": "function_argument"
+        },
+        {
+          "line": 136,
+          "value": "x = 20",
+          "context": "function_argument"
         }
       ],
-      "observed_values_total": 39,
+      "observed_values_total": 42,
       "missing_discriminators": [
       ],
-      "related_tests_total": 16,
+      "related_tests_total": 17,
       "related_tests": [
         {
           "name": "compares_a_formatted_struct_literal_around_a_helper_field",
@@ -575,7 +576,8 @@
         "97": "c.add(20);",
         "109": "c.add(20);",
         "116": "c.add(20);",
-        "124": "c.add(20);"
+        "124": "c.add(20);",
+        "136": "c.add(20);"
       },
       "activation": {
         "observed_values": [
@@ -715,11 +717,6 @@
             "context": "assertion_argument"
           },
           {
-            "line": 84,
-            "value": "true",
-            "context": "assertion_argument"
-          },
-          {
             "line": 97,
             "value": "x = 20",
             "context": "function_argument"
@@ -736,6 +733,11 @@
           },
           {
             "line": 124,
+            "value": "x = 20",
+            "context": "function_argument"
+          },
+          {
+            "line": 136,
             "value": "x = 20",
             "context": "function_argument"
           }
@@ -880,11 +882,6 @@
           "context": "assertion_argument"
         },
         {
-          "line": 84,
-          "value": "true",
-          "context": "assertion_argument"
-        },
-        {
           "line": 97,
           "value": "x = 20",
           "context": "function_argument"
@@ -903,12 +900,17 @@
           "line": 124,
           "value": "x = 20",
           "context": "function_argument"
+        },
+        {
+          "line": 136,
+          "value": "x = 20",
+          "context": "function_argument"
         }
       ],
-      "observed_values_total": 39,
+      "observed_values_total": 42,
       "missing_discriminators": [
       ],
-      "related_tests_total": 16,
+      "related_tests_total": 17,
       "related_tests": [
         {
           "name": "compares_a_formatted_struct_literal_around_a_helper_field",

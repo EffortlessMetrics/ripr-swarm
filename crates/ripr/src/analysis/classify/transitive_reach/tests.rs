@@ -70,30 +70,55 @@ fn index_with(fns: Vec<FunctionSummary>, tests: Vec<TestFact>) -> RustIndex {
     index_with_source(fns, tests, String::new())
 }
 
+fn file_facts(path: PathBuf, source: String, functions: Vec<FunctionSummary>) -> FileFacts {
+    FileFacts {
+        path: path.clone(),
+        functions,
+        tests: Vec::new(),
+        returns: Vec::new(),
+        literals: Vec::new(),
+        probe_shapes: Vec::new(),
+        used_lexical_fallback: false,
+        module_declarations: Vec::new(),
+        unresolved_property_macros: Vec::new(),
+        verus_guard_facts: Vec::new(),
+        role_provenance: Default::default(),
+        source: source.into(),
+        item_scopes: None,
+        macro_candidates: None,
+        external_docs: None,
+        constant_syntax: None,
+    }
+}
+
 fn index_with_source(fns: Vec<FunctionSummary>, tests: Vec<TestFact>, source: String) -> RustIndex {
     let functions = fns.clone();
     let mut files: BTreeMap<std::path::PathBuf, FileFacts> = BTreeMap::new();
     let path = PathBuf::from("src/lib.rs");
+    files.insert(path.clone(), file_facts(path, source, fns));
+    RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files,
+        tests,
+        functions,
+        workspace_authority: None,
+        ..Default::default()
+    })
+}
+
+fn index_with_extra_source(
+    fns: Vec<FunctionSummary>,
+    tests: Vec<TestFact>,
+    lib_source: String,
+    extra_path: PathBuf,
+    extra_source: String,
+) -> RustIndex {
+    let functions = fns.clone();
+    let mut files: BTreeMap<std::path::PathBuf, FileFacts> = BTreeMap::new();
+    let lib = PathBuf::from("src/lib.rs");
+    files.insert(lib.clone(), file_facts(lib, lib_source, fns));
     files.insert(
-        path.clone(),
-        FileFacts {
-            path,
-            functions: fns,
-            tests: Vec::new(),
-            returns: Vec::new(),
-            literals: Vec::new(),
-            probe_shapes: Vec::new(),
-            used_lexical_fallback: false,
-            module_declarations: Vec::new(),
-            unresolved_property_macros: Vec::new(),
-            verus_guard_facts: Vec::new(),
-            role_provenance: Default::default(),
-            source: source.into(),
-            item_scopes: None,
-            macro_candidates: None,
-            external_docs: None,
-            constant_syntax: None,
-        },
+        extra_path.clone(),
+        file_facts(extra_path, extra_source, Vec::new()),
     );
     RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
         files,
@@ -2979,4 +3004,187 @@ case!(not_a_test);
 fn real() {}
 ";
     assert!(generated_test_sites(Path::new("src/lib.rs"), source).is_empty());
+}
+
+fn blanket_to_text_functions() -> Vec<FunctionSummary> {
+    let mut blanket = make_fn_with_body("to_text", vec!["render"], "self.render()".into());
+    blanket.id = SymbolId("src/lib.rs::impl <T: Render> ToText for &T::to_text".into());
+    blanket.item.has_self_param = true;
+    blanket.item.container = crate::analysis::facts::FunctionContainer::TraitImpl {
+        trait_path: "ToText".into(),
+        self_ty: "&T".into(),
+        impl_generics: Some("<T: Render>".into()),
+    };
+    let mut owner = make_fn_with_body("render", vec![], String::new());
+    owner.id = SymbolId("src/lib.rs::impl Render for f64::render".into());
+    owner.item.has_self_param = true;
+    let mut render_trait = make_fn("render", vec![]);
+    render_trait.id = SymbolId("src/lib.rs::render".into());
+    render_trait.item.container = crate::analysis::facts::FunctionContainer::Trait {
+        trait_name: "Render".into(),
+    };
+    render_trait.item.has_self_param = true;
+    let mut to_text_trait = make_fn("to_text", vec![]);
+    to_text_trait.id = SymbolId("src/lib.rs::to_text".into());
+    to_text_trait.item.container = crate::analysis::facts::FunctionContainer::Trait {
+        trait_name: "ToText".into(),
+    };
+    to_text_trait.item.has_self_param = true;
+    vec![blanket, owner, render_trait, to_text_trait]
+}
+
+fn blanket_to_text_index(source: &str, tests: TestFact) -> RustIndex {
+    index_with_source(blanket_to_text_functions(), vec![tests], source.to_string())
+}
+
+fn render_owner(index: &RustIndex) -> Result<&FunctionSummary, String> {
+    index
+        .functions()
+        .iter()
+        .find(|function| function.name == "render")
+        .ok_or_else(|| "premise: render owner in index".to_string())
+}
+
+fn to_text_entry(index: &RustIndex) -> Result<&FunctionSummary, String> {
+    index
+        .functions()
+        .iter()
+        .find(|function| function.name == "to_text")
+        .ok_or_else(|| "premise: to_text entry in index".to_string())
+}
+
+fn first_test(index: &RustIndex) -> Result<&TestFact, String> {
+    index
+        .tests()
+        .iter()
+        .next()
+        .ok_or_else(|| "premise: one indexed test".to_string())
+}
+
+#[test]
+fn trait_impl_header_scan_does_not_panic_on_unicode_impl_substring() -> Result<(), String> {
+    let masked = "fn less() -> bool { let implémentation = 1 < 2; implémentation }";
+    let headers = trait_impl_headers_in_source(masked);
+    if !headers.is_empty() {
+        return Err(format!("expected no trait impl headers, got {headers:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn trait_impl_header_scan_skips_impl_suffix_identifiers_and_reads_multiline_for()
+-> Result<(), String> {
+    let masked = "fn impl_foo() {}\nimpl ToText\n    for f64 {}\n";
+    let headers = trait_impl_headers_in_source(masked);
+    if headers.len() != 1 {
+        return Err(format!("expected one trait impl header, got {headers:?}"));
+    }
+    if headers[0] != "impl ToText for f64" {
+        return Err(format!("unexpected header {:?}", headers[0]));
+    }
+    if !concrete_entry_trait_impl_in_index(
+        &index_with_source(vec![], vec![], masked.to_string()),
+        "ToText",
+    ) {
+        return Err("multiline concrete ToText impl should be a rival".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_concrete_entry_trait_impl_in_another_indexed_file_blocks_the_blanket() -> Result<(), String> {
+    let lib = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String { String::new() } }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let rival = "impl ToText for f64 {}\n";
+    let tests = make_test_at(
+        "t",
+        "tests/it.rs",
+        1,
+        vec!["assert_eq!(1.0f64.to_text(), \"\")"],
+    );
+    let index = index_with_extra_source(
+        blanket_to_text_functions(),
+        vec![tests],
+        lib.to_string(),
+        PathBuf::from("src/rival.rs"),
+        rival.to_string(),
+    );
+    let owner = render_owner(&index)?;
+    let entry = to_text_entry(&index)?;
+    if blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter(), &index) {
+        return Err(
+            "method-less concrete rival in another file must refuse blanket reach".to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_concrete_impl_of_the_entry_trait_is_a_rival_to_the_blanket() -> Result<(), String> {
+    let source = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String { String::new() } }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl ToText for f64 {}\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let tests = make_test_at(
+        "t",
+        "tests/it.rs",
+        1,
+        vec!["assert_eq!(1.0f64.to_text(), \"\")"],
+    );
+    let index = blanket_to_text_index(source, tests);
+    let owner = render_owner(&index)?;
+    let entry = to_text_entry(&index)?;
+    if blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter(), &index) {
+        return Err("method-less concrete impl must refuse blanket reach".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_inside_an_uncalled_test_helper_is_not_blanket_reach() -> Result<(), String> {
+    let source = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String; }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let mut tests = make_test_at("t", "src/lib.rs", 1, vec![]);
+    tests.body =
+        "{\nfn helper() -> String { (-0.0f64).to_text() }\nassert_eq!(1 + 1, 2);\n}".into();
+    tests.calls.push(CallFact {
+        line: 1,
+        name: "to_text".to_string(),
+        text: "(-0.0f64).to_text()".into(),
+    });
+    let index = blanket_to_text_index(source, tests);
+    let owner = render_owner(&index)?;
+    let test = first_test(&index)?;
+    if test_reaches_trait_owner_through_blanket_impl(test, owner, &index) {
+        return Err("nested helper call must not establish blanket reach".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_direct_blanket_call_beside_a_nested_helper_still_establishes_reach() -> Result<(), String> {
+    let source = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String; }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let mut tests = make_test_at("t", "src/lib.rs", 1, vec![]);
+    tests.body = "{\nfn helper() -> String { (-0.0f64).to_text() }\nassert_eq!((-0.0f64).to_text(), \"-0.0\");\n}"
+        .into();
+    tests.calls.push(CallFact {
+        line: 2,
+        name: "to_text".to_string(),
+        text: "(-0.0f64).to_text()".into(),
+    });
+    let index = blanket_to_text_index(source, tests);
+    let owner = render_owner(&index)?;
+    let test = first_test(&index)?;
+    if !test_reaches_trait_owner_through_blanket_impl(test, owner, &index) {
+        return Err("executable blanket call beside nested helper must still reach".to_string());
+    }
+    Ok(())
 }

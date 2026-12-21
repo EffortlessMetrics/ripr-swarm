@@ -19,6 +19,7 @@ use crate::domain::{
 };
 use crate::output::suppressions::SuppressionKind;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn assert_sarif_scalar_column_contract(source: &str) -> Result<(), String> {
@@ -2896,6 +2897,7 @@ fn classified_seam_at(
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     ClassifiedSeam {
