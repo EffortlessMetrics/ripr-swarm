@@ -1136,8 +1136,9 @@ fn summarize_file_with_collectors(
 /// - inline `mod name { ... }` bodies — their members are classified by the
 ///   same-file cfg-test membership walk;
 /// - default `mod name;` inside an inline module stays on the inline walk;
-/// - literal `#[path] mod` inside an inline module is recorded with
-///   `block_level: false` (#19920 / #19210);
+/// - literal `#[path] mod` inside an inline module stays omitted (composition
+///   unchanged from main; #19920 withholds libtest credit for block-level
+///   loaders only);
 /// - block modules (`fn f() { #[path = "..."] mod inner; }`) — recorded with
 ///   [`ModuleDeclarationFact::block_level`] so downstream loaders refuse
 ///   libtest credit (#19920).
@@ -1175,10 +1176,10 @@ fn module_declaration_facts(
                 true
             }
             Some(inline) if !inline.is_empty() => {
-                if !matches!(path_target, ModulePathTarget::Literal(_)) {
-                    continue;
-                }
-                false
+                // Inline-module literal `#[path] mod` stays off this fact list
+                // (same as pre-#19920 composition); libtest withholding uses
+                // block-level facts only.
+                continue;
             }
             Some(_) => false,
         };
