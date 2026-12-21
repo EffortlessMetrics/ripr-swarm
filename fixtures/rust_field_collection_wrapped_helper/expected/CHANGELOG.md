@@ -87,3 +87,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_field_collection_wrapped_helper (8)
+
+Reason:
+RIPR-SPEC-0228: a helper result passed as a helper's expected argument stays withheld (#20007)
+
+Command:
+`cargo xtask goldens bless rust_field_collection_wrapped_helper --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

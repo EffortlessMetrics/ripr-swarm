@@ -417,6 +417,18 @@ fn require_invalid_argument(response: &Value, label: &str) -> Result<(), String>
             "{label} must be an invalid_argument tool result: {response}"
         ));
     }
+    // The text form is two sentences: the detail ends with a stop before the
+    // recovery starts, never "...non-empty string Recovery: ..." (#19449).
+    let text = response
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let cause = text.split(" Recovery: ").next().unwrap_or_default();
+    if cause == text || !cause.ends_with(['.', '!', '?']) {
+        return Err(format!(
+            "{label} text must close the detail before `Recovery:`: {text}"
+        ));
+    }
     Ok(())
 }
 
