@@ -10648,6 +10648,15 @@ fn a_helper_parameter_fed_only_literals_keeps_the_plain_verdict() -> Result<(), 
     let rebinding = format!(
         "fn check(b: &Bag, want: &[u32]) {{\n    let want = &make_bag(20).items;\n    {assertion}\n}}"
     );
+    let pattern_bound = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    if let Some(want) = other(b) {{\n        {assertion}\n    }}\n}}"
+    );
+    let arm_bound = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    match other(b) {{\n        want => {{ {assertion} }}\n    }}\n}}"
+    );
+    let tuple_bound = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    let (_, want) = (1, other(b));\n    {assertion}\n}}"
+    );
     let judge = |helpers: &[&str], body: &str| {
         let bodies = |name: &str| -> Vec<String> {
             if name == "check" {
@@ -10714,6 +10723,10 @@ fn a_helper_parameter_fed_only_literals_keeps_the_plain_verdict() -> Result<(), 
         (vec![flipped.as_str()], "check(&c, &[21]);", true),
         // The helper rebinds the parameter before the assertion.
         (vec![rebinding.as_str()], "check(&c, &[21]);", true),
+        // Any other binding form that may shadow the parameter (#20015).
+        (vec![pattern_bound.as_str()], "check(&c, &[21]);", true),
+        (vec![arm_bound.as_str()], "check(&c, &[21]);", true),
+        (vec![tuple_bound.as_str()], "check(&c, &[21]);", true),
         // Two bodies under the helper's name: ripr cannot tell which runs.
         (
             vec![check.as_str(), check.as_str()],

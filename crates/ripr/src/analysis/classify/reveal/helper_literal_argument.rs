@@ -50,7 +50,7 @@ pub(super) fn helper_parameter_bound_to_literals(
     let [(helper, body)] = holders.as_slice() else {
         return false;
     };
-    let Some((position, count)) = parameter_position(body, helper, parameter) else {
+    let Some((position, count)) = parameter_position(body, assertion, helper, parameter) else {
         return false;
     };
     let calls = free_call_arguments(&masked_test, helper);
@@ -163,9 +163,14 @@ fn free_call_arguments(masked: &str, helper: &str) -> Vec<Vec<String>> {
 }
 
 /// The position of `parameter` in the signature of `fn helper(..)` at the
-/// head of `body`, and the number of parameters, when every parameter reads `name: Type` and the body never
-/// rebinds or assigns that name.
-fn parameter_position(body: &str, helper: &str, parameter: &str) -> Option<(usize, usize)> {
+/// head of `body`, and the number of parameters, when every parameter reads
+/// `name: Type` and the body names the parameter only in `assertion`.
+fn parameter_position(
+    body: &str,
+    assertion: &str,
+    helper: &str,
+    parameter: &str,
+) -> Option<(usize, usize)> {
     let masked = mask_comments_and_strings(body);
     let signature = format!("fn {helper}");
     let at = masked.find(&signature)? + signature.len();
@@ -188,31 +193,23 @@ fn parameter_position(body: &str, helper: &str, parameter: &str) -> Option<(usiz
         }
     }
     let position = position?;
-    (!rebinds(&masked[close..], parameter)).then_some((position, slots.len()))
+    (!used_outside_assertion(&masked[close..], assertion, parameter))
+        .then_some((position, slots.len()))
 }
 
-/// Whether `masked` binds `name` again (`let name`, `let mut name`, a `for`
-/// or closure binding) or assigns it (`name = ..`, `name += ..`).
-fn rebinds(masked: &str, name: &str) -> bool {
-    words(masked).into_iter().any(|(start, end)| {
-        if &masked[start..end] != name {
-            return false;
-        }
-        let before = masked[..start].trim_end();
-        let after = masked[end..].trim_start();
-        let assigned =
-            after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>");
-        let compound = ["+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "<<=", ">>="]
-            .iter()
-            .any(|op| after.starts_with(op));
-        assigned
-            || compound
-            || before.ends_with("let")
-            || before.ends_with("mut")
-            || before.ends_with("for")
-            || before.ends_with('|')
-            || before.ends_with("ref")
-    })
+/// Whether `name` appears in the helper body `masked` anywhere outside the
+/// assertion. Any other use (`let want = ..`, `if let Some(want) = ..`, a
+/// `match` arm, a closure parameter, `want.push(..)`, an assignment) may bind
+/// or change the value the assertion reads, so only a parameter the body
+/// names in the assertion alone is read.
+fn used_outside_assertion(masked: &str, assertion: &str, name: &str) -> bool {
+    let count = |text: &str| {
+        words(text)
+            .into_iter()
+            .filter(|(start, end)| &text[*start..*end] == name)
+            .count()
+    };
+    count(masked) > count(&mask_comments_and_strings(assertion))
 }
 
 /// The comma-separated depth-0 slices of `items`, counting `<..>` as well as
