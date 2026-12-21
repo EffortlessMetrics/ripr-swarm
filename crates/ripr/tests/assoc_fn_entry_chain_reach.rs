@@ -905,6 +905,40 @@ fn a_dependency_key_equal_to_the_import_root_may_be_another_crate() -> Result<()
     Ok(())
 }
 
+/// `extern crate other as semver_mirror;` at the test-crate root rebinds the
+/// import root for the helper's module too, while the manifest key (`other`)
+/// tells the manifest rule nothing. The helper then parses another crate's
+/// `Version`.
+#[test]
+fn an_extern_crate_alias_of_the_import_root_is_another_crate() -> Result<(), String> {
+    let manifest = MANIFEST.replace(
+        "[workspace]",
+        "[dev-dependencies]\nother = { path = \"other\" }\n\n[workspace]",
+    );
+    let accepted = Files::helper()
+        .with_file("Cargo.toml", &manifest)
+        .with_file(
+            "other/Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        // The other crate stays empty here: a second `Version` inside the
+        // analysed root would refuse the accepted form for another reason.
+        // In the reviewed repro it lives outside the root and has one.
+        .with_file("other/src/lib.rs", "");
+    let aliased_at_root = accepted.clone().edit(
+        "tests/test_version.rs",
+        "mod util;\n",
+        "extern crate other as semver_mirror;\n\nmod util;\n",
+    );
+    assert_refused(accepted.clone(), aliased_at_root)?;
+    let aliased_in_helper = accepted.clone().edit(
+        "tests/util/mod.rs",
+        "use semver_mirror::{",
+        "extern crate other as semver_mirror;\n\nuse semver_mirror::{",
+    );
+    assert_refused(accepted, aliased_in_helper)
+}
+
 #[test]
 fn a_library_name_apart_from_the_package_name_is_not_the_package_root() -> Result<(), String> {
     for accepted in [Files::direct(), Files::helper()] {

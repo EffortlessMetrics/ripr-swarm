@@ -19,7 +19,8 @@
 //!   attributes, holds exactly one glob import in the whole file, that glob is
 //!   `crate::<m>::*` (or `self::<m>::*`) at the file's top level beside the
 //!   test, and no item or import of the file is named like the helper;
-//! - the root splices no items and the helper's module file splices none;
+//! - the root splices no items and the helper's module file splices none, and
+//!   neither file holds an `extern crate` item;
 //! - the test calls the helper's name as a bare direct call that no local
 //!   binding or import shadows.
 
@@ -56,6 +57,8 @@ pub(super) fn test_calls_module_helper(
         || !call_identity::file_attributes_preserve_items(index, &helper.file)
         || call_identity::source_may_splice_items(source, true)
         || call_identity::source_may_splice_items(&helper_facts.source, true)
+        || declares_extern_crate(source)
+        || declares_extern_crate(&helper_facts.source)
         || super::test_file_declares_item_named(source, &helper.name)
         || !super::glob_and_test_share_the_file_scope(source, &test.name)
         || !root_mounts_module_once(source, &module)
@@ -71,6 +74,20 @@ pub(super) fn test_calls_module_helper(
             && helper_transfer::is_direct_call_site(&call.text, &helper.name)
             && !helper_transfer::test_call_is_shadowed_for_entry(index, test, helper, call.line)
     })
+}
+
+/// Whether the file holds an `extern crate` item at any depth, or cannot be
+/// read. `extern crate other as sv;` at the test-crate root rebinds the import
+/// root for every module of that crate, so `use sv::Version;` in the helper's
+/// file names another crate's type (#5334).
+fn declares_extern_crate(source: &str) -> bool {
+    let parse = ast::SourceFile::parse(source, ra_ap_syntax::Edition::CURRENT);
+    !parse.errors().is_empty()
+        || parse
+            .tree()
+            .syntax()
+            .descendants()
+            .any(|node| ast::ExternCrate::can_cast(node.kind()))
 }
 
 /// The module name `m` when the test file is `<dir>/tests/<file>.rs` and the

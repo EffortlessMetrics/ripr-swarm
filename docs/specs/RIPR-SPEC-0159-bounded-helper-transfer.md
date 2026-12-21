@@ -1095,7 +1095,10 @@ reach-only, so no forwarding or binding rule reads them) and fail-closed:
   Neither the test file nor the helper file may carry an attribute that can
   make its items dead (an `#[ignore]` test, a `#[cfg(..)]` item or statement, an
   inner `#![cfg(..)]` on the root): the liveness reading of the spelled
-  associated-function route, shared so both routes decline the same tests. The
+  associated-function route, shared so both routes decline the same tests.
+  Neither file may hold an `extern crate` item: `extern crate other as sv;` at
+  the test-crate root rebinds the import root for the helper's module while
+  the manifest key says nothing. The
   helper's own hop spells `Type::name(..)` for a public associated function
   with the helper body free of items (above) and binds the type in the
   helper's file by the same identity as a test's.
@@ -1125,6 +1128,14 @@ Named limits (each keeps its reading, none is claimed as covered):
   helper calls are unsupported; so is any `as Type` rename of the entry type,
   which disables the type identity for that type, and a free-function caller
   of `from_str`.
+- Refused although the test runs the owner (under-relates): a macro call in
+  the helper body (`format!`, `vec!`), a `'static` lifetime in a hop body
+  (read as the `static` item keyword), a `#[should_panic]` test, a
+  `::core::str::FromStr` or renamed (`FromStr as Parse`) spelling of the trait.
+- A related test that was linked only by a name token before can leave the
+  list once a call-shaped relation exists for the owner; the real chain a
+  dropped test takes (for semver, `req(..)` through `VersionReq::parse` and
+  `comparator`) is not followed here.
 - Accepted but unmentioned forms: a call inside a closure of the helper or of
   `parse` is accepted (the closure may never run), as are the other dead-code
   forms above.

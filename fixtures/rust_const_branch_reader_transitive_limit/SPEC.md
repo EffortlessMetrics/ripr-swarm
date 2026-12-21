@@ -43,6 +43,9 @@ Re-bless this fixture on Linux when the classifier wording or the digest changes
 ## Must Not
 
 - Change the class from `static_unknown`, relate the witness test, or add
-  reach credit.
+  reach credit while the import is a glob. With a named `use reqs::Req;` the
+  associated-function entry relates the test (true reach: it runs `count`);
+  that positive shape is pinned in
+  `crates/ripr/tests/assoc_fn_entry_chain_reach.rs`, not here.
 - Read a bare unknown that names no test while a call chain from a test
   reaches the owner (#19011).
