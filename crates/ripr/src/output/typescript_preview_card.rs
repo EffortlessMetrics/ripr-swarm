@@ -457,9 +457,16 @@ fn bun_cross_language_grips(
     if !edges.is_empty() {
         return edges
             .iter()
-            .enumerate()
-            .filter_map(|(index, edge)| {
-                let placement = placements.get(index).copied();
+            .filter_map(|edge| {
+                let suggested_test_file =
+                    super::bun_cross_language_registered_edge::suggested_test_file_for_registered_edge(
+                        edge,
+                    );
+                let placement = suggested_test_file.as_deref().and_then(|suggested| {
+                    placements.iter().copied().find(|candidate| {
+                        keyed_value(candidate, "suggested_test_file").as_deref() == Some(suggested)
+                    })
+                });
                 super::bun_cross_language_registered_edge::bun_cross_language_grip_from_registered_edge(
                     edge,
                     actionability,

@@ -1,18 +1,16 @@
 //! Shadow the configured Bun profiles in the shared edge registry (#6489).
 //! The native producer remains the authority for every advisory verdict.
 
-#![expect(
-    dead_code,
-    reason = "policy:typescript-bun-shadow-parity: #6489 bulk registry projection and parity checks are owned by shadow/tests.rs; #6434 consumes single-edge emission only"
-)]
-
 use super::*;
 use crate::provider_contract::{
-    BoundaryFamilyV1, CrossLanguageEdgeDirectionV1, CrossLanguageEdgeProducerRegistrationV1,
-    CrossLanguageEdgeRegistryErrorCodeV1, CrossLanguageEdgeRegistryErrorV1,
-    CrossLanguageEdgeRegistryV1, CrossLanguageEdgeV1, CrossLanguageGeneratedArtifactV1,
+    BoundaryFamilyV1, CrossLanguageEdgeDirectionV1, CrossLanguageEdgeRegistryErrorCodeV1,
+    CrossLanguageEdgeRegistryErrorV1, CrossLanguageEdgeV1, CrossLanguageGeneratedArtifactV1,
     CrossLanguageProjectIdentityV1, CrossLanguageSubjectV1, EdgeCurrentnessV1, EdgeDispositionV1,
     EdgeExactnessV1, EdgeLimitationV1, EdgeNonClaimV1, EdgeProducerBasisV1, EdgeStrengthV1,
+};
+#[cfg(test)]
+use crate::provider_contract::{
+    CrossLanguageEdgeProducerRegistrationV1, CrossLanguageEdgeRegistryV1,
     LoadedCrossLanguageEdgeRegistryV1, RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSION,
     analyze_cross_language_edge_registry_currentness, cross_language_edge_registry_semantic_digest,
 };
@@ -37,6 +35,7 @@ pub(crate) fn configured_preview_project() -> CrossLanguageProjectIdentityV1 {
 
 /// The project/configuration owner supplies the registered pair separately
 /// from the observed sources. A matching filename cannot register a binding.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct BunBinding<'a> {
     pub profile: TypeScriptBunBridgeProfileKind,
@@ -54,6 +53,7 @@ pub(crate) struct Source<'a> {
 
 /// One changed seam. Paths are repository relative. An absent seam on the
 /// base or head is represented by omitting its input from that snapshot.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct BunInput<'a> {
     pub binding: Option<BunBinding<'a>>,
@@ -78,24 +78,22 @@ pub(crate) struct NativeBridge {
     generated: Vec<CrossLanguageGeneratedArtifactV1>,
 }
 
-#[derive(Debug)]
-pub(crate) struct BunShadow {
-    pub native: Vec<NativeBridge>,
-    pub registered: LoadedCrossLanguageEdgeRegistryV1,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ProjectionError {
+    #[cfg(test)]
     Profile,
+    #[cfg(test)]
     Project,
     Artifact,
     Registry(CrossLanguageEdgeRegistryErrorV1),
+    #[cfg(test)]
     Parity {
         edge_id: String,
         difference: Difference,
     },
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Difference {
     Membership,
@@ -103,6 +101,13 @@ pub(crate) enum Difference {
     Authority,
     Legs,
     NonClaims,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct BunShadow {
+    pub native: Vec<NativeBridge>,
+    pub registered: LoadedCrossLanguageEdgeRegistryV1,
 }
 
 impl From<CrossLanguageEdgeRegistryErrorV1> for ProjectionError {
@@ -129,6 +134,7 @@ fn artifacts(
 }
 
 fn subject(input: Source<'_>, language: &str, id: String) -> CrossLanguageSubjectV1 {
+    let _witness_path = normalized_path(input.path);
     CrossLanguageSubjectV1 {
         language: language.into(),
         subject_id: id,
@@ -154,6 +160,7 @@ fn external_id(file: &str, facts: &[TypeScriptBunArrayBufferFact]) -> String {
     format!("{file}#sha256:{:x}", digest.finalize())
 }
 
+#[cfg(test)]
 fn native_bridge(input: BunInput<'_>) -> Result<Option<NativeBridge>, ProjectionError> {
     let line = input
         .line
@@ -339,6 +346,14 @@ pub(crate) fn native_bridge_from_resolved_hint(
         currentness,
     } = input;
     let generated = artifacts(&[])?;
+    if normalized_path(rust_path) != hint.rust_file {
+        return Err(ProjectionError::Registry(
+            CrossLanguageEdgeRegistryErrorV1 {
+                code: CrossLanguageEdgeRegistryErrorCodeV1::CompletenessConflict,
+                message: "rust path did not match configured bridge profile".into(),
+            },
+        ));
+    }
     let source = subject(
         Source {
             project,
@@ -392,6 +407,7 @@ pub(crate) fn registered_edge_evidence_line(
 
 /// Produce both views from one read of the native bridge facts. No card,
 /// finding, classifier or repair consumer runs this shadow projection.
+#[cfg(test)]
 pub(crate) fn project_bun_edges(inputs: &[BunInput<'_>]) -> Result<BunShadow, ProjectionError> {
     let mut native = Vec::new();
     for &input in inputs {
@@ -426,6 +442,7 @@ pub(crate) fn project_bun_edges(inputs: &[BunInput<'_>]) -> Result<BunShadow, Pr
     Ok(shadow)
 }
 
+#[cfg(test)]
 impl BunShadow {
     /// Check effective authority after registry-wide currentness and conflict
     /// analysis. A demotion is a discrepancy to review, never a new verdict.

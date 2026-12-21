@@ -47,13 +47,31 @@ pub(crate) fn bun_cross_language_grip_from_registered_edge(
     })
 }
 
+/// Format: `{file}:{line}:{owner}:{boundary}` where `owner` may contain `::`.
 fn parse_rust_subject(subject_id: &str) -> Option<(String, String, String)> {
-    let mut parts = subject_id.splitn(4, ':');
-    let file = parts.next()?;
-    let _line = parts.next()?;
-    let owner = parts.next()?;
-    let boundary = parts.next()?;
+    let (prefix, boundary) = subject_id.rsplit_once(':')?;
+    let line_sep = prefix.find(':')?;
+    let file = &prefix[..line_sep];
+    let after_file = &prefix[line_sep + 1..];
+    let (line_str, owner) = after_file.split_once(':')?;
+    line_str.parse::<usize>().ok()?;
+    if file.is_empty() || owner.is_empty() || boundary.is_empty() {
+        return None;
+    }
     Some((file.to_string(), owner.to_string(), boundary.to_string()))
+}
+
+pub(crate) fn suggested_test_file_for_registered_edge(
+    edge: &CrossLanguageEdgeV1,
+) -> Option<String> {
+    let (rust_file, _, _) = parse_rust_subject(&edge.source.subject_id)?;
+    let advisory = edge.limitations.first()?;
+    let ts_test_file = typescript_test_file(&edge.target.subject_id)?;
+    Some(suggested_test_file_for_verdict(
+        &rust_file,
+        &advisory.category,
+        &ts_test_file,
+    ))
 }
 
 fn typescript_test_file(subject_id: &str) -> Option<String> {
@@ -104,3 +122,6 @@ fn cross_language_state_for_verdict(verdict: &str) -> &'static str {
 fn parse_test_placement(input: &str) -> Option<TypeScriptBunTestPlacement> {
     super::typescript_preview_card::bun_test_placement_from_evidence(input)
 }
+
+#[cfg(test)]
+mod tests;
