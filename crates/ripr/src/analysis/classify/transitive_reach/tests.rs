@@ -2179,6 +2179,214 @@ fn unindexed_call_reaches_only_a_trait_reachable_owner() {
     );
 }
 
+fn legacy_named_caller_accepts_call(
+    owner_name: &str,
+    reaching: &std::collections::HashSet<&str>,
+    call: &CallFact,
+    test: &TestFact,
+) -> bool {
+    let name = call.name.as_str();
+    (name == owner_name || reaching.contains(name))
+        && !super::is_macro_call(name)
+        && !super::test_call_is_own_fn_declaration(test, call)
+}
+
+fn legacy_may_reach_accepts_call(
+    owner_name: &str,
+    reaching: &std::collections::HashSet<&str>,
+    call: &CallFact,
+    test: &TestFact,
+    production_indexed: bool,
+    trait_dispatch_reachable: bool,
+    callee_is_indexed_test: bool,
+) -> bool {
+    let name = call.name.as_str();
+    !super::is_macro_call(name)
+        && !super::test_call_is_own_fn_declaration(test, call)
+        && (name == owner_name
+            || reaching.contains(name)
+            || (!production_indexed
+                && name.starts_with(|character: char| {
+                    character.is_ascii_lowercase() || character == '_'
+                })
+                && (trait_dispatch_reachable || callee_is_indexed_test)))
+}
+
+fn legacy_named_owner_path_accepts_call(
+    owner_name: &str,
+    reaching: &std::collections::HashSet<&str>,
+    call: &CallFact,
+    test: &TestFact,
+) -> bool {
+    let name = call.name.as_str();
+    !super::is_macro_call(name)
+        && !super::test_call_is_own_fn_declaration(test, call)
+        && (name == owner_name || reaching.contains(name))
+}
+
+#[test]
+fn reach_kind_taxonomy_matches_legacy_call_predicates() {
+    use super::reach_kind::{
+        ReachKind, reach_kind_counts_for_may_reach, reach_kind_counts_for_named_caller_ranking,
+        reach_kind_counts_for_named_owner_path, reach_kind_for_test_call,
+    };
+
+    let owner = "compute";
+    let mut reaching = std::collections::HashSet::new();
+    reaching.insert("wrapper");
+
+    let test = make_test("t1", Vec::new());
+    let cases = [
+        CallFact {
+            line: 1,
+            name: owner.to_string(),
+            text: "compute()".into(),
+        },
+        CallFact {
+            line: 2,
+            name: "wrapper".to_string(),
+            text: "wrapper()".into(),
+        },
+        CallFact {
+            line: 3,
+            name: "from_str".to_string(),
+            text: "from_str()".into(),
+        },
+        CallFact {
+            line: 4,
+            name: "parse".to_string(),
+            text: "parse()".into(),
+        },
+        CallFact {
+            line: 5,
+            name: "assert_eq!".to_string(),
+            text: "assert_eq!(1, 1)".into(),
+        },
+        CallFact {
+            line: 6,
+            name: "t1".to_string(),
+            text: "fn t1() {".into(),
+        },
+        CallFact {
+            line: 7,
+            name: "Ok".to_string(),
+            text: "Ok(())".into(),
+        },
+    ];
+
+    for call in &cases {
+        for trait_dispatch_reachable in [false, true] {
+            for callee_is_indexed_test in [false, true] {
+                let production_indexed = call.name != "parse" && call.name != "Ok";
+                let kind = reach_kind_for_test_call(owner, &reaching, call, &test, |name| {
+                    production_indexed && name != "parse"
+                });
+                assert_eq!(
+                    reach_kind_counts_for_named_caller_ranking(kind),
+                    legacy_named_caller_accepts_call(owner, &reaching, call, &test),
+                    "named-caller parity for {}",
+                    call.name
+                );
+                assert_eq!(
+                    reach_kind_counts_for_may_reach(
+                        kind,
+                        trait_dispatch_reachable,
+                        callee_is_indexed_test
+                    ),
+                    legacy_may_reach_accepts_call(
+                        owner,
+                        &reaching,
+                        call,
+                        &test,
+                        production_indexed && call.name != "parse",
+                        trait_dispatch_reachable,
+                        callee_is_indexed_test
+                    ),
+                    "may-reach parity for {}",
+                    call.name
+                );
+                assert_eq!(
+                    reach_kind_counts_for_named_owner_path(kind),
+                    legacy_named_owner_path_accepts_call(owner, &reaching, call, &test),
+                    "named-path parity for {}",
+                    call.name
+                );
+            }
+        }
+    }
+
+    assert_eq!(
+        reach_kind_for_test_call(owner, &reaching, &cases[0], &test, |_| true),
+        ReachKind::DirectOwner
+    );
+    assert_eq!(
+        reach_kind_for_test_call(owner, &reaching, &cases[3], &test, |_| false),
+        ReachKind::UnindexedLowercaseOrUnderscore
+    );
+    assert!(!reach_kind_counts_for_named_caller_ranking(
+        ReachKind::UnindexedLowercaseOrUnderscore
+    ));
+    assert!(reach_kind_counts_for_may_reach(
+        ReachKind::UnindexedLowercaseOrUnderscore,
+        true,
+        false
+    ));
+}
+
+#[test]
+fn reach_kind_owner_callers_and_may_reach_disagree_on_unindexed_calls() {
+    let plain = index_with(
+        vec![
+            make_fn("seconds", vec![]),
+            make_fn("seconds_bridge", vec!["seconds"]),
+            make_fn("from_str", vec![]),
+        ],
+        Vec::new(),
+    );
+    let plain_index = TransitiveReachIndex::new(&plain);
+    let callers = plain_index.owner_callers("seconds");
+    let reach = plain_index.owner_reach("seconds");
+    let wrapper = make_test("wrapper_test", vec!["seconds_bridge"]);
+    assert!(callers.test_calls_owner_or_caller(&wrapper));
+    assert!(reach.test_may_reach(&wrapper));
+    let direct = make_test("direct_test", vec!["seconds"]);
+    assert!(callers.test_calls_owner_or_caller(&direct));
+    assert!(reach.test_may_reach(&direct));
+    let unindexed = make_test("unindexed_test", vec!["to_string"]);
+    assert!(!callers.test_calls_owner_or_caller(&unindexed));
+    assert!(reach.test_may_reach(&unindexed));
+    let unrelated_indexed = make_test("other_test", vec!["from_str"]);
+    assert!(!callers.test_calls_owner_or_caller(&unrelated_indexed));
+    assert!(!reach.test_may_reach(&unrelated_indexed));
+
+    let macro_test = make_test("macro_test", vec!["assert_eq!"]);
+    assert!(!callers.test_calls_owner_or_caller(&macro_test));
+    assert!(!reach.test_may_reach(&macro_test));
+
+    let mut own = make_test("from_str_fortnight", vec!["from_str"]);
+    own.calls.push(CallFact {
+        line: 1,
+        name: "from_str_fortnight".to_string(),
+        text: "fn from_str_fortnight() {".into(),
+    });
+    assert!(!callers.test_calls_owner_or_caller(&own));
+    assert!(!reach.test_may_reach(&own));
+
+    let inherent = index_with(
+        vec![{
+            let mut eb = make_fn("eb", vec![]);
+            eb.item.container = FunctionContainer::Inherent {
+                self_ty: "Size".to_string(),
+            };
+            eb
+        }],
+        Vec::new(),
+    );
+    let inherent_index = TransitiveReachIndex::new(&inherent);
+    let inherent_reach = inherent_index.owner_reach("eb");
+    assert!(!inherent_reach.test_may_reach(&make_test("t", vec!["iter"])));
+}
+
 #[test]
 fn known_implicit_dispatch_requires_this_tests_receiver() {
     let mut next = make_fn("next", vec!["record"]);
