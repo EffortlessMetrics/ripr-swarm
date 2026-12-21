@@ -994,6 +994,45 @@ fn widen_through_steps(
                     }
                 };
                 let replacement = fold(replacement);
+                // #19614: an empty replacement deletes its pattern, so it can
+                // join the two sides of a longer needle: an input carrying
+                // `a-b` holds `ab` after `s.replace(/-/g, "")`. Credit the
+                // exact preimages (the deleted character inserted at each
+                // internal boundary) only for the narrow shape that is sound:
+                // one literal single-character pattern, no older replace or
+                // concat that could rewrite the joined text again, and case
+                // flags that agree on any cased text, as below.
+                if replacement.is_empty() && pattern.len() == 1 {
+                    let deleted = fold(&pattern[0]);
+                    let cased = |texts: &[String]| {
+                        texts
+                            .iter()
+                            .any(|text| text.to_lowercase() != text.to_uppercase())
+                    };
+                    if deleted.chars().count() == 1
+                        && !steps[index + 1..]
+                            .iter()
+                            .any(|older| matches!(older, ChainStep::Replace { .. } | ChainStep::Concat(_)))
+                        && !(*pattern_folded != folded
+                            && (cased(std::slice::from_ref(&deleted)) || cased(&targets)))
+                    {
+                        let mut widened = targets.clone();
+                        for target in &targets {
+                            let chars: Vec<char> = target.chars().collect();
+                            for boundary in 1..chars.len() {
+                                let mut preimage: String =
+                                    chars[..boundary].iter().collect();
+                                preimage.push_str(&deleted);
+                                preimage.extend(&chars[boundary..]);
+                                if !widened.contains(&preimage) {
+                                    widened.push(preimage);
+                                }
+                            }
+                        }
+                        targets = widened;
+                        continue;
+                    }
+                }
                 let writes = targets
                     .iter()
                     .any(|target| replacement.contains(&fold(target)));
