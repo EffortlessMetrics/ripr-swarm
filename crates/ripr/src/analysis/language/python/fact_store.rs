@@ -118,7 +118,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `43`: each function owner records the imports of its own body that it
 /// calls (`local_import_callees`, #19926); `42` entries lack them, so a
 /// caller that imports the helper inside its body makes no cross-module edge.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "43";
+/// `44`: each test records the source of the same-module and same-class
+/// helpers it calls (`replacing_helpers`, #19495); `43` entries lack them, so
+/// a helper that replaces the owner method on its receiver is not read.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "44";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
