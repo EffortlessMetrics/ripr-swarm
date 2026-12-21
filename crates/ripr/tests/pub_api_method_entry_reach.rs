@@ -205,13 +205,14 @@ index 1111111..2222222 100644
     /// analysis root stays the package (#19993).
     fn below_work_tree(mut self, outer: &[(&str, &str)]) -> Result<Self, String> {
         let top = self.root.with_extension("top");
+        // Set first, so `Drop` also removes the work tree when setup fails.
+        self.outer = Some(top.clone());
         let package = top.join("pkg");
         std::fs::create_dir_all(top.join(".git"))
             .map_err(|error| format!("create work tree failed: {error}"))?;
         std::fs::rename(&self.root, &package)
             .map_err(|error| format!("move package below the work tree failed: {error}"))?;
         self.root = package;
-        self.outer = Some(top.clone());
         for (relative, text) in outer {
             let path = top.join(relative);
             if let Some(parent) = path.parent() {
