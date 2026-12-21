@@ -755,6 +755,26 @@ fn a_helper_that_calls_a_different_type_does_not_enter_the_chain() -> Result<(),
     )
 }
 
+/// A renamed import spells the type under another name; the helper hop reads
+/// only the type's own name (a named limit), so the rename is refused.
+#[test]
+fn a_helper_that_renames_the_type_does_not_enter_the_chain() -> Result<(), String> {
+    assert_refused(
+        Files::helper(),
+        Files::helper()
+            .edit(
+                "tests/util/mod.rs",
+                "pub(super) fn version(text: &str) -> Version {\n    Version::parse(text).unwrap()\n}",
+                "pub(super) fn version(text: &str) -> Version {\n    Renamed::parse(text).unwrap()\n}",
+            )?
+            .edit(
+                "tests/util/mod.rs",
+                "use semver_mirror::{",
+                "use semver_mirror::Version as Renamed;\nuse semver_mirror::{",
+            ),
+    )
+}
+
 /// The one-type-per-caller filter of the climb: a helper calling another
 /// once-declared type's `parse` is not a caller of `Version::parse`.
 #[test]
@@ -858,14 +878,23 @@ fn an_inherent_from_str_of_another_declared_type_does_not_stop_the_chain() -> Re
 
 const RENAMED_DEPENDENCY: &str = "[package]\nname = \"semver_mirror\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nalt = []\n\n[dev-dependencies]\nsemver_mirror = { path = \"other\", package = \"other\" }\n\n[workspace]\n";
 
+/// The same rename under a table the plain test-dependency reading never
+/// consults: only the manifest rule of the associated-function routes sees it.
+const RENAMED_TARGET_DEPENDENCY: &str = "[package]\nname = \"semver_mirror\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nalt = []\n\n[target.'cfg(unix)'.dev-dependencies]\nsemver_mirror = { path = \"other\", package = \"other\" }\n\n[workspace]\n";
+
 const RENAMED_LIB: &str = "[package]\nname = \"semver_mirror\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nname = \"mirror_lib\"\n\n[features]\nalt = []\n\n[workspace]\n";
 
 #[test]
 fn a_dependency_key_equal_to_the_import_root_may_be_another_crate() -> Result<(), String> {
-    for accepted in [Files::direct(), Files::helper()] {
+    for (accepted, manifest) in [
+        (Files::direct(), RENAMED_DEPENDENCY),
+        (Files::helper(), RENAMED_DEPENDENCY),
+        (Files::direct(), RENAMED_TARGET_DEPENDENCY),
+        (Files::helper(), RENAMED_TARGET_DEPENDENCY),
+    ] {
         let renamed = accepted
             .clone()
-            .with_file("Cargo.toml", RENAMED_DEPENDENCY)
+            .with_file("Cargo.toml", manifest)
             .with_file(
                 "other/Cargo.toml",
                 "[package]\nname = \"other\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
@@ -1157,7 +1186,8 @@ fn two_production_functions_of_the_helpers_name_keep_the_baseline_reading() -> R
     Ok(())
 }
 
-/// A unit test of the same file calls the private function itself.
+/// A unit test of the same file calls the private function itself and relates
+/// by its own route, whatever the integration-test helper does.
 #[test]
 fn a_unit_test_calling_the_private_function_keeps_its_relation() -> Result<(), String> {
     let unit = format!(
