@@ -825,3 +825,42 @@ fn a_guard_both_versions_panic_on_is_not_credited() -> Result<(), String> {
     assert!(moved.is_empty(), "moved: {moved:#?}");
     Ok(())
 }
+
+/// A guard that panics, wraps or underflows before the changed return is
+/// reached is not credited, also when it is an earlier guard than the changed
+/// one.
+#[test]
+fn an_unreadable_guard_before_the_changed_return_is_not_credited() -> Result<(), String> {
+    let rows = [
+        row(
+            "earlier_guard_divides_by_zero",
+            "pub fn calc(a: i32, b: i32) -> bool",
+            &[("a / b > 3", "false"), ("a > 0", "true/false")],
+            "helper(a) == a",
+            "assert_eq!(calc(5, 0), true);",
+        ),
+        row(
+            "taken_guard_overflows_at_the_boundary",
+            "pub fn calc(n: i32) -> bool",
+            &[("n + 1 > 5", "true/false")],
+            "expensive(n)",
+            "assert_eq!(calc(2147483647), true);",
+        ),
+        row(
+            "unsigned_guard_underflows",
+            "pub fn calc(n: u32) -> bool",
+            &[("n - 1 > 3", "true/false")],
+            "expensive(n)",
+            "assert_eq!(calc(0), true);",
+        ),
+    ];
+    let mut moved = Vec::new();
+    for row in rows {
+        let class = class_of(&row)?;
+        if class != Some(ExposureClass::WeaklyExposed) {
+            moved.push(format!("{}: {class:?}", row.name));
+        }
+    }
+    assert!(moved.is_empty(), "moved: {moved:#?}");
+    Ok(())
+}
