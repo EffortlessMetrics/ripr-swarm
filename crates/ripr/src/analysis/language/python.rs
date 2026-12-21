@@ -937,6 +937,12 @@ struct PythonTest {
     /// Same-file value helpers the body calls by bare name (#15350); filled
     /// by `value_helpers.rs` and read only as reach-only relations.
     value_helpers: Vec<value_helpers::PythonValueHelper>,
+    /// Source text of each same-module function and same-class method the
+    /// body calls by bare name or through `self.`, followed through their
+    /// own such calls (#19495): a helper can replace the owner method on a
+    /// receiver it is handed. Read only by the bound-receiver guard.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replacing_helpers: Vec<String>,
     parametrized: bool,
     /// The original single parametrization is a plain two-argument literal call.
     simple_literal_parametrize: bool,
