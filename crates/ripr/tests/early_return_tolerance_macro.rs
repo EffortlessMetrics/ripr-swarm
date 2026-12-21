@@ -523,6 +523,17 @@ fn controls() -> Vec<Row> {
             mod_attr: "#[cfg(feature = \"extra\")]\n",
             ..named("id_gated_module", base())
         },
+        file_level("id_imported_by_name", "use helpers::assert_delta;"),
+        {
+            // A local macro under a standard assertion's name.
+            let standard = MACRO.replace("assert_delta", "assert_eq");
+            let call = format!("assert_eq!(1.0, {CALL}, 0.1);");
+            rewritten(&macro_row("id_standard_macro_name", &standard), &call)
+        },
+        body_row(
+            "id_attribute_on_the_call",
+            &format!("#[allow(unused_must_use)]\n        {call}"),
+        ),
         body_row(
             "id_assert_eq_rebound_in_the_file",
             &format!("assert_eq!(1, 1);\n        {call}"),
@@ -648,6 +659,15 @@ fn controls() -> Vec<Row> {
         body_row("math_pin_far_wide_delta", &delta("7.0", Some("10.0"))),
         body_row("math_pin_near_neither", &delta("0.5", None)),
         f32_owner("math_f32_owner", &delta("1.0", None)),
+        {
+            // The two versions' difference from the pin overflows to infinity.
+            let big = |early: &str| str_owner(early, TAIL);
+            Row {
+                before: big("1e308"),
+                after: big("-1e308"),
+                ..body_row("math_difference_overflows", &delta("1e308", None))
+            }
+        },
         // The test's own context.
         body_row(
             "test_inside_if",

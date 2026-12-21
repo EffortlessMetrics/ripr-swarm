@@ -3380,8 +3380,9 @@ function, two changed lines, a non-literal early return, a nested or `else`
 return, and the real strsim `sorensen_dice` shape). Fixtures
 `rust_str_guard_early_return_exposed` and
 `rust_str_guard_early_return_skips_guard` are the corpus cases.
-Real strsim's own `assert_delta!` tests stay unread (#7089): only a plain exact
-pin is credited.
+Real strsim's own `assert_delta!` tests stay unread by this reading (#7089);
+the tolerance macro reading below credits that macro on the closed guard route
+only.
 
 #### Integer comparison guards with an opaque tail (#19534)
 
@@ -3446,6 +3447,69 @@ the return type, and a `&str` parameter beside an integer one is not read.
 Controls and the integer-rule parity rows, each with the class it read before
 this reading, are in `crates/ripr/tests/early_return_int_guard.rs`; fixture
 `rust_int_guard_early_return_exposed` is the corpus case.
+
+#### Same-file tolerance macros on the closed guard route (#19534)
+
+strsim's tests compare floats through a file-local macro rather than
+`assert_eq!`:
+
+```rust
+macro_rules! assert_delta {
+    ($x:expr, $y:expr) => { assert_delta!($x, $y, 1e-5); };
+    ($x:expr, $y:expr, $d:expr) => {
+        if ($x - $y).abs() > $d { panic!("assertion failed: ..."); }
+    };
+}
+// assert_delta!(normalized("", "x"), 1.0, 0.1);
+```
+
+The macro is an assertion only on the closed guard-return route: the owner is
+read by the `&str` emptiness reading or the integer comparison reading above,
+the changed line is an early-return float literal, and the call's arguments are
+literals that provably take the guard in both versions. Then the macro call is
+evaluated exactly, in `f64`, as `fails(v) = (x - y).abs() > d` with the owner
+call replaced by version `v`'s returned literal. The change reads `exposed`
+when `fails(old) != fails(new)` (one version passes, the other panics) and
+keeps its earlier class otherwise, for example when a wide delta accepts both
+values.
+
+Every part fails closed (anything unproven keeps the row's earlier class):
+- identity: the file contains exactly one `macro_rules!` of the name, at module
+  item position under the shared supported item context, with no attribute, no
+  `r#` name, not a standard macro name, not imported, no `#[macro_use]` and no
+  user `panic` macro anywhere in the file. The call is a bare plain statement
+  of a test function, in the definition's textual scope, without attributes;
+- shape: the matchers are distinct `$x:expr` fragments. The three-fragment arm
+  is exactly `if ($L - $R).abs() > $D { panic!(STRING ..); }` with `$D` its
+  third fragment, `$L`/`$R` its first two in either order; the optional
+  two-fragment arm is exactly `NAME!($a, $b, FLOAT);`. A third arm, a repeated
+  arity, `>=`, `<` or any other body refuses the macro;
+- call: two or three top-level arguments, exactly one a float literal (the
+  pinned value, optionally negated) and the other the owner call, the delta a
+  single float literal (the two-argument form uses the macro's default);
+- arithmetic: literals are `f64` only (an `f64` suffix, no other suffix, no
+  `inf`/`nan`), all values and the difference must be finite and NaN never
+  compares as failing. Owners returning `f32` are never closed-read (both
+  closed readers refuse non-`f64` float returns), so `f32` is not credited;
+- the test-level gates of the exact-pin route apply unchanged: both versions'
+  literal exit must be the same guard (equal exits), the assertion must be on
+  the eager path and reached, every other macro call in the test must be a
+  verified call of this macro (an unrelated opaque macro, a renamed import or
+  a rebound `assert_eq!` refuses), and the function must not always fail.
+
+The reading lives only in the oracle-fact nomination (`tolerance_pins`, as for
+the claims-payload macros): the extractor still lists no oracle for the call,
+no shared reader such as the projected operands changes, and no assertion is
+credited anywhere else. The macro expands `$x` twice, but the second use is
+inside the panic arm, so the owner call runs once on the passing path.
+
+Recorded limits: a macro defined inside a function, behind `#[macro_export]` or
+`#[cfg(test)]`, a `>=` comparison, `f32`, and a tolerance macro imported from
+another file are not read. Doctest, proptest and lexical-fallback subjects are
+refused by code but have no control row. Controls, with the class each read
+before this reading, are in `crates/ripr/tests/early_return_tolerance_macro.rs`;
+fixtures `rust_tolerance_macro_early_return_exposed` and
+`rust_tolerance_macro_early_return_wide_delta_weak` are the corpus cases.
 
 ### Manifest-rebound standard assertion roots (#10150)
 
