@@ -44,6 +44,10 @@ pub(super) struct Bindings {
     zero: Vec<String>,
     /// Whether a call of the owner's name through a path is the owner.
     qualified: bool,
+    /// The test body or its file declares or imports an item named like a
+    /// primitive integer type (`type u8 = u16;`), so a cast's spelling does
+    /// not establish its type and no integer method is read (#20053 review).
+    primitive_shadowed: bool,
 }
 
 /// Rounds of `let` aliasing and folding read from a test body: a chain of
@@ -93,15 +97,47 @@ pub(super) fn result_bindings(
         .collect::<Vec<_>>();
     // A `const` declared in the test body shadows the file's constant of the
     // same name: it is a zero exactly when its own initializer is.
+    // A zero describes a name only where every mention of the name sits in
+    // the declaring block, after the declaration for a `let`: a zero in one
+    // block says nothing about a same-named item read in a sibling block
+    // (#20053 review).
+    let mentions = |name: &str| {
+        tree.syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT && token.text() == name)
+            .map(|token| token.text_range())
+            .collect::<Vec<_>>()
+    };
+    let in_scope = |declaration: &ra_ap_syntax::SyntaxNode,
+                    name_range: ra_ap_syntax::TextRange,
+                    name: &str,
+                    ordered: bool| {
+        let Some(block) = declaration
+            .ancestors()
+            .skip(1)
+            .find_map(ast::BlockExpr::cast)
+        else {
+            return false;
+        };
+        let block = block.syntax().text_range();
+        let declared_end = declaration.text_range().end();
+        mentions(name).into_iter().all(|range| {
+            range == name_range
+                || (block.contains_range(range) && (!ordered || range.start() >= declared_end))
+        })
+    };
     let body_consts: Vec<(String, bool)> = tree
         .syntax()
         .descendants()
         .filter_map(ast::Const::cast)
         .filter_map(|item| {
-            let name = item.name()?.text().to_string();
+            let name_node = item.name()?;
+            let name = name_node.text().to_string();
             let is_zero = item
                 .body()
-                .is_some_and(|value| literal_text(&value).as_deref() == Some("0"));
+                .is_some_and(|value| literal_text(&value).as_deref() == Some("0"))
+                && in_scope(item.syntax(), name_node.syntax().text_range(), &name, false);
             Some((name, is_zero))
         })
         .collect();
@@ -135,6 +171,7 @@ pub(super) fn result_bindings(
         let Some(name) = pat.name().map(|name| name.text().to_string()) else {
             continue;
         };
+        let name_range = pat.name().map(|name| name.syntax().text_range());
         if pat.mut_token().is_none()
             && pat.ref_token().is_none()
             && pattern_count(&name) == 1
@@ -142,16 +179,23 @@ pub(super) fn result_bindings(
             && binding
                 .initializer()
                 .is_some_and(|value| literal_text(&value).as_deref() == Some("0"))
+            && name_range.is_some_and(|range| in_scope(binding.syntax(), range, &name, true))
         {
             zero.insert(name);
         }
     }
     let zero = zero.into_iter().collect();
+    let primitive_shadowed = declares_integer_type_name(&tree)
+        || scope.file_source().is_some_and(|source| {
+            parse_clean_source_file_memoized(source)
+                .is_none_or(|file| declares_integer_type_name(&file.tree()))
+        });
     let mut bound = Bindings {
         call,
         folded: Vec::new(),
         zero,
         qualified,
+        primitive_shadowed,
     };
     // Each round reads one more hop of immutable, once-bound names: an alias
     // of a call name stays a call name, a value that folds the call away (or
@@ -297,26 +341,32 @@ pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &Bindings)
             })
         })
         .map(|path| path.syntax().clone());
-    calls.chain(names).any(|site| {
-        let mut child = site;
-        while child != *root.syntax() {
-            let Some(parent) = child.parent() else {
-                return false;
-            };
-            if let Some(binary) = ast::BinExpr::cast(parent.clone())
-                && step_discards(&binary, &child, bound)
-            {
-                return true;
+    // Every owner site must be discarded: one folded call beside another
+    // that still reaches the value (`(over(q) as u32).min(0) + over(q) as
+    // u32`) leaves the operand open (#20053 review).
+    let sites: Vec<_> = calls.chain(names).collect();
+    !sites.is_empty()
+        && sites.into_iter().all(|site| {
+            let mut child = site;
+            while child != *root.syntax() {
+                let Some(parent) = child.parent() else {
+                    return false;
+                };
+                if let Some(binary) = ast::BinExpr::cast(parent.clone())
+                    && step_discards(&binary, &child, bound)
+                {
+                    return true;
+                }
+                if let Some(method) = ast::MethodCallExpr::cast(parent.clone())
+                    && !bound.primitive_shadowed
+                    && method_discards(&method, &child)
+                {
+                    return true;
+                }
+                child = parent;
             }
-            if let Some(method) = ast::MethodCallExpr::cast(parent.clone())
-                && method_discards(&method, &child)
-            {
-                return true;
-            }
-            child = parent;
-        }
-        false
-    })
+            false
+        })
 }
 
 fn is_owner_call(call: &ast::CallExpr, owner: &str, qualified: bool) -> bool {
@@ -427,6 +477,51 @@ fn method_discards(method: &ast::MethodCallExpr, child: &ra_ap_syntax::SyntaxNod
     }
 }
 
+/// Whether `file` declares, or imports by name, an item spelled like a
+/// primitive integer type: such an item shadows the primitive in casts.
+fn declares_integer_type_name(file: &ast::SourceFile) -> bool {
+    file.syntax().descendants().any(|node| {
+        let name = if let Some(item) = ast::TypeAlias::cast(node.clone()) {
+            item.name().map(|name| name.text().to_string())
+        } else if let Some(item) = ast::Struct::cast(node.clone()) {
+            item.name().map(|name| name.text().to_string())
+        } else if let Some(item) = ast::Enum::cast(node.clone()) {
+            item.name().map(|name| name.text().to_string())
+        } else if let Some(item) = ast::Union::cast(node.clone()) {
+            item.name().map(|name| name.text().to_string())
+        } else if let Some(item) = ast::Trait::cast(node.clone()) {
+            item.name().map(|name| name.text().to_string())
+        } else if let Some(rename) = ast::Rename::cast(node.clone()) {
+            rename.name().map(|name| name.text().to_string())
+        } else if let Some(tree) = ast::UseTree::cast(node) {
+            tree.path()
+                .filter(|_| tree.rename().is_none() && tree.use_tree_list().is_none())
+                .and_then(|path| path.segment()?.name_ref())
+                .map(|name| name.text().to_string())
+        } else {
+            None
+        };
+        name.is_some_and(|name| is_integer_type_name(&name))
+    })
+}
+
+fn is_integer_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "u8" | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+    )
+}
+
 /// The primitive integer type `expr` (in parentheses or not) is cast to.
 fn integer_cast_type(expr: &ast::Expr) -> Option<String> {
     let mut expr = expr.clone();
@@ -444,21 +539,7 @@ fn integer_cast_type(expr: &ast::Expr) -> Option<String> {
         return None;
     }
     let name = path.segment()?.name_ref()?.text().to_string();
-    matches!(
-        name.as_str(),
-        "u8" | "u16"
-            | "u32"
-            | "u64"
-            | "u128"
-            | "usize"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "i128"
-            | "isize"
-    )
-    .then_some(name)
+    is_integer_type_name(&name).then_some(name)
 }
 
 /// `expr` without its parentheses and prefix negations (`-0.0`, `(-1)`): the

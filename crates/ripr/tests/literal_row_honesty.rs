@@ -696,6 +696,19 @@ fn residual_controls() -> Vec<Case> {
                 "        for (q, e) in [(10, 1u32), (9, 0)] {\n            const ZERO: u32 = 1;\n            assert_eq!(over(q) as u32 * ZERO, e);\n        }",
             )
         },
+        // #20053 review: a zero declared in another block. The second-owner-call
+        // and shadowed-integer-name cases are pinned by unit tests: neither
+        // shape pairs a boundary assertion on main either.
+        Case {
+            top: "\nconst Z: u32 = 1;\n",
+            ..control(
+                "test-local const zero in a sibling block",
+                &OVER,
+                PREDICATE,
+                "",
+                "        for (q, e) in [(10, 1u32), (9, 0)] {\n            {\n                const Z: u32 = 0;\n                let _ = Z;\n            }\n            assert_eq!(over(q) as u32 * Z, e);\n        }",
+            )
+        },
         control(
             "first power",
             &OVER,

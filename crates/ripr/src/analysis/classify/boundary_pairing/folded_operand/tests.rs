@@ -422,3 +422,73 @@ fn a_constant_integer_method_discards_the_call() {
         assert!(!collapses_owner_call(operand, "over", &none), "{operand}");
     }
 }
+
+/// #20053 review: a zero declared in a sibling block, or read before its
+/// `let`, describes nothing at the assertion.
+#[test]
+fn a_test_local_zero_holds_only_in_its_own_block() {
+    for body in [
+        "{ const Z: u32 = 0; let _ = Z; } assert_eq!(over(q) as u32 * Z, e);",
+        "{ let z = 0u32; let _ = z; } assert_eq!(over(q) as u32 * z, e);",
+        "assert_eq!(over(q) as u32 * z, e); let z = 0u32;",
+    ] {
+        assert!(bindings(body).zero.is_empty(), "{body}");
+    }
+    // A zero inside a loop body describes the uses in that body.
+    let looped = bindings("for q in [9] { let z = 0u32; assert_eq!(over(q) as u32 * z, 0); }");
+    assert_eq!(looped.zero, ["z"]);
+}
+
+/// #20053 review: every owner site must be discarded, and an integer name
+/// that the file shadows is no primitive cast.
+#[test]
+fn a_fold_needs_every_owner_site_and_a_real_primitive() {
+    let none = Bindings::default();
+    assert!(!collapses_owner_call(
+        "(over(q) as u32).min(0) + over(q) as u32",
+        "over",
+        &none
+    ));
+    assert!(!collapses_owner_call(
+        "over(q) as u32 * 0 + over(q) as u32",
+        "over",
+        &none
+    ));
+    assert!(collapses_owner_call(
+        "(over(q) as u32).min(0) + over(q) as u32 * 0",
+        "over",
+        &none
+    ));
+    for source in [
+        "type u8 = u16;\n#[test]\nfn t() {}\n",
+        "use other::u8;\n#[test]\nfn t() {}\n",
+        "use other::wide as u8;\n#[test]\nfn t() {}\n",
+        "struct u8;\n#[test]\nfn t() {}\n",
+    ] {
+        let scope = FoldScope::of_source(source, 2);
+        let bound = result_bindings(
+            "assert_eq!((over(q) as u8).checked_shl(8), e);",
+            "over",
+            false,
+            scope,
+        );
+        assert!(bound.primitive_shadowed, "{source}");
+        assert!(
+            !collapses_owner_call("(over(q) as u8).checked_shl(8)", "over", &bound),
+            "{source}"
+        );
+    }
+    let plain = FoldScope::of_source("#[test]\nfn t() {}\n", 1);
+    let bound = result_bindings(
+        "assert_eq!((over(q) as u8).checked_shl(8), e);",
+        "over",
+        false,
+        plain,
+    );
+    assert!(!bound.primitive_shadowed);
+    assert!(collapses_owner_call(
+        "(over(q) as u8).checked_shl(8)",
+        "over",
+        &bound
+    ));
+}
