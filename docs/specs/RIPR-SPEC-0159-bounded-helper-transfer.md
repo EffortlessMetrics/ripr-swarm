@@ -1137,6 +1137,9 @@ Named limits (each keeps its reading, none is claimed as covered):
   the helper body (`format!`, `vec!`), a `'static` lifetime in a hop body
   (read as the `static` item keyword), a `#[should_panic]` test, a
   `::core::str::FromStr` or renamed (`FromStr as Parse`) spelling of the trait.
+  A `type $name = ..;` inside a macro body is an alias of unknown name, so a
+  workspace that has one and also has any inherent `from_str` refuses the
+  standard `FromStr` hop.
 - A related test that was linked only by a name token before can leave the
   list once a call-shaped relation exists for the owner; the real chain a
   dropped test takes (for semver, `req(..)` through `VersionReq::parse` and
