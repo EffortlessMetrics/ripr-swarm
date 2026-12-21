@@ -72,6 +72,9 @@ fn literal_respellings_are_behavior_neutral() {
         ("return x1;", "return x01;"),
         ("return v2;", "return v2.0;"),
         ("return v2;", "return v2e0;"),
+        // A legacy octal-style literal is not its decimal reading.
+        ("return x + 010;", "return x + 10;"),
+        ("return x + 010;", "return x + 8;"),
     ] {
         assert_eq!(shape(old, new), None, "{old} -> {new}");
     }

@@ -386,6 +386,11 @@ fn read_numeric_literal(chars: &[char], start: usize) -> Option<(String, String,
     } else if let Some(bin) = cleaned.strip_prefix("0b").or(cleaned.strip_prefix("0B")) {
         u128::from_str_radix(bin, 2).ok()
     } else if !cleaned.contains(['.', 'e', 'E']) {
+        if cleaned.len() > 1 && cleaned.starts_with('0') && cleaned.as_bytes()[1].is_ascii_digit() {
+            // A legacy octal-style literal (`010` is 8, not 10); decimal
+            // parsing would misread its value, so decline the line.
+            return None;
+        }
         cleaned.parse::<u128>().ok()
     } else {
         None
