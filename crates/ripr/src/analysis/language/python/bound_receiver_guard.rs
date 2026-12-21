@@ -1172,6 +1172,9 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
         _ => {}
     });
     super::module_constants::visit_exprs_in_statements(&body, &mut |expr| {
+        if let Expr::Call(call) = expr {
+            replaced |= instance_dict_call_writes(call, method);
+        }
         if let Expr::Call(call) = expr
             && let Some(callee) = callee_text(&call.func)
             && names_patch_api(&callee)
@@ -1353,6 +1356,42 @@ fn target_has_attr(target: &Expr, method: &str) -> bool {
         Expr::Tuple(tuple) => tuple.elts.iter().any(|elt| target_has_attr(elt, method)),
         Expr::List(list) => list.elts.iter().any(|elt| target_has_attr(elt, method)),
         Expr::Starred(starred) => target_has_attr(&starred.value, method),
+        _ => false,
+    }
+}
+
+/// #19495: whether `call` writes the method into an instance dict through a
+/// call: `c.__dict__.update(add=f)`, `vars(c).update({"add": f})`,
+/// `c.__dict__.setdefault("add", f)`. A `**` keyword, a positional argument
+/// that is not a dict literal, or a key ripr cannot read may name the method.
+fn instance_dict_call_writes(call: &ast::ExprCall, method: &str) -> bool {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    if !is_instance_dict(&attribute.value) {
+        return false;
+    }
+    let key_may_name = |key: &Expr| match key {
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(text) => text.as_str() == method,
+            _ => false,
+        },
+        _ => true,
+    };
+    match attribute.attr.as_str() {
+        "update" => {
+            call.keywords
+                .iter()
+                .any(|keyword| keyword.arg.as_deref().is_none_or(|name| name == method))
+                || call.args.iter().any(|argument| match argument {
+                    Expr::Dict(dict) => dict
+                        .keys
+                        .iter()
+                        .any(|key| key.as_ref().is_none_or(key_may_name)),
+                    _ => true,
+                })
+        }
+        "setdefault" => call.args.first().is_some_and(key_may_name),
         _ => false,
     }
 }

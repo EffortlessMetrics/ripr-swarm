@@ -1481,7 +1481,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    constant (`c.__dict__["add"] = f`, `vars(c)["add"] = f`), a patch call that
    names the method as a keyword (`patch.multiple(c, add=f)`), and a
    `setattr`-style call whose name argument is not a string constant
-   (`setattr(c, name, f)`) (#19495 item 3). A replacement made inside a
+   (`setattr(c, name, f)`) (#19495 item 3). An instance-dict call that may
+   write the method withholds too: `.update(...)` with a keyword naming it,
+   a `**` keyword, a non-literal positional argument or a dict literal key
+   that is the name or not a string constant (`c.__dict__.update(add=f)`),
+   and `.setdefault(...)` whose first argument is the name or not a string
+   constant (#19495). A replacement made inside a
    helper the test calls is read the same way: each module-level function
    the test calls by bare name and each method of the test's own class it
    calls through `self.`, followed through those helpers' own such calls (at

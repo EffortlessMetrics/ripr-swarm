@@ -1182,3 +1182,234 @@ pub fn cli_projection_parity(fixture: &BoundaryFixture) -> RowReport {
         &root_arg,
     )
 }
+
+/// Minimal JSON-RPC driver for `ripr mcp --stdio` (#6307 slice 2). One
+/// request is in flight at a time; replies are matched by `id`.
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl McpSession {
+    fn spawn(fixture: &BoundaryFixture) -> Result<Self, String> {
+        use std::io::{BufRead, BufReader};
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&fixture.root)
+            .args(["mcp", "--stdio", "--root", &fixture.root_arg()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| format!("spawn ripr mcp: {error}"))?;
+        let stdin = child.stdin.take().ok_or("mcp stdin missing")?;
+        let stdout = child.stdout.take().ok_or("mcp stdout missing")?;
+        let (sender, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut session = Self {
+            child,
+            stdin,
+            lines,
+        };
+        let init = session.call(
+            "init",
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "ripr-conformance", "version": "1" }
+            }),
+        )?;
+        if init.get("error").is_some() {
+            return Err(format!("mcp initialize failed: {init}"));
+        }
+        session.notify("notifications/initialized")?;
+        Ok(session)
+    }
+
+    fn send(&mut self, value: &Value) -> Result<(), String> {
+        use std::io::Write;
+        let mut bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
+        self.stdin
+            .write_all(&bytes)
+            .map_err(|error| format!("mcp write: {error}"))
+    }
+
+    fn notify(&mut self, method: &str) -> Result<(), String> {
+        self.send(&serde_json::json!({"jsonrpc": "2.0", "method": method}))
+    }
+
+    fn call(&mut self, id: &str, method: &str, params: Value) -> Result<Value, String> {
+        self.send(&serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": method, "params": params
+        }))?;
+        let deadline = std::time::Duration::from_secs(180);
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(deadline)
+                .map_err(|error| format!("mcp reply timeout for {id}: {error}"))?;
+            let value: Value =
+                serde_json::from_str(&line).map_err(|error| format!("mcp json: {error}"))?;
+            if value.get("id") == Some(&serde_json::json!(id)) {
+                return Ok(value);
+            }
+        }
+    }
+
+    fn call_tool(&mut self, id: &str, name: &str, arguments: Value) -> Result<Value, String> {
+        let reply = self.call(
+            id,
+            "tools/call",
+            serde_json::json!({ "name": name, "arguments": arguments }),
+        )?;
+        if reply.get("error").is_some() {
+            return Err(format!("{name} protocol error: {reply}"));
+        }
+        reply
+            .pointer("/result/structuredContent")
+            .cloned()
+            .ok_or_else(|| format!("{name} omitted structuredContent: {reply}"))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Slice 2: the MCP surface must project the same finding subject the CLI
+/// check produced for the same fixture and diff source.
+pub fn mcp_projection_parity(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "mcp_projection_parity",
+            "projection parity (MCP)",
+            "ripr mcp --stdio",
+            true,
+            true,
+            result,
+            reason,
+            "same finding subject via MCP",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let check = match run_ripr(
+        &fixture.root,
+        &["check", "--root", &root_arg, "--worktree", "--json"],
+    ) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let report = match parse_json_output(&check) {
+        Ok(value) => value,
+        Err(reason) => return fail(RowResult::InstrumentFailure, &reason, "invalid json", ""),
+    };
+    // The MCP list projects a finding under its canonical gap id when the
+    // producer assigned one, else the finding id (`canonical_id_of`), so
+    // parity accepts either spelling of the same subject.
+    let cli_id = report["findings"]
+        .as_array()
+        .and_then(|findings| findings.first())
+        .and_then(|finding| {
+            finding["canonical_gap"]["id"]
+                .as_str()
+                .or_else(|| finding["id"].as_str())
+        })
+        .unwrap_or_default()
+        .to_string();
+    if cli_id.is_empty() {
+        // Parity cannot be established without a CLI subject; the fixture
+        // setup failed to produce one, so the row must not pass.
+        return fail(
+            RowResult::InstrumentFailure,
+            "check produced no finding to project through MCP",
+            "no cli finding",
+            "",
+        );
+    }
+    let mut session = match McpSession::spawn(fixture) {
+        Ok(session) => session,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "mcp spawn failed",
+                &cli_id,
+            );
+        }
+    };
+    let refresh = match session.call_tool(
+        "refresh",
+        "ripr_refresh",
+        serde_json::json!({ "source": "worktree" }),
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "refresh failed",
+                &cli_id,
+            );
+        }
+    };
+    if refresh.pointer("/snapshot/analysis_status") == Some(&serde_json::json!("not_analyzed"))
+        || refresh
+            .pointer("/snapshot/total_items")
+            .and_then(Value::as_u64)
+            .is_none_or(|total| total == 0)
+    {
+        // The CLI subject exists, so an MCP surface that analyzed nothing
+        // has failed parity; it must not pass as a limitation.
+        return fail(
+            RowResult::WrongSubject,
+            "mcp refresh analyzed nothing on the worktree source",
+            "not_analyzed or zero items",
+            &cli_id,
+        );
+    }
+    let listed = match session.call_tool("list", "ripr_list_gaps", serde_json::json!({})) {
+        Ok(value) => value,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "list failed", &cli_id),
+    };
+    let matched = listed["items"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["canonical_id"].as_str() == Some(cli_id.as_str())
+                || item["id"].as_str() == Some(cli_id.as_str())
+        })
+    });
+    if !matched {
+        return fail(
+            RowResult::WrongSubject,
+            "mcp gap list did not carry the check finding id",
+            "different subject via MCP",
+            &cli_id,
+        );
+    }
+    row!(
+        "mcp_projection_parity",
+        "projection parity (MCP)",
+        "ripr mcp --stdio",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "mcp refresh and gap list projected the check finding subject",
+        "same finding subject via MCP",
+        "gap listed via MCP with the check finding id",
+        &cli_id,
+        &root_arg,
+    )
+}

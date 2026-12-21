@@ -9,8 +9,9 @@ Additional contract: #19495 item 3; RIPR-SPEC-0108 (honesty corpus).
 `Counter.bump` returns `by + 2`. The edit changes the added amount. The test
 replaces the method through the instance dict
 (`counter.__dict__["bump"] = lambda by: 5`) and asserts
-`counter.bump(3) == 5`, so the owner never runs. The real test passes before
-and after the edit.
+`counter.bump(3) == 5`, so the owner never runs. A second test writes the
+same stand-in through a call, `counter.__dict__.update(bump=lambda by: 5)`.
+Both tests pass before and after the edit.
 
 ## When
 
@@ -19,8 +20,9 @@ Analyze the committed change in `diff.patch`.
 ## Then
 
 The finding stays `weakly_exposed`: a write to the receiver's `__dict__` (or
-`vars(receiver)`) under the method's name withholds the bound-receiver credit,
-like an assignment to `<receiver>.bump`.
+`vars(receiver)`) under the method's name, by subscript or through
+`.update(...)` / `.setdefault(...)`, withholds the bound-receiver credit, like
+an assignment to `<receiver>.bump`.
 
 ```expected-classes
 probe:app_counter.py:python_preview:b1a2e2d0 -> weakly_exposed

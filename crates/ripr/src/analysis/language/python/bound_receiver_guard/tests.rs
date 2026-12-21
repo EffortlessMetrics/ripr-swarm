@@ -285,6 +285,21 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
     )?);
     assert!(replaces("    setattr(c, name, lambda by: 5)", "bump")?);
     assert!(replaces("    monkeypatch.setattr(c, name, f)", "bump")?);
+    // #19495: a call that writes the instance dict.
+    assert!(replaces(
+        "    c.__dict__.update(bump=lambda by: 5)",
+        "bump"
+    )?);
+    assert!(replaces("    vars(c).update({'bump': f})", "bump")?);
+    assert!(replaces("    c.__dict__.update({name: f})", "bump")?);
+    assert!(replaces("    c.__dict__.update(**stubs)", "bump")?);
+    assert!(replaces("    c.__dict__.update(stubs)", "bump")?);
+    assert!(replaces("    c.__dict__.setdefault('bump', f)", "bump")?);
+    assert!(!replaces("    c.__dict__.update(other=1)", "bump")?);
+    assert!(!replaces("    vars(c).update({'other': 1})", "bump")?);
+    assert!(!replaces("    c.__dict__.setdefault('other', 1)", "bump")?);
+    assert!(!replaces("    d.update(bump=1)", "bump")?);
+    assert!(!replaces("    c.__dict__.get('bump')", "bump")?);
     assert!(!replaces("    c.__dict__['other'] = 1", "bump")?);
     assert!(!replaces("    c.__dict__[0] = 1", "bump")?);
     assert!(!replaces("    d['bump'] = 1", "bump")?);
