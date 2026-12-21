@@ -2,9 +2,9 @@
 //! calls (#19954), reusing the alias-form gates from #19762 (#19634).
 
 use super::{
-    CrateLayout, anchored_rest,     declaration_chain_reaches_file_for_caller, has_path_attribute, is_plain_integration_test,
-    module_path_of, own_crate_names_of, package_key_in, package_remaps_owner_module_paths,
-    source_may_splice_items, under_tests_dir,
+    CrateLayout, anchored_rest, declaration_chain_reaches_file_for_caller, has_path_attribute,
+    is_plain_integration_test, module_path_of, own_crate_names_of, package_key_in,
+    package_remaps_owner_module_paths, source_may_splice_items, under_tests_dir,
 };
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::{RustIndex, TestSummary};
