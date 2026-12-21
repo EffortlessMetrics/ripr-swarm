@@ -4383,25 +4383,89 @@ assertions. This repair shares the existing callback without that larger migrati
     `[(0, 0)]` stays below `exposed` and `[(2, 6)]` reads `exposed`; given
     `fn over2(a: u32, b: u32) -> bool { a >= 10 && b > 10 }` changed from
     `a > 10`, `assert_eq!(over2(10, 10), false)` stays below `exposed`
-    because `b > 10` is false. Unrelated items in a nested block (`const K` in
-    a `for` body, `use std::collections::HashMap;`, `use super::over;`), a
-    helper whose only exit is on an error branch or follows a statement that
-    can leave it (`if x > 5 { return; }`, `Err::<(), u32>(x)?;`, a `break` out
-    of its loop), a helper with a path that does not exit, and a local
-    variable named like an exiting helper do not withhold `exposed`, while a
-    helper in the parent module reached by `use super::*` that exits at its
-    top level does. A `10u8 as u32` row is read as `10` but, since #16114,
-    pairs with no assertion. Residual limits, tracked in #19595, are missed
-    refusals unless noted: after an early exit the return-value family still
-    credits the boundary literal of a pin that never runs; a `?` on a bound
-    always-`Err` value, a zero spelled `* ZERO` or `* -0.0`, a float `% 1.0`
-    of an integer-derived value, a qualified owner call or three `let` hops in
-    a folded oracle, an exit inside a compound operand of a helper, and
-    exiting helpers reached as values, aliases, associated functions, nested
-    or re-exported modules or through another scope are not read. A local
-    closure named like an exiting helper, a `?` or `return` inside a macro
-    argument of a helper, and an inner block's `use super::over;` under an
-    outer block's rebinding item over-refuse.
+    because `b > 10` is false. Unrelated items in a nested block (`const K`
+    in a `for` body, `use std::collections::HashMap;`, `use super::over;`),
+    a helper whose only exit is on an error branch
+    or follows a statement that can leave it (`if x > 5 { return; }`,
+    `Err::<(), u32>(x)?;`, a `break` out of its loop), a helper with a path
+    that does not exit, and a local variable named like an exiting helper do
+    not withhold
+    `exposed`, while a helper in the parent module reached by `use super::*`
+    that exits at its top level does. A `10u8 as u32` row is read as `10`
+    but, since #16114, pairs with no assertion.
+    Also none of these reads `exposed` (#19595): a folded oracle through a
+    crate-qualified owner call whose identity the shared call identity
+    resolves (`crate::over(q) as u32 * 0`), through a folded `let` name inside
+    a larger operand built from folded names and literals alone
+    (`a + 0`, `a.min(5)`, `(a, 1)` after `let a = over(q) as u32 * 0;`, but
+    `a + over(q) as u32` still reads the owner), through a chain of `let`
+    aliases or folded values (read to a bounded depth), through a
+    prefix-negated literal (`* -0.0`, `% -1`) or through a same-file
+    `const ZERO: u32 = 0;` multiplier; a helper whose exit sits inside a
+    tuple, array, struct literal, cast or non-short-circuit operand (not an
+    `[x; n]` repeat or the right side of `&&` / `||`), a helper that ends in
+    `while true { exit }` or in a labeled `loop { exit }` (a `break` out of
+    it is read first), `Some(1).map(f)` and `Ok(1).and_then(f)` for an
+    exiting `f` (an iterator adaptor is lazy and is not read), an associated
+    function `H::f()` of an inherent `impl`, a function of an inline module
+    (`m::f()`, `m::outer()` through `m::inner()`), a helper imported by
+    `use super::h::f` or `use m::f`, a function-pointer alias bound once by
+    `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
+    (`let r: Result<(), &str> = Err("x"); r?;`). After a root `panic!`,
+    `unreachable!`, an always-failing `?`, a process exit, a root `return` or
+    a call of an exiting helper, the return-value family no longer credits a
+    boundary literal pinned in an assertion that follows it, as the predicate
+    family already did: the assertion's calls and literals are dropped from
+    the facts the activation and infection stages read. A root plain or
+    `unsafe` block whose own statements diverge (`{ std::process::exit(0); }`,
+    `{ panic!("x"); }`, nested to any depth) and a root `let` whose
+    initializer diverges (`let _x: u32 = std::process::exit(0);`) end the run
+    like a root statement; a block holding only quiet statements does not,
+    and a `let` bound to a `todo!()` or `unimplemented!()` placeholder that a
+    later statement reads keeps the unfilled-placeholder reading
+    (RIPR-SPEC-0231). Pins inside a plain block before its exit still run. A
+    `?` or `return` inside a macro argument of a helper leaves it, so such a
+    helper is no longer read as exiting, unless the outermost macro argument
+    holds a closure-like token (`|`, `||`, `move`, `async`, `fn`, `static`)
+    anywhere in it: a closure body's braces are a nested token tree the
+    reading cannot tie to its closure, so every `?` and `return` in that whole
+    argument is read as the closure's own (`vec![(|| { return 1; })()]`,
+    `vec![async { return 1; }]`) and the helper stays exiting. Controls that stay `exposed`: a path call of a different module
+    (`n::f()` next to an exiting `m::f`), an associated function that exits
+    only on a branch, a function-pointer alias of a quiet helper, a labeled
+    loop that breaks before its exit, `x && finish()` called with `false`, and
+    a lazy iterator adaptor.
+    Residual limits that remain, each a missed refusal rather than a
+    downgrade: the return-value family still credits a boundary literal
+    pinned in an assertion that only a branch, a `match` arm, a loop or a
+    closure may skip (`if cond { assert_eq!(over(10), true); }`), since
+    whether it runs depends on a value ripr does not evaluate, and a literal
+    on a `let` line after an unconditional exit (`let r = over(10);`) keeps
+    its credit because only the assertion lines are dropped; a chain of more
+    than eight `let` hops; a zero named by a constant that is not a
+    same-file integer literal `const` (`const ZERO: f64 = 0.0`, a constant
+    of another file, a `static`); a helper handed to any other value
+    consumer (a bound `Option`, `map_or`, `unwrap_or_else`, `for_each`), a
+    path through `self::`, `crate::` or `super::`, `Self::f()`, a trait or
+    generic `impl`, a function-pointer alias held by a `const` or `static`
+    or bound `mut`, a pointer chain of more than eight aliases, and a helper
+    reached through a function of another scope that spells its callee by
+    such a path are not followed. A local closure named like an exiting helper
+    over-refuses, and so does an inner block's `use super::over;` under an
+    outer block's rebinding item. Over-refusals, each a downgrade of a test that may
+    discriminate: `assert_eq!(over(10), over(9) as u32 * 0 == 0)` loses its
+    predicate reading because one operand folds away and the other is not
+    read separately (the folded call's input stays in the same line's
+    facts, so reading the operands apart would need per-call facts), and a
+    float remainder by `1.0` of a value cast from an integer or `bool`
+    (`over(q) as f64 % 1.0`) is read as keeping a fraction, since the cast
+    does not show the owner's return type; the whole macro argument that
+    holds any closure-like token, including a bitwise `|`, is read as not
+    leaving; a helper whose `exit(..)` or call carries pins inside its own
+    argument block (`exit({ assert_eq!(over(10), true); 0 })`) is read as
+    exiting before them; and generic impls (`impl H<u8>` and `impl H<u16>`)
+    share one `H::f` name, so a quiet one is read as exiting when the other
+    exits.
 
 ## Test Mapping
 
