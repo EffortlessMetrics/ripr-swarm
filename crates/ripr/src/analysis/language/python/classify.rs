@@ -3649,14 +3649,33 @@ fn classify_change_for_owner_inner<'a>(
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(class_name, method)| {
-                    related_candidates.iter().any(|candidate| {
+                    // Only the wrong-class shape fires the add-a-test step:
+                    // a related test calls the same method through a
+                    // different class qualifier (`PaymentProcessor.validate`)
+                    // and none calls it on a receiver bound to this class.
+                    let other_class_call = related_candidates.iter().any(|candidate| {
+                        candidate
+                            .test
+                            .body_text
+                            .match_indices(&format!(".{method}("))
+                            .any(|(index, _)| {
+                                let before = &candidate.test.body_text[..index];
+                                let qualifier = before
+                                    .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                                    .next()
+                                    .unwrap_or_default();
+                                !qualifier.is_empty() && qualifier != class_name
+                            })
+                    });
+                    let bound = related_candidates.iter().any(|candidate| {
                         body_calls_method_on_owner_bound_receiver(
                             &candidate.test.body_text,
                             class_name,
                             method,
                         ) || !owner_method_bound_locals(candidate.test, owner, class_name, method)
                             .is_empty()
-                    })
+                    });
+                    bound || !other_class_call
                 });
         python_recommended_next_step(
             &class,
