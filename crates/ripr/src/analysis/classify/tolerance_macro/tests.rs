@@ -61,8 +61,8 @@ fn a_check_that_passes_or_fails_on_both_versions_separates_nothing() {
 #[test]
 fn the_comparison_is_strict_and_computed_in_f64() {
     // `0.5 > 0.5` is false: both versions pass.
-    assert_eq!(pinned_first("0.5", "0.5", 1.0, 0.0), Some(false));
-    assert_eq!(pinned_first("0.5", "0.4999999", 1.0, 0.0), Some(true));
+    assert_eq!(pinned_first("0.5", "0.5", 1.0, 0.4), Some(false));
+    assert_eq!(pinned_first("0.5", "0.4999999", 1.0, 0.4), Some(true));
     // 1.1 - 1.0 is 0.10000000000000009 in f64, not 0.1: at that delta the old
     // version passes, and one ulp below it the old version fails.
     assert_eq!(

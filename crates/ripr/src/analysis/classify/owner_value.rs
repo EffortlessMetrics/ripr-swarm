@@ -2581,6 +2581,8 @@ mod read_current_tests;
 mod str_guard_tests;
 
 #[cfg(test)]
+mod float_guard_tests;
+#[cfg(test)]
 mod int_guard_tests;
 
 #[cfg(test)]
