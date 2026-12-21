@@ -1,6 +1,6 @@
-mod consts;
-#[allow(unused_imports)]
-use consts::Beta;
+pub mod consts;
+// The library root re-exports a constant named like the variant.
+pub use consts::Beta;
 
 #[derive(Clone, Copy)]
 pub enum Kind {

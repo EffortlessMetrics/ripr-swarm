@@ -368,10 +368,7 @@ fn a_constant_imported_by_the_parent_is_not_read_as_the_variant() -> Result<(), 
         ("pub(crate) use", "pub(crate) use consts::Beta;"),
         ("crate path", "use crate::consts::Beta;"),
         ("brace list", "use consts::{Beta};"),
-        (
-            "alias",
-            "#[allow(unused_imports)]\nuse consts::Beta as Beta;",
-        ),
+        ("alias", "use consts::Beta as Beta;"),
     ] {
         let items = format!("{CONSTS_MOD}{import}\n");
         assert_not_exposed(label, &parent_classes(&items, 1)?)?;
@@ -436,7 +433,7 @@ fn an_inline_test_module_sees_its_parents_constant_import() -> Result<(), String
         "#[cfg(test)]\nmod tests;\n",
         "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn picks() {\n        assert_eq!(pick(Beta), 1);\n    }\n}\n",
     );
-    let diff = diff.replace("@@ -1,", "@@ -1,").replace(
+    let diff = diff.replace(
         " #[cfg(test)]\n mod tests;\n",
         " #[cfg(test)]\n mod tests {\n     use super::*;\n \n     #[test]\n     fn picks() {\n         assert_eq!(pick(Beta), 1);\n     }\n }\n",
     );
@@ -499,7 +496,7 @@ fn a_variant_glob_in_a_sibling_scope_does_not_exempt_a_constant_glob() -> Result
         }
     }
     let line = at as u64 + 1;
-    let sibling = "use demo::pick;\nuse demo::consts::*;\nmod m {\n    #[allow(unused_imports)]\n    use demo::Kind::*;\n}\n\n#[test]\nfn a() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let sibling = "use demo::pick;\nuse demo::consts::*;\nmod m {\n    use demo::Kind::*;\n}\n\n#[test]\nfn a() {\n    assert_eq!(pick(Beta), 1);\n}\n";
     assert_not_exposed(
         "sibling-scope glob",
         &changed_arm_classes(&lib, &diff, line, sibling)?,
@@ -530,7 +527,7 @@ fn a_constant_declared_by_the_parent_is_not_read_as_the_variant() -> Result<(), 
 fn a_standard_library_glob_in_the_parent_keeps_the_variant_reading() -> Result<(), String> {
     let lib = "use Kind::*;\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\n";
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
-    let a = "use std::collections::*;\n#[allow(unused_imports)]\nuse super::*;\n#[cfg(test)]\nmod tests;\n";
+    let a = "use std::collections::*;\nuse super::*;\n#[cfg(test)]\nmod tests;\n";
     let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 7);\n}\n";
     let classes = changed_arm_classes_with(
         lib,
@@ -580,15 +577,15 @@ fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<
     for (label, a) in [
         (
             "mod std",
-            "#[allow(unused_imports)]\nuse crate::{pick, Kind};\nmod std;\nuse std::*;\n#[cfg(test)]\nmod tests;\n",
+            "use crate::{pick, Kind};\nmod std;\nuse std::*;\n#[cfg(test)]\nmod tests;\n",
         ),
         (
             "self import of a module named alloc",
-            "#[allow(unused_imports)]\nuse crate::{pick, Kind};\nuse crate::h::alloc::{self};\nuse alloc::*;\n#[cfg(test)]\nmod tests;\n",
+            "use crate::{pick, Kind};\nuse crate::h::alloc::{self};\nuse alloc::*;\n#[cfg(test)]\nmod tests;\n",
         ),
         (
             "renamed to alloc",
-            "#[allow(unused_imports)]\nuse crate::{pick, Kind};\nuse crate::consts as alloc;\nuse alloc::*;\n#[cfg(test)]\nmod tests;\n",
+            "use crate::{pick, Kind};\nuse crate::consts as alloc;\nuse alloc::*;\n#[cfg(test)]\nmod tests;\n",
         ),
     ] {
         let classes = changed_arm_classes_with(
@@ -616,7 +613,7 @@ fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<
 fn importing_the_library_root_itself_keeps_the_exemption() -> Result<(), String> {
     let lib = "use Kind::*;\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\n";
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
-    let a = "#[allow(unused_imports)]\nuse ::core;\n#[allow(unused_imports)]\nuse core::fmt::*;\n#[allow(unused_imports)]\nuse super::*;\n#[cfg(test)]\nmod tests;\n";
+    let a = "use ::core;\nuse core::fmt::*;\nuse super::*;\n#[cfg(test)]\nmod tests;\n";
     let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 7);\n}\n";
     let classes = changed_arm_classes_with(
         lib,
