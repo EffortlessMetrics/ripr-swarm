@@ -78,6 +78,7 @@ use super::reveal::{
     flattened_use_paths, split_top_level_arguments, use_statement_binds_name,
     use_statement_first_segment,
 };
+use super::tolerance_macro::ToleranceReading;
 use crate::analysis::extract::{
     err_return_guard_twin, fact_body_defines_callee_fn, fact_body_let_shadow_line,
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
@@ -97,14 +98,14 @@ use crate::analysis::syntax::ra::LineIndex;
 use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
     MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
-    RootShadow, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome, cfg_if_module_name,
-    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf, eager_doctest_let_macros,
-    empty_macro_binding_ambiguities, err_return_guard_key, generated_test_pins,
-    is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan, module_path_targets,
-    owner_pin_assertions, owner_pin_assertions_with_default_features, parse_clean_source_file,
-    pattern_pins, qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
-    source_declares_value_name, source_imported_claims_macros, trusted_macro_binding_site_sets,
-    trusted_macro_binding_sites,
+    RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_settles_test_outcome,
+    cfg_if_module_name, claims_macro_names, claims_payload_variant, drop_in_assertion_leaf,
+    eager_doctest_let_macros, empty_macro_binding_ambiguities, err_return_guard_key,
+    generated_test_pins, is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan,
+    module_path_targets, owner_pin_assertions, owner_pin_assertions_with_default_features,
+    parse_clean_source_file, pattern_pins, qualified_matches_paths, returns_leave_the_function,
+    source_binds_value_name, source_declares_value_name, source_imported_claims_macros,
+    trusted_macro_binding_site_sets, trusted_macro_binding_sites,
 };
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{
@@ -1761,6 +1762,70 @@ impl OwnerPinSyntax {
                     .iter()
                     .any(|name| ambiguous.contains(*name))
             })
+    }
+
+    /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro call
+    /// that `assertion` names, in a plain test of its own file. A doc example,
+    /// a property test or a lexically read file holds none.
+    pub(in crate::analysis) fn tolerance_call(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> Option<ToleranceCall> {
+        if index.doctest_source(test).is_some() || index.proptest_source(test).is_some() {
+            return None;
+        }
+        let facts = index.files().get(&test.file)?;
+        if facts.used_lexical_fallback {
+            return None;
+        }
+        self.file_admissions(test, &facts, index, false)
+            .tolerance_calls((test.start_line, test.end_line, &test.name), &test.body)
+            .iter()
+            .find(|call| call.line == assertion.line && call.text == assertion.text)
+            .cloned()
+    }
+
+    /// RIPR-SPEC-0197 (#19534): the verified tolerance macro calls of `test`
+    /// as `unknown` / none facts, like the claims payload macros. Extraction
+    /// stays text-only and lists no oracle for them, so reveal keeps one only
+    /// when the owner pin admits it. The statements extraction drops as never
+    /// run are not nominated either.
+    pub(in crate::analysis) fn tolerance_candidates(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> Vec<OracleFact> {
+        if !test.body.contains('!') || index.doctest_source(test).is_some() {
+            return Vec::new();
+        }
+        let Some(facts) = index.files().get(&test.file) else {
+            return Vec::new();
+        };
+        if facts.used_lexical_fallback || index.proptest_source(test).is_some() {
+            return Vec::new();
+        }
+        let mut candidates: Vec<OracleFact> = self
+            .file_admissions(test, &facts, index, false)
+            .tolerance_calls((test.start_line, test.end_line, &test.name), &test.body)
+            .iter()
+            .filter(|call| !test.assertions.iter().any(|fact| fact.line == call.line))
+            .map(|call| OracleFact {
+                line: call.line,
+                observed_tokens: crate::analysis::extract::extract_identifier_tokens(&call.text),
+                text: call.text.clone(),
+                kind: crate::domain::OracleKind::Unknown,
+                strength: crate::domain::OracleStrength::None,
+                ok_value_observed: None,
+            })
+            .collect();
+        crate::analysis::extract::retain_reached_oracles(
+            &mut candidates,
+            &test.body,
+            test.start_line,
+        );
+        candidates
     }
 
     /// The test-local check helper an `assertion` this admission admits is
@@ -7456,6 +7521,33 @@ impl OwnerReturnPin {
         })
     }
 
+    /// RIPR-SPEC-0197 (#19534): whether a verified same-file tolerance macro
+    /// call (`assert_delta!(1.0, owner("", ""))`) pins the owner under every
+    /// gate [`Self::admits`] applies to `assert_eq!`, with the closed guard
+    /// reading's version check decided by the macro's own arithmetic
+    /// ([`ToleranceReading::separates`]) instead of the literal pin's.
+    pub(in crate::analysis) fn admits_tolerance_macro(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        imports_foreign: ForeignImport<'_>,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        matches!(
+            &self.path,
+            ReturnPathGate::ClosedGuardReturn { change, .. }
+                if change.reads_strings() || change.reads_int_guards()
+        ) && self.admits_spelled(
+            test,
+            assertion,
+            index,
+            imports_foreign,
+            syntax,
+            TOLERANCE_SPELLING,
+        )
+    }
+
     /// #8051: whether a bare `debug_assert_eq!` would pin the owner under
     /// every gate [`Self::admits`] applies to `assert_eq!`. It runs only
     /// where debug assertions are on, so this is never credit: the
@@ -7547,6 +7639,29 @@ impl OwnerReturnPin {
         if !self.drop_plain {
             return false;
         }
+        // RIPR-SPEC-0197 (#19534): a tolerance macro call reads only through
+        // the closed guard-return route over a bare owner call, and only as
+        // the verified call the syntax scan filed under this assertion.
+        let tolerance_call = if spelling == TOLERANCE_SPELLING {
+            if !matches!(self.call, PinCall::Bare) {
+                return false;
+            }
+            let Some(call) = syntax.tolerance_call(test, assertion, index) else {
+                return false;
+            };
+            Some(call)
+        } else {
+            None
+        };
+        let tolerance_reading = match &tolerance_call {
+            Some(call) => {
+                let Some(reading) = ToleranceReading::of(call) else {
+                    return false;
+                };
+                Some(reading)
+            }
+            None => None,
+        };
         // #6648 (RIPR-SPEC-0279): a doc example's scope is its synthetic
         // source, not the file that holds the comment.
         let doctest = index.doctest_source(test);
@@ -7635,7 +7750,7 @@ impl OwnerReturnPin {
         // RIPR-SPEC-0197 check-helper argument pins: a borrowed helper
         // assertion that compares two of the helper's own parameters reads
         // as comparing the arguments the test's eager call passes.
-        let compared = if is_guard || renders || indexes {
+        let compared = if is_guard || renders || indexes || tolerance_reading.is_some() {
             None
         } else if reads_assert_eq {
             assertion_comparison_operands(&assertion.text)
@@ -7706,6 +7821,13 @@ impl OwnerReturnPin {
             };
             unwrapped = true;
             (call, second, Some(first))
+        } else if let Some(reading) = &tolerance_reading {
+            // The literal operand is the pin; the other is the owner call.
+            let Some(call) = self.awaited_call_shape(poll_context, reading.owner_call, &self.name)
+            else {
+                return false;
+            };
+            (call, reading.pinned_text.as_str(), Some(reading.owner_call))
         } else if reads_assert_eq {
             let Some(operands) = assertion_comparison_operands(&assertion.text) else {
                 return false;
@@ -8320,7 +8442,14 @@ impl OwnerReturnPin {
                 && call_text
                     .map(str::to_string)
                     .or_else(|| owner_call_in(&assertion.text, &self.name, false))
-                    .is_some_and(|call| closed.pin_discriminates(&self.name, &call, expected)))
+                    .is_some_and(|call| match &tolerance_reading {
+                        // RIPR-SPEC-0197 (#19534): the macro's check fails on
+                        // exactly one version's returned float.
+                        Some(reading) => closed
+                            .guard_float_returns(&self.name, &call)
+                            .is_some_and(|(before, after)| reading.separates(before, after)),
+                        None => closed.pin_discriminates(&self.name, &call, expected),
+                    }))
         {
             return false;
         }
@@ -8668,9 +8797,11 @@ impl OwnerReturnPin {
         // #12462: scoped to the asserting test (a doc example reads its own
         // synthetic source, whose test fn opens on the fence line).
         let claims_span = (test.start_line, test.end_line);
-        let claims_macros: Vec<&str> = test_source
+        let mut claims_macros: Vec<&str> = test_source
             .map(|source| source_imported_claims_macros(source, claims_span))
             .unwrap_or_default();
+        // A verified tolerance macro evaluates its operands and binds nothing.
+        claims_macros.extend(tolerance_call.as_ref().map(|call| call.macro_name.as_str()));
         match (&self.call, call) {
             // #7082: a cfg on the owner or an enclosing module may compile
             // a same-named `static`, `const` or `use` in its place, which
@@ -22373,6 +22504,10 @@ const BY_VALUE_PRELUDE_METHODS: &[&str] = &[
 
 #[cfg(test)]
 mod tests;
+
+/// The pseudo spelling [`OwnerReturnPin::admits_tolerance_macro`] reads under:
+/// the call's own macro name is the file's, not a standard assertion's.
+const TOLERANCE_SPELLING: &str = "tolerance_macro";
 
 /// Which eligible eager call of a borrowed check helper one admission attempt
 /// reads, and whether the attempt selected one (RIPR-SPEC-0197).

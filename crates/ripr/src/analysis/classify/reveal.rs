@@ -63,6 +63,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// call.
     pub(in crate::analysis) owner_is_free_function: bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
+    /// of a test that the owner pin admits, already graded as the exact pin
+    /// they are read as. Everything else a tolerance call is stays unlisted.
+    pub(in crate::analysis) tolerance_pins: &'a dyn Fn(&TestSummary) -> Vec<OracleFact>,
     /// #9766: this exact assertion passed the fixture-receiver owner gate
     /// itself, not merely some other owner-pin route (chain entry, display,
     /// field projection, fallible check). Only this per-assertion fact may
@@ -275,6 +279,7 @@ fn reveal_evidence_closed_constant(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -337,6 +342,7 @@ fn reveal_evidence_with_exit(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -417,6 +423,7 @@ fn reveal_evidence_proximity_reach_pinning(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -4814,6 +4821,12 @@ fn analyze_related_assertions(
         } else {
             Vec::new()
         };
+        let tolerance_candidates: Vec<OracleFact> =
+            if matches!(probe.family, ProbeFamily::ReturnValue) {
+                (return_admission.tolerance_pins)(test)
+            } else {
+                Vec::new()
+            };
         // #14968: an unconditional literal-only assertion (`assert!(true)`
         // as a top-level statement) reads nothing, so it is never credited.
         // It still counts toward the single-assertion fallback (below), except
@@ -4861,9 +4874,12 @@ fn analyze_related_assertions(
             .filter(|assertion| !constant_only_assertion(assertion))
             .filter(|assertion| (return_admission.assertion_admitted)(test, assertion))
             .chain(claims_candidates.iter())
+            .chain(tolerance_candidates.iter())
             .collect();
         let refused_here = assertions.len()
-            != test.assertions.len().saturating_sub(literal_only) + claims_candidates.len();
+            != test.assertions.len().saturating_sub(literal_only)
+                + claims_candidates.len()
+                + tolerance_candidates.len();
         refused_context |= refused_here;
         if assertions.is_empty() {
             related.push(RelatedTest {
