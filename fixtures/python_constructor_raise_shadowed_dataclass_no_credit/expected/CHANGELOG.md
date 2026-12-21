@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_constructor_raise_shadowed_dataclass_no_credit (2)
+
+Reason:
+RIPR-SPEC-0238: no repair card when the module's own decorator builds the class (#19942)
+
+Command:
+`cargo xtask goldens bless python_constructor_raise_shadowed_dataclass_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

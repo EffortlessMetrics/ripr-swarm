@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"raise ValueError(\"retries must be positive\")","line":14}
       ],
-      "evidence": ["owner: Config.__post_init__", "owner_kind: method", "missing_discriminator: raises ValueError matching \"retries must be positive\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_config.py", "suggested_test_name: test_negative", "suggested_test_node_id: tests/test_config.py::test_negative", "suggested_verify_command: python -m pytest tests/test_config.py::test_negative", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_negative)", "test_verify_command: python -m pytest tests/test_config.py::test_negative (test_negative)", "related_test_relation: constructor_call (test_negative)", "test_oracle: exact_error_variant strong (test_negative)", "test_oracle_shape: exception_assertion (test_negative)"],
+      "evidence": ["owner: Config.__post_init__", "owner_kind: method", "missing_discriminator: raises ValueError matching \"retries must be positive\"", "test_framework: pytest (test_negative)", "test_verify_command: python -m pytest tests/test_config.py::test_negative (test_negative)", "related_test_relation: constructor_call (test_negative)", "test_oracle: exact_error_variant strong (test_negative)", "test_oracle_shape: exception_assertion (test_negative)"],
       "missing": ["A strong Python oracle reaches `__post_init__`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -95,49 +95,11 @@
           "oracle": "pytest.raises(ValueError, match=\"retries must be non-negative\")"
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_config.py",
-        "suggested_test_name": "test_negative",
-        "suggested_test_node_id": "tests/test_config.py::test_negative",
-        "verify_command": "python -m pytest tests/test_config.py::test_negative",
-        "verify_command_confidence": "high"
-       },
-      "python_repair_card": {
-        "card_version": "python_repair_card.v1",
-        "source": "check_python_preview",
-        "canonical_gap_id": "gap:python:src/config.py:Config.__post_init__:exception_path:error_path:valueerror_retries_must_be_positive",
-        "language": "python",
-        "language_status": "preview",
-        "authority_boundary": "preview_advisory_only",
-        "repair_action": "strengthen_existing_test",
-        "changed_owner": "Config.__post_init__",
-        "changed_behavior": "exception_path changed at src/config.py:14: `raise ValueError(\"retries must be positive\")`",
-        "current_test_evidence": "tests/test_config.py:6 test_negative currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match=\"retries must be non-negative\")",
-        "missing_discriminator": "raises ValueError matching \"retries must be positive\"",
-        "recommended_test_shape": "Strengthen the existing pytest exception assertion for `raises ValueError matching \"retries must be positive\"`.",
-        "suggested_assertion": "with pytest.raises(ValueError, match=\"retries must be positive\"): ...",
-        "suggested_location": {
-          "test_file": "tests/test_config.py",
-          "test_name": "test_negative",
-          "pytest_node_id": "tests/test_config.py::test_negative"
-         },
-        "verify": {
-          "command": "python -m pytest tests/test_config.py::test_negative",
-          "confidence": "high"
-         },
-        "receipt": {
-          "command": null,
-          "status": "unavailable_until_python_gap_ledger",
-          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
-         },
-        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
-        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching \"retries must be positive\"`.",
-      "suggested_next_action": "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching \"retries must be positive\"`.",
+      "recommended_next_step": "Python preview: ripr cannot rule out that `Config.__post_init__` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion.",
+      "suggested_next_action": "Python preview: ripr cannot rule out that `Config.__post_init__` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "method",
@@ -159,5 +121,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/config.py","digest":"sha256:69e5b40fa0f61ee58497638f14dda6e1c1a2b2fae18c25ca1318c046a188a540"},{"path":"tests/test_config.py","digest":"sha256:40a24fa98887aa0bdec8a116b1fd0b9e3e0643d12e11cfa72fac23088b6cbd51"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/config.py","digest":"sha256:69e5b40fa0f61ee58497638f14dda6e1c1a2b2fae18c25ca1318c046a188a540"}]}
 }

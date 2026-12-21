@@ -50,7 +50,9 @@
 //! package `__init__.py` files, or through an expression that only evaluates
 //! to the class (`[P][0].at = ..`, `type(p).at = ..`).
 
-use super::super::module_constants::visit_statements;
+use super::super::module_constants::{
+    visit_exprs_in_statements, visit_statements, walk_arguments, walk_expr,
+};
 use super::super::oracles::is_literal_constructor_call;
 use super::super::{
     PythonAssertion, PythonBareBoolCall, PythonBoolReceiver, PythonOwner, PythonTest,
@@ -62,7 +64,7 @@ use super::{
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
-use std::{collections::BTreeMap, path::Path, path::PathBuf};
+use std::{collections::BTreeMap, collections::BTreeSet, path::Path, path::PathBuf};
 
 /// Text in a test function that can change an object's class or its attributes
 /// behind the construction the credit trusts.
@@ -93,6 +95,685 @@ fn rewrites_class(source: &str, body: &[Stmt], method: &str, classes: &[&str]) -
             || names.iter().any(|class| class == name)
             || path_names_class(&attribute.value, &names)
     })
+}
+
+/// Words that can write a module's, a class's or an object's namespace under
+/// a name built at run time, reach one that can, or import a module under a
+/// name built at run time. Matched as whole identifiers, so an alias
+/// (`g = globals`), a spaced call (`setattr (..)`) and an imported form
+/// (`from sys import modules`) all count. `patch` is not listed: it is a
+/// common name of its own (`self.patch`), and a mock patcher is imported
+/// through `mock`. `eval` and `exec` after a dot are a method of that name
+/// (`model.eval()`), not the builtins.
+const NAMESPACE_WRITER_WORDS: [&str; 23] = [
+    "__builtins__",
+    "__class__",
+    "__delattr__",
+    "__dict__",
+    "__import__",
+    "__setattr__",
+    "builtins",
+    "currentframe",
+    "delattr",
+    "eval",
+    "exec",
+    "exec_module",
+    "f_globals",
+    "f_locals",
+    "globals",
+    "import_module",
+    "locals",
+    "mock",
+    "modules",
+    "monkeypatch",
+    "runpy",
+    "setattr",
+    "vars",
+];
+
+/// Dunder attributes that only describe an object. Writing one (a wrapper
+/// copying `__name__` or `__doc__`) changes no lookup and no construction.
+const DESCRIPTIVE_DUNDERS: [&str; 7] = [
+    "__annotations__",
+    "__doc__",
+    "__module__",
+    "__name__",
+    "__qualname__",
+    "__signature__",
+    "__wrapped__",
+];
+
+/// Special methods that decide what building a class yields or what an
+/// attribute lookup on its instances returns. `__call__` is not one: on a
+/// class it only makes instances callable, and a metaclass (where it decides
+/// construction) is refused by its class keyword.
+const LOOKUP_HOOKS: [&str; 3] = ["__new__", "__getattribute__", "__init_subclass__"];
+
+/// Whether `source` (parsed as `body`) can replace `class`'s `method`, or
+/// what building `class` yields, from outside the class body (#19942): a
+/// namespace-writer word or a walrus anywhere in the file, or an attribute
+/// write named like the method, the class, any dunder or one of `extra`, on
+/// any receiver (`P.m = ..`, `self.m = ..`, `impl.P = ..`,
+/// `Meta.__call__ = ..`; not a descriptive dunder such as `__name__`). Unlike [`rewrites_class`], a write that only
+/// passes through the class (`P.label = ..`) does not count: it can shadow
+/// an attribute the method reads, which matters to an exact credit, but the
+/// method still runs.
+fn replaces_method(
+    source: &str,
+    body: &[Stmt],
+    method: &str,
+    class: &str,
+    extra: &[String],
+) -> bool {
+    if source.contains(":=") || writer_words(source).next().is_some() {
+        return true;
+    }
+    if spells_method_as_text(source, body, method) {
+        return true;
+    }
+    let names = class_names_with_aliases(body, &[class]);
+    writes_attribute(body, &|attribute| {
+        let name = attribute.attr.as_str();
+        name == method
+            || (is_dunder(name) && !DESCRIPTIVE_DUNDERS.contains(&name))
+            || names.iter().any(|class| class == name)
+            || extra.iter().any(|extra| extra == name)
+    })
+}
+
+/// Whether the module holds a string literal equal to `method`: it names the
+/// method as data (`apply(Cls, "m")`, `TABLE = {"m": ..}`), so a call that
+/// spells no writer may still replace it. Read two ways, so that no position
+/// is missed: the method's name between two matching quotes anywhere in the
+/// text (a comment counts), and a parsed string constant (which also joins
+/// adjacent literals).
+fn spells_method_as_text(source: &str, body: &[Stmt], method: &str) -> bool {
+    if ['"', '\''].iter().any(|quote| {
+        source.match_indices(method).any(|(at, _)| {
+            source[..at].ends_with(*quote) && source[at + method.len()..].starts_with(*quote)
+        })
+    }) {
+        return true;
+    }
+    let is_text = |expr: &Expr| {
+        matches!(
+            expr,
+            Expr::Constant(constant)
+                if matches!(&constant.value, ast::Constant::Str(text) if text == method)
+        )
+    };
+    let mut found = false;
+    visit_exprs_in_statements(body, &mut |expr| {
+        found |= is_text(expr);
+        // The shared walk does not enter a lambda's default values.
+        if let Expr::Lambda(lambda) = expr {
+            walk_arguments(&lambda.args, &mut |inner| found |= is_text(inner));
+        }
+    });
+    found
+}
+
+/// Whether `file`'s module hands the class (one of `names`) by name to a
+/// call of something it imports from a workspace module (`hook.apply(Cls)`,
+/// `register(model=Cls)`): the callee may write any attribute of it. A
+/// callee from outside the workspace, or one this file defines, is not
+/// counted, and neither is a callee reached through another name
+/// (`run = apply; run(Cls)`). Any mention of the class inside an argument
+/// counts (`apply(Cls())`).
+fn hands_class_to_workspace_call<'a>(
+    file: &Path,
+    body: &[Stmt],
+    names: &[String],
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> bool {
+    let outside = |level: usize, parts: &[&str]| {
+        level == 0
+            && (1..=parts.len())
+                .all(|end| module_files(file, 0, &parts[..end], read_source).is_empty())
+    };
+    let mut imported: Vec<String> = Vec::new();
+    visit_statements(body, &mut |stmt| match stmt {
+        Stmt::Import(import) => {
+            for alias in &import.names {
+                let parts: Vec<&str> = alias.name.split('.').collect();
+                if !outside(0, &parts) {
+                    let bound = alias
+                        .asname
+                        .as_ref()
+                        .map_or(parts[0], |asname| asname.as_str());
+                    imported.push(bound.to_string());
+                }
+            }
+        }
+        Stmt::ImportFrom(import) => {
+            let level = import_level(import);
+            let mut path = import_from_parts(import);
+            for alias in &import.names {
+                path.push(alias.name.as_str());
+                if !outside(level, &path) {
+                    imported.push(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                }
+                path.pop();
+            }
+        }
+        _ => {}
+    });
+    if imported.is_empty() {
+        return false;
+    }
+    // The name a callee starts from, through attributes, subscripts and
+    // calls (`hook` in `hook.get().register(..)`).
+    fn callee_root(expr: &Expr) -> Option<&str> {
+        match expr {
+            Expr::Name(name) => Some(name.id.as_str()),
+            Expr::Attribute(attribute) => callee_root(attribute.value.as_ref()),
+            Expr::Subscript(subscript) => callee_root(subscript.value.as_ref()),
+            Expr::Call(call) => callee_root(call.func.as_ref()),
+            _ => None,
+        }
+    }
+    let hands = |expr: &Expr| {
+        let Expr::Call(call) = expr else {
+            return false;
+        };
+        if !callee_root(call.func.as_ref())
+            .is_some_and(|root| imported.iter().any(|name| name == root))
+        {
+            return false;
+        }
+        let mut found = false;
+        let arguments = call
+            .args
+            .iter()
+            .chain(call.keywords.iter().map(|keyword| &keyword.value));
+        for argument in arguments {
+            walk_expr(argument, &mut |inner| {
+                found |= matches!(
+                    inner,
+                    Expr::Name(name) if names.iter().any(|class| class == name.id.as_str())
+                );
+            });
+        }
+        found
+    };
+    let mut found = false;
+    visit_exprs_in_statements(body, &mut |expr| {
+        found |= hands(expr);
+        // The shared walk does not enter a lambda's default values.
+        if let Expr::Lambda(lambda) = expr {
+            walk_arguments(&lambda.args, &mut |inner| found |= hands(inner));
+        }
+    });
+    found
+}
+
+fn source_words(source: &str) -> impl Iterator<Item = &str> {
+    source.split(|c: char| c != '_' && !c.is_alphanumeric())
+}
+
+/// The namespace-writer words `source` spells ([`NAMESPACE_WRITER_WORDS`]),
+/// leaving out `eval` and `exec` written as an attribute (`model.eval()`).
+fn writer_words(source: &str) -> impl Iterator<Item = &str> {
+    source_words(source).filter(move |word| {
+        let start = (word.as_ptr() as usize).saturating_sub(source.as_ptr() as usize);
+        NAMESPACE_WRITER_WORDS.contains(word)
+            && !(matches!(*word, "eval" | "exec")
+                && source
+                    .get(..start)
+                    .is_some_and(|before| before.trim_end().ends_with('.')))
+    })
+}
+
+/// Words by which code that never names the owner can still reach every
+/// loaded class.
+const GENERIC_REACH_WORDS: [&str; 3] = ["__subclasses__", "gc", "modules"];
+
+/// Whether another workspace module that runs when the owner's module is
+/// imported can replace the owner's `method` (#19942): it writes an attribute
+/// named like the method on any receiver, or it spells a namespace-writer
+/// word ([`NAMESPACE_WRITER_WORDS`]) together with the method, its class, the
+/// owner module's name or a generic reach word. Narrower than
+/// [`replaces_method`] on purpose: a writer word alone in an unrelated module
+/// refuses nothing.
+fn reaches_owner_from_elsewhere(
+    source: &str,
+    body: &[Stmt],
+    method: &str,
+    class: &str,
+    module_name: &str,
+) -> bool {
+    if writes_attribute(body, &|attribute| attribute.attr.as_str() == method) {
+        return true;
+    }
+    let mut mention = false;
+    // `modules` alone is most often a read (`sys.modules.get(..)`); it counts
+    // here only as the reach a different writer word uses.
+    let writer = writer_words(source).any(|word| word != "modules");
+    for word in source_words(source) {
+        mention |= word == method
+            || word == class
+            || word == module_name
+            || GENERIC_REACH_WORDS.contains(&word);
+    }
+    writer && mention
+}
+
+/// The workspace files a module path may name, seen from the importing
+/// `file`: for a relative import the one directory it counts from, for an
+/// absolute one every directory above the file (a package root is one of
+/// them). Both `a/b.py` and `a/b/__init__.py` are tried.
+fn module_files<'a>(
+    file: &Path,
+    level: usize,
+    parts: &[&str],
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> Vec<PathBuf> {
+    let Some(dir) = file.parent() else {
+        return Vec::new();
+    };
+    let roots: Vec<&Path> = if level > 0 {
+        dir.ancestors().nth(level - 1).into_iter().collect()
+    } else {
+        dir.ancestors().collect()
+    };
+    let mut files = Vec::new();
+    for root in roots {
+        let mut target = root.to_path_buf();
+        for part in parts {
+            target.push(part);
+        }
+        let mut candidates = vec![target.join("__init__.py")];
+        if !parts.is_empty() {
+            candidates.push(target.with_extension("py"));
+        }
+        for candidate in candidates {
+            if read_source(&candidate).is_some() && !files.contains(&candidate) {
+                files.push(candidate);
+            }
+        }
+    }
+    files
+}
+
+fn import_level(import: &ast::StmtImportFrom) -> usize {
+    import.level.map_or(0, |level| {
+        usize::try_from(level.to_u32()).unwrap_or(usize::MAX)
+    })
+}
+
+fn import_from_parts(import: &ast::StmtImportFrom) -> Vec<&str> {
+    import
+        .module
+        .as_ref()
+        .map(|module| module.split('.').collect())
+        .unwrap_or_default()
+}
+
+/// Every workspace file an import statement of `body` (at any depth) may
+/// load: each package along a dotted path, the module itself and an imported
+/// name that is a submodule.
+fn imported_files<'a>(
+    file: &Path,
+    body: &[Stmt],
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    visit_statements(body, &mut |stmt| match stmt {
+        Stmt::Import(import) => {
+            for alias in &import.names {
+                let parts: Vec<&str> = alias.name.split('.').collect();
+                for end in 1..=parts.len() {
+                    files.extend(module_files(file, 0, &parts[..end], read_source));
+                }
+            }
+        }
+        Stmt::ImportFrom(import) => {
+            let level = import_level(import);
+            let parts = import_from_parts(import);
+            for end in usize::from(level == 0)..=parts.len() {
+                files.extend(module_files(file, level, &parts[..end], read_source));
+            }
+            for alias in &import.names {
+                let mut submodule = parts.clone();
+                submodule.push(alias.name.as_str());
+                files.extend(module_files(file, level, &submodule, read_source));
+            }
+        }
+        _ => {}
+    });
+    files
+}
+
+/// `start` plus every workspace file that runs when it is imported, as far
+/// as import statements say: the `__init__.py` files above each file and the
+/// files each one imports, to any depth. Each file is parsed into `parsed`.
+/// A file that does not parse contributes no imports.
+fn import_closure<'a>(
+    start: &Path,
+    parsed: &mut BTreeMap<PathBuf, Option<(Mod, &'a str)>>,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> Vec<PathBuf> {
+    let mut order = vec![start.to_path_buf()];
+    let mut seen: BTreeSet<PathBuf> = order.iter().cloned().collect();
+    let mut next = 0;
+    while let Some(file) = order.get(next).cloned() {
+        next += 1;
+        let mut found: Vec<PathBuf> = file
+            .ancestors()
+            .skip(1)
+            .map(|dir| dir.join("__init__.py"))
+            .filter(|init| read_source(init).is_some())
+            .collect();
+        if let Some((body, _)) = parsed_module(parsed, &file, read_source) {
+            found.extend(imported_files(&file, body, read_source));
+        }
+        for file in found {
+            if seen.insert(file.clone()) {
+                order.push(file);
+            }
+        }
+    }
+    order
+}
+
+type ParsedModules<'a> = BTreeMap<PathBuf, Option<(Mod, &'a str)>>;
+
+fn loaded_module<'p, 'a>(
+    parsed: &'p ParsedModules<'a>,
+    file: &Path,
+) -> Option<(&'p [Stmt], &'a str)> {
+    match parsed.get(file) {
+        Some(Some((Mod::Module(module), source))) => Some((module.body.as_slice(), *source)),
+        _ => None,
+    }
+}
+
+/// Where the one top-level import binding `name` in `body` leads.
+enum ImportedName {
+    /// No workspace file answers to any part of the module path.
+    Outside,
+    /// The workspace files the module path names, and the imported name.
+    Files(Vec<PathBuf>, String),
+    /// A workspace module this reader does not follow.
+    Unread,
+}
+
+fn imported_name<'a>(
+    file: &Path,
+    body: &[Stmt],
+    name: &str,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> ImportedName {
+    let outside = |level: usize, parts: &[&str]| {
+        level == 0
+            && (1..=parts.len())
+                .all(|end| module_files(file, 0, &parts[..end], read_source).is_empty())
+    };
+    for stmt in body {
+        match stmt {
+            Stmt::ImportFrom(import) => {
+                let Some(alias) = import
+                    .names
+                    .iter()
+                    .find(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name)
+                else {
+                    continue;
+                };
+                let level = import_level(import);
+                let parts = import_from_parts(import);
+                let files = module_files(file, level, &parts, read_source);
+                if !files.is_empty() {
+                    return ImportedName::Files(files, alias.name.to_string());
+                }
+                let mut submodule = parts.clone();
+                submodule.push(alias.name.as_str());
+                return if outside(level, &submodule) {
+                    ImportedName::Outside
+                } else {
+                    ImportedName::Unread
+                };
+            }
+            Stmt::Import(import) => {
+                let Some(alias) = import.names.iter().find(|alias| {
+                    alias.asname.as_ref().map_or_else(
+                        || alias.name.split('.').next() == Some(name),
+                        |asname| asname.as_str() == name,
+                    )
+                }) else {
+                    continue;
+                };
+                let parts: Vec<&str> = alias.name.split('.').collect();
+                return if outside(0, &parts) {
+                    ImportedName::Outside
+                } else {
+                    ImportedName::Unread
+                };
+            }
+            _ => {}
+        }
+    }
+    ImportedName::Unread
+}
+
+/// How many `@overload` stubs of `name` a class body holds before its last
+/// plain `def name`. Each is rebound by that definition, so it is no second
+/// binding of the method.
+fn overload_stubs(body: &[Stmt], name: &str) -> usize {
+    let is_stub = |function: &ast::StmtFunctionDef| {
+        function
+            .decorator_list
+            .iter()
+            .any(|decorator| match decorator {
+                Expr::Name(decorator) => decorator.id.as_str() == "overload",
+                Expr::Attribute(decorator) => decorator.attr.as_str() == "overload",
+                _ => false,
+            })
+    };
+    let mut pending = 0;
+    let mut stubs = 0;
+    for stmt in body {
+        if let Stmt::FunctionDef(function) = stmt
+            && function.name.as_str() == name
+        {
+            if is_stub(function) {
+                pending += 1;
+            } else {
+                stubs += pending;
+                pending = 0;
+            }
+        }
+    }
+    stubs
+}
+
+/// The one definition of `class` in `body`: at module level, in a class
+/// body, or under an `if` or `try` of either. A class defined anywhere else,
+/// or twice, is not found.
+fn class_definition<'b>(body: &'b [Stmt], class: &str) -> Option<&'b ast::StmtClassDef> {
+    fn collect<'b>(body: &'b [Stmt], class: &str, found: &mut Vec<&'b ast::StmtClassDef>) {
+        for stmt in body {
+            match stmt {
+                Stmt::ClassDef(definition) => {
+                    if definition.name.as_str() == class {
+                        found.push(definition);
+                    }
+                    collect(&definition.body, class, found);
+                }
+                Stmt::If(stmt) => {
+                    collect(&stmt.body, class, found);
+                    collect(&stmt.orelse, class, found);
+                }
+                Stmt::Try(stmt) => {
+                    collect(&stmt.body, class, found);
+                    collect(&stmt.orelse, class, found);
+                    collect(&stmt.finalbody, class, found);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(body, class, &mut found);
+    match found.as_slice() {
+        [definition] => Some(definition),
+        _ => None,
+    }
+}
+
+/// How many statements of a class body bind `name` in the class namespace:
+/// a `def`, `class`, assignment, loop or `with` target or import, written
+/// directly in the body or under a compound statement of it. Function bodies
+/// are not entered, so a parameter or local of that name does not count. A
+/// statement of any other kind counts as a binding, which fails closed.
+fn class_body_bindings(body: &[Stmt], name: &str) -> usize {
+    let nested = |body: &[Stmt]| class_body_bindings(body, name);
+    body.iter()
+        .map(|stmt| match stmt {
+            Stmt::FunctionDef(function) => usize::from(function.name.as_str() == name),
+            Stmt::AsyncFunctionDef(function) => usize::from(function.name.as_str() == name),
+            Stmt::If(stmt) => nested(&stmt.body) + nested(&stmt.orelse),
+            Stmt::Expr(_) | Stmt::Pass(_) => 0,
+            other => super::count_bindings(std::slice::from_ref(other), name),
+        })
+        .sum()
+}
+
+/// Whether workspace code decides what `class` (bound in `file`) builds or
+/// what its instances look up: the class, or a base class a workspace module
+/// defines (to any depth, followed through imports and re-exports), takes a
+/// class keyword (`metaclass=`), defines a lookup hook ([`LOOKUP_HOOKS`]), is
+/// bound more than once, or carries a decorator other than a name (or an
+/// attribute of a name) bound once by a top-level import of a module outside
+/// the workspace. `method` must be bound exactly once in the class's own
+/// body, `@overload` stubs before it aside. A base class's module must not
+/// write a special method or the base's name as an attribute. The attribute
+/// names of accepted `@module.name` decorators are added to
+/// `decorator_attributes`, so a write to one can be refused. A base or
+/// decorator from outside the workspace is not read; one from a workspace
+/// module that cannot be followed refuses.
+fn class_built_by_module_code<'a>(
+    parsed: &ParsedModules<'a>,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+    file: &Path,
+    class: &str,
+    method: Option<&str>,
+    decorator_attributes: &mut Vec<String>,
+    depth: usize,
+) -> bool {
+    let Some((body, _)) = loaded_module(parsed, file) else {
+        return true;
+    };
+    if depth >= 8 || super::count_bindings(body, class) != 1 {
+        return true;
+    }
+    let outside = |name: &str| {
+        names_only_imports(body, name)
+            && matches!(
+                imported_name(file, body, name, read_source),
+                ImportedName::Outside
+            )
+    };
+    let Some(definition) = class_definition(body, class) else {
+        if depth == 0 || !names_only_imports(body, class) {
+            return true;
+        }
+        return match imported_name(file, body, class, read_source) {
+            ImportedName::Outside => false,
+            ImportedName::Files(files, original) => match files.as_slice() {
+                [one] => class_built_by_module_code(
+                    parsed,
+                    read_source,
+                    one,
+                    &original,
+                    None,
+                    decorator_attributes,
+                    depth + 1,
+                ),
+                _ => true,
+            },
+            ImportedName::Unread => true,
+        };
+    };
+    if depth > 0
+        && writes_attribute(body, &|attribute| {
+            let name = attribute.attr.as_str();
+            name == class || (is_dunder(name) && !DESCRIPTIVE_DUNDERS.contains(&name))
+        })
+    {
+        return true;
+    }
+    if !definition.keywords.is_empty()
+        || method.is_some_and(|method| {
+            class_body_bindings(&definition.body, method)
+                != 1 + overload_stubs(&definition.body, method)
+        })
+        || LOOKUP_HOOKS
+            .iter()
+            .any(|hook| class_body_bindings(&definition.body, hook) != 0)
+    {
+        return true;
+    }
+    for decorator in &definition.decorator_list {
+        let mut root = decorator;
+        if let Expr::Call(call) = root {
+            root = call.func.as_ref();
+        }
+        if let Expr::Attribute(attribute) = root {
+            decorator_attributes.push(attribute.attr.to_string());
+            root = attribute.value.as_ref();
+        }
+        match root {
+            Expr::Name(name) if outside(name.id.as_str()) => {}
+            _ => return true,
+        }
+    }
+    definition.bases.iter().any(|base| {
+        let mut base = base;
+        if let Expr::Subscript(subscript) = base {
+            base = subscript.value.as_ref();
+        }
+        match base {
+            // A name the module never binds is a builtin (`Exception`,
+            // `dict`): nothing of the workspace builds it.
+            Expr::Name(name) if super::count_bindings(body, name.id.as_str()) == 0 => false,
+            Expr::Name(name) => class_built_by_module_code(
+                parsed,
+                read_source,
+                file,
+                name.id.as_str(),
+                None,
+                decorator_attributes,
+                depth + 1,
+            ),
+            Expr::Attribute(attribute) => !matches!(
+                attribute.value.as_ref(),
+                Expr::Name(name) if outside(name.id.as_str())
+            ),
+            _ => true,
+        }
+    })
+}
+
+/// Whether every binding of `name` in `body` is a top-level import, and
+/// there is exactly one.
+fn names_only_imports(body: &[Stmt], name: &str) -> bool {
+    let imported = body
+        .iter()
+        .filter(|stmt| match stmt {
+            Stmt::Import(import) => import.names.iter().any(|alias| {
+                alias.asname.as_ref().map_or_else(
+                    || alias.name.split('.').next() == Some(name),
+                    |asname| asname.as_str() == name,
+                )
+            }),
+            Stmt::ImportFrom(import) => import
+                .names
+                .iter()
+                .any(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name),
+            _ => false,
+        })
+        .count();
+    imported == 1 && super::count_bindings(body, name) == 1
 }
 
 /// `classes` plus every name the module binds to one of them with a plain
@@ -178,6 +859,18 @@ fn package_inits_keep_class<'a>(
     class_name: &str,
     read_source: &impl Fn(&Path) -> Option<&'a str>,
 ) -> bool {
+    package_inits_all(owner_file, read_source, |source, body| {
+        !rewrites_class(source, body, method, &[class_name])
+    })
+}
+
+/// Whether `keeps` holds for every readable `__init__.py` in a directory
+/// above `owner_file`. One that does not parse fails.
+fn package_inits_all<'a>(
+    owner_file: &Path,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+    keeps: impl Fn(&str, &[Stmt]) -> bool,
+) -> bool {
     owner_file.ancestors().skip(1).all(|dir| {
         let init = dir.join("__init__.py");
         if init == owner_file {
@@ -189,8 +882,141 @@ fn package_inits_keep_class<'a>(
         let Ok(Mod::Module(module)) = parse_module_result(&init, source) else {
             return false;
         };
-        !rewrites_class(source, &module.body, method, &[class_name])
+        keeps(source, &module.body)
     })
+}
+
+/// Marks each method owner in a file `in_scope` admits whose method or
+/// class may be replaced where it is imported (#19942): workspace code
+/// builds the class ([`class_built_by_module_code`]), [`replaces_method`]
+/// holds for its module or for an `__init__.py` above it, or another
+/// workspace file that runs on that import ([`import_closure`]) can reach it
+/// ([`reaches_owner_from_elsewhere`]). A test that builds such a class may
+/// run the replacement, so no existing test is offered as the place to add
+/// an assertion. An owner file that cannot be read or parsed counts as
+/// replaced. The reader goes by what these files spell. Not read: what a
+/// callee does with a class or a name it is handed or finds at run time
+/// (#19982), a file that only a test, a `conftest.py` or an entry point
+/// imports, and a workspace file the import statements do not name.
+/// Run once per analysis, after extraction; the fact is never cached.
+pub(in crate::analysis::language::python) fn mark_replaced_method_owners<'a>(
+    owners: &mut [PythonOwner],
+    in_scope: impl Fn(&Path) -> bool,
+    read_source: impl Fn(&Path) -> Option<&'a str>,
+) {
+    let is_method = |owner: &PythonOwner| {
+        matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        ) && in_scope(&owner.file)
+    };
+    let mut parsed: ParsedModules<'a> = BTreeMap::new();
+    let mut closures: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for owner in owners.iter().filter(|owner| is_method(owner)) {
+        if !closures.contains_key(&owner.file) {
+            let closure = import_closure(&owner.file, &mut parsed, &read_source);
+            closures.insert(owner.file.clone(), closure);
+        }
+    }
+    let mut memo: BTreeMap<(PathBuf, String, String), bool> = BTreeMap::new();
+    for owner in owners.iter_mut() {
+        if !is_method(owner) {
+            continue;
+        }
+        let Some(class_name) = owner
+            .qualified_name
+            .rsplit_once('.')
+            .map(|(class_path, _)| class_path.rsplit('.').next().unwrap_or(class_path))
+        else {
+            continue;
+        };
+        let key = (
+            owner.file.clone(),
+            owner.name.clone(),
+            class_name.to_string(),
+        );
+        let replaced = match memo.get(&key) {
+            Some(replaced) => *replaced,
+            None => {
+                let mut decorator_attributes = Vec::new();
+                let in_module =
+                    loaded_module(&parsed, &owner.file).is_none_or(|(module, source)| {
+                        class_built_by_module_code(
+                            &parsed,
+                            &read_source,
+                            &owner.file,
+                            class_name,
+                            Some(&owner.name),
+                            &mut decorator_attributes,
+                            0,
+                        ) || replaces_method(
+                            source,
+                            module,
+                            &owner.name,
+                            class_name,
+                            &decorator_attributes,
+                        )
+                    });
+                let hands_over = || {
+                    owner
+                        .file
+                        .ancestors()
+                        .skip(1)
+                        .map(|dir| dir.join("__init__.py"))
+                        .chain([owner.file.clone()])
+                        .any(|file| {
+                            loaded_module(&parsed, &file).is_some_and(|(body, _)| {
+                                let names = class_names_with_aliases(body, &[class_name]);
+                                hands_class_to_workspace_call(&file, body, &names, &read_source)
+                            })
+                        })
+                };
+                let module_name = match owner.file.file_stem().and_then(|stem| stem.to_str()) {
+                    Some("__init__") => owner
+                        .file
+                        .parent()
+                        .and_then(|dir| dir.file_name())
+                        .and_then(|name| name.to_str()),
+                    stem => stem,
+                }
+                .unwrap_or_default();
+                let others = || {
+                    closures
+                        .get(&owner.file)
+                        .into_iter()
+                        .flatten()
+                        .filter(|file| **file != owner.file)
+                        .filter_map(|file| loaded_module(&parsed, file))
+                };
+                let from_elsewhere = || {
+                    others().any(|(body, source)| {
+                        reaches_owner_from_elsewhere(
+                            source,
+                            body,
+                            &owner.name,
+                            class_name,
+                            module_name,
+                        )
+                    })
+                };
+                let replaced = in_module
+                    || !package_inits_all(&owner.file, &read_source, |source, body| {
+                        !replaces_method(
+                            source,
+                            body,
+                            &owner.name,
+                            class_name,
+                            &decorator_attributes,
+                        )
+                    })
+                    || from_elsewhere()
+                    || hands_over();
+                memo.insert(key, replaced);
+                replaced
+            }
+        };
+        owner.class_facts.replaced_at_import = replaced;
+    }
 }
 
 /// Fill the constructor class of each `assert local.m(..)` whose local is bound
@@ -525,12 +1351,38 @@ fn attribute_root(expr: &Expr) -> Option<&str> {
 /// into an attribute target that `hit` accepts. Tuple, list, starred and
 /// subscript targets are followed to their attributes.
 fn writes_attribute(body: &[Stmt], hit: &dyn Fn(&ast::ExprAttribute) -> bool) -> bool {
+    statements_write_attribute(body, hit) || comprehension_writes_attribute(body, hit)
+}
+
+/// Whether a comprehension anywhere in `body` loops into an attribute target
+/// that `hit` accepts (`[0 for P.m in rows]` binds `P.m`).
+fn comprehension_writes_attribute(
+    body: &[Stmt],
+    hit: &dyn Fn(&ast::ExprAttribute) -> bool,
+) -> bool {
+    let mut found = false;
+    visit_exprs_in_statements(body, &mut |expr| {
+        let generators = match expr {
+            Expr::ListComp(comp) => &comp.generators,
+            Expr::SetComp(comp) => &comp.generators,
+            Expr::DictComp(comp) => &comp.generators,
+            Expr::GeneratorExp(comp) => &comp.generators,
+            _ => return,
+        };
+        found |= generators
+            .iter()
+            .any(|generator| target_writes_attribute(&generator.target, hit));
+    });
+    found
+}
+
+fn statements_write_attribute(body: &[Stmt], hit: &dyn Fn(&ast::ExprAttribute) -> bool) -> bool {
     body.iter().any(|stmt| stmt_writes_attribute(stmt, hit))
 }
 
 fn stmt_writes_attribute(stmt: &Stmt, hit: &dyn Fn(&ast::ExprAttribute) -> bool) -> bool {
     let target = |target: &Expr| target_writes_attribute(target, hit);
-    let nested = |body: &[Stmt]| writes_attribute(body, hit);
+    let nested = |body: &[Stmt]| statements_write_attribute(body, hit);
     match stmt {
         Stmt::Assign(assign) => assign.targets.iter().any(target),
         Stmt::AugAssign(assign) => target(&assign.target),
@@ -581,12 +1433,12 @@ fn try_writes_attribute(
     finalbody: &[Stmt],
     hit: &dyn Fn(&ast::ExprAttribute) -> bool,
 ) -> bool {
-    writes_attribute(body, hit)
-        || writes_attribute(orelse, hit)
-        || writes_attribute(finalbody, hit)
+    statements_write_attribute(body, hit)
+        || statements_write_attribute(orelse, hit)
+        || statements_write_attribute(finalbody, hit)
         || handlers.iter().any(|handler| {
             let ast::ExceptHandler::ExceptHandler(handler) = handler;
-            writes_attribute(&handler.body, hit)
+            statements_write_attribute(&handler.body, hit)
         })
 }
 

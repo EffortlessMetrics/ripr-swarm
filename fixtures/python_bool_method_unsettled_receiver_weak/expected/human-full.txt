@@ -128,33 +128,7 @@ Weakness
   - missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
-
-Python repair card (preview/advisory)
-  card version: python_repair_card.v1
-  canonical gap: gap:python:pkg/impl.py:Packaged.is_dir:return_value:return_value:self.at==/
-  authority: preview_advisory_only (python/preview)
-  repair action: strengthen_existing_test
-  changed owner: Packaged.is_dir
-  changed behavior: return_value changed at pkg/impl.py:6: `return self.at == "/"`
-  current test evidence: tests/test_rules.py:29 test_package_init_rewrites_the_method currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Packaged("").is_dir()
-  missing discriminator: return value == <expected value>
-  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
-  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
-  suggested file: tests/test_rules.py
-  suggested test: test_package_init_rewrites_the_method
-  pytest node: tests/test_rules.py::test_package_init_rewrites_the_method
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input && python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method) (high)
-  receipt: unavailable_until_python_gap_ledger
-  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
-  stop conditions:
-    - Stop if imports, fixtures, or test setup cannot call the changed owner.
-    - Stop if the expected value for the missing discriminator is ambiguous.
-    - Stop if adding the test appears to require a production-code edit.
-  limits:
-    - Syntax-first Python preview evidence only.
-    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
-    - Verify success alone is not a gap-closure receipt.
+  Python preview: ripr cannot rule out that `Packaged.is_dir` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:pkg_impl.py:python_preview:ff70816e
@@ -200,33 +174,7 @@ Weakness
   - missing discriminator return value == True: changed Python returned-value at line 8 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`
-
-Python repair card (preview/advisory)
-  card version: python_repair_card.v1
-  canonical gap: gap:python:reborn.py:Reborn.is_dir:return_value:return_value:true
-  authority: preview_advisory_only (python/preview)
-  repair action: strengthen_existing_test
-  changed owner: Reborn.is_dir
-  changed behavior: return_value changed at reborn.py:8: `return True`
-  current test evidence: tests/test_rules.py:25 test_new_rewritten_outside_the_class currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Reborn().is_dir()
-  missing discriminator: return value == True
-  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == True`.
-  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
-  suggested file: tests/test_rules.py
-  suggested test: test_new_rewritten_outside_the_class
-  pytest node: tests/test_rules.py::test_new_rewritten_outside_the_class
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input && python -m pytest tests/test_rules.py::test_new_rewritten_outside_the_class) (high)
-  receipt: unavailable_until_python_gap_ledger
-  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
-  stop conditions:
-    - Stop if imports, fixtures, or test setup cannot call the changed owner.
-    - Stop if the expected value for the missing discriminator is ambiguous.
-    - Stop if adding the test appears to require a production-code edit.
-  limits:
-    - Syntax-first Python preview evidence only.
-    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
-    - Verify success alone is not a gap-closure receipt.
+  Python preview: ripr cannot rule out that `Reborn.is_dir` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:reborn.py:python_preview:3dfd7713
@@ -272,33 +220,7 @@ Weakness
   - missing discriminator return value == True: changed Python returned-value at line 3 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`
-
-Python repair card (preview/advisory)
-  card version: python_repair_card.v1
-  canonical gap: gap:python:swapped.py:Swapped.is_dir:return_value:return_value:true
-  authority: preview_advisory_only (python/preview)
-  repair action: strengthen_existing_test
-  changed owner: Swapped.is_dir
-  changed behavior: return_value changed at swapped.py:3: `return True`
-  current test evidence: tests/test_rules.py:17 test_replaced_method currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Swapped().is_dir()
-  missing discriminator: return value == True
-  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == True`.
-  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
-  suggested file: tests/test_rules.py
-  suggested test: test_replaced_method
-  pytest node: tests/test_rules.py::test_replaced_method
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input && python -m pytest tests/test_rules.py::test_replaced_method) (high)
-  receipt: unavailable_until_python_gap_ledger
-  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
-  stop conditions:
-    - Stop if imports, fixtures, or test setup cannot call the changed owner.
-    - Stop if the expected value for the missing discriminator is ambiguous.
-    - Stop if adding the test appears to require a production-code edit.
-  limits:
-    - Syntax-first Python preview evidence only.
-    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
-    - Verify success alone is not a gap-closure receipt.
+  Python preview: ripr cannot rule out that `Swapped.is_dir` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:swapped.py:python_preview:b0d284c8
