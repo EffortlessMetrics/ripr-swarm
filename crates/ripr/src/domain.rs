@@ -34,6 +34,7 @@ pub use ripr_contract::domain::CanonicalItemParseError;
 pub use ripr_contract::domain::CommandAuthorityBoundary;
 pub use ripr_contract::domain::CommandCostClass;
 pub use ripr_contract::domain::CommandExecutionMode;
+pub use ripr_contract::domain::CommandId;
 pub use ripr_contract::domain::CommandPlatform;
 pub use ripr_contract::domain::CommandRole;
 pub use ripr_contract::domain::CommandSpec;
@@ -87,6 +88,8 @@ pub(crate) use ripr_contract::domain::InterventionStudyError;
 pub(crate) use ripr_contract::domain::LIMITATION_ANALYZER_ROUTE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_HELPER_BOUNDARY_PREFIX;
+pub use ripr_contract::domain::OperationalIdentityParseError;
+pub use ripr_contract::domain::ReceiptId;
 /// Evidence line of a transitive helper-path limit whose reaching test lives
 /// in the changed owner's own file (#18998): a test there can call the owner
 /// directly. Names a route only; it clears no limit and claims no gap.

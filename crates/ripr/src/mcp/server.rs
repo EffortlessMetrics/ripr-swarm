@@ -672,7 +672,9 @@ impl McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["receipt_id"])?;
         let receipt_id = required_string_argument(&arguments, "receipt_id")?;
-        match self.repair_read_document(&receipt_id, true).await {
+        let receipt_id = crate::domain::ReceiptId::parse(&receipt_id)
+            .map_err(|error| ErrorData::invalid_params(format!("receipt_id: {error}"), None))?;
+        match self.repair_read_document(receipt_id.as_str(), true).await {
             Ok(document) => self.bounded_tool_result(
                 document,
                 repair::RECEIPT_STATUS_SCHEMA_VERSION,
