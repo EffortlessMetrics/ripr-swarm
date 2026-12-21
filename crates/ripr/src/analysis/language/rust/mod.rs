@@ -4320,6 +4320,11 @@ impl RustAdapter {
         {
             limitations.push(limitation);
         }
+        limitations.extend(
+            crate::analysis::facts::trybuild_pass::analysis_limitations_from(
+                &index.trybuild_pass_limitations,
+            )?,
+        );
 
         if let Some(scope) = dependent_scope {
             rust_consumed_sources.absorb(scope.into_consumed());

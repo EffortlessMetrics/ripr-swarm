@@ -76,6 +76,7 @@ pub(crate) use quickcheck_generator::is_generator_subject;
 mod quickcheck_generator_tests;
 mod test_helpers;
 mod test_styles;
+pub(crate) mod trybuild_pass;
 pub(crate) use test_styles::BUILT_IN_TEST_ATTRIBUTE_PATHS;
 
 use std::path::{Path, PathBuf};
@@ -162,6 +163,11 @@ pub fn build_index_with_test_harnesses(
     // edges decide which files belong to the library.
     index_phase("index_doctests", || {
         doctests::register_doctests(&mut index);
+        index.refresh_memberships()
+    })?;
+    index_phase("index_trybuild_pass", || {
+        index.trybuild_pass_limitations =
+            trybuild_pass::register_trybuild_pass_tests(&mut index, root)?;
         index.refresh_memberships()
     })?;
     // Helper crediting reads final roles, so it runs after every role
@@ -557,6 +563,11 @@ fn post_process_cached_index(
     // edges decide which files belong to the library.
     index_phase("index_doctests", || {
         doctests::register_doctests(&mut cached.index);
+        cached.index.refresh_memberships()
+    })?;
+    index_phase("index_trybuild_pass", || {
+        cached.index.trybuild_pass_limitations =
+            trybuild_pass::register_trybuild_pass_tests(&mut cached.index, root)?;
         cached.index.refresh_memberships()
     })?;
     // Helper crediting reads final roles, so it runs after every role
