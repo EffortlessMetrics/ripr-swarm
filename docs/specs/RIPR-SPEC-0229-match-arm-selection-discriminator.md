@@ -579,11 +579,11 @@ implies but does not spell out:
   file whose file-root `use super::*` provably names a parent module reads that
   module's own `use` items and `const`/`static` items; a test module inline in
   the owner's file reads the module enclosing the innermost module holding the
-  glob. The parent is proven only when the workspace index records every
+  glob. The parent is established only when the workspace index records every
   provenance edge of the test file as a resolved `mod` edge (`#[path]`
   included); `super::super::*` climbs that many edges, and a parent that itself
   globs `super::*` is read up the chain (at most four modules). When the parent
-  is not proven, the earlier reading stands. A known variant name is then not
+  is not established, the earlier reading stands. A known variant name is then not
   read as the variant when the parent declares a constant of that name, imports
   the name (explicitly, in a `{..}` list, `pub use`, or `as` the name) from
   anywhere but the scrutinee's enum, or globs a module (`use consts::*`)

@@ -572,7 +572,7 @@ fn a_raw_identifier_in_the_parent_binds_the_same_name() -> Result<(), String> {
 /// constant of the variant's name.
 #[test]
 fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<(), String> {
-    let lib = "pub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\npub mod consts;\n";
+    let lib = "pub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\npub mod consts;\npub mod h;\n";
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,5 +7,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
     let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
     let local =
@@ -581,6 +581,10 @@ fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<
         (
             "mod std",
             "#[allow(unused_imports)]\nuse crate::{pick, Kind};\nmod std;\nuse std::*;\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "self import of a module named alloc",
+            "#[allow(unused_imports)]\nuse crate::{pick, Kind};\nuse crate::h::alloc::{self};\nuse alloc::*;\n#[cfg(test)]\nmod tests;\n",
         ),
         (
             "renamed to alloc",
@@ -597,9 +601,29 @@ fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<
                 ("src/a/std.rs", local),
                 ("src/a/tests.rs", tests),
                 ("src/consts.rs", CONSTS_FILE),
+                ("src/h.rs", "pub mod alloc;\n"),
+                ("src/h/alloc.rs", local),
             ],
         )?;
         assert_not_exposed(label, &classes)?;
     }
     Ok(())
+}
+
+/// #19659 review: importing the library root itself (`use ::core;`) does not
+/// rebind it, so a glob rooted there stays exempt.
+#[test]
+fn importing_the_library_root_itself_keeps_the_exemption() -> Result<(), String> {
+    let lib = "use Kind::*;\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    let a = "#[allow(unused_imports)]\nuse ::core;\n#[allow(unused_imports)]\nuse core::fmt::*;\n#[allow(unused_imports)]\nuse super::*;\n#[cfg(test)]\nmod tests;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 7);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[("src/a.rs", a), ("src/a/tests.rs", tests)],
+    )?;
+    assert_exposed("library root import", &classes)
 }

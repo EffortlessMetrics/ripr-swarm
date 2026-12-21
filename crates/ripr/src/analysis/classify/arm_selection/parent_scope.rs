@@ -15,7 +15,7 @@
 //!   an import counts as "imports it as a variant" only when its scope holds the
 //!   test (`mod m { use demo::Kind::*; }` beside the test does not).
 //!
-//! A parent that cannot be proven leaves today's reading unchanged.
+//! A parent that cannot be established leaves today's reading unchanged.
 
 use super::{UsePath, flattened_use_paths};
 use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
@@ -79,15 +79,15 @@ impl ParentModule {
             } else if let Some(item) = ast::Const::cast(child.clone()) {
                 module
                     .consts
-                    .extend(item.name().map(|name| plain(&name.text())));
+                    .extend(item.name().map(|name| plain(name.text())));
             } else if let Some(item) = ast::Static::cast(child.clone()) {
                 module
                     .consts
-                    .extend(item.name().map(|name| plain(&name.text())));
+                    .extend(item.name().map(|name| plain(name.text())));
             } else if let Some(item) = ast::Module::cast(child) {
                 module
                     .modules
-                    .extend(item.name().map(|name| plain(&name.text())));
+                    .extend(item.name().map(|name| plain(name.text())));
             }
         }
         module
@@ -255,7 +255,13 @@ fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
         module.modules.iter().any(|name| name == root)
             || uses.iter().any(|import| match &import.alias {
                 Some(alias) => alias == root,
-                None => import.path.contains("::") && import.path.rsplit("::").next() == Some(root),
+                None => {
+                    // `use h::alloc::{self};` binds `alloc`; `use ::core;` and
+                    // `use std;` name the library itself.
+                    let path = import.path.trim_start_matches("::");
+                    let path = path.strip_suffix("::self").unwrap_or(path);
+                    path.contains("::") && path.rsplit("::").next() == Some(root)
+                }
             })
     };
     let from_enum = |import: &UsePath| {
