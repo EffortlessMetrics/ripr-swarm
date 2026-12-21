@@ -1365,3 +1365,125 @@ fn symlink_identity_spelling_is_unambiguous_for_separators_and_escapes() {
         symlink_identity_spelling(Path::new("a/b"))
     );
 }
+
+const SHADOWING_MANIFEST: &str = "[package]\nname='a'\nversion='0.1.0'\nedition='2021'\n[[test]]\nname='gate'\npath='checks/gate.rs'\n";
+
+#[test]
+fn module_a_built_target_shares_with_a_shadowed_tree_keeps_its_escaping_edges() -> Result<(), String>
+{
+    // #19642 review (Devin): `a/src/bridge/mod.rs` is loaded by `a`'s
+    // library and by the shadowed `a/tests/gate/main.rs`. The library
+    // compiles it, so its `#[path]` into `b` still compiles `b/src/price.rs`
+    // and that file is no orphan.
+    let files = |lib: &'static str| {
+        [
+            ("Cargo.toml", "[workspace]\nmembers=['a','b']\n"),
+            ("a/Cargo.toml", SHADOWING_MANIFEST),
+            ("a/src/lib.rs", lib),
+            (
+                "a/src/bridge/mod.rs",
+                "#[path = \"../../../b/src/price.rs\"]\nmod price;\n",
+            ),
+            (
+                "a/tests/gate/main.rs",
+                "#[path = \"../../src/bridge/mod.rs\"]\nmod bridge;\n",
+            ),
+            ("a/checks/gate.rs", ""),
+            ("b/Cargo.toml", MANIFEST),
+            ("b/src/lib.rs", ""),
+            ("b/src/price.rs", ""),
+            ("b/src/stray.rs", ""),
+        ]
+    };
+    let root = fixture("shadowed-shared-bridge", &files("mod bridge;\n"))?;
+    let context = evidence_for(&root, &["b/src/price.rs", "b/src/stray.rs"]);
+    assert_eq!(
+        context.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("b/src/stray.rs")])
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    // Control: without the library's `mod bridge;` only the unbuilt root
+    // names the bridge, and nothing compiles the file it loads.
+    let root = fixture("shadowed-only-bridge", &files(""))?;
+    let context = evidence_for(&root, &["b/src/price.rs", "b/src/stray.rs"]);
+    assert_eq!(
+        context.module_graph_orphans,
+        BTreeSet::from([
+            PathBuf::from("b/src/price.rs"),
+            PathBuf::from("b/src/stray.rs")
+        ])
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn shadowed_tree_walk_reads_nothing_outside_the_workspace() -> Result<(), String> {
+    // #19642 review (Devin): Cargo never builds the shadowed root, so the
+    // file it names above the workspace is no input of any build. Judging
+    // the tree must not read or probe it (the report bundle's input
+    // boundary refuses a run that does), and the tree is left unjudged.
+    let outer = fixture(
+        "shadowed-outside-path",
+        &[
+            ("ws/Cargo.toml", SHADOWING_MANIFEST),
+            ("ws/src/lib.rs", ""),
+            (
+                "ws/tests/gate/main.rs",
+                "#[path = \"../../../old_fixture.rs\"]\nmod old;\n",
+            ),
+            // The built target names the outside file too. Judging the
+            // shadowed tree is no reason to read it either.
+            (
+                "ws/checks/gate.rs",
+                "#[path = \"../../old_fixture.rs\"]\nmod outside;\n",
+            ),
+            ("old_fixture.rs", "#[test]\nfn t() {}\n"),
+        ],
+    )?;
+    let root = outer.join("ws");
+    let boundary = crate::analysis::input_boundary::Boundary::new(&root)?;
+    let shadowed_root = Path::new("tests/gate/main.rs");
+    assert!(
+        loaded_files_in_shadowed_test_root_trees(&root, [shadowed_root].into_iter()).is_empty(),
+        "a tree that leaves the workspace is not judged"
+    );
+    boundary.verify()?;
+    // Control: the same root with its target inside the workspace has a tree.
+    std::fs::write(
+        root.join("tests/gate/main.rs"),
+        "#[path = \"../sub/old_fixture.rs\"]\nmod old;\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(root.join("tests/sub")).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("tests/sub/old_fixture.rs"), "").map_err(|error| error.to_string())?;
+    let inside = Path::new("tests/sub/old_fixture.rs");
+    let trees =
+        loaded_files_in_shadowed_test_root_trees(&root, [shadowed_root, inside].into_iter());
+    assert_eq!(trees, vec![BTreeSet::from([shadowed_root, inside])]);
+    for tree in &trees {
+        assert!(shadowed_tree_files_running_tests_load(&root, tree).is_empty());
+    }
+    boundary.verify()?;
+    // The same tree judged from inside the workspace, as `--root .` does:
+    // the tree holds the walked spellings only, so no manifest above the
+    // root is probed for a canonical alias.
+    {
+        let _cwd = crate::testing::cwd_lock::hold_cwd();
+        let previous = std::env::current_dir().map_err(|error| error.to_string())?;
+        std::env::set_current_dir(&root).map_err(|error| error.to_string())?;
+        let relative_boundary = crate::analysis::input_boundary::Boundary::new(Path::new("."));
+        let relative_trees = loaded_files_in_shadowed_test_root_trees(
+            Path::new("."),
+            [shadowed_root, inside].into_iter(),
+        );
+        let verdict = relative_boundary.and_then(|boundary| boundary.verify());
+        std::env::set_current_dir(previous).map_err(|error| error.to_string())?;
+        assert_eq!(relative_trees, trees);
+        verdict?;
+    }
+    // Control: the boundary does see an outside read when one happens.
+    let _ = read_module(&root, &lexical(&normalize(&outer.join("old_fixture.rs"))));
+    assert!(boundary.verify().is_err());
+    drop(boundary);
+    std::fs::remove_dir_all(outer).map_err(|error| error.to_string())
+}

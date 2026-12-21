@@ -521,9 +521,12 @@ fn appended_replace_widens_its_activating_set_only_where_exact() -> Result<(), S
             (strings(&[";"]), false),
         ),
         (
+            // #19614: the earlier empty replacement deletes `-`, so the
+            // widened set also credits `a-b`, whose `-` deletion joins it
+            // into the appended needle `ab`.
             r#"s.replace(/-/g, "")"#,
             r#".replace(/ab/g, "X")"#,
-            (strings(&["ab"]), false),
+            (strings(&["ab", "a-b"]), false),
         ),
         (
             r#"(s + "b")"#,

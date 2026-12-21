@@ -455,10 +455,16 @@ fn agent_repair_attempt_refusals_name_the_fix() -> Result<(), String> {
     stderr_has_all(
         &stderr,
         &[
-            "repair attempt requires a concrete repository HEAD: ",
-            "; commit the repository at least once, then rerun",
+            "a repair attempt needs a committed base, and this repository has no commits yet; commit once, then rerun",
         ],
     )?;
+    // The unborn HEAD is already diagnosed: the failed Git invocation and
+    // Git's own text add nothing the user can act on.
+    for leaked in ["rev-parse", "fatal:", "exit status"] {
+        if stderr.contains(leaked) {
+            return Err(format!("unborn-HEAD refusal leaked `{leaked}`:\n{stderr}"));
+        }
+    }
 
     // Control: a committed checkout whose HEAD ripr cannot use keeps Git's
     // diagnosis and is not told to commit again.
@@ -491,7 +497,7 @@ fn agent_repair_attempt_refusals_name_the_fix() -> Result<(), String> {
             "; fix the Git problem it names, then rerun",
         ],
     )?;
-    if stderr.contains("commit the repository at least once") {
+    if stderr.contains("has no commits yet") || stderr.contains("commit once") {
         return Err(format!(
             "committed SHA-256 checkout was told to commit again:\n{stderr}"
         ));

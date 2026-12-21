@@ -868,8 +868,9 @@ fn precommit_policy_remaining(
 /// went red twice on 2026-10-17 because renderer wording changed without
 /// re-blessing the fixtures that print it. Running `goldens check` on every
 /// precommit is too slow (minutes), so it runs only when the diff against
-/// `origin/main` touches output-surface code or a fixture expectation. A
-/// dependency-preparation gap is reported as such, never as a pass.
+/// `origin/main` touches output-surface code, production analysis source
+/// (#19956) or a fixture expectation. A dependency-preparation gap is reported
+/// as such, never as a pass.
 fn precommit_goldens_for_output_changes() -> Result<(), String> {
     let mut changed = changed_files_vs_base(Path::new("."))?;
     changed.extend(git_changed_files(Path::new("."), "HEAD")?);

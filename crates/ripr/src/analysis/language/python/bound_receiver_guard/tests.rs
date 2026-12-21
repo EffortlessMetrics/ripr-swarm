@@ -195,6 +195,10 @@ fn a_method_replaced_on_the_instance_is_not_credited() -> Result<(), String> {
         "    c = Counter()\n    c.bump = lambda by: 5\n    got = c.bump(3)\n    assert got == 5",
         "    c = Counter()\n    setattr(c, \"bump\", lambda by: 5)\n    assert c.bump(3) == 5",
         "    c = Counter()\n    c.bump, c.x = (lambda by: 5), 1\n    assert c.bump(3) == 5",
+        // #19495 item 3.
+        "    c = Counter()\n    c.__dict__['bump'] = lambda by: 5\n    assert c.bump(3) == 5",
+        "    c = Counter()\n    vars(c)['bump'] = lambda by: 5\n    assert c.bump(3) == 5",
+        "    c = Counter()\n    name = 'bump'\n    setattr(c, name, lambda by: 5)\n    assert c.bump(3) == 5",
     ] {
         assert_withheld(&counter(body)?);
     }
@@ -266,6 +270,61 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
     )?);
     assert!(replaces("    mocker.patch.object(c, 'bump')", "bump")?);
     assert!(replaces("    object.__setattr__(c, 'bump', f)", "bump")?);
+    // #19495 item 3: the instance dict, a patch keyword, and a setattr whose
+    // name ripr cannot read.
+    assert!(replaces("    c.__dict__['bump'] = lambda by: 5", "bump")?);
+    assert!(replaces("    vars(c)[\"bump\"] = lambda by: 5", "bump")?);
+    assert!(replaces("    c.__dict__[name] = lambda by: 5", "bump")?);
+    assert!(replaces(
+        "    patch.multiple(c, bump=lambda by: 5)",
+        "bump"
+    )?);
+    assert!(replaces(
+        "    with patch.multiple(c, bump=f, other=g):\n        pass",
+        "bump"
+    )?);
+    assert!(replaces("    setattr(c, name, lambda by: 5)", "bump")?);
+    assert!(replaces("    monkeypatch.setattr(c, name, f)", "bump")?);
+    // #19495: a call that writes the instance dict.
+    assert!(replaces(
+        "    c.__dict__.update(bump=lambda by: 5)",
+        "bump"
+    )?);
+    assert!(replaces("    vars(c).update({'bump': f})", "bump")?);
+    assert!(replaces("    c.__dict__.update({name: f})", "bump")?);
+    assert!(replaces("    c.__dict__.update(**stubs)", "bump")?);
+    assert!(replaces("    c.__dict__.update(stubs)", "bump")?);
+    assert!(replaces("    c.__dict__.setdefault('bump', f)", "bump")?);
+    assert!(!replaces("    c.__dict__.update(other=1)", "bump")?);
+    assert!(!replaces("    vars(c).update({'other': 1})", "bump")?);
+    assert!(!replaces("    c.__dict__.setdefault('other', 1)", "bump")?);
+    assert!(!replaces("    d.update(bump=1)", "bump")?);
+    assert!(!replaces("    c.__dict__.get('bump')", "bump")?);
+    assert!(!replaces("    c.__dict__['other'] = 1", "bump")?);
+    assert!(!replaces("    c.__dict__[0] = 1", "bump")?);
+    assert!(!replaces("    d['bump'] = 1", "bump")?);
+    assert!(!replaces("    vars(c, d)['bump'] = 1", "bump")?);
+    assert!(!replaces("    patch.multiple(c, other=f)", "bump")?);
+    assert!(!replaces("    build(c, bump=1)", "bump")?);
+    assert!(!replaces("    patch.dict(settings, bump=True)", "bump")?);
+    assert!(!replaces(
+        "    mp.setattr(c, name=\"offset\", value=2)",
+        "bump"
+    )?);
+    assert!(replaces(
+        "    mp.setattr(c, name=\"bump\", value=2)",
+        "bump"
+    )?);
+    assert!(replaces("    mp.setattr(c, name=attr, value=2)", "bump")?);
+    assert!(!replaces("    setattr(c, 'other', f)", "bump")?);
+    assert!(!replaces(
+        "    monkeypatch.setattr('pkg.Counter.other', f)",
+        "bump"
+    )?);
+    assert!(replaces(
+        "    monkeypatch.setattr('pkg.Counter.bump', f)",
+        "bump"
+    )?);
     Ok(())
 }
 

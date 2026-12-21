@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust blanket impl hop: a method-less concrete `impl` of the entry trait no longer misses the rival scan, and `.to_text()` calls inside uncalled nested test items no longer establish the hop (#19033).
