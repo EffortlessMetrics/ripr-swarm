@@ -6473,14 +6473,13 @@ impl OwnerReturnPin {
                                 probe.before.as_deref(),
                                 (probe.location.column > 1).then_some(probe.location.column),
                             )
-                            // RIPR-SPEC-0197: the `&str` reading credits only a
-                            // plain free fn whose `is_empty` is `str::is_empty`.
+                            // RIPR-SPEC-0197: the `&str` and integer-guard readings
+                            // credit only a plain free fn whose declaration they read.
                             .filter(|gate| {
                                 !matches!(
                                     gate,
                                     ReturnPathGate::ClosedGuardReturn { change, .. }
-                                        if change.reads_strings()
-                                            && !str_guard_owner_established(owner, index)
+                                        if !guard_owner_established(change, owner, index)
                                 )
                             })
                         })?
@@ -7439,11 +7438,12 @@ impl OwnerReturnPin {
         imports_foreign: ForeignImport<'_>,
         syntax: &OwnerPinSyntax,
     ) -> bool {
-        // RIPR-SPEC-0197: the `&str` reading is not extended to a check that
-        // runs only under debug assertions; such a row keeps its reading.
+        // RIPR-SPEC-0197: the `&str` and integer-guard readings are not extended
+        // to a check that runs only under debug assertions; such a row keeps its reading.
         if matches!(
             &self.path,
-            ReturnPathGate::ClosedGuardReturn { change, .. } if change.reads_strings()
+            ReturnPathGate::ClosedGuardReturn { change, .. }
+                if change.reads_strings() || change.reads_int_guards()
         ) {
             return false;
         }
@@ -10222,15 +10222,7 @@ fn source_may_rebind_str(source: &str) -> bool {
 /// `is_empty` may exist anywhere in the workspace that `p.is_empty()` could
 /// dispatch to instead of `str::is_empty`.
 fn str_guard_owner_established(owner: &FunctionSummary, index: &RustIndex) -> bool {
-    let plain = index
-        .source_syntax
-        .get(index, &owner.file)
-        .and_then(|snapshot| snapshot.plain_free_fn_declaration(owner))
-        == Some(true);
-    plain
-        && matches!(owner.item.container, FunctionContainer::Free)
-        && owner.nested_fn_names.is_empty()
-        && !declares_async(owner, index)
+    plain_guard_owner(owner, index)
         && index
             .files()
             .get(&owner.file)
@@ -10244,6 +10236,51 @@ fn str_guard_owner_established(owner: &FunctionSummary, index: &RustIndex) -> bo
                         | FunctionContainer::TraitImpl { .. }
                 )
         })
+}
+
+/// A plain module-level free `fn` that no qualifier, attribute, generic or
+/// nested item can reinterpret: the declaration both opaque-tail guard
+/// readings (RIPR-SPEC-0197) require before a pin may credit.
+fn plain_guard_owner(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    index
+        .source_syntax
+        .get(index, &owner.file)
+        .and_then(|snapshot| snapshot.plain_free_fn_declaration(owner))
+        == Some(true)
+        && matches!(owner.item.container, FunctionContainer::Free)
+        && owner.nested_fn_names.is_empty()
+        && !declares_async(owner, index)
+}
+
+/// RIPR-SPEC-0197 integer guards: whether the integer-guard reading of `owner`
+/// (see `owner_value::ClosedOwner::read_int_guards`) may credit a pin. The
+/// declaration is plain, and the file binds no integer, `f64` or `bool` type
+/// name and glob-imports nothing foreign, since the reading evaluates both by
+/// their built-in spelling.
+fn int_guard_owner_established(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    plain_guard_owner(owner, index)
+        && owner_file_keeps_integer_names(owner, index)
+        && index.files().get(&owner.file).is_some_and(|facts| {
+            ["f64", "bool"]
+                .iter()
+                .all(|name| !source_binds_type_name(&facts.source, name))
+        })
+}
+
+/// Whether the owner-level declaration checks of the reading `change` uses
+/// hold; the integer reading has none beyond its own rules.
+fn guard_owner_established(
+    change: &super::owner_value::ClosedChange,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    if change.reads_strings() {
+        str_guard_owner_established(owner, index)
+    } else if change.reads_int_guards() {
+        int_guard_owner_established(owner, index)
+    } else {
+        true
+    }
 }
 
 /// Read the complete source declaration: indexed body slices start at `fn`
@@ -11098,7 +11135,7 @@ pub(in crate::analysis) fn closed_guard_return_reads(
 
 /// [`closed_guard_return_reads`] for the propagation witness: the `&str`
 /// reading (RIPR-SPEC-0197) completes a witness only for an owner whose
-/// declaration the pin also establishes ([`str_guard_owner_established`]), so
+/// declaration the pin also establishes ([`guard_owner_established`]), so
 /// the witness never credits an owner the pin refuses. The integer reading is
 /// unchanged.
 pub(in crate::analysis) fn closed_guard_return_reads_for_owner(
@@ -11112,7 +11149,7 @@ pub(in crate::analysis) fn closed_guard_return_reads_for_owner(
         && matches!(
             closed_guard_return(&owner.body, &owner.name, changed_line, expression, before, None),
             Some(ReturnPathGate::ClosedGuardReturn { change, .. })
-                if !change.reads_strings() || str_guard_owner_established(owner, index)
+                if guard_owner_established(&change, owner, index)
         )
 }
 
