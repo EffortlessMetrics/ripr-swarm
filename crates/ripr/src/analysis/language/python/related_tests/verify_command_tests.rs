@@ -560,6 +560,32 @@ fn all_star_submodule_rewrite_withholds_repair_card() -> Result<(), String> {
 }
 
 #[test]
+fn runtime_rewrite_in_early_sibling_survives_over_cap_discovery() -> Result<(), String> {
+    // Regression for the closure cap: discovering >256 candidates must not
+    // stop traversal before an early-processed rewriting sibling is read.
+    let mut sources = BTreeMap::from([
+        (
+            PathBuf::from("pkg/mod.py"),
+            concat!("class C:", "\n    def f(self):\n        return 1\n"),
+        ),
+        (
+            PathBuf::from("pkg/sib.py"),
+            "from pkg.mod import C\nC.f = lambda self: 99\n",
+        ),
+    ]);
+    let mut imported = String::from("from . import sib");
+    for index in 0..260 {
+        imported.push_str(&format!(", m{index:03}"));
+        sources.insert(PathBuf::from(format!("pkg/m{index:03}.py")), "x = 1\n");
+    }
+    imported.push('\n');
+    let init_source: &'static str = Box::leak(imported.into_boxed_str());
+    sources.insert(PathBuf::from("pkg/__init__.py"), init_source);
+    assert_eq!(runtime_rewrite_placement(&sources)?, None);
+    Ok(())
+}
+
+#[test]
 fn unrelated_setattr_without_class_import_keeps_repair_card() -> Result<(), String> {
     // #19982 control: a base model that writes its own instance attributes
     // and never imports the class must not lose the card.

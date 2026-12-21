@@ -324,7 +324,7 @@ fn runtime_closure<'a>(
     let mut aliases: Vec<String> = vec![class_name.to_string()];
     let mut files: Vec<RuntimeClosureFile<'a>> = Vec::new();
     let mut index = 0;
-    while index < queue.len() && queue.len() <= MAX_RUNTIME_CLOSURE_FILES {
+    while index < queue.len() && index < MAX_RUNTIME_CLOSURE_FILES {
         let file = queue[index].clone();
         index += 1;
         let Some(source) = read_source(&file) else {
