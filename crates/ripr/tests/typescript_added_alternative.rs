@@ -544,12 +544,36 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'ab'",
             "weakly_exposed",
         ),
-        // Known under-credit (the test notices the mutant, but the reading stays withheld as on main).
+        // The joined literal completes the needle at the input's boundary:
+        // `(s + "b")` holds `ab` exactly for inputs ending in `a`, and
+        // `("a" + s)` for inputs starting with `b` (#20047).
         (
             "concat-join-a",
             r#"(s + "b")"#,
             r#"(s + "b").replace(/ab/g, "X")"#,
             "'a'",
+            "exposed",
+        ),
+        (
+            "concat-prefix-join-b",
+            r#"("a" + s)"#,
+            r#"("a" + s).replace(/ab/g, "X")"#,
+            "'b'",
+            "exposed",
+        ),
+        // Their survivors: the anchored half sits away from the boundary.
+        (
+            "concat-join-ax",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'ax'",
+            "weakly_exposed",
+        ),
+        (
+            "concat-prefix-join-xb",
+            r#"("a" + s)"#,
+            r#"("a" + s).replace(/ab/g, "X")"#,
+            "'xb'",
             "weakly_exposed",
         ),
         (

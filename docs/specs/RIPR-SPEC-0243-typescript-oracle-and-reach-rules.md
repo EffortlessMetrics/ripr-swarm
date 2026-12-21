@@ -5664,7 +5664,12 @@ keys); do not take the next number.
   written needle, a sticky pattern on a non-start match, a substring of a folded
   search value) stay `weakly_exposed`, and `join-a-b` is `exposed` through the
   exact deletion-join widening above, beside its `a-xb` and
-  non-empty-replacement survivors. The #19614 rows
+  non-empty-replacement survivors. The #20047 rows add the boundary-completion
+  widening: a base concatenation that supplies one half of a longer needle
+  credits only inputs holding the other half at the joined boundary
+  (`concat-join-a`, `concat-prefix-join-b` exposed), beside survivors whose
+  anchored half sits away from the boundary (`concat-join-ax`,
+  `concat-prefix-join-xb`, `concat-join-zzz` weakly). The #19614 rows
   credit a constant arrow replacement, a `(s + ";")` base, `\d+` and one-atom
   `+` patterns, a readable `$1` capture write, a sticky start match and a
   negative `fromIndex` shift onto the appended element, beside survivors whose

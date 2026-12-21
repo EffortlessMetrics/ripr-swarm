@@ -57,11 +57,23 @@ pub(crate) struct AddedAlternative {
     /// A sticky earlier replace widened activation to a whole literal
     /// equal to the pattern's single character, not a substring (#19614).
     pub(crate) sticky_literal: Option<String>,
+    /// A needle the chain's base concatenation can complete at the input's
+    /// boundary: the literal joins the needle's other half (#20047).
+    pub(crate) boundary_needle: Option<BoundaryNeedle>,
     /// When a negative `fromIndex` shifts a forward value search onto the
     /// appended element only (#19614).
     pub(crate) from_index_shift: Option<FromIndexShift>,
     /// Whether [`Self::sticky_literal`] matches case-insensitively.
     pub(crate) sticky_case_insensitive: bool,
+}
+
+/// The half of a needle a base concatenation completes: an activating
+/// input starts or ends with `text`, and the joined literal supplies the
+/// rest of the needle at that boundary (#20047).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoundaryNeedle {
+    pub(crate) at_start: bool,
+    pub(crate) text: String,
 }
 
 /// A forward `includes` / `indexOf` search whose negative `fromIndex` lands
@@ -169,6 +181,23 @@ impl AddedAlternative {
                 .cloned()
                 .collect();
             return contains_needle(Some(&rest), self.case_insensitive, text);
+        }
+        if let Some(boundary) = &self.boundary_needle
+            && let Some(value) = &literal
+        {
+            let (value, text) = if self.case_insensitive {
+                (value.to_lowercase(), boundary.text.to_lowercase())
+            } else {
+                (value.clone(), boundary.text.clone())
+            };
+            let anchored = if boundary.at_start {
+                value.starts_with(&text)
+            } else {
+                value.ends_with(&text)
+            };
+            if anchored {
+                return true;
+            }
         }
         contains_needle(self.needles.as_deref(), self.case_insensitive, text)
     }
@@ -385,6 +414,7 @@ fn added_array_element(
         plain,
         base,
         sticky_literal: None,
+        boundary_needle: None,
         from_index_shift,
         sticky_case_insensitive: false,
     })
@@ -492,13 +522,13 @@ fn appended_replace(
     // cannot follow keeps the plain reading.
     // A sticky pattern matches only at its start offset, so the plain
     // reading is the most the reader can say about it.
-    let ((needles, case_insensitive), base, sticky_literal, sticky_case_insensitive) = match needles
-    {
-        Some(needles) if !sticky_regex(pattern.trim()) => {
-            chain_activating_needles(new, masked, at, needles, case_insensitive)
-        }
-        needles => ((needles, case_insensitive), None, None, false),
-    };
+    let ((needles, case_insensitive), base, sticky_literal, sticky_case_insensitive, boundary) =
+        match needles {
+            Some(needles) if !sticky_regex(pattern.trim()) => {
+                chain_activating_needles(new, masked, at, needles, case_insensitive)
+            }
+            needles => ((needles, case_insensitive), None, None, false, None),
+        };
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ChainedReplace {
             method: method.to_string(),
@@ -509,6 +539,7 @@ fn appended_replace(
         plain,
         base,
         sticky_literal,
+        boundary_needle: boundary,
         from_index_shift: None,
         sticky_case_insensitive,
     })
@@ -848,7 +879,8 @@ enum ChainStep {
     Case(CaseMode),
     /// The chain's base joins the string `text` to the name
     /// (`(s + ";")`), so the text is in every input's result.
-    Concat(String),
+    /// `literal_first` is a `"text" + name` base; otherwise `name + "text"`.
+    Concat { text: String, literal_first: bool },
 }
 
 /// The activating needles of the appended replace at `at` and whether they
@@ -876,6 +908,7 @@ type WidenedAppendedReplace = (
     Option<String>,
     Option<String>,
     bool,
+    Option<BoundaryNeedle>,
 );
 
 fn chain_activating_needles(
@@ -887,11 +920,11 @@ fn chain_activating_needles(
 ) -> WidenedAppendedReplace {
     match chain_steps(new, masked, at) {
         Some((steps, base)) => {
-            let (widened, sticky, sticky_folded) =
+            let (widened, sticky, sticky_folded, boundary) =
                 widen_through_steps(steps, needles, case_insensitive);
-            (widened, Some(base), sticky, sticky_folded)
+            (widened, Some(base), sticky, sticky_folded, boundary)
         }
-        None => ((Some(needles), case_insensitive), None, None, false),
+        None => ((Some(needles), case_insensitive), None, None, false, None),
     }
 }
 
@@ -899,11 +932,17 @@ fn widen_through_steps(
     steps: Vec<ChainStep>,
     needles: Vec<String>,
     case_insensitive: bool,
-) -> ((Option<Vec<String>>, bool), Option<String>, bool) {
+) -> (
+    (Option<Vec<String>>, bool),
+    Option<String>,
+    bool,
+    Option<BoundaryNeedle>,
+) {
     let plain = (Some(needles.clone()), case_insensitive);
     let (mut targets, mut folded) = (needles, case_insensitive);
     let mut sticky_literal = None;
     let mut sticky_case_insensitive = false;
+    let mut boundary_needle = None;
     for (index, step) in steps.iter().enumerate() {
         let older_steps = index + 1 < steps.len();
         match step {
@@ -913,7 +952,7 @@ fn widen_through_steps(
                     .iter()
                     .any(|target| target.chars().any(char::is_whitespace))
                 {
-                    return (plain, None, false);
+                    return (plain, None, false, None);
                 }
             }
             ChainStep::Case(mode) => {
@@ -922,10 +961,13 @@ fn widen_through_steps(
                 }
                 folded = true;
                 if targets.is_empty() {
-                    return ((None, false), None, false);
+                    return ((None, false), None, false, None);
                 }
             }
-            ChainStep::Concat(text) => {
+            ChainStep::Concat {
+                text,
+                literal_first,
+            } => {
                 let fold = |text: &str| {
                     if folded {
                         text.to_lowercase()
@@ -936,11 +978,43 @@ fn widen_through_steps(
                 let text = fold(text);
                 if targets.iter().any(|target| text.contains(&fold(target))) {
                     // Every input's result holds a needle: any input activates.
-                    return ((Some(vec![String::new()]), false), None, false);
+                    return ((Some(vec![String::new()]), false), None, false, None);
                 }
                 if targets.iter().any(|target| target.chars().count() > 1) {
-                    // The joined text can complete a longer needle.
-                    return (plain, None, false);
+                    // #20047: the joined text can complete a longer needle
+                    // at the input's boundary: `(s + "b")` holds `ab` exactly
+                    // for inputs ending in `a`, and `("a" + s)` for inputs
+                    // starting with `b`. Credit that anchored half only when
+                    // every longer needle is completed this way; a needle
+                    // the join cannot complete keeps the plain reading.
+                    let mut boundary = None;
+                    for target in &targets {
+                        let target = fold(target);
+                        if target.chars().count() <= 1 {
+                            continue;
+                        }
+                        let half = if *literal_first {
+                            target
+                                .strip_prefix(&text)
+                                .filter(|rest| !rest.is_empty())
+                                .map(|rest| (true, rest.to_string()))
+                        } else {
+                            target
+                                .strip_suffix(&text)
+                                .filter(|rest| !rest.is_empty())
+                                .map(|rest| (false, rest.to_string()))
+                        };
+                        match half {
+                            Some((at_start, rest)) => {
+                                boundary = Some(BoundaryNeedle {
+                                    at_start,
+                                    text: rest,
+                                });
+                            }
+                            None => return (plain, None, false, None),
+                        }
+                    }
+                    boundary_needle = boundary;
                 }
             }
             ChainStep::Replace {
@@ -950,14 +1024,14 @@ fn widen_through_steps(
                 sticky_start,
             } => {
                 let Some(replacement) = replacement.as_ref() else {
-                    return (plain, None, false);
+                    return (plain, None, false, None);
                 };
                 if let Some(start_char) = sticky_start {
                     if older_steps
                         || targets.iter().any(|target| target.chars().count() > 1)
                         || *pattern_folded != folded
                     {
-                        return (plain, None, false);
+                        return (plain, None, false, None);
                     }
                     let replacement = if folded {
                         replacement.to_lowercase()
@@ -973,7 +1047,7 @@ fn widen_through_steps(
                         }
                     });
                     if !writes {
-                        return (plain, None, false);
+                        return (plain, None, false, None);
                     }
                     sticky_literal = Some(start_char.to_string());
                     sticky_case_insensitive = *pattern_folded;
@@ -981,10 +1055,11 @@ fn widen_through_steps(
                         (Some(targets), folded),
                         sticky_literal,
                         sticky_case_insensitive,
+                        None,
                     );
                 }
                 let Some(pattern) = pattern else {
-                    return (plain, None, false);
+                    return (plain, None, false, None);
                 };
                 let fold = |text: &str| {
                     if folded {
@@ -1011,7 +1086,7 @@ fn widen_through_steps(
                     };
                     if deleted.chars().count() == 1
                         && !steps[index + 1..].iter().any(|older| {
-                            matches!(older, ChainStep::Replace { .. } | ChainStep::Concat(_))
+                            matches!(older, ChainStep::Replace { .. } | ChainStep::Concat { .. })
                         })
                         && !(*pattern_folded != folded
                             && (cased(std::slice::from_ref(&deleted)) || cased(&targets)))
@@ -1037,7 +1112,7 @@ fn widen_through_steps(
                     .any(|target| replacement.contains(&fold(target)));
                 if targets.iter().any(|target| target.chars().count() > 1) {
                     // A replace can join or split a longer needle.
-                    return (plain, None, false);
+                    return (plain, None, false, None);
                 }
                 // A step whose pattern matches a needle can remove the text an
                 // earlier step wrote (`.replaceAll(";", "")`), so an input
@@ -1053,7 +1128,7 @@ fn widen_through_steps(
                     })
                 });
                 if removes {
-                    return (plain, None, false);
+                    return (plain, None, false, None);
                 }
                 if !writes {
                     continue;
@@ -1067,7 +1142,7 @@ fn widen_through_steps(
                 };
                 if cased(pattern) && *pattern_folded != folded {
                     if folded || cased(&targets) {
-                        return (plain, None, false);
+                        return (plain, None, false, None);
                     }
                     folded = true;
                 }
@@ -1083,6 +1158,7 @@ fn widen_through_steps(
         (Some(targets), folded),
         sticky_literal,
         sticky_case_insensitive,
+        boundary_needle,
     )
 }
 
@@ -1121,9 +1197,12 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainSte
             let preceding = trim_end_index(masked, name_start);
             let whole = preceding == 0
                 || !matches!(masked[preceding - 1], ')' | ']' | '.' | '}' | '?' | '!');
-            let (base, literal) = whole
+            let (base, literal, literal_first) = whole
                 .then(|| literal_concat(&new[open + 1..end - 1], &masked[open + 1..end - 1]))??;
-            steps.push(ChainStep::Concat(literal));
+            steps.push(ChainStep::Concat {
+                text: literal,
+                literal_first,
+            });
             return Some((steps, base));
         }
         let dot = trim_end_index(masked, name_start);
@@ -1169,11 +1248,12 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainSte
     }
 }
 
-/// The name or member path and the string a `name + "text"` or
-/// `"text" + name` concatenation joins, when the expression is exactly that
-/// (one `+` outside string literals, a plain string with no escape on one
-/// side and a whole name or member path on the other).
-fn literal_concat(inner: &[char], inner_masked: &[char]) -> Option<(String, String)> {
+/// The name or member path, the string a `name + "text"` or
+/// `"text" + name` concatenation joins, and whether the literal comes
+/// first, when the expression is exactly that (one `+` outside string
+/// literals, a plain string with no escape on one side and a whole name
+/// or member path on the other).
+fn literal_concat(inner: &[char], inner_masked: &[char]) -> Option<(String, String, bool)> {
     // `new` and `masked` align by character, not by byte: the split point
     // is a character index read from the masked text.
     let mut plus = inner_masked
@@ -1186,12 +1266,12 @@ fn literal_concat(inner: &[char], inner_masked: &[char]) -> Option<(String, Stri
     }
     let left: String = inner[..at].iter().collect();
     let right: String = inner[at + 1..].iter().collect();
-    let pair = |name: &str, literal: &str| {
+    let pair = |name: &str, literal: &str, literal_first: bool| {
         let literal = plain_string_literal(literal)?;
-        identifier_path(name).then(|| (name.to_string(), literal))
+        identifier_path(name).then(|| (name.to_string(), literal, literal_first))
     };
     let (left, right) = (left.trim(), right.trim());
-    pair(left, right).or_else(|| pair(right, left))
+    pair(left, right, false).or_else(|| pair(right, left, true))
 }
 
 /// The string an arrow-function replacement always returns: `() => ";"` or
