@@ -1450,23 +1450,17 @@ pub fn terminal_idempotency(fixture: &BoundaryFixture) -> RowReport {
         }
     };
     if !first.status.success() {
-        let stderr = String::from_utf8_lossy(&first.stderr).into_owned();
-        let result = if stderr.contains("prerequisite")
-            || stderr.contains("Prerequisite")
-            || stderr.contains("awaiting_edit")
-        {
-            RowResult::PrerequisiteRequired
-        } else {
-            RowResult::CommandRefused
-        };
+        // The row's precondition is a finished attempt; a refused first
+        // continue means the repeat was never exercised, so this is a row
+        // failure, not an acceptable limitation.
         return row!(
             "terminal_idempotency",
             "terminal idempotency",
             "ripr continue",
             true,
             true,
-            result,
-            &stderr,
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&first.stderr),
             "repeat leaves one finished attempt and one receipt",
             "first continue did not finish the attempt",
             &attempt_id,

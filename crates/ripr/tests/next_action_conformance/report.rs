@@ -113,9 +113,11 @@ impl ConformanceReport {
                 ));
             }
             if row.row_id.starts_with("control_") {
+                // Refusal vocabulary is a control's expected observation, but
+                // a wrong-subject result means the control caught the exact
+                // leak it exists to prevent; that must fail the matrix.
                 if row.result.is_acceptable_positive()
                     || row.result == RowResult::WrongRootOrDiff
-                    || row.result == RowResult::WrongSubject
                     || row.result == RowResult::CommandRefused
                 {
                     continue;
@@ -178,6 +180,21 @@ mod aggregate_tests {
             fixture_root: "/tmp/fixture".to_string(),
             limitations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn aggregate_rejects_control_wrong_subject() {
+        let mut report = ConformanceReport::new("ripr-test".to_string());
+        report.push_row(RowReport {
+            row_id: "control_sample".to_string(),
+            result: RowResult::WrongSubject,
+            ..sample_row(true, true)
+        });
+        let aggregate = report.aggregate_pass();
+        assert!(
+            matches!(&aggregate, Err(err) if err.contains("control_sample")),
+            "{aggregate:?}"
+        );
     }
 
     #[test]
