@@ -49,10 +49,10 @@ pub(super) fn is_shared_reference_type(ty: &str) -> bool {
             .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
             .trim_start();
     }
-    !rest.is_empty()
-        && !rest.starts_with('&')
-        && !rest.starts_with("mut ")
-        && !rest.starts_with("mut\t")
+    let mutable = rest
+        .strip_prefix("mut")
+        .is_some_and(|after| !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
+    !rest.is_empty() && !rest.starts_with('&') && !mutable
 }
 
 /// Whether a declared parameter type is taken by value (does not start with
