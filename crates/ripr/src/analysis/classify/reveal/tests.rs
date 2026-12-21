@@ -10657,6 +10657,8 @@ fn a_helper_parameter_fed_only_literals_keeps_the_plain_verdict() -> Result<(), 
     let tuple_bound = format!(
         "fn check(b: &Bag, want: &[u32]) {{\n    let (_, want) = (1, other(b));\n    {assertion}\n}}"
     );
+    let labelled = format!("fn check(b: &Bag, want: &[u32], label: &str) {{\n    {assertion}\n}}");
+    let other_check = "fn check(b: &Bag) -> bool { b.items.is_empty() }".to_owned();
     let judge = |helpers: &[&str], body: &str| {
         let bodies = |name: &str| -> Vec<String> {
             if name == "check" {
@@ -10737,6 +10739,39 @@ fn a_helper_parameter_fed_only_literals_keeps_the_plain_verdict() -> Result<(), 
         (vec![check.as_str()], "c.check(&c, &[21]);", true),
         // A call with a different argument count is not read.
         (vec![check.as_str()], "check(&c, &[21], 3);", true),
+        // A masked string or char argument is still an argument (#20015).
+        (
+            vec![labelled.as_str()],
+            r#"check(&c, &[21], "case");"#,
+            false,
+        ),
+        (
+            vec![labelled.as_str()],
+            r#"check(&c, &[21], "case",);"#,
+            false,
+        ),
+        // Two different bodies under the name, one without the assertion.
+        (
+            vec![check.as_str(), other_check.as_str()],
+            "check(&c, &[21]);",
+            true,
+        ),
+        // Any other use of the helper name may pass other arguments.
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\nself::check(&c, &make_bag(20).items);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\ncheck::<u32>(&c, &make_bag(20).items);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\nlet f = check;\nf(&c, &make_bag(20).items);",
+            true,
+        ),
     ] {
         assert_eq!(judge(&helpers, &test(calls)), withheld, "{calls}");
     }

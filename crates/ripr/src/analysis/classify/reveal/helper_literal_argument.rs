@@ -39,21 +39,32 @@ pub(super) fn helper_parameter_bound_to_literals(
         return false;
     }
     let masked_test = mask_comments_and_strings(test_body);
+    // The masked text keeps every byte offset, so a span found there slices
+    // the original argument (a masked `"case"` is not an empty slot).
+    if masked_test.len() != test_body.len() {
+        return false;
+    }
     let mut holders = Vec::new();
     for name in free_call_names(&masked_test) {
-        for body in callee_bodies(&name) {
-            if body.contains(assertion) {
-                holders.push((name.clone(), body));
-            }
+        let bodies = callee_bodies(&name);
+        if bodies.iter().any(|body| body.contains(assertion)) {
+            holders.push((name, bodies));
         }
     }
-    let [(helper, body)] = holders.as_slice() else {
+    // One helper holds the assertion, under a name with one body: a second
+    // body may be the function the call runs.
+    let [(helper, bodies)] = holders.as_slice() else {
+        return false;
+    };
+    let [body] = bodies.as_slice() else {
         return false;
     };
     let Some((position, count)) = parameter_position(body, assertion, helper, parameter) else {
         return false;
     };
-    let calls = free_call_arguments(&masked_test, helper);
+    let Some(calls) = free_call_arguments(test_body, &masked_test, helper) else {
+        return false;
+    };
     !calls.is_empty()
         && calls.iter().all(|arguments| {
             arguments.len() == count
@@ -134,22 +145,21 @@ fn free_call_names(masked: &str) -> Vec<String> {
     names
 }
 
-/// The top-level arguments of every free call of `helper` in `masked`.
-fn free_call_arguments(masked: &str, helper: &str) -> Vec<Vec<String>> {
+/// The top-level arguments of every free call of `helper` in `body`, read
+/// from the original text at the spans found in `masked`. `None` when the
+/// name appears in any other form (`self::check(..)`, `check::<T>(..)`,
+/// `let f = check;`, `x.check(..)`): such a use may pass other arguments.
+fn free_call_arguments(body: &str, masked: &str, helper: &str) -> Option<Vec<Vec<String>>> {
     let mut calls = Vec::new();
     for (start, end) in words(masked) {
         if &masked[start..end] != helper {
             continue;
         }
-        let Some(open) = free_call_open(masked, start, end) else {
-            continue;
-        };
-        let Some(close) = matching_parenthesis(masked, open) else {
-            return Vec::new();
-        };
-        let mut arguments: Vec<String> = split_top_level(&masked[open + 1..close])
+        let open = free_call_open(masked, start, end)?;
+        let close = matching_parenthesis(masked, open)?;
+        let mut arguments: Vec<String> = split_top_level_spans(masked, open + 1, close)
             .into_iter()
-            .map(str::to_owned)
+            .map(|(from, to)| body.get(from..to).unwrap_or_default().to_owned())
             .collect();
         if arguments
             .last()
@@ -159,7 +169,7 @@ fn free_call_arguments(masked: &str, helper: &str) -> Vec<Vec<String>> {
         }
         calls.push(arguments);
     }
-    calls
+    Some(calls)
 }
 
 /// The position of `parameter` in the signature of `fn helper(..)` at the
@@ -234,4 +244,17 @@ fn split_top_level(items: &str) -> Vec<&str> {
     }
     out.push(&items[start..]);
     out
+}
+
+/// The byte spans of the depth-0 comma-separated slices of
+/// `masked[from..to]`, with the same depth rules as [`split_top_level`].
+fn split_top_level_spans(masked: &str, from: usize, to: usize) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = from;
+    for slot in split_top_level(&masked[from..to]) {
+        let end = start + slot.len();
+        spans.push((start, end));
+        start = end + 1;
+    }
+    spans
 }
