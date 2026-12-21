@@ -11,7 +11,15 @@
 //! (`let r = over(q);`) reads as that call, through a bounded chain of
 //! `let` aliases. A zero spelled as a prefix-negated literal (`-0.0`) or as a
 //! same-file `const` with a literal initializer (`* ZERO`) is read like the
-//! literal (#19595). A name bound to a folded value is a constant, and so is
+//! literal (#19595), and so is a test-local zero: an immutable, once-bound
+//! `let z = 0u32;` or a `const Z: u32 = 0;` declared in the test body, which
+//! shadows a same-named file constant (#19988). A method of an integer cast
+//! that answers one value for every receiver is a discarding step too:
+//! `.wrapping_mul(0)` and its `saturating`/`checked`/`overflowing` siblings,
+//! `.pow(0)` and its siblings, `.clamp(5, 5)` with one literal spelled twice,
+//! `.min(0)` on an unsigned cast, and `.checked_shl(n)`/`.checked_shr(n)` with
+//! `n` at least the cast type's width (#19988). A name bound to a folded value
+//! is a constant, and so is
 //! an operand built from such names and literals alone (`a + 0`, `a.min(5)`,
 //! `(a, 1)`): an operand that also reaches the owner, or any name or call
 //! the scan cannot read, is not. A call spelled through a path
@@ -19,7 +27,7 @@
 //! resolved every owner-named call of the test to it.
 
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::ast::HasName;
+use ra_ap_syntax::ast::{HasArgList, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, ast};
 
 /// The names a test body binds to the owner's result.
@@ -31,7 +39,8 @@ pub(super) struct Bindings {
     /// Bound once, immutably, to a value that folds a call of the owner
     /// away (`let r = over(q) as u32 * 0;`): the name holds a constant.
     folded: Vec<String>,
-    /// Same-file `const` names with a literal zero initializer.
+    /// Same-file or test-local `const` names, and once-bound immutable
+    /// `let` names, with a literal zero initializer.
     zero: Vec<String>,
     /// Whether a call of the owner's name through a path is the owner.
     qualified: bool,
@@ -82,7 +91,30 @@ pub(super) fn result_bindings(
                 .then(|| name.name().map(|name| name.text().to_string()))?
         })
         .collect::<Vec<_>>();
-    let zero = tree
+    // A `const` declared in the test body shadows the file's constant of the
+    // same name: it is a zero exactly when its own initializer is.
+    let body_consts: Vec<(String, bool)> = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Const::cast)
+        .filter_map(|item| {
+            let name = item.name()?.text().to_string();
+            let is_zero = item
+                .body()
+                .is_some_and(|value| literal_text(&value).as_deref() == Some("0"));
+            Some((name, is_zero))
+        })
+        .collect();
+    let body_const_zero = |name: &str| {
+        let mut declared = body_consts.iter().filter(|(bound, _)| bound == name);
+        match (declared.next(), declared.next()) {
+            (Some((_, is_zero)), None) => Some(*is_zero),
+            (None, _) => None,
+            // Two body constants of one name: which one is in scope is not read.
+            (Some(_), Some(_)) => Some(false),
+        }
+    };
+    let mut zero: std::collections::BTreeSet<String> = tree
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
@@ -91,11 +123,30 @@ pub(super) fn result_bindings(
         .filter(|name| {
             super::super::argument_fold::is_const_like(name)
                 && pattern_count(name) == 0
-                && scope.zero_const(name)
+                && body_const_zero(name).unwrap_or_else(|| scope.zero_const(name))
         })
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
         .collect();
+    // `let z = 0u32;`, bound once and immutably, holds zero wherever the
+    // name is read (#19988).
+    for binding in lets() {
+        let Some(ast::Pat::IdentPat(pat)) = binding.pat() else {
+            continue;
+        };
+        let Some(name) = pat.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        if pat.mut_token().is_none()
+            && pat.ref_token().is_none()
+            && pattern_count(&name) == 1
+            && body_const_zero(&name).is_none()
+            && binding
+                .initializer()
+                .is_some_and(|value| literal_text(&value).as_deref() == Some("0"))
+        {
+            zero.insert(name);
+        }
+    }
+    let zero = zero.into_iter().collect();
     let mut bound = Bindings {
         call,
         folded: Vec::new(),
@@ -204,7 +255,7 @@ fn built_from_folded_names(root: &ast::Expr, bound: &Bindings) -> bool {
 pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &Bindings) -> bool {
     let named = |name: &String| operand.contains(name.as_str());
     if !bound.folded.iter().any(named)
-        && (!operand.contains(['*', '&', '%', '|'])
+        && (!operand.contains(['*', '&', '%', '|', '.'])
             || !operand.contains(owner) && !bound.call.iter().any(named))
     {
         return false;
@@ -257,6 +308,11 @@ pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &Bindings)
             {
                 return true;
             }
+            if let Some(method) = ast::MethodCallExpr::cast(parent.clone())
+                && method_discards(&method, &child)
+            {
+                return true;
+            }
             child = parent;
         }
         false
@@ -302,6 +358,100 @@ fn step_discards(
         LogicOp(ast::LogicOp::Or) => literal.as_deref() == Some("true"),
         _ => false,
     }
+}
+
+/// Whether the method call `method`, whose receiver is `child`, answers one
+/// value for every receiver value (#19988). The receiver must be a cast to a
+/// primitive integer type, so the method is that type's own: `(over(q) as
+/// u32).pow(0)` is always 1. A float cast is never read (`clamp` keeps a NaN).
+fn method_discards(method: &ast::MethodCallExpr, child: &ra_ap_syntax::SyntaxNode) -> bool {
+    let Some(receiver) = method.receiver() else {
+        return false;
+    };
+    if receiver.syntax() != child || method.generic_arg_list().is_some() {
+        return false;
+    }
+    let Some(ty) = integer_cast_type(&receiver) else {
+        return false;
+    };
+    let Some(name) = method.name_ref().map(|name| name.text().to_string()) else {
+        return false;
+    };
+    let arguments: Vec<ast::Expr> = method
+        .arg_list()
+        .map(|list| list.args().collect())
+        .unwrap_or_default();
+    let integer = |expr: &ast::Expr| {
+        is_integer_literal(expr)
+            .then(|| literal_text(expr))
+            .flatten()
+    };
+    match (name.as_str(), arguments.as_slice()) {
+        (
+            "wrapping_mul" | "saturating_mul" | "checked_mul" | "overflowing_mul" | "pow"
+            | "wrapping_pow" | "saturating_pow" | "checked_pow" | "overflowing_pow",
+            [factor],
+        ) => integer(factor).as_deref() == Some("0"),
+        ("min", [bound]) => ty.starts_with('u') && integer(bound).as_deref() == Some("0"),
+        ("clamp", [low, high]) => {
+            // One literal spelled twice: a sign or suffix difference is not read.
+            let spelled = |expr: &ast::Expr| {
+                matches!(expr, ast::Expr::Literal(_))
+                    .then(|| expr.syntax().text().to_string().replace('_', ""))
+            };
+            spelled(low).is_some() && spelled(low) == spelled(high)
+        }
+        ("checked_shl" | "checked_shr", [shift]) => {
+            let width: u128 = match ty.as_str() {
+                "u8" | "i8" => 8,
+                "u16" | "i16" => 16,
+                "u32" | "i32" => 32,
+                "u64" | "i64" => 64,
+                "u128" | "i128" => 128,
+                // `usize`/`isize` width depends on the target.
+                _ => return false,
+            };
+            matches!(shift, ast::Expr::Literal(_))
+                && integer(shift)
+                    .and_then(|value| value.parse::<u128>().ok())
+                    .is_some_and(|value| value >= width)
+        }
+        _ => false,
+    }
+}
+
+/// The primitive integer type `expr` (in parentheses or not) is cast to.
+fn integer_cast_type(expr: &ast::Expr) -> Option<String> {
+    let mut expr = expr.clone();
+    while let ast::Expr::ParenExpr(paren) = &expr {
+        expr = paren.expr()?;
+    }
+    let ast::Expr::CastExpr(cast) = expr else {
+        return None;
+    };
+    let ast::Type::PathType(path) = cast.ty()? else {
+        return None;
+    };
+    let path = path.path()?;
+    if path.qualifier().is_some() {
+        return None;
+    }
+    let name = path.segment()?.name_ref()?.text().to_string();
+    matches!(
+        name.as_str(),
+        "u8" | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+    )
+    .then_some(name)
 }
 
 /// `expr` without its parentheses and prefix negations (`-0.0`, `(-1)`): the

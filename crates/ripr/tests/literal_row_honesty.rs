@@ -490,6 +490,45 @@ fn residual_refusals() -> Vec<Case> {
             "",
             &format!("{ROWS}            assert_eq!(ZERO * over(q) as u32, e);\n        }}"),
         ),
+        // #19988: test-local zeros and integer methods with one answer.
+        folded(
+            "b: zero bound by a test-local let",
+            "let z = 0u32;",
+            "assert_eq!(over(q) as u32 * z, e);",
+        ),
+        folded(
+            "b: zero declared by a test-local const",
+            "const Z: u32 = 0;",
+            "assert_eq!(over(q) as u32 * Z, e);",
+        ),
+        folded(
+            "b: wrapping multiplication by zero",
+            "",
+            "assert_eq!((over(q) as u32).wrapping_mul(0), e);",
+        ),
+        folded(
+            "b: unsigned min of zero",
+            "",
+            "assert_eq!((over(q) as u32).min(0), e);",
+        ),
+        case(
+            "b: zeroth power",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 1)] {\n            assert_eq!((over(q) as u32).pow(0), e);\n        }",
+        ),
+        case(
+            "b: clamp to one value",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 5u32), (9, 5)] {\n            assert_eq!((over(q) as u32).clamp(5, 5), e);\n        }",
+        ),
+        case(
+            "b: checked shift past the width",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, None), (9, None::<u8>)] {\n            assert_eq!((over(q) as u8).checked_shl(8), e);\n        }",
+        ),
         // (c) exits.
         after_halt("c: exit inside a tuple", TUPLE_EXIT, "halt();"),
         after_halt("c: exit inside an array", ARRAY_EXIT, "halt();"),
@@ -639,6 +678,44 @@ fn residual_controls() -> Vec<Case> {
             PREDICATE,
             "",
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32 * 0;\n            let b = a;\n            let c = b;\n            assert_eq!(c + over(q) as u32, e);\n        }",
+        ),
+        control(
+            "test-local let that is not zero",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let z = 1u32;\n            assert_eq!(over(q) as u32 * z, e);\n        }",
+        ),
+        Case {
+            top: "\nconst ZERO: u32 = 0;\n",
+            ..control(
+                "test-local const shadowing a file zero",
+                &OVER,
+                PREDICATE,
+                "",
+                "        for (q, e) in [(10, 1u32), (9, 0)] {\n            const ZERO: u32 = 1;\n            assert_eq!(over(q) as u32 * ZERO, e);\n        }",
+            )
+        },
+        control(
+            "first power",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!((over(q) as u32).pow(1), e);\n        }",
+        ),
+        control(
+            "clamp over a range",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!((over(q) as u32).clamp(0, 5), e);\n        }",
+        ),
+        control(
+            "checked shift inside the width",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, Some(128u8)), (9, Some(0))] {\n            assert_eq!((over(q) as u8).checked_shl(7), e);\n        }",
         ),
         control(
             "named constant that is not zero",
