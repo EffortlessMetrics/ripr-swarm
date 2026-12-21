@@ -29,6 +29,8 @@ use ra_ap_syntax::ast::{HasArgList, HasName};
 use ra_ap_syntax::{AstNode, ast};
 
 mod bound_result;
+mod folded_operand;
+mod literal_cast;
 
 /// A whole returned comparison with a sibling gate needs an observed call on
 /// which the old and new Boolean results differ. Read both results from the
@@ -470,6 +472,15 @@ fn test_pairs_boundary_input_with_oracle(
                     probe, owner, test, assertion, activation, index,
                 );
         }
+        // #19523: an asserted operand that folds the call's value to a
+        // constant (`over(q) as u32 * 0`) observes no boundary.
+        let bound = folded_operand::result_bindings(&test.body, &owner.name);
+        if compared_assertion_operands(&assertion.text)
+            .iter()
+            .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
+        {
+            return false;
+        }
         let activation_pairs_boundary = single_owner_call_in_assertion(assertion, owner, test)
             && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
             && line_owner_call_count(test, site_line, owner) <= 1
@@ -880,17 +891,26 @@ fn asserted_result_operands(
     assertion_text: &str,
     owner: &FunctionSummary,
 ) -> Vec<String> {
+    let operands = compared_assertion_operands(assertion_text);
+    // An expected side that reaches the owner again compares the owner
+    // with itself (`assert_eq!(pos(&[0]), pos(&[0]))`): nothing pairs.
+    if assertion_comparison_operands(assertion_text).is_some()
+        && operands.iter().all(|operand| {
+            super::owner_pin::expected_reaches_owner(test, assertion_text, operand, &owner.name)
+        })
+    {
+        return Vec::new();
+    }
+    operands
+}
+
+/// Every operand the assertion compares, or its `assert!` condition, with no
+/// reading of what an operand may hold. A for-bound name may hold the owner's
+/// output (it fails closed in `expected_reaches_owner`), which is no reason
+/// to skip an operand that folds the owner's value away (#19523).
+fn compared_assertion_operands(assertion_text: &str) -> Vec<String> {
     match assertion_comparison_operands(assertion_text) {
-        // An expected side that reaches the owner again compares the owner
-        // with itself (`assert_eq!(pos(&[0]), pos(&[0]))`): nothing pairs.
-        Some(compared) => {
-            if compared.iter().all(|operand| {
-                super::owner_pin::expected_reaches_owner(test, assertion_text, operand, &owner.name)
-            }) {
-                return Vec::new();
-            }
-            compared.iter().map(|operand| operand.to_string()).collect()
-        }
+        Some(compared) => compared.iter().map(|operand| operand.to_string()).collect(),
         None => {
             let Some(index) = find_marker(assertion_text, "assert!(") else {
                 return Vec::new();
@@ -2235,6 +2255,38 @@ fn argument_list_activates_boundary(
         );
     }
     false
+}
+
+/// #19523: the first argument of an owner call that passes a cast, when every
+/// related test calls the owner directly and every such call passes a cast
+/// argument (`over(-1i64 as u32)`). ripr does not resolve what the cast
+/// yields, so none of those calls is shown to reach the changed boundary. A
+/// test that reaches the owner some other way (a helper) leaves the reading
+/// alone.
+pub(in crate::analysis) fn every_owner_call_casts_an_argument(
+    owner: &FunctionSummary,
+    tests: &[&TestSummary],
+) -> Option<String> {
+    if owner.impl_context != crate::analysis::facts::FunctionImplContext::Free {
+        return None;
+    }
+    let mut example = None;
+    for test in tests {
+        let sites = owner_call_sites(test.body.as_str(), owner);
+        if sites.is_empty() {
+            return None;
+        }
+        for arguments in sites {
+            // A literal the target type keeps (`10u8 as u32`) is as resolved
+            // as the literal itself.
+            let cast = arguments.iter().find(|argument| {
+                super::reveal::contains_as_whole_word(argument, "as")
+                    && !literal_cast::is_exact_literal_cast(argument)
+            })?;
+            example.get_or_insert_with(|| format!("{}({cast})", owner.name));
+        }
+    }
+    example
 }
 
 fn assertion_subject(text: &str) -> String {
