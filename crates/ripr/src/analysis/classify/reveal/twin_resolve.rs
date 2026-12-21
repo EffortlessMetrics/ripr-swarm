@@ -82,7 +82,8 @@ pub(super) fn twin_local_fn_body(test_body: &str, name: &str) -> Option<String> 
             if masked.get(after_start..)?.starts_with('(') {
                 let open = find_byte(&masked, b'{', after_start)?;
                 let close = matching_brace(&masked, open)?;
-                return Some(twin_unmasked_range(test_body, open + 1, close));
+                let raw = twin_unmasked_range(test_body, open + 1, close);
+                return Some(mask_comments_and_strings(&raw));
             }
         }
     }
@@ -314,8 +315,7 @@ fn matching_brace(text: &str, open: usize) -> Option<usize> {
 /// Literal arguments of `make_bag(20)` from a call that starts at `call_start`.
 pub(super) fn twin_call_site_args(text: &str, call_start: usize, callee: &str) -> Vec<String> {
     let suffix = &text[call_start..];
-    let call = format!("{callee}(");
-    activation::call_arguments(suffix, &call)
+    activation::call_arguments(suffix, callee)
         .unwrap_or_default()
         .into_iter()
         .map(|arg| arg.trim().to_string())

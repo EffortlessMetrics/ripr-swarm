@@ -29,6 +29,13 @@ fn literal_args_keeps_else_arm_for_tail_if_without_dropping_prefix() {
 }
 
 #[test]
+fn call_site_args_through_field_access() {
+    let rhs = "cond_bag(20).items";
+    let from = rhs.find("cond_bag").unwrap_or(0);
+    assert_eq!(twin_call_site_args(rhs, from, "cond_bag"), vec!["20"]);
+}
+
+#[test]
 fn literal_args_skips_branch_narrow_without_fn_signature() {
     let body = "let n = compute(m); if m > 100 { owner() } else { raw() }";
     assert_eq!(
