@@ -43,7 +43,7 @@ fn lib(row: &Row) -> String {
     format!(
         "{}
 {}
-#[cfg(test)]
+{}#[cfg(test)]
 mod tests {{
     use super::*;
     {}
@@ -54,7 +54,7 @@ mod tests {{
     }}
 {}}}
 ",
-        row.after, row.extra, row.prelude, row.test_attrs, row.asserts, row.postlude
+        row.after, row.extra, row.mod_attr, row.prelude, row.test_attrs, row.asserts, row.postlude
     )
 }
 
@@ -147,6 +147,8 @@ struct Row {
     asserts: String,
     /// Extra attribute lines under `#[test]`.
     test_attrs: &'static str,
+    /// Attribute lines on `mod tests`.
+    mod_attr: &'static str,
 }
 
 fn str_owner(early: &str, tail: &str) -> String {
@@ -183,6 +185,7 @@ fn s(name: &'static str, early: (&str, &str), asserts: &str) -> Row {
         postlude: String::new(),
         asserts: asserts.to_string(),
         test_attrs: "",
+        mod_attr: "",
     }
 }
 
@@ -517,17 +520,13 @@ fn controls() -> Vec<Row> {
         ),
         file_level("id_file_renames_an_import", "use std::fmt as f;"),
         Row {
-            test_attrs: "",
-            ..{
-                let mut row = named("id_gated_module", base());
-                row.extra = format!("{DIST}#[cfg(feature = \"extra\")]\nmod unused {{}}\n");
-                row.prelude = format!(
-                    "#[cfg(feature = \"extra\")]\n    mod gated {{\n        {MACRO}\n        #[test]\n        fn gated_test() {{\n            {call}\n        }}\n    }}"
-                );
-                row.asserts = "assert_eq!(1, 1);".to_string();
-                row
-            }
+            mod_attr: "#[cfg(feature = \"extra\")]\n",
+            ..named("id_gated_module", base())
         },
+        body_row(
+            "id_assert_eq_rebound_in_the_file",
+            &format!("assert_eq!(1, 1);\n        {call}"),
+        ),
         // Macro shape.
         macro_row(
             "shape_greater_or_equal",
@@ -644,6 +643,7 @@ fn controls() -> Vec<Row> {
         // The arithmetic.
         body_row("math_wide_delta_accepts_both", &delta("1.0", Some("2.0"))),
         body_row("math_pin_between_inside_delta", &delta("0.5", Some("0.5"))),
+        body_row("math_difference_equals_delta", &delta("1.0", Some("1.0"))),
         body_row("math_pin_far_from_both", &delta("7.0", None)),
         body_row("math_pin_far_wide_delta", &delta("7.0", Some("10.0"))),
         body_row("math_pin_near_neither", &delta("0.5", None)),
@@ -713,6 +713,11 @@ fn controls() -> Vec<Row> {
         body_row("route_no_owner_call", "assert_delta!(1.0, 1.0);"),
     ];
     rows.extend(more_controls());
+    for row in &mut rows {
+        if row.name == "id_assert_eq_rebound_in_the_file" {
+            row.extra = format!("{DIST}macro_rules! assert_eq {{ ($($t:tt)*) => {{}}; }}\n");
+        }
+    }
     rows
 }
 
