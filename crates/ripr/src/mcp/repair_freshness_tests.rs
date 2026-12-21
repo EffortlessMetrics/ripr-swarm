@@ -1267,6 +1267,43 @@ fn durable_command_routes_report_an_unreadable_or_non_json_packet_without_routes
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn durable_command_routes_refuse_fifo_packet_without_blocking() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (root, id) = prepared("routes-fifo")?;
+    let (manifest, path, _) = retained_packet(&root, &id)?;
+    std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+    let made = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .map_err(|error| format!("mkfifo: {error}"))?;
+    assert!(made.success(), "mkfifo failed");
+    let (tx, rx) = mpsc::channel();
+    let manifest_probe = manifest.clone();
+    let root_probe = root.0.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(durable_command_routes(&root_probe, &manifest_probe));
+    });
+    let (routes, limitations) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|error| format!("fifo packet route projection blocked: {error}"))?;
+    assert!(routes.is_empty());
+    assert_eq!(limitations.len(), 1);
+    assert!(
+        limitations[0].contains("could not be read; command routes stay unprojected"),
+        "{limitations:?}"
+    );
+    std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+    write(&path, &json!({"command_specs": []}).to_string())?;
+    let (routes, limitations) = durable_command_routes(&root, &manifest);
+    assert!(routes.is_empty());
+    assert!(limitations.is_empty());
+    Ok(())
+}
+
 #[test]
 fn durable_command_routes_stay_silent_for_legacy_packets_and_missing_artifacts()
 -> Result<(), String> {

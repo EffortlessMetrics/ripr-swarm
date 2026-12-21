@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: a call-record assertion on a spy of one method (for example `expect(warn.mock.calls.length).toBe(0)` after `vi.spyOn(console, 'warn')`) no longer reads a deleted call to a different method (`console.log(..)`) as `exposed`. It reads `weakly_exposed`; a spy on the method the deleted statement calls, directly or through a helper in the same file, stays `exposed` (#18782).
