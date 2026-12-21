@@ -47,8 +47,7 @@ pub(super) fn result_bindings(
     qualified: bool,
     scope: super::super::argument_fold::FoldScope<'_>,
 ) -> Bindings {
-    // Every discarding step is spelled with one of these.
-    if !body.contains(owner) || !body.contains(['*', '&', '%', '|']) {
+    if !body.contains(owner) {
         return Bindings::default();
     }
     let wrapped = format!("fn ripr_folded_body() {{ {body}\n}}");

@@ -508,9 +508,12 @@ fn proximity_tests_beside_a_helper_behind_a_tested_caller_are_not_a_revealed_gap
 
 /// #8084: a sibling element field built from a block may exit before the
 /// test reaches its assertion, so `return_value` on the array must not
-/// stay exposed through the generic oracle path.
+/// stay exposed through the generic oracle path. Since #19595 the owner is
+/// read as an exiting helper (its exit sits in a struct-literal operand that
+/// always runs), so the assertion after the call is unreached and the
+/// return value reads `reachable_unrevealed`.
 #[test]
-fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), String> {
+fn a_sibling_field_that_may_exit_keeps_return_value_below_exposed() -> Result<(), String> {
     use crate::domain::ExposureClass;
 
     let class_for = |array_tail: &str| -> Result<ExposureClass, String> {
@@ -566,7 +569,7 @@ fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), Strin
     };
     assert_eq!(
         class_for("[Row { total: { std::process::exit(0) } }, Row { total: a + b }]")?,
-        ExposureClass::WeaklyExposed
+        ExposureClass::ReachableUnrevealed
     );
     assert_eq!(
         class_for("[Row { total: 0 }, Row { total: a + b }]")?,

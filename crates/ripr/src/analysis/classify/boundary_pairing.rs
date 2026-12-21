@@ -478,7 +478,13 @@ fn test_pairs_boundary_input_with_oracle(
         let qualified = test.body.contains(&format!("::{}", owner.name))
             && calls_resolve(&operands, assertion.line)
             && calls_resolve(&test.body, test.start_line);
-        let bound = folded_operand::result_bindings(&test.body, &owner.name, qualified, scope);
+        // Every discarding step is spelled with one of these, so a body
+        // without them binds nothing an operand could fold (parse budget).
+        let bound = if test.body.contains(['*', '&', '%', '|']) {
+            folded_operand::result_bindings(&test.body, &owner.name, qualified, scope)
+        } else {
+            folded_operand::Bindings::default()
+        };
         if compared_assertion_operands(&assertion.text)
             .iter()
             .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
