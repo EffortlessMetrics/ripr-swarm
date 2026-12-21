@@ -155,10 +155,11 @@ pub(super) fn tolerance_calls_in(
     // An `include!` pastes tokens this file does not show: they could define
     // `panic` or a later macro of an accepted name. The word alone refuses,
     // whatever spacing, comment or `use .. as` rename carries it.
-    // The reading is `f64` arithmetic, so the file must not be able to give
-    // `f64` or `f32` another meaning: no alias or rename of those names, and
-    // no `type` keyword inside any macro token tree, which could emit one.
-    if code_words_rebind_floats(root) {
+    if root
+        .descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == "include")
+    {
         return Vec::new();
     }
     let mut definitions = BTreeMap::new();
@@ -228,31 +229,6 @@ pub(super) fn tolerance_calls_in(
 
 /// Whether `source` spells `r#` before an identifier character anywhere
 /// (a raw string opens with `r#"` or `r##`, which this does not match).
-/// Whether the file spells `include`, aliases or renames a float primitive's
-/// name, or holds a `type` keyword inside a macro token tree.
-fn code_words_rebind_floats(root: &SyntaxNode) -> bool {
-    let float_name = |text: &str| text == "f64" || text == "f32";
-    root.descendants_with_tokens()
-        .filter_map(NodeOrToken::into_token)
-        .any(|token| match token.kind() {
-            SyntaxKind::IDENT if token.text() == "include" => true,
-            SyntaxKind::TYPE_KW => token
-                .parent_ancestors()
-                .any(|node| node.kind() == SyntaxKind::TOKEN_TREE),
-            _ => false,
-        })
-        || root
-            .descendants()
-            .filter_map(ast::TypeAlias::cast)
-            .filter_map(|alias| alias.name())
-            .any(|name| float_name(&name.text()))
-        || root
-            .descendants()
-            .filter_map(ast::Rename::cast)
-            .filter_map(|rename| rename.name())
-            .any(|name| float_name(&name.text()))
-}
-
 fn has_raw_identifier(source: &str) -> bool {
     source.match_indices("r#").any(|(at, _)| {
         source

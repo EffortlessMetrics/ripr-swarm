@@ -3482,9 +3482,7 @@ Every part fails closed (anything unproven keeps the row's earlier class):
   spelling or `use .. as` rename of `include!`), or an out-of-line
   `mod child;` reads nothing: each can bring in or rename a macro this file
   does not show (a child can hand macros up through an inner `#![macro_use]`).
-  So does a file that could rebind a float primitive: a type alias or `use`
-  rename named `f64` or `f32`, or a `type` keyword inside any macro token
-  tree (a macro could emit `type f64 = f32;`). The call is a bare plain statement
+  The call is a bare plain statement
   of a test function, in the definition's textual scope, without attributes.
   The test file must be its own target root (`src/lib.rs`, `tests/x.rs`): a
   parent file's `macro_rules!` reaches a `mod child;` file textually and could
@@ -3500,7 +3498,13 @@ Every part fails closed (anything unproven keeps the row's earlier class):
 - arithmetic: literals are `f64` only (an `f64` suffix, no other suffix, no
   `inf`/`nan`), all values and the difference must be finite and NaN never
   compares as failing. Owners spelled as returning `f32` are never closed-read
-  (both closed readers refuse non-`f64` float returns);
+  (both closed readers refuse non-`f64` float returns). A file can still give
+  the spelled `f64` the meaning `f32` (`type f64 = f32;`, a `use .. as f64`,
+  a macro that emits either, in the test file or the owner's), and no scan
+  closes every route, so `fails(v)` is computed at both widths and a version
+  counts only when `f32` and `f64` arithmetic agree (`1.1` to `1.25000000001`
+  under a `0.25` delta separates in `f64` only and stays uncredited; a value
+  on an `f32` rounding tie or outside `f32` range is refused);
 - the test-level gates of the exact-pin route apply unchanged: both versions'
   literal exit must be the same guard (equal exits), the assertion must be on
   the eager path and reached, every other macro call in the test must be a

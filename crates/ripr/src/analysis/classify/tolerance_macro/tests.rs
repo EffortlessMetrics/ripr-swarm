@@ -137,3 +137,17 @@ fn a_value_or_difference_that_is_not_finite_separates_nothing() {
     };
     assert!(!reading.separates(-1.7e308, 1.7e308));
 }
+
+#[test]
+fn a_change_only_f64_arithmetic_tells_apart_separates_nothing() {
+    // An owner whose spelled `f64` is really `f32` rounds `1.25000000001` to
+    // `1.25`, inside the delta: both versions pass.
+    assert_eq!(pinned_first("1.0", "0.25", 1.1, 1.25000000001), Some(false));
+    assert_eq!(pinned_first("1.0", "0.25", 1.1, 1.5), Some(true));
+    // A value on an `f32` rounding tie is refused, as is one `f32` overflows.
+    assert_eq!(
+        pinned_first("1.0", "0.25", 1.0, 1.0 + f64::from(f32::EPSILON) / 2.0),
+        Some(false)
+    );
+    assert_eq!(pinned_first("1.0", "0.25", 1.0, 1e300), Some(false));
+}

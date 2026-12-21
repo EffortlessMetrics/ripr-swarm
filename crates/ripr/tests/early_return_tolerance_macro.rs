@@ -518,13 +518,20 @@ fn controls() -> Vec<Row> {
             "std :: include!(\"more.rs\");",
         ),
         file_level("id_renamed_include_import", "use std::include as inc;"),
-        file_level(
-            "id_float_alias_in_the_file",
-            "#[allow(non_camel_case_types)]\npub type f64 = f32;",
-        ),
-        file_level(
-            "id_float_alias_emitted_by_a_macro",
-            "macro_rules! mk { ($n:ident) => { pub type $n = f32; }; }\nmk!(f64);",
+        // The spelled `f64` is really `f32`: the change separates in `f64`
+        // arithmetic only, and both versions pass.
+        Row {
+            extra: format!("{DIST}#[allow(non_camel_case_types)]\npub type f64 = f32;\n"),
+            ..s(
+                "width_alias_makes_the_owner_f32",
+                ("1.1", "1.25000000001"),
+                &delta("1.0", Some("0.25")),
+            )
+        },
+        s(
+            "width_only_f64_arithmetic_separates",
+            ("1.1", "1.25000000001"),
+            &delta("1.0", Some("0.25")),
         ),
         file_level(
             "id_panic_redefined",
