@@ -13,7 +13,7 @@ fn cfg_attr_gates_only_when_it_introduces_a_cfg() {
     assert!(cfg_attr_introduces_cfg("#[cfg_attr(all(), cfg(any()))]"));
     // A `cfg` in the condition alone does not introduce one.
     assert!(!cfg_attr_introduces_cfg(
-        "#[cfg_attr(cfg(windows), allow(dead_code))]"
+        "#[cfg_attr(cfg(windows), must_use)]"
     ));
 }
 
