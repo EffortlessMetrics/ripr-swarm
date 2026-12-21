@@ -159,6 +159,8 @@ pub use summary::{LanguageFileCount, Summary};
 pub use support::{ProbeId, SourceLocation, SymbolId};
 pub use test_candidate_set::{TestCandidateNextRoute, TestCandidateRow, TestCandidateSet};
 pub use test_evidence_identity::normalize_transport_path;
-pub use test_evidence_summary::{TestEvidenceEntry, TestEvidenceSummary};
+pub use test_evidence_summary::{
+    RelatedTestEvidenceFacts, TestEvidenceEntry, TestEvidenceSummary, TestEvidenceSummaryAnchor,
+};
 pub use typescript_oracle_seam::ts_oracle_kind_matches_seam;
 pub use typescript_preview_related_test::typescript_script_preview_related_test;

@@ -86,7 +86,7 @@ fn exact_and_broad_oracles_produce_distinct_fingerprints() {
         )],
         Vec::new(),
     )
-    .test_evidence_summary();
+    .test_evidence_summary(&sample_seam());
     let exact = empty_grip(
         vec![related(
             "smoke",
@@ -99,7 +99,7 @@ fn exact_and_broad_oracles_produce_distinct_fingerprints() {
         )],
         Vec::new(),
     )
-    .test_evidence_summary();
+    .test_evidence_summary(&sample_seam());
 
     assert_ne!(broad.fingerprint, exact.fingerprint);
     assert_eq!(exact.strongest_oracle, "strong");
@@ -124,7 +124,7 @@ fn producer_owned_target_presence_is_explicit() {
         )],
         Vec::new(),
     )
-    .test_evidence_summary();
+    .test_evidence_summary(&sample_seam());
 
     assert_eq!(summary.seam_id, sample_seam().id().as_str());
     assert!(summary.related_tests[0].has_test_target);
@@ -145,7 +145,7 @@ fn proximity_relation_stays_in_the_semantic_fingerprint() {
         )],
         Vec::new(),
     )
-    .test_evidence_summary();
+    .test_evidence_summary(&sample_seam());
     let direct = empty_grip(
         vec![related(
             "token_coincidence",
@@ -158,7 +158,7 @@ fn proximity_relation_stays_in_the_semantic_fingerprint() {
         )],
         Vec::new(),
     )
-    .test_evidence_summary();
+    .test_evidence_summary(&sample_seam());
 
     assert_ne!(proximity.fingerprint, direct.fingerprint);
     assert_eq!(
@@ -188,8 +188,8 @@ fn missing_discriminator_identity_changes_the_fingerprint() {
             drafted_boundary: None,
         }],
     )
-    .test_evidence_summary();
-    let resolved = empty_grip(entries, Vec::new()).test_evidence_summary();
+    .test_evidence_summary(&sample_seam());
+    let resolved = empty_grip(entries, Vec::new()).test_evidence_summary(&sample_seam());
 
     assert_eq!(with_gap.missing_discriminator_count, 1);
     assert_ne!(with_gap.fingerprint, resolved.fingerprint);
@@ -220,7 +220,7 @@ fn fingerprint_ignores_transport_spelling_and_selector_names() {
         ],
         Vec::new(),
     )
-    .test_evidence_summary();
+    .test_evidence_summary(&sample_seam());
     let second = empty_grip(
         vec![
             related(
@@ -244,7 +244,7 @@ fn fingerprint_ignores_transport_spelling_and_selector_names() {
         ],
         Vec::new(),
     )
-    .test_evidence_summary();
+    .test_evidence_summary(&sample_seam());
 
     assert_eq!(first.fingerprint, second.fingerprint);
 }

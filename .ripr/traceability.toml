@@ -15150,6 +15150,12 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/summary/tests.rs::exact_and_broad_oracles_produce_distinct_fingerprints",
   "crates/ripr/src/analysis/test_grip_evidence/summary/tests.rs::proximity_relation_stays_in_the_semantic_fingerprint",
   "crates/ripr/src/analysis/test_grip_evidence/summary/tests.rs::missing_discriminator_identity_changes_the_fingerprint",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::broad_is_err_stays_distinct_from_exact_error_variant",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::boundary_equality_pins_alternate_value",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::wrong_owner_nearby_stays_weak_not_direct",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::formatting_only_test_changes_preserve_fingerprint",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::semantic_oracle_change_alters_fingerprint",
+  "crates/ripr/src/analysis/test_grip_evidence/summary/corpus_tests.rs::producer_summary_carries_owner_and_sink",
   "crates/ripr-contract/src/domain/finding_test_evidence/tests.rs::finding_projection_prefers_canonical_identity_and_does_not_invent_targets",
 ]
 fixtures = []
@@ -15161,7 +15167,8 @@ code = [
   "crates/ripr/src/analysis/witness/parity.rs",
   "crates/ripr/src/analysis/test_grip_evidence/summary.rs",
   "crates/ripr-contract/src/domain/finding_test_evidence.rs",
-  "crates/ripr-contract/src/domain/test_evidence_summary.rs",
+  "crates/ripr-contract/src/domain/test_evidence_summary/mod.rs",
+  "crates/ripr-contract/src/domain/test_evidence_summary/adapter.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
   "crates/ripr/src/analysis/seam_inventory.rs",
 ]
