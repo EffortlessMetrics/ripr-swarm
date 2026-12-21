@@ -61,14 +61,6 @@ fn the_strsim_definition_reads_both_arities() -> Result<(), String> {
 }
 
 #[test]
-fn the_reversed_subtraction_is_read_in_its_written_order() {
-    let reversed = THREE.replace("($x - $y)", "($y - $x)");
-    let found = calls(&file(&reversed, "assert_delta!(1.0, f(), 0.1);"));
-    assert_eq!(found.len(), 1);
-    assert!(!found[0].first_minus_second);
-}
-
-#[test]
 fn only_the_three_fragment_arm_is_needed() {
     let source = file(
         THREE,

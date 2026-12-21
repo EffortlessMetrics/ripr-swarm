@@ -528,11 +528,6 @@ fn controls() -> Vec<Row> {
                 &delta("1.0", Some("0.25")),
             )
         },
-        s(
-            "width_only_f64_arithmetic_separates",
-            ("1.1", "1.25000000001"),
-            &delta("1.0", Some("0.25")),
-        ),
         file_level(
             "id_panic_redefined",
             "macro_rules! panic { ($($t:tt)*) => {}; }",

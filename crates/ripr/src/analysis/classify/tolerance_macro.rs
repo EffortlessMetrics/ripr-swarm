@@ -64,54 +64,42 @@ impl<'a> ToleranceReading<'a> {
     /// when a value, the difference or the comparison is not finite at
     /// either width, or the two widths disagree.
     fn fails(&self, value: f64) -> Option<bool> {
-        let wide = self.fails_at(self.pinned, value, self.delta)?;
+        let wide = self.fails_at(self.pinned, value, self.delta, |l, r| l - r)?;
         let (pinned, delta) = self.narrow?;
-        let narrow = self.fails_at(pinned, narrowed(value)?, delta)?;
+        // `f32` values widen exactly, so only the subtraction needs the
+        // narrow width; `abs` and `>` give the same answer widened.
+        let narrow = self.fails_at(
+            f64::from(pinned),
+            f64::from(narrowed(value)?),
+            f64::from(delta),
+            |l, r| f64::from(l as f32 - r as f32),
+        )?;
         (wide == narrow).then_some(wide)
     }
 
-    fn fails_at<F: Float>(&self, pinned: F, value: F, delta: F) -> Option<bool> {
+    fn fails_at(
+        &self,
+        pinned: f64,
+        value: f64,
+        delta: f64,
+        minus: impl Fn(f64, f64) -> f64,
+    ) -> Option<bool> {
         let (first, second) = if self.pinned_first {
             (pinned, value)
         } else {
             (value, pinned)
         };
-        let (left, right) = if self.first_minus_second {
-            (first, second)
+        let difference = if self.first_minus_second {
+            minus(first, second)
         } else {
-            (second, first)
+            minus(second, first)
         };
-        let difference = left - right;
-        (value.finite() && difference.finite()).then(|| difference.magnitude() > delta)
+        (value.is_finite() && difference.is_finite()).then(|| difference.abs() > delta)
     }
 
     /// Whether the call fails on exactly one of the two versions' returns.
     pub(super) fn separates(&self, before: f64, after: f64) -> bool {
         matches!((self.fails(before), self.fails(after)), (Some(a), Some(b)) if a != b)
-    }
-}
-
-/// The two float widths the check is computed at.
-trait Float: Copy + PartialOrd + std::ops::Sub<Output = Self> {
-    fn finite(self) -> bool;
-    fn magnitude(self) -> Self;
-}
-
-impl Float for f64 {
-    fn finite(self) -> bool {
-        self.is_finite()
-    }
-    fn magnitude(self) -> Self {
-        self.abs()
-    }
-}
-
-impl Float for f32 {
-    fn finite(self) -> bool {
-        self.is_finite()
-    }
-    fn magnitude(self) -> Self {
-        self.abs()
     }
 }
 
