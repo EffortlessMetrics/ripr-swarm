@@ -2924,16 +2924,51 @@ fn predicate_return_matches_probe_enclosure_uses_one_parse_scope_identity() {
     ));
 }
 
+/// #16006: tuple-tail credit stays owner-body scoped; nested comparisons do not
+/// pick up the outer tail merely because a constant oracle pins it.
 #[test]
-fn uncalled_let_bound_closure_predicate_may_credit_owner_tail_return() {
-    let body = "pub fn seven(x: u32) -> u32 {\n    let _unused = || x > 1;\n    7\n}";
-    let owner = tail_owner(body);
-    let mut probe = probe(ProbeFamily::Predicate, "x > 1", 2);
-    probe.owner = Some(owner.id.clone());
-    probe.location.file = owner.file.clone();
-    assert!(deferred_body::predicate_return_matches_probe_enclosure(
-        &probe, &owner, 3
+fn predicate_flow_enclosure_contract_uncalled_closure_tuple_tail_invoked_closure() {
+    let uncalled_body = "pub fn seven(x: u32) -> u32 {\n    let _unused = || x > 1;\n    7\n}";
+    let uncalled = tail_owner(uncalled_body);
+    let mut uncalled_probe = probe(ProbeFamily::Predicate, "x > 1", 2);
+    uncalled_probe.owner = Some(uncalled.id.clone());
+    uncalled_probe.location.file = uncalled.file.clone();
+    let uncalled_sinks = local_flow_sinks(&uncalled_probe, Some(&uncalled));
+    assert!(
+        !uncalled_sinks
+            .iter()
+            .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 3 }),
+        "uncalled closure predicates must not credit the owner tail: {uncalled_sinks:?}"
+    );
+    assert!(!deferred_body::predicate_return_matches_probe_enclosure(
+        &uncalled_probe,
+        &uncalled,
+        3
     ));
+
+    let tuple_body = "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}";
+    let tuple_owner = tail_owner(tuple_body);
+    let mut tuple_probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    tuple_probe.owner = Some(tuple_owner.id.clone());
+    tuple_probe.before = Some("a > 0".to_string());
+    tuple_probe.location.file = tuple_owner.file.clone();
+    let tuple_sinks = local_flow_sinks(&tuple_probe, Some(&tuple_owner));
+    assert_eq!(tuple_sinks.len(), 1, "{tuple_sinks:?}");
+    assert_eq!(tuple_sinks[0].kind, FlowSinkKind::ReturnValue);
+    assert_eq!(tuple_sinks[0].text, "(a, a >= 0)");
+
+    let invoked_body = "pub fn seven(x: u32) -> u32 {\n    let f = || x > 1;\n    f();\n    7\n}";
+    let invoked = tail_owner(invoked_body);
+    let mut invoked_probe = probe(ProbeFamily::Predicate, "x > 1", 2);
+    invoked_probe.owner = Some(invoked.id.clone());
+    invoked_probe.location.file = invoked.file.clone();
+    let invoked_sinks = local_flow_sinks(&invoked_probe, Some(&invoked));
+    assert!(
+        !invoked_sinks
+            .iter()
+            .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 4 }),
+        "invoked closure body comparisons stay nested for the outer tail: {invoked_sinks:?}"
+    );
 }
 
 #[test]
