@@ -105,6 +105,7 @@ mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
+mod computed_module_loads;
 mod constructor_message;
 mod custom_matcher_guard;
 mod declaration_bindings;
@@ -138,6 +139,7 @@ mod passed_closure_guard;
 mod push_argument_guard;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
+mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
@@ -202,6 +204,7 @@ mod module_class_nodes;
 mod module_entries;
 mod module_load_reach;
 mod module_value_reads;
+mod namespace_functions;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
 mod nest_testing_module;
@@ -278,7 +281,9 @@ mod self_comparing_assertion_tests;
 mod setup_file_mocks;
 mod shadow_index;
 mod spread_override_guard;
+mod static_class_receivers;
 mod static_limit;
+mod static_method_imports;
 mod static_require_binding;
 mod switch_return_witness;
 mod symbol_key_clone_guard;
@@ -479,6 +484,14 @@ fn source_type_for_extension(path: &Path) -> SourceType {
 /// `MAX_CROSS_MODULE_ENTRIES` of them call it, keyed by owner identity (#13592).
 type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 
+/// Per-run reach facts a changed owner's line context reads: the fan-in
+/// limit (#13592) and the modules a computed load may reach (#18359).
+#[derive(Clone, Copy)]
+struct OwnerReachLimits<'r> {
+    fan_in_limited: &'r FanInLimitedOwners,
+    computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+}
+
 /// The per-owner line context every changed-line pass (added and deleted)
 /// shares, carrying the owner's fan-in limit so no pass can drop it (#13592).
 fn changed_owner_line_context<'a>(
@@ -487,9 +500,13 @@ fn changed_owner_line_context<'a>(
     workspace_root: &Path,
     reexport_index: &related_tests::ReExportIndex,
     relation_index: &relation_index::RelationIndex,
-    fan_in_limited: &FanInLimitedOwners,
+    reach_limits: OwnerReachLimits<'_>,
     module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
 ) -> OwnerLineContext<'a> {
+    let OwnerReachLimits {
+        fan_in_limited,
+        computed_load_reach,
+    } = reach_limits;
     let mut context = owner_line_context(
         owner,
         all_tests,
@@ -500,6 +517,20 @@ fn changed_owner_line_context<'a>(
     );
     context.cross_module_fan_in_limited =
         fan_in_limited.contains(&(owner.file.clone(), owner.name.clone(), owner.start_line));
+    // The classifier reads it only when no test relates the owner: the
+    // disclosure replaces a `no_static_path` and nothing else.
+    if !computed_load_reach.is_empty() {
+        context.computed_module_load = computed_load_reach
+            .importer_of(
+                owner,
+                reexport_index,
+                module_graph.alias_map,
+                Some(workspace_root),
+            )
+            .map(|(load, module)| {
+                classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
+            });
+    }
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
         owner,
@@ -801,6 +832,7 @@ impl TypeScriptAdapter {
             .collect::<Vec<_>>();
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
+        let mut node_test_lines = std::collections::HashMap::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
         let mut extraction_gaps: Vec<TypeScriptTestExtractionGap> = Vec::new();
@@ -842,10 +874,16 @@ impl TypeScriptAdapter {
         );
         // #17394: files a runner config's include patterns name are tests too,
         // so the code they call is not read as having no test path.
+        // The convention predicate here honours those Jest exclusions, so an
+        // excluded production file cannot seed a re-run test (#17404).
         let runner_tests = runner_test_include::runner_included_test_files(
             &workspace_files,
             &source_cache,
-            is_test_file,
+            |path: &Path| {
+                is_test_file(path)
+                    && (runner_excluded.is_empty()
+                        || !runner_excluded.contains(&normalized_path(path)))
+            },
         );
         let is_test = |path: &Path| {
             (is_test_file(path)
@@ -1263,6 +1301,10 @@ impl TypeScriptAdapter {
                 if let Some(local) = &facts.export_facts.plain_require_local {
                     plain_require_locals.insert(relative.clone(), local.clone());
                 }
+                let registrations = node_test_registration_lines(relative, source, &tests);
+                if !registrations.is_empty() {
+                    node_test_lines.insert(relative.clone(), registrations);
+                }
                 all_tests.extend(tests);
             } else {
                 // #10071/#10044: owners came out of the same single parse as
@@ -1372,6 +1414,25 @@ impl TypeScriptAdapter {
             Some(&options.root),
         );
 
+        // #18359: a test that loads modules by a computed path may reach any
+        // module under its directory, so an owner one of them imports reads
+        // unknown instead of `no_static_path`. Sorted for a stable report.
+        let computed_load_reach = {
+            let mut sources: Vec<(&PathBuf, &str)> = source_cache
+                .iter()
+                .map(|(file, source)| (file, source.as_str()))
+                .collect();
+            sources.sort_by(|left, right| left.0.cmp(right.0));
+            computed_module_loads::ComputedLoadReach::build(
+                sources
+                    .iter()
+                    .copied()
+                    .filter(|(file, _)| is_test_file(file)),
+                // Fixture modules under a `test/` directory count as test
+                // files by path; a loader reaches them all the same.
+                sources.iter().copied(),
+            )
+        };
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the
@@ -1856,7 +1917,10 @@ impl TypeScriptAdapter {
                                 &options.root,
                                 &reexport_index,
                                 &relation_index,
-                                &cross_module_fan_in_limited,
+                                OwnerReachLimits {
+                                    fan_in_limited: &cross_module_fan_in_limited,
+                                    computed_load_reach: &computed_load_reach,
+                                },
                                 &module_graph,
                             );
                             context.single_line_replacement = matches!(
@@ -1966,7 +2030,11 @@ impl TypeScriptAdapter {
                     // code for the no-related-test case (#7646).
                     let inferred_cmd = match verify_discovery {
                         Some(discovery) => best_test.as_ref().and_then(|(file, line)| {
-                            verify_command_for_test_file(discovery, file, *line, &options.root)
+                            verify_command_for_test_file(discovery, file, || {
+                                node_test_lines
+                                    .get(file)
+                                    .is_some_and(|lines| lines.contains(line))
+                            })
                         }),
                         None => None,
                     };
@@ -2075,7 +2143,10 @@ impl TypeScriptAdapter {
                             &options.root,
                             &reexport_index,
                             &relation_index,
-                            &cross_module_fan_in_limited,
+                            OwnerReachLimits {
+                                fan_in_limited: &cross_module_fan_in_limited,
+                                computed_load_reach: &computed_load_reach,
+                            },
                             &module_graph,
                         );
                         context.named_object_sites =

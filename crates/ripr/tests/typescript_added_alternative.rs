@@ -48,8 +48,20 @@ fn owner_finding(
     test: &str,
 ) -> Result<OwnerFinding, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    // Row labels may hold characters Windows refuses in a file name (`<` in
+    // `class-a<b`, os error 123), so the directory uses a portable spelling.
+    let portable: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let root = std::env::temp_dir().join(format!(
-        "ripr-ts-added-alternative-{label}-{}-{}",
+        "ripr-ts-added-alternative-{portable}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -528,7 +540,7 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/(a)/g, "$1;")"#,
             r#"s.replace(/(a)/g, "$1;").replace(/;/g, "")"#,
             "'a'",
-            "weakly_exposed",
+            "exposed",
         ),
         // Devin review survivors: a later step removes the written needle, a sticky
         // pattern, and a folded value search matched by substring.
@@ -573,13 +585,55 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/x/y, ";")"#,
             r#"s.replace(/x/y, ";").replace(/;/g, "")"#,
             "'x'",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "under-negative-from-index-B",
             r#"["b"].includes(s.toLowerCase(), -1)"#,
             r#"["b", "B"].includes(s.toLowerCase(), -1)"#,
             "'B'",
+            "exposed",
+        ),
+        (
+            "negative-from-index-a-stays-withheld",
+            r#"["a", "b"].includes(s.toLowerCase(), -1)"#,
+            r#"["a", "b", "B"].includes(s.toLowerCase(), -1)"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "lastIndexOf-negative-stays-withheld",
+            r#"["b"].lastIndexOf(s.toLowerCase(), -1)"#,
+            r#"["b", "B"].lastIndexOf(s.toLowerCase(), -1)"#,
+            "'B'",
+            "weakly_exposed",
+        ),
+        (
+            "upper-from-index-b-exposed",
+            r#"["B"].includes(s.toUpperCase(), -1)"#,
+            r#"["B", "b"].includes(s.toUpperCase(), -1)"#,
+            "'b'",
+            "exposed",
+        ),
+        (
+            "upper-from-index-B-stays-withheld",
+            r#"["b"].includes(s.toUpperCase(), -1)"#,
+            r#"["b", "B"].includes(s.toUpperCase(), -1)"#,
+            "'B'",
+            "weakly_exposed",
+        ),
+        (
+            "sticky-after-earlier-replace-stays-withheld",
+            r#"s.replace(/x/g, ";")"#,
+            r#"s.replace(/x/g, ";").replace(/;/y, "")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "sticky-case-mismatch-stays-withheld",
+            r#"s.replace(/x/iy, ";")"#,
+            r#"s.replace(/x/iy, ";").replace(/;/g, "")"#,
+            "'X'",
             "weakly_exposed",
         ),
     ];

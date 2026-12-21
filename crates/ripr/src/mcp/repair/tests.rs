@@ -821,6 +821,7 @@ fn checked_prepare_binds_the_durable_answer_to_its_admitted_snapshot() -> Result
         snapshot_id: snapshot_id.to_string(),
         reading,
         custody_notes: Vec::new(),
+        cli_gap_route: None,
     };
     let root = Some("root:sha256:a");
     // A snapshot replaced during the store read refuses stale.

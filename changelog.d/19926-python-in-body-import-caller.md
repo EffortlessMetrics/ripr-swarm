@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Python function of another module that imports a changed helper inside its own body (`from ._cached import _wrapper` inside `cached`) and calls it is now followed like one that imports it at module level, so a finding reached only that way reads `static_unknown` with the `missing_import_graph` limit naming the caller instead of a silent `no_static_path` that asks for a test the suite already has (#19926).

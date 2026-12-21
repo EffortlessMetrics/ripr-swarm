@@ -28,6 +28,10 @@ fn fixture_command(root: &Path, role: &str) -> Result<Command, String> {
 
 fn fixture(role: &str) -> Result<(), String> {
     let root = PathBuf::from(std::env::var_os(FIXTURE_ROOT).ok_or("fixture root missing")?);
+    if role == "answer" {
+        println!("answered");
+        return Ok(());
+    }
     if role == "stall_always" {
         std::thread::sleep(Duration::from_secs(25));
         return Ok(());
@@ -817,7 +821,104 @@ fn guide_prepared_help_handoff_requires_fresh_source_and_product() -> Result<(),
         "prepared guide help native fixture controls",
     )?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Ran 21 tests in"), "{stderr}");
+    assert!(stderr.contains("Ran 24 tests in"), "{stderr}");
     assert!(stderr.contains("\nOK\n"), "{stderr}");
     Ok(())
+}
+
+#[cfg(unix)]
+fn custody_output(code: i32, stdout: &str, stderr: &str) -> std::process::Output {
+    use std::os::unix::process::ExitStatusExt;
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+/// #19637: a custody check that ran out of time selects no prepared binary
+/// and does not fail the proof; a refusal, or an exit 3 that does not carry
+/// the unobserved receipt alone, still fails it.
+#[cfg(unix)]
+#[test]
+fn an_unobserved_custody_check_keeps_cargo_and_a_refusal_still_fails() -> Result<(), String> {
+    use ripr_help::{Custody, custody_selection};
+    let unobserved = "guide_help=verify_unobserved reason=git ls-files exceeded 10s \
+                      (observed 10.0s); time this command on the runner if it repeats";
+    assert_eq!(
+        custody_selection(custody_output(3, "", &format!("{unobserved}\n")))?,
+        Custody::Unobserved(unobserved.to_string())
+    );
+    assert_eq!(
+        custody_selection(custody_output(
+            0,
+            "/runner/ripr-guide-help/nonce/ripr\n",
+            ""
+        ))?,
+        Custody::Prepared(PathBuf::from("/runner/ripr-guide-help/nonce/ripr"))
+    );
+    assert_eq!(
+        custody_selection(custody_output(0, "", ""))?,
+        Custody::Unavailable
+    );
+    let refused = "guide_help=verify_refused reason=changed checkout source contents\n";
+    for (code, stdout, stderr) in [
+        (2, "", refused),
+        (3, "", refused),
+        (3, "/runner/ripr-guide-help/nonce/ripr\n", unobserved),
+        (3, "", ""),
+        (1, "", unobserved),
+    ] {
+        let error = match custody_selection(custody_output(code, stdout, stderr)) {
+            Err(error) => error,
+            Ok(selection) => return Err(format!("exit {code} `{stderr}` selected {selection:?}")),
+        };
+        assert!(
+            error.starts_with("prepared guide help custody failed (exit status: "),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+/// #19806: one total budget across a test's child steps. A stalled step
+/// fails within what is left of the total, naming itself and the steps
+/// before it, and a step after the budget is spent never starts.
+#[test]
+fn a_step_deadline_names_the_stalled_step_and_the_steps_before_it() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("help-step-deadline")?;
+    let mut deadline = ripr_help::StepDeadline::new(Duration::from_secs(4));
+    ripr_help::require_success(
+        deadline.run("quick step", fixture_command(&scratch.0, "answer")?)?,
+        "quick step",
+    )?;
+    let started = Instant::now();
+    let error = match deadline.run("slow step", fixture_command(&scratch.0, "stall_always")?) {
+        Ok(_) => {
+            return Err(format!(
+                "the stalled step finished instead of timing out after {:?}",
+                started.elapsed()
+            ));
+        }
+        Err(error) => error,
+    };
+    if started.elapsed() >= Duration::from_secs(20) {
+        return Err(format!(
+            "the total budget did not bound the stalled step ({:?})",
+            started.elapsed()
+        ));
+    }
+    if !error.starts_with("slow step: help proof command exceeded")
+        || !error.contains("steps so far: quick step ")
+        || !error.contains(", slow step ")
+        || !error.contains("of the 4s total used")
+    {
+        return Err(format!("stall error lacks the step timeline: {error}"));
+    }
+    match deadline.run("late step", fixture_command(&scratch.0, "answer")?) {
+        Err(error) if error.starts_with("late step: the 4s total budget was spent") => Ok(()),
+        other => Err(format!(
+            "a step after the spent budget still ran: {other:?}"
+        )),
+    }
 }

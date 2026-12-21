@@ -327,6 +327,37 @@ fn field_collection_read_refuses_rewrites_and_should_panic() {
     // Reads of the collection between the call and the assertion are fine.
     let peek = format!("{setup}\n    let n = o.entries().len();\n    let m = o.log.len();");
     assert!(confirms(Vec::new(), &peek, read));
+    // #19658: a formatting or assertion macro argument, `.as_slice()` and a
+    // literal index are reads too.
+    for peek in [
+        "let s = format!(\"{:?}\", o.log);",
+        "println!(\"{} {:?}\", 1, o.log);",
+        "let s = format!(\"{:?}\", o.log[0]);",
+        "let v = o.log.as_slice();",
+        "let f = o.log[0];",
+        "assert_eq!(format!(\"{:?}\", o.log), format!(\"{:?}\", vec![4]));",
+        "assert_eq!(o.log[0], 4);",
+        "assert!(o.log[0] == 4);",
+        "let s = format!(\"{:?}\", o);",
+        "assert_eq!(format!(\"{:?}\", o), format!(\"{:?}\", Ob::new()));",
+    ] {
+        let lines = format!("{setup}\n    {peek}");
+        assert!(confirms(Vec::new(), &lines, read), "{peek}");
+    }
+    for rewrite in [
+        "let s = format!(\"{:?}\", consume(1, o.log));",
+        "let v = vec![1, o.log];",
+        "let r = &mut o.log[0]; *r = 4;",
+        "o.log[0] -= 1;",
+        "o.log[i] = 4;",
+        "let ref mut first = o.log[0]; *first = 4;",
+        "let (ref mut first) = o.log[0]; *first = 4;",
+        "let s = format!(\"{:?}\", consume(1, o));",
+        "let s = format!(\"{:?}\", o.reset_to(&[4]));",
+    ] {
+        let lines = format!("{setup}\n    {rewrite}");
+        assert!(!confirms(Vec::new(), &lines, read), "{rewrite}");
+    }
     for rewrite in [
         "o.reset_to(&[4]);",
         "o.log = vec![4];",
@@ -459,6 +490,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         closed_constant_call: &|_, _, _| false,
         owner_parameters: &[],
         owner_value_helper_ignores_argument: &|_, _| false,
+        asserted_operand_collapses_change: &|_, _| false,
         expected_reaches_owner: &|_, _| false,
         expected_operand_value: &|_, _| None,
         effect_state_carried: &|_, _| true,
@@ -480,6 +512,8 @@ fn keyed_field_read_refuses_should_panic_tests() {
         constructor_starts_empty: &|_, _, _| true,
         call_cannot_store: &|_, _, _, _| Some(EarlierWrite::Reads),
         captured_log_exact_membership_confirms: &|_, _| false,
+        removed_exit_entered: &|_| false,
+        self_copy_comparison_admitted: &|_, _| false,
     };
     let confirms = |test: &TestSummary| {
         keyed_field_read_confirms(
@@ -2222,6 +2256,7 @@ fn discriminate_with_owner_pin(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -2240,6 +2275,8 @@ fn discriminate_with_owner_pin(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     )
@@ -2331,6 +2368,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -2349,6 +2387,8 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
         )
@@ -2523,6 +2563,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -2541,6 +2582,8 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
         )
@@ -2646,6 +2689,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -2664,6 +2708,8 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
             None,
@@ -3087,6 +3133,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -3105,6 +3152,8 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -3192,6 +3241,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -3210,6 +3260,8 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -3523,6 +3575,8 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
+            removed_variant_exit: None,
+            removed_variant_exit_payload: None,
             removed_variant_selected: false,
         };
         let (_, has_token) = assertion_matches_probe_detail_with_literals(
@@ -4619,6 +4673,7 @@ fn reveal_with_assigned_field_read(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -4637,6 +4692,8 @@ fn reveal_with_assigned_field_read(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5123,6 +5180,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5141,6 +5199,8 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5207,6 +5267,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5225,6 +5286,8 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5260,6 +5323,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5278,6 +5342,8 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5334,6 +5400,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5352,6 +5419,8 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5410,6 +5479,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5428,6 +5498,8 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5666,6 +5738,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5684,6 +5757,8 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5724,6 +5799,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5742,6 +5818,8 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -6185,6 +6263,8 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     expected_operand_value: &|_, _| None,
                     call_cannot_store: &|_, _, _, _| None,
                     captured_log_exact_membership_confirms: &|_, _| false,
+                    removed_exit_entered: &|_| false,
+                    self_copy_comparison_admitted: &|_, _| false,
                     constructor_starts_empty: &|_, _, _| false,
                     owner_may_exit_before_probe: false,
                     owner_returns_value: true,
@@ -6213,6 +6293,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     owner_value_helper_ignores_argument: &|_, _| false,
+                    asserted_operand_collapses_change: &|_, _| false,
                     expected_reaches_owner: &|_, _| false,
                     effect_state_carried: &|_, _| true,
                     setter_writes_field: &|_, _, _| false,
@@ -6277,6 +6358,8 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 expected_operand_value: &|_, _| None,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
                 constructor_starts_empty: &|_, _, _| false,
                 owner_may_exit_before_probe: false,
                 owner_returns_value: true,
@@ -6306,6 +6389,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 effect_state_carried: &|_, _| true,
                 setter_writes_field: &|_, _, _| false,
@@ -6402,6 +6486,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &carried,
@@ -6420,6 +6505,8 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
         )
@@ -6746,6 +6833,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -6764,6 +6852,8 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -6865,6 +6955,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -6883,6 +6974,8 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
         );
@@ -6927,6 +7020,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -6945,6 +7039,8 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -7746,6 +7842,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -7764,6 +7861,8 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -8307,6 +8406,7 @@ fn tax_reveal_with_operand(
             closed_constant_call: &|_, _, _| false,
             owner_parameters,
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: reaches,
             expected_operand_value: operand_value,
             effect_state_carried: &|_, _| true,
@@ -8325,6 +8425,8 @@ fn tax_reveal_with_operand(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -9253,10 +9355,10 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
     Ok(())
 }
 
-/// #19093 / #19658: a helper-fed `.len()` comparison is withheld only on the
-/// test's last assertion.
+/// #19093 / #19658: a helper-fed `.len()` comparison is withheld wherever it
+/// sits in the test; a later assertion keeps its own verdict.
 #[test]
-fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(), String> {
+fn a_len_helper_compare_before_a_later_assertion_is_withheld() -> Result<(), String> {
     let bodies = |name: &str| {
         TWIN_LIB
             .iter()
@@ -9298,8 +9400,12 @@ fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(),
     };
     let body = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nassert_eq!(c.items.len(), make_bag(20).items.len());\nassert_eq!(c.items.len(), 1);\n}";
     assert!(
-        !judge(body, vec![early.clone(), later], &early),
-        "a later assertion may still earn credit"
+        judge(body, vec![early.clone(), later.clone()], &early),
+        "a later assertion does not lift the helper-fed compare"
+    );
+    assert!(
+        !judge(body, vec![early, later.clone()], &later),
+        "the later literal pin keeps its own verdict"
     );
     let block = OracleFact {
         line: 5,
@@ -9315,75 +9421,6 @@ fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(),
         "the last assertion withholds a block-wrapped helper length"
     );
     Ok(())
-}
-
-/// #19093: last-assertion detection matches `(line, text)`, not pointer identity.
-#[test]
-fn test_last_assertion_uses_line_and_text_not_pointer_identity() {
-    let first = OracleFact {
-        line: 10,
-        ..oracle(
-            "assert_eq!(a, 1);",
-            OracleKind::ExactValue,
-            OracleStrength::Strong,
-        )
-    };
-    let second = OracleFact {
-        line: 10,
-        ..oracle(
-            "assert_eq!(a, 2);",
-            OracleKind::ExactValue,
-            OracleStrength::Strong,
-        )
-    };
-    let later_line = OracleFact {
-        line: 11,
-        ..oracle(
-            "assert_eq!(a, 3);",
-            OracleKind::ExactValue,
-            OracleStrength::Strong,
-        )
-    };
-    let body = "fn t() {}";
-    let same_line = TestSummary {
-        start_line: 1,
-        ..test_with_body_assertions("t", body, vec![first.clone(), second.clone()])
-    };
-    assert!(!oracle_fact_is_test_last_assertion(&same_line, &first));
-    assert!(oracle_fact_is_test_last_assertion(&same_line, &second));
-    assert!(oracle_fact_is_test_last_assertion(
-        &same_line,
-        &OracleFact {
-            text: second.text.clone(),
-            ..second.clone()
-        }
-    ));
-    let two_lines = TestSummary {
-        start_line: 1,
-        ..test_with_body_assertions("t", body, vec![first, later_line.clone()])
-    };
-    assert!(!oracle_fact_is_test_last_assertion(
-        &two_lines,
-        &OracleFact {
-            text: "assert_eq!(a, 1);".to_string(),
-            line: 10,
-            kind: OracleKind::ExactValue,
-            strength: OracleStrength::Strong,
-            observed_tokens: Vec::new(),
-            ok_value_observed: None,
-        }
-    ));
-    assert!(oracle_fact_is_test_last_assertion(
-        &two_lines,
-        &OracleFact {
-            text: later_line.text.clone(),
-            line: later_line.line,
-            kind: OracleKind::ExactValue,
-            strength: OracleStrength::Strong,
-            observed_tokens: Vec::new(),
-            ok_value_observed: None,
-        }
-    ));
 }
 
 /// #19582: a `format!("{:?}", ..)` or `.as_slice()` wrapper carried alike by
@@ -9555,6 +9592,103 @@ fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// #19658 item 1: an identically wrapped helper comparison is withheld
+/// wherever it sits; a later assertion does not lift it.
+#[test]
+fn a_wrapped_comparison_before_a_later_assertion_is_withheld() -> Result<(), String> {
+    for (assertion, later) in [
+        (
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));"#,
+            "assert!(!c.items.is_empty());",
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));"#,
+            "assert!(true);",
+        ),
+        (
+            "assert_eq!(c.items.as_slice(), make_bag(20).items.as_slice());",
+            "assert_eq!(c.items, vec![21]);",
+        ),
+        (
+            "assert_eq!(c.items[0], make_bag(20).items[0]);",
+            "assert_eq!(c.items, vec![21]);",
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{assertion}\n{later}\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions(
+                "t",
+                &body,
+                vec![
+                    OracleFact {
+                        line: 4,
+                        ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    },
+                    OracleFact {
+                        line: 5,
+                        ..oracle(later, OracleKind::ExactValue, OracleStrength::Strong)
+                    },
+                ],
+            )
+        };
+        let bodies = |name: &str| {
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let owner =
+            OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+        assert!(
+            field_collection_wrapped_side_owner_dependent(
+                "items",
+                FieldReadMode {
+                    count_reads: true,
+                    append_write: true,
+                },
+                owner,
+                &test,
+                &test.assertions[0],
+                &|_, _, _| false,
+                &bodies,
+            ),
+            "{assertion} then {later}"
+        );
+    }
+    Ok(())
+}
+
+/// #19658: the macro-argument and literal-index readers behind the rewrite
+/// window.
+#[test]
+fn macro_arguments_and_literal_indexes_are_read_in_place() {
+    for (before, expected) in [
+        ("let s = format!(\"    \",", true),
+        ("println!(\"  \", 1,", true),
+        ("assert_eq!(x,", true),
+        ("write!(buf, \"  \",", true),
+        ("let s = format!{\"  \",", true),
+        ("let s = format!(\"  \", f(1,", false),
+        ("let v = vec![1,", false),
+        ("let v = consume(1,", false),
+        ("format!(\"  \", 1); g(1,", false),
+        ("let s = my_format!(\"  \",", false),
+    ] {
+        assert_eq!(read_only_macro_argument(before), expected, "{before}");
+    }
+    assert!(binds_by_reference("x; let ref mut first ="));
+    assert!(!binds_by_reference("let first ="));
+    assert!(!binds_by_reference("let prefix ="));
+    assert_eq!(literal_index_rest("[0])"), Some(")"));
+    assert_eq!(literal_index_rest("[ 12 ] = 4"), Some(" = 4"));
+    assert_eq!(literal_index_rest("[i]"), None);
+    assert_eq!(literal_index_rest("[]"), None);
+    assert_eq!(literal_index_rest(".len()"), None);
 }
 
 /// #19582: only an `assert_eq!` whose operands carry the same admitted wrapper
@@ -10332,15 +10466,13 @@ fn a_bound_wrapped_expected_value_is_read_in_place() -> Result<(), String> {
             true,
         ),
         // Both sides bound to locals first (#19795 review). Both are read in
-        // place, but the `let act = format!(.., c.items)` statement between
-        // the owner call and the assertion reads as a possible rewrite of
-        // `c`, so this refusal does not fire. The check is not credited
-        // either: `assert_eq!(act, exp)` reads no field of `c`, and the
-        // fixture shape reads `weakly_exposed` with and without this change.
+        // place, and since #19658 item 1 the `let act = format!(.., c.items)`
+        // statement between the owner call and the assertion is a read of
+        // `c`, not a possible rewrite, so the refusal fires.
         (
             r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", make_bag(20).items);"#,
             "assert_eq!(act, exp);",
-            false,
+            true,
         ),
         (
             r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", vec![21]);"#,
