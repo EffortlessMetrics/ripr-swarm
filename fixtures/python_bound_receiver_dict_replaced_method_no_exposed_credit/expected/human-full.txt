@@ -39,13 +39,14 @@ Static exposure
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
 
 Evidence
-  - reach yes: 1 related Python test(s) found for owner `bump`
+  - reach yes: 2 related Python test(s) found for owner `bump`
   - infection yes: Changed Python return expression can alter the owner return value: `return by + 2`
   - propagation yes: Changed Python return value is already at the owner output boundary
   - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches returned value: return by + 2 (line 3)
   - related test tests/test_counter.py:4 test_bump uses strong exact value oracle: assert counter.bump(3) == 5; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/test_counter.py:10 test_bump_through_dict_update uses strong exact value oracle: assert counter.bump(3) == 5; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - A strong Python oracle reaches `bump`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output

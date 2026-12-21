@@ -16,7 +16,7 @@ Updated:
 ## Pending — python_bound_receiver_dict_replaced_method_no_exposed_credit (2)
 
 Reason:
-RIPR-SPEC-0238: the only related test replaces the method on its receiver, so the finding has no runnable repair target (#11058)
+RIPR-SPEC-0238: an instance-dict update call that writes the method withholds bound-receiver credit (#19495)
 
 Command:
 `cargo xtask goldens bless python_bound_receiver_dict_replaced_method_no_exposed_credit --reason "..."`
