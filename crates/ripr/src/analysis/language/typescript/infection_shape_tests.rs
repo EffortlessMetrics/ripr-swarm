@@ -46,6 +46,7 @@ fn literal_respellings_are_behavior_neutral() {
             "return n > 1 ? 'many' : \"one\";",
         ),
         ("return s + \"!\";", "return s + `!`;"),
+        ("return s === \"a\\nb\";", "return s === 'a\\nb';"),
         ("return x === 5;", "return x === 5.0;"),
         ("return x + 16;", "return x + 0x10;"),
         ("return x + 1000;", "return x + 1_000;"),

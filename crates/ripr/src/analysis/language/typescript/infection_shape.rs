@@ -311,11 +311,6 @@ fn normalize_literals(line: &str) -> Option<(String, bool)> {
         let ch = chars[i];
         if matches!(ch, '"' | '\'' | '`') {
             let (raw, decoded, next) = read_string_literal(&chars, i)?;
-            if raw.contains('\\') && decoded != raw[1..raw.len() - 1] {
-                // An escape whose decoding changes the text may not be a
-                // respelling of the other side's spelling; decline.
-                return None;
-            }
             respelled |= raw != format!("\"{decoded}\"");
             out.push_str(&format!("\u{1}S{decoded}\u{1}"));
             i = next;
@@ -347,7 +342,8 @@ fn read_string_literal(chars: &[char], start: usize) -> Option<(String, String, 
         raw.push(ch);
         if i > start {
             if ch == '\\' {
-                // Keep the escape raw; the caller declines a decoded change.
+                // Keep the escape sequence raw in the decoded text, so two
+                // literals match only when their escapes are identical too.
                 let next = chars.get(i + 1)?;
                 raw.push(*next);
                 decoded.push(ch);
