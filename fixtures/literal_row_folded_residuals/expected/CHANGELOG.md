@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — literal_row_folded_residuals (3)
+
+Reason:
+RIPR-SPEC-0197: on current main the folded let-name oracles in this fixture read weak and unconfirmed (they cannot tell old from new); classification unchanged
+
+Command:
+`cargo xtask goldens bless literal_row_folded_residuals --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

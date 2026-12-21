@@ -48,7 +48,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach over: a_folded_name_in_a_sum, a_folded_name_in_a_tuple, a_folded_name_through_a_method", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: qty >= 10", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/folded.rs:13 a_folded_name_in_a_sum uses strong exact value oracle: assert_eq!(a + 0, e);", "related test tests/folded.rs:29 a_folded_name_in_a_tuple uses strong exact value oracle: assert_eq!((a, 1), (e, 1));", "related test tests/folded.rs:21 a_folded_name_through_a_method uses strong exact value oracle: assert_eq!(a.min(5), e);", "related test tests/folded.rs:37 a_folded_name_two_lets_away uses strong exact value oracle: assert_eq!(c, e);", "related test tests/folded.rs:47 a_negative_float_zero_multiplier uses strong exact value oracle: assert_eq!(over(q) as u8 as f64 * -0.0, e);", "source table row value 0 at line 7", "source table row value 10 at line 7", "source table row value 9 at line 7", "source function argument value qty = 10 at line 8", "source function argument value qty = 9 at line 8", "source function argument value qty == 10 at line 8", "source table row value 0 at line 14", "source table row value 10 at line 14"],
+      "evidence_path": ["reach yes: Related tests appear to reach over: a_folded_name_in_a_sum, a_folded_name_in_a_tuple, a_folded_name_through_a_method", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: qty >= 10", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/folded.rs:13 a_folded_name_in_a_sum uses weak exact value oracle: assert_eq!(a + 0, e);", "related test tests/folded.rs:29 a_folded_name_in_a_tuple uses weak exact value oracle: assert_eq!((a, 1), (e, 1));", "related test tests/folded.rs:21 a_folded_name_through_a_method uses weak exact value oracle: assert_eq!(a.min(5), e);", "related test tests/folded.rs:37 a_folded_name_two_lets_away uses weak exact value oracle: assert_eq!(c, e);", "related test tests/folded.rs:47 a_negative_float_zero_multiplier uses strong exact value oracle: assert_eq!(over(q) as u8 as f64 * -0.0, e);", "source table row value 0 at line 7", "source table row value 10 at line 7", "source table row value 9 at line 7", "source function argument value qty = 10 at line 8", "source function argument value qty = 9 at line 8", "source function argument value qty == 10 at line 8", "source table row value 0 at line 14", "source table row value 10 at line 14"],
       "flow_sinks": [
         {"kind":"return_value","text":"qty >= 10","line":2}
       ],
@@ -420,41 +420,49 @@
           "name": "a_folded_name_in_a_sum",
           "file": "tests/folded.rs",
           "line": 13,
-          "oracle_strength": "strong",
+          "oracle_strength": "weak",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(a + 0, e);",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "a_folded_name_in_a_tuple",
           "file": "tests/folded.rs",
           "line": 29,
-          "oracle_strength": "strong",
+          "oracle_strength": "weak",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!((a, 1), (e, 1));",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "a_folded_name_through_a_method",
           "file": "tests/folded.rs",
           "line": 21,
-          "oracle_strength": "strong",
+          "oracle_strength": "weak",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(a.min(5), e);",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "a_folded_name_two_lets_away",
           "file": "tests/folded.rs",
           "line": 37,
-          "oracle_strength": "strong",
+          "oracle_strength": "weak",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(c, e);",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "a_negative_float_zero_multiplier",
@@ -470,11 +478,13 @@
           "name": "a_qualified_owner_call_folds_away",
           "file": "tests/folded.rs",
           "line": 6,
-          "oracle_strength": "strong",
+          "oracle_strength": "weak",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(literal_row_folded_residuals::over(q) as u32 * 0, e);",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "a_remainder_by_negative_one",
