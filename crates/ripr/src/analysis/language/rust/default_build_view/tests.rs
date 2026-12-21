@@ -1,10 +1,10 @@
 use super::{
-    config_above_root_is_inert, declared_and_never_set, default_build_text,
+    apply, config_above_root_is_inert, declared_and_never_set, default_build_text,
     manifest_has_no_rustflags, names_off_by_default, package_manifest_allows, table_has_key,
     toolchain_file_only_pins_a_channel, under_tests_directory,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn names(list: &[&str]) -> BTreeSet<String> {
     list.iter().map(|name| name.to_string()).collect()
@@ -525,4 +525,99 @@ fn a_declaration_cannot_claim_the_compilers_target_family() {
         ),
         names(&["test_node"])
     );
+}
+
+/// A temporary workspace whose member `m/` holds the twin crate of #19134
+/// row 6, with each `(path, text)` of `extra` written on top (#19992).
+fn member_workspace(extra: &[(&str, &str)]) -> Result<PathBuf, String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-default-build-member-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"m\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "m/Cargo.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("m/build.rs", DECLARES),
+        ("m/src/lib.rs", "pub struct T;\n"),
+        ("m/tests/node/mod.rs", MEMBER_TWIN),
+        ("m/tests/api.rs", MEMBER_TEST),
+    ];
+    for (relative, text) in files.iter().chain(extra) {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{relative}: {error}"))?;
+        }
+        std::fs::write(&path, text).map_err(|error| format!("{relative}: {error}"))?;
+    }
+    Ok(root)
+}
+
+const MEMBER_TWIN: &str = "#![cfg(test_node)]\npub struct T;\n";
+const MEMBER_TEST: &str =
+    "mod node;\n#[cfg(test_node)]\nuse node::T;\n#[cfg(not(test_node))]\nuse p::T;\n";
+
+/// The view of the member's test sources, read from the workspace root.
+fn member_test_view(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    apply(
+        root,
+        vec![
+            (
+                PathBuf::from("m/tests/api.rs"),
+                MEMBER_TEST.as_bytes().to_vec(),
+            ),
+            (
+                PathBuf::from("m/tests/node/mod.rs"),
+                MEMBER_TWIN.as_bytes().to_vec(),
+            ),
+        ],
+    )
+}
+
+/// #19992: the view is per package, so a workspace member analysed from the
+/// workspace root is rewritten like a root package, and every file that can
+/// pass flags or pick a compiler refuses wherever it sits between the member
+/// and the analysis root.
+#[test]
+fn a_workspace_member_is_read_from_the_workspace_root() -> Result<(), String> {
+    let root = member_workspace(&[])?;
+    let view = member_test_view(&root);
+    let _ = std::fs::remove_dir_all(&root);
+    let text = |at: usize| String::from_utf8_lossy(&view[at].1).into_owned();
+    assert!(!text(0).contains("node::T"), "{:?}", text(0));
+    assert!(text(0).contains("use p::T;"), "{:?}", text(0));
+    assert!(text(1).trim().is_empty(), "{:?}", text(1));
+    let flags = "[build]\nrustflags = [\"--cfg\", \"test_node\"]\n";
+    for (label, file, text) in [
+        ("workspace-root cargo config", ".cargo/config.toml", flags),
+        ("member cargo config", "m/.cargo/config.toml", flags),
+        ("legacy member cargo config", "m/.cargo/config", flags),
+        (
+            "workspace manifest with profile rustflags",
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"m\"]\n\n[profile.test]\nrustflags = [\"--cfg\", \"test_node\"]\n",
+        ),
+        (
+            "workspace toolchain file with a compiler path",
+            "rust-toolchain.toml",
+            "[toolchain]\npath = \"/work/tc\"\n",
+        ),
+        (
+            "member toolchain file with a compiler path",
+            "m/rust-toolchain.toml",
+            "[toolchain]\npath = \"/work/tc\"\n",
+        ),
+    ] {
+        let root = member_workspace(&[(file, text)])?;
+        let view = member_test_view(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(view[0].1, MEMBER_TEST.as_bytes(), "{label}");
+        assert_eq!(view[1].1, MEMBER_TWIN.as_bytes(), "{label}");
+    }
+    Ok(())
 }

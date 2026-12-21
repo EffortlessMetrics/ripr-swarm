@@ -1011,6 +1011,14 @@ declaration in `[lints.rust] unexpected_cfgs`, names declared with values, and
 a gate that sits only on the module declaration (`#[cfg(NAME)] mod node;`):
 the declaration is removed but the module file's text is kept, so its twin
 type still counts and the route declines.
+
+The view is per package: a workspace member's test sources are rewritten on
+the same terms, with the authority files read from the member's directory up
+to the analysis root. The inherent method entry it serves does not reach a
+member, because the module-qualified hop binds only between items of the root
+package's library; a member's test that reaches a helper through
+`Type::method` and `module::helper(..)` stays unrelated with or without the
+view (#19992).
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop

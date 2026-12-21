@@ -36,16 +36,16 @@ Start here:
   Missing check (1 of 2): A strong Python oracle reaches `bump`, but its assertion does not observe
     the changed owner's output; static evidence cannot confirm the changed behavior is
     discriminated. Add an assertion on the changed owner's output
-  Related test: tests/test_counter.py:4 test_bump (ripr could not confirm that this assertion observes the changed behavior)
+  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Suggested test file: tests/test_counter.py
   Suggested test: test_bump
   Test node: tests/test_counter.py::test_bump
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit/input && python -m pytest tests/test_counter.py::test_bump) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    - reach yes: 1 related Python test(s) found for owner `bump`
+    - reach yes: 2 related Python test(s) found for owner `bump`
     - infection yes: Changed Python return expression can alter the owner return value: `return by + 2`
-    - 5 more detail line(s) in --format human-full
+    - 6 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
