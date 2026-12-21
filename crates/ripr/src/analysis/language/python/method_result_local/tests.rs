@@ -1368,6 +1368,20 @@ fn list_literal_index_selectors_fail_closed() -> Result<(), String> {
         "response",
         Some(&["#0".to_string()])
     ));
+    assert_eq!(
+        super::top_level_list_literal_elements("return [10, 7] + [1]"),
+        None
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            "        return [20, 7,]",
+            Some("        return [10, 7,]")
+        ),
+        Some(vec!["#0".to_string()])
+    );
     Ok(())
 }
 
@@ -1385,6 +1399,7 @@ fn setattr_selector_uses_depth_zero_comma_scan() {
     assert!(line_selectors("    setattr(obj, \"a\"), \"b\", v)").is_empty());
     assert!(line_selectors("    setattr(obj, \"a\", v, extra)").is_empty());
     assert_eq!(line_selectors("    setattr(obj, \"a\", v)"), vec![".a"]);
+    assert_eq!(line_selectors("    setattr(obj, \"a\", v,)"), vec![".a"]);
 }
 
 /// #18735: large owners with plain assignments do not re-scan every later line.

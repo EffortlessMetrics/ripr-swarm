@@ -807,6 +807,7 @@ fn line_may_write_selectors(line: &str) -> bool {
         || blank.contains('{')
         || blank.contains("setattr(")
         || (blank.contains('=') && blank.contains('('))
+        || (blank.contains('.') && blank.contains('='))
 }
 
 /// The top-level elements of a `return [...]` or plain `name = [...]` line.
@@ -844,8 +845,14 @@ fn top_level_list_literal_elements(line: &str) -> Option<Vec<String>> {
         }
         value.trim()
     };
-    let body = expr.strip_prefix('[')?.strip_suffix(']')?;
-    let segments = top_level_python_segments(body);
+    let body = whole_list_literal_body(expr)?;
+    let mut segments = top_level_python_segments(body);
+    while segments
+        .last()
+        .is_some_and(|segment| segment.trim().is_empty())
+    {
+        segments.pop();
+    }
     if segments.is_empty() {
         return None;
     }
@@ -858,6 +865,52 @@ fn top_level_list_literal_elements(line: &str) -> Option<Vec<String>> {
         elements.push(segment.to_string());
     }
     Some(elements)
+}
+
+/// Inner text of ``expr`` when it is exactly one list display, else ``None``.
+fn whole_list_literal_body(expr: &str) -> Option<&str> {
+    let expr = expr.trim();
+    let bytes = expr.as_bytes();
+    if bytes.first() != Some(&b'[') {
+        return None;
+    }
+    let mut quote = None;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if byte == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if let Some(active) = quote {
+            if byte == active {
+                quote = None;
+            }
+            continue;
+        }
+        if byte == b'\'' || byte == b'"' {
+            quote = Some(byte);
+            continue;
+        }
+        match byte {
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    if expr[index + 1..].trim().is_empty() {
+                        return Some(&expr[1..index]);
+                    }
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Ranges of call arguments at depth 0, or a fail-closed parse error.
@@ -877,7 +930,7 @@ fn call_arg_ranges(blank: &str, open_paren: usize) -> CallArgRanges {
             b']' | b')' | b'}' => {
                 if depth == 0 {
                     if byte == b')' {
-                        if arg_start <= index {
+                        if arg_start < index && !blank[arg_start..index].trim().is_empty() {
                             args.push((arg_start, index));
                         }
                         return CallArgRanges::Ok(args);
@@ -887,7 +940,9 @@ fn call_arg_ranges(blank: &str, open_paren: usize) -> CallArgRanges {
                 depth = depth.saturating_sub(1);
             }
             b',' if depth == 0 => {
-                args.push((arg_start, index));
+                if arg_start < index && !blank[arg_start..index].trim().is_empty() {
+                    args.push((arg_start, index));
+                }
                 arg_start = index + 1;
             }
             _ => {}

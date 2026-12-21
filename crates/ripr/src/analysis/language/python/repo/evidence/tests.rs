@@ -675,7 +675,12 @@ fn build_behavior_item_matches_check_mode_subscript_alignment() -> Result<(), St
     let candidates = related_test_candidates(owner, &tests);
     let check = classify_change_with_old(path, 3, after, Some(before), &owners, &tests)
         .ok_or("expected a check-mode finding")?;
-    let item = build_behavior_item(path, owner, 3, after, SOURCE, &candidates, &tests);
+    let owner_bundle = (
+        candidates,
+        Vec::new(),
+        crate::analysis::language::python::sink_alignment::owner_global_names(SOURCE, owner),
+    );
+    let item = build_behavior_item(path, owner, 3, after, SOURCE, &tests, &owner_bundle);
     assert_eq!(check.class, ExposureClass::Exposed);
     assert_eq!(item.oracle_alignment, "direct");
     Ok(())

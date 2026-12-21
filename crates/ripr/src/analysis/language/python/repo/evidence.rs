@@ -852,7 +852,11 @@ fn build_production_file_evidence(
     let mut items_per_owner: Vec<Vec<PythonRepoBehaviorItem>> = vec![Vec::new(); file_owners.len()];
     // Relations are matched once per owner (facts built once), then reused
     // by every behavior item of that owner.
-    let owner_relations: Vec<(Vec<PythonRelatedCandidate<'_>>, Vec<RelatedTest>)> = file_owners
+    let owner_relations: Vec<(
+        Vec<PythonRelatedCandidate<'_>>,
+        Vec<RelatedTest>,
+        Vec<String>,
+    )> = file_owners
         .iter()
         .map(|owner| {
             (
@@ -865,6 +869,7 @@ fn build_production_file_evidence(
                 // one row per test for every line of the owner, and no single
                 // family describes them all.
                 find_related_tests(owner, all_tests, None),
+                super::super::sink_alignment::owner_global_names(source, owner),
             )
         })
         .collect();
@@ -880,8 +885,16 @@ fn build_production_file_evidence(
         else {
             continue;
         };
-        let (candidates, _) = &owner_relations[index];
-        let item = build_behavior_item(relative, owner, line, &text, source, candidates, all_tests);
+        let owner_bundle = &owner_relations[index];
+        let item = build_behavior_item(
+            relative,
+            owner,
+            line,
+            &text,
+            source,
+            all_tests,
+            owner_bundle,
+        );
         if let Some(kind) = item.static_limit {
             limitations.push(PythonRepoLimitation::StaticLimit {
                 file: normalized_path(relative),
@@ -933,7 +946,7 @@ fn build_production_file_evidence(
         .iter()
         .enumerate()
         .map(|(index, owner)| {
-            let (candidates, related) = &owner_relations[index];
+            let (candidates, related, _) = &owner_relations[index];
             let mut behavior_items = std::mem::take(&mut items_per_owner[index]);
             behavior_items.sort_by_key(|item| item.line);
             let related_tests = candidates
@@ -972,9 +985,14 @@ fn build_behavior_item(
     line: usize,
     text: &str,
     owner_source: &str,
-    candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
+    owner_bundle: &(
+        Vec<PythonRelatedCandidate<'_>>,
+        Vec<RelatedTest>,
+        Vec<String>,
+    ),
 ) -> PythonRepoBehaviorItem {
+    let (candidates, _, module_globals) = owner_bundle;
     let (family, delta) = classify_probe_shape(text);
     // Same family-selected assertion identity the classifier uses for this
     // line (#5572); repo mode has no old line.
@@ -988,7 +1006,6 @@ fn build_behavior_item(
         text,
         None,
     );
-    let module_globals = super::super::sink_alignment::owner_global_names(owner_source, owner);
     let feeds_return = matches!(
         owner.owner_kind,
         Some(crate::domain::OwnerKind::Method | crate::domain::OwnerKind::ClassMethod)
@@ -1004,7 +1021,7 @@ fn build_behavior_item(
         super::super::sink_alignment::AlignmentSite {
             literal_pair: None,
             result_selectors: result_selectors.as_deref(),
-            module_globals: &module_globals,
+            module_globals: module_globals.as_slice(),
             feeds_return,
             unreturned_field_store: false,
             self_returned_fields: &[],
