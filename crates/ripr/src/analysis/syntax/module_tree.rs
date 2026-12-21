@@ -107,6 +107,10 @@ pub(crate) enum RustModuleTreeEdge {
     /// Top-level `#[path = "..."] mod name;`, relative to the declaring
     /// file's directory.
     Path(PathBuf),
+    /// `#[path = "..."] mod name;` outside the item tree (function body,
+    /// `const` block, …). The file compiles but libtest never runs tests in
+    /// the loaded module.
+    BlockPath(PathBuf),
     /// `include!("...")`, relative to the including file's directory.
     Include(PathBuf),
     /// Out-of-line `mod name;` whose `#[path]` target is unresolved (a
@@ -245,8 +249,16 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
             continue;
         };
         let Some(inline) = enclosing_inline_modules(&module) else {
-            scan.complete = false;
-            scan.items_complete = false;
+            match path_target {
+                ModulePathTarget::Literal(path) if !path.contains('\\') => {
+                    scan.edges
+                        .push(RustModuleTreeEdge::BlockPath(PathBuf::from(path)));
+                }
+                _ => {
+                    scan.complete = false;
+                    scan.items_complete = false;
+                }
+            }
             continue;
         };
         match path_target {
