@@ -159,6 +159,8 @@ mod guard_entry;
 
 mod constant_name;
 mod let_bound_input;
+mod parent_scope;
+use parent_scope::{ParentQuery, TestFileScopes};
 mod literal_payload;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
@@ -374,6 +376,9 @@ pub(in crate::analysis) struct ArmSelector {
     /// names the scrutinee's variant only when no import in the test's
     /// file binds that name from another enum.
     test_imports: Option<std::collections::BTreeMap<std::path::PathBuf, Vec<UsePath>>>,
+    /// #19659: each related test file's scoped imports and the `use` items of
+    /// the module its `use super::*` provably names.
+    test_scopes: std::collections::BTreeMap<std::path::PathBuf, TestFileScopes>,
     /// The source of each test file, for the skip list a table loop opens
     /// with (`syntax::skipping_table_column`).
     test_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
@@ -860,6 +865,7 @@ impl ArmSelector {
             local_roots,
             owner_file: owner.file.clone(),
             test_imports: None,
+            test_scopes: std::collections::BTreeMap::new(),
             test_sources: std::collections::BTreeMap::new(),
             tuple_namespace_verified: std::collections::BTreeSet::new(),
             constant_sources: std::collections::BTreeMap::new(),
@@ -917,6 +923,7 @@ impl ArmSelector {
         });
         self.resolve_uncased_variants(declared);
         let mut imports = std::collections::BTreeMap::new();
+        let mut parent_cache = std::collections::BTreeMap::new();
         for file in test_files {
             if file != self.owner_file
                 && let Some(field) = &mut self.field_selector
@@ -934,6 +941,13 @@ impl ArmSelector {
                 imports
                     .entry(file.to_path_buf())
                     .or_insert_with(|| flattened_use_paths(&facts.source));
+                if self.bare_scrutinee_type.is_some() && !self.test_scopes.contains_key(file) {
+                    let is_owner_file = file == self.owner_file;
+                    let scopes = TestFileScopes::read(&facts.source, is_owner_file, |depth| {
+                        mounted_root_uses(index, file, depth, &mut parent_cache)
+                    });
+                    self.test_scopes.insert(file.to_path_buf(), scopes);
+                }
                 if facts.source.contains("const") || facts.source.contains("static") {
                     self.constant_sources
                         .entry(file.to_path_buf())
@@ -1132,14 +1146,22 @@ impl ArmSelector {
             // (`use demo::Kind::*`, `use demo::Kind::Beta`): a module glob
             // bringing a same-named constant too would not compile.
             let scrutinee_type = self.bare_scrutinee_type.as_deref();
-            let as_variant = paths.iter().any(|import| {
+            let imports_as_variant = |import: &UsePath| {
                 let mut segments = import.path.rsplit("::");
                 let last = segments.next().unwrap_or("");
                 import.alias.is_none()
                     && (last == "*" || last == name)
                     && scrutinee_type.is_some()
                     && segments.next() == scrutinee_type
-            });
+            };
+            // #19659: only an import whose scope holds the test counts.
+            let scopes = self.test_scopes.get(&test.file);
+            let as_variant = match scopes
+                .and_then(|scopes| scopes.imports_in_scope(test.start_line, test.end_line))
+            {
+                Some(mut scoped) => scoped.any(imports_as_variant),
+                None => paths.iter().any(imports_as_variant),
+            };
             let module_glob = |with_super: bool| {
                 paths.iter().any(|import| {
                     let mut segments = import.path.rsplit("::");
@@ -1165,7 +1187,21 @@ impl ArmSelector {
                 // glob may be a constant instead (`use demo::consts::*` with
                 // `pub const Beta: Kind = Kind::Alpha`). The owner's own
                 // module (`use super::*`) is read above.
-                Some(true) => self.declared_variants.is_some() && module_glob(false),
+                Some(true) => {
+                    (self.declared_variants.is_some() && module_glob(false))
+                        || scopes.is_some_and(|scopes| {
+                            scopes.parent_binds_outside_enum(
+                                test.start_line,
+                                test.end_line,
+                                &ParentQuery {
+                                    name: &name,
+                                    scrutinee_type,
+                                    module_glob_counts: self.declared_variants.is_some()
+                                        && PARENT_MODULE_GLOB,
+                                },
+                            )
+                        })
+                }
                 Some(false) => false,
             };
             if refused && !as_variant {
@@ -3049,6 +3085,54 @@ fn is_identifier(text: &str) -> bool {
 /// lowercase names are bindings or functions. `variant_parts`,
 /// `variant_head` and `result_value` all branch on this rule, so a change
 /// to it moves them together.
+/// #19659: whether a module glob (`use consts::*;`) in the module `super`
+/// names makes a known variant name ambiguous.
+const PARENT_MODULE_GLOB: bool = true;
+
+/// The root-level `use` items of the file that `depth` file-root `super`
+/// segments name for `file`, when every provenance edge of `file` is a
+/// resolved module edge (`#[path]` included). `None` leaves the reading as it
+/// was.
+fn mounted_root_uses(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    depth: usize,
+    cache: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<UsePath>>>,
+) -> Option<Vec<UsePath>> {
+    use crate::analysis::facts::SourceRoleProvenanceEdgeKind;
+    let files = index.files();
+    let provenance = &files.get(file)?.role_provenance;
+    if provenance.earliest_unresolved_reason.is_some()
+        || provenance
+            .edges
+            .iter()
+            .any(|edge| edge.kind != SourceRoleProvenanceEdgeKind::Module)
+    {
+        return None;
+    }
+    let edge = provenance
+        .edges
+        .len()
+        .checked_sub(depth)
+        .and_then(|at| provenance.edges.get(at))?;
+    let parent = edge.parent.clone();
+    cache
+        .entry(parent.clone())
+        .or_insert_with(|| {
+            use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem};
+            let source = &files.get(&parent)?.source;
+            let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+            let mut out = Vec::new();
+            for item in parse.tree().items() {
+                if let ast::Item::Use(item) = item {
+                    out.extend(flattened_use_paths(&item.syntax().text().to_string()));
+                }
+            }
+            Some(out)
+        })
+        .clone()
+}
+
 fn is_variant_name(name: &str) -> bool {
     name.starts_with(|ch: char| ch.is_ascii_uppercase())
         && name.chars().any(|ch| ch.is_ascii_lowercase())
