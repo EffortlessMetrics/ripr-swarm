@@ -41,7 +41,8 @@ use super::probe_shape::{
 };
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
-    cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
+    body_calls_method_on_owner_bound_receiver, cross_module_callers_exceed_cap,
+    helper_caller_chain_cut, helper_owner_call_candidates, owner_method_bound_locals,
     prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
     related_tests_for_candidates, sort_related_candidates, unfollowed_method_caller,
     verify_command_for_test,
@@ -3639,11 +3640,28 @@ fn classify_change_for_owner_inner<'a>(
             owner.name
         ))
     } else {
+        // #19943: for a method owner, the strengthen wording is only honest
+        // when a related test actually calls the method on a receiver bound
+        // to the owner's class; a same-name call on another class is not a
+        // test to strengthen.
+        let has_bound_method_call = owner.qualified_name.rsplit_once('.').is_some_and(
+            |(class_name, method)| {
+                related_candidates.iter().any(|candidate| {
+                    body_calls_method_on_owner_bound_receiver(
+                        &candidate.test.body_text,
+                        class_name,
+                        method,
+                    ) || !owner_method_bound_locals(candidate.test, owner, class_name, method)
+                        .is_empty()
+                })
+            },
+        );
         python_recommended_next_step(
             &class,
             owner,
             &repair_family,
             has_oracle_eligible_relation,
+            has_bound_method_call,
             &missing_discriminators,
         )
     };

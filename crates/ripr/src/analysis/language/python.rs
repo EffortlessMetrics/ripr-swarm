@@ -1329,6 +1329,7 @@ fn python_recommended_next_step(
     owner: &PythonOwner,
     probe_family: &ProbeFamily,
     has_oracle_eligible_relation: bool,
+    has_bound_method_call: bool,
     missing_discriminators: &[MissingDiscriminatorFact],
 ) -> Option<String> {
     match class {
@@ -1338,6 +1339,26 @@ fn python_recommended_next_step(
             Some("Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.".to_string())
         }
         _ if !has_oracle_eligible_relation => None,
+        // #19943: a method owner whose related tests only call the same
+        // method name on another class has no related test to strengthen;
+        // the honest next step is a new test on the owner's own class.
+        _ if owner.qualified_name.contains('.') && !has_bound_method_call => {
+            let missing = &missing_discriminators.first()?.value;
+            let action = match probe_family {
+                ProbeFamily::Predicate => "a focused boundary assertion",
+                ProbeFamily::ReturnValue => "an exact return-value assertion",
+                ProbeFamily::ErrorPath => "an exception assertion",
+                ProbeFamily::FieldConstruction => "a field/object assertion",
+                ProbeFamily::SideEffect | ProbeFamily::CallDeletion => {
+                    "an output/log/call-effect assertion"
+                }
+                ProbeFamily::MatchArm | ProbeFamily::StaticUnknown => "a focused assertion",
+            };
+            Some(format!(
+                "Python preview: add a test that calls `{}` on its own class with {action} for the missing check `{missing}`; the related test calls the same method name on another class and cannot observe this change.",
+                owner.qualified_name
+            ))
+        }
         _ => {
             let missing = &missing_discriminators.first()?.value;
             let action = match probe_family {

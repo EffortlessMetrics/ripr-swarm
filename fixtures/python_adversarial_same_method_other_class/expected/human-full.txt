@@ -52,7 +52,7 @@ Weakness
   - missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
+  Python preview: add a test that calls `TokenValidator.validate` on its own class with an exact return-value assertion for the missing check `return value == <expected value>`; the related test calls the same method name on another class and cannot observe this change
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
