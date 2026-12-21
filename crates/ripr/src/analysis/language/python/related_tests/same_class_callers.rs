@@ -53,7 +53,7 @@ use std::path::Path;
 
 /// Most `self.` hops followed backwards from the owner, the bound RIPR-SPEC-0201
 /// and the dunder-entry search use.
-const MAX_SAME_CLASS_CALL_DEPTH: usize = 5;
+const MAX_SAME_CLASS_CALL_DEPTH: usize = 8;
 
 /// Dunders that never run as part of an instance call a test makes.
 const NON_CALLER_DUNDERS: [&str; 2] = ["__init_subclass__", "__del__"];

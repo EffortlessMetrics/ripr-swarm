@@ -33,11 +33,24 @@
 //! Hypothesis input ([`settle_parametrized_names`], #15310): each generated
 //! case then calls the owner with that row's value, as a literal call would.
 //!
-//! Anything else — any other non-literal argument, a method, a decorated or
-//! re-exported-under-another-name owner, two candidate owners, a `bool`
-//! operand the assertion does not pin — stays smoke.
+//! A `bool` operand may also be a call of a known-bool builtin (`isinstance`,
+//! `callable`, `hasattr`, `issubclass`, while no binding shadows it) or of a
+//! string predicate method (`startswith`, `isdigit`, ..) on a `str` or `bytes`
+//! literal with literal arguments of the same kind. A name or attribute operand
+//! or argument is not read, because nothing types it.
+//!
+//! A bare `assert recv.m(lit, ..)` on a method is credited by [`method`] only
+//! when the receiver provably is an instance of the owning class: an inline
+//! `Cls(..)` or a local bound once to one (#18687).
+//!
+//! Anything else — any other non-literal argument, a method on any other
+//! receiver, a decorated or re-exported-under-another-name owner, two
+//! candidate owners, a `bool` operand the assertion does not pin — stays smoke.
 
+mod method;
 mod patch_scope;
+
+pub(super) use method::settle_method_receivers;
 
 use super::import_source_module_matches_owner;
 use super::parametrize::PythonParametrizeCases;
@@ -58,6 +71,7 @@ pub(super) fn credit_bare_bool_asserts<'a, 'o>(
     let owners = owners.into_iter();
     let mut parsed: BTreeMap<PathBuf, Option<(Mod, &'a str)>> = BTreeMap::new();
     let mut kept: BTreeMap<(PathBuf, String, String), bool> = BTreeMap::new();
+    let mut checks = method::MethodChecks::default();
     let mut credits: Vec<(usize, usize, bool)> = Vec::new();
     for (test_index, test) in tests.iter().enumerate() {
         for (assertion_index, assertion) in test.assertions.iter().enumerate() {
@@ -73,6 +87,22 @@ pub(super) fn credit_bare_bool_asserts<'a, 'o>(
             // (`f(x) is True`) or an unrecognized helper (`assertIs`). An
             // assertion already read as an exact pin is left alone.
             if assertion.oracle_strength == OracleStrength::Strong {
+                continue;
+            }
+            if let Some(receiver) = &call.receiver {
+                let credited = receiver.settled
+                    && method::credits_method_call(
+                        test,
+                        owners.clone(),
+                        call,
+                        receiver,
+                        &read_source,
+                        &mut parsed,
+                        &mut checks,
+                    );
+                if credited {
+                    credits.push((test_index, assertion_index, call.negated));
+                }
                 continue;
             }
             let Some(owner) = unique_callee_owner(test, owners.clone(), call) else {
@@ -261,6 +291,31 @@ fn owner_returns_bool(
     {
         return false;
     }
+    let builtins_kept = builtins_kept(module, source);
+    function_returns_bool(function, source, bool_arguments, builtins_kept, false)
+}
+
+/// Whether no binding in `module` shadows a builtin predicate the `bool` reading
+/// trusts (`isinstance`, `callable`, ..). `count_bindings` reads statement
+/// targets only, so any `:=` in the file refuses: a named expression binds in
+/// its enclosing scope (`if (callable := fake):`), and the operator's target
+/// may sit behind a comment or a backslash continuation.
+fn builtins_kept(module: &[Stmt], source: &str) -> bool {
+    !source.contains(":=")
+        && BOOL_BUILTINS
+            .iter()
+            .all(|name| count_bindings(module, name) == 0)
+}
+
+/// Whether one function definition provably returns a `bool`. `bound_receiver`
+/// drops the first parameter (`self`) from the ones an assertion's literals bind.
+fn function_returns_bool(
+    function: &ast::StmtFunctionDef,
+    source: &str,
+    bool_arguments: &[Option<bool>],
+    builtins_kept: bool,
+    bound_receiver: bool,
+) -> bool {
     let args = &function.args;
     if args.vararg.is_some() || args.kwarg.is_some() || !function.decorator_list.is_empty() {
         return false;
@@ -277,12 +332,18 @@ fn owner_returns_bool(
     ) {
         return true;
     }
-    let parameters: Vec<&str> = args
+    let mut parameters: Vec<&str> = args
         .posonlyargs
         .iter()
         .chain(args.args.iter())
         .map(|arg| arg.def.arg.as_str())
         .collect();
+    if bound_receiver {
+        if parameters.is_empty() {
+            return false;
+        }
+        parameters.remove(0);
+    }
     let body = match function.body.as_slice() {
         [Stmt::Expr(docstring), rest @ ..]
             if matches!(docstring.value.as_ref(), Expr::Constant(_)) && !rest.is_empty() =>
@@ -297,7 +358,7 @@ fn owner_returns_bool(
     let Some(value) = ret.value.as_deref() else {
         return false;
     };
-    bool_valued(value, &parameters, bool_arguments)
+    bool_valued(value, &parameters, bool_arguments, builtins_kept)
 }
 
 /// How many statements, at any depth including function and class bodies,
@@ -445,8 +506,31 @@ fn alias_binds(alias: &ast::Alias, name: &str) -> bool {
     bound == name
 }
 
+/// Builtins whose call is a `bool` while the name is not rebound (#18687).
+const BOOL_BUILTINS: [&str; 4] = ["isinstance", "callable", "hasattr", "issubclass"];
+
+/// `str` / `bytes` predicate methods that return a `bool`.
+const STRING_PREDICATES: [&str; 11] = [
+    "startswith",
+    "endswith",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+    "isspace",
+    "islower",
+    "isupper",
+    "isdecimal",
+    "isnumeric",
+    "isidentifier",
+];
+
 /// Whether `expr` is a `bool` for the literal arguments the assertion passes.
-fn bool_valued(expr: &Expr, parameters: &[&str], bool_arguments: &[Option<bool>]) -> bool {
+fn bool_valued(
+    expr: &Expr,
+    parameters: &[&str],
+    bool_arguments: &[Option<bool>],
+    builtins_kept: bool,
+) -> bool {
     match expr {
         Expr::Compare(_) => true,
         Expr::UnaryOp(unary) => unary.op == ast::UnaryOp::Not,
@@ -454,11 +538,66 @@ fn bool_valued(expr: &Expr, parameters: &[&str], bool_arguments: &[Option<bool>]
             value: ast::Constant::Bool(_),
             ..
         }) => true,
+        Expr::Call(call) => builtin_bool_call(call, builtins_kept),
         Expr::BoolOp(bool_op) => bool_op.values.iter().all(|operand| {
-            bool_valued(operand, parameters, bool_arguments)
+            bool_valued(operand, parameters, bool_arguments, builtins_kept)
                 || bound_bool_parameter(operand, parameters, bool_arguments)
         }),
         _ => false,
+    }
+}
+
+/// A call of a known-bool builtin, or of a string predicate method on a `str`
+/// or `bytes` literal (`"abc".startswith("a")`) whose arguments cannot raise.
+///
+/// A name or attribute operand is not read: nothing here types it. A parameter
+/// holds whatever the assertion passes, so `suffix.startswith("/")` asserted
+/// with `123` raises before it returns anything, and `self.at` holds whatever
+/// `__init__` or a later write stored (#18687). The same holds on the argument
+/// side: `"abc".startswith(prefix)` raises `TypeError` for `prefix = 123`, so
+/// `startswith` / `endswith` take one literal of the receiver's kind, or a
+/// tuple of them, with no start or end, and every other predicate takes no
+/// argument.
+fn builtin_bool_call(call: &ast::ExprCall, builtins_kept: bool) -> bool {
+    match call.func.as_ref() {
+        Expr::Name(name) => builtins_kept && BOOL_BUILTINS.contains(&name.id.as_str()),
+        Expr::Attribute(attribute) => {
+            let Some(bytes) = text_literal_kind(attribute.value.as_ref()) else {
+                return false;
+            };
+            if !call.keywords.is_empty() || !STRING_PREDICATES.contains(&attribute.attr.as_str()) {
+                return false;
+            }
+            match (attribute.attr.as_str(), call.args.as_slice()) {
+                ("startswith" | "endswith", [affix]) => match affix {
+                    Expr::Tuple(tuple) => tuple
+                        .elts
+                        .iter()
+                        .all(|element| text_literal_kind(element) == Some(bytes)),
+                    single => text_literal_kind(single) == Some(bytes),
+                },
+                ("startswith" | "endswith", _) => false,
+                // `bytes` has no `isdecimal`, `isnumeric` or `isidentifier`.
+                ("isdecimal" | "isnumeric" | "isidentifier", _) if bytes => false,
+                (_, arguments) => arguments.is_empty(),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// `Some(true)` for a `bytes` literal, `Some(false)` for a `str` literal.
+fn text_literal_kind(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Str(_),
+            ..
+        }) => Some(false),
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Bytes(_),
+            ..
+        }) => Some(true),
+        _ => None,
     }
 }
 

@@ -52,6 +52,8 @@ fn inspect_source(
         owner.source_text.as_deref(),
         &owner.params,
         new,
+        None,
+        None,
     );
     let facts = typescript_missing_discriminators(&shape, 2, new, None);
     let mock_facts = MockCallFacts::read(

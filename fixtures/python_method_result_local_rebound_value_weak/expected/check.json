@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"code = 20","line":3}
       ],
       "evidence": ["owner: View.payload_for", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_view.py", "suggested_test_name: test_payload_for", "suggested_test_node_id: tests/test_view.py::test_payload_for", "suggested_verify_command: python -m pytest tests/test_view.py::test_payload_for", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_payload_for)", "test_verify_command: python -m pytest tests/test_view.py::test_payload_for (test_payload_for)", "related_test_relation: syntactic_call (test_payload_for)", "test_oracle: exact_value strong (test_payload_for)", "test_oracle_shape: field_assertion (test_payload_for)"],
-      "missing": ["A strong Python oracle reaches `payload_for`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `payload_for`, but the changed value is replaced before `payload_for` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not."],
       "assertion_texts": {
       },
       "activation": {

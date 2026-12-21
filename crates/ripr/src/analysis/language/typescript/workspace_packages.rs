@@ -88,7 +88,7 @@ impl WorkspacePackages {
             ..Self::default()
         };
         for dir in dirs {
-            let Ok(text) = read_config_capped(&root.join(&dir).join("package.json")) else {
+            let Ok(text) = read_config_capped(root, &root.join(&dir).join("package.json")) else {
                 continue;
             };
             let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {

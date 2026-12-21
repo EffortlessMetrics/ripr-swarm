@@ -762,6 +762,18 @@ fn owner_from_function(
         (Vec::new(), Vec::new())
     };
     let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
+    let alias_callees = if transparent_decorators || click_command || routed_handler {
+        super::module_callees::own_scope_alias_calls(body, &parameters)
+    } else {
+        Vec::new()
+    };
+    // A routed handler is followed only through its module's own binding of
+    // the helper (#14150), so it records none.
+    let local_import_callees = if (transparent_decorators || click_command) && !routed_handler {
+        super::module_callees::own_scope_import_callees(context.file, args, body)
+    } else {
+        Vec::new()
+    };
     let constructs_own_class = context.class_context.is_some()
         && classmethod_only
         && super::owner_method_result::constructs_own_class(
@@ -806,6 +818,8 @@ fn owner_from_function(
         route_scope_callees,
         route_scope_awaited_callees,
         value_refs,
+        alias_callees,
+        local_import_callees,
         module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
@@ -960,6 +974,8 @@ fn owner_from_class(
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
+        alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1015,6 +1031,8 @@ pub(super) fn module_owner(
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
+        alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1388,6 +1406,21 @@ pub(super) fn collect_tests_from_statements(
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
                 );
+                // The function text is only read to settle a method receiver.
+                if assertions.iter().any(|assertion| {
+                    assertion
+                        .bare_bool_call
+                        .as_ref()
+                        .is_some_and(|call| call.receiver.is_some())
+                }) {
+                    super::bool_oracle::settle_method_receivers(
+                        &mut assertions,
+                        &function.body,
+                        &function.args,
+                        function.range,
+                        &text_for_range(source, function.range),
+                    );
+                }
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(
                         source,
@@ -1566,6 +1599,21 @@ pub(super) fn collect_tests_from_statements(
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
                 );
+                // The function text is only read to settle a method receiver.
+                if assertions.iter().any(|assertion| {
+                    assertion
+                        .bare_bool_call
+                        .as_ref()
+                        .is_some_and(|call| call.receiver.is_some())
+                }) {
+                    super::bool_oracle::settle_method_receivers(
+                        &mut assertions,
+                        &function.body,
+                        &function.args,
+                        function.range,
+                        &text_for_range(source, function.range),
+                    );
+                }
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(
                         source,

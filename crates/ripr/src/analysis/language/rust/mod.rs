@@ -329,18 +329,73 @@ fn drop_unreached_test_files(
     let mut mentioned = None;
     let mut manifests = BTreeMap::new();
     let mut target_manifests = BTreeMap::new();
-    let suspects = loaded_files
-        .iter()
-        .filter(|(path, bytes)| {
-            !changed.contains(&workspace::normalize_path(path)) && holds_tests(bytes)
-        })
-        .filter(|(path, _)| {
-            let mentioned = mentioned
-                .get_or_insert_with(|| mentioned_module_names(root, &loaded_files, &mut manifests));
-            may_be_unreached(root, path, mentioned, &mut manifests, &mut target_manifests)
-        })
-        .map(|(path, _)| path.as_path())
-        .collect::<Vec<_>>();
+    // A shadowed integration-test root and every file its fully resolved
+    // module tree loads are asked whatever they hold (#19642): while an
+    // unbuilt root stays indexed its `mod` items still claim their children,
+    // so a child a built target also loads has two parents.
+    let shadowed_trees = workspace::loaded_files_in_shadowed_test_root_trees(
+        root,
+        loaded_files.iter().map(|(path, _)| path.as_path()),
+    );
+    let in_shadowed_tree = |path: &Path| shadowed_trees.iter().any(|tree| tree.contains(path));
+    // What the walk is asked without the #19642 rule: an unchanged
+    // test-holding file nothing visibly declares.
+    let mut plain_suspect = |path: &PathBuf, bytes: &[u8]| {
+        if changed.contains(&workspace::normalize_path(path)) || !holds_tests(bytes) {
+            return false;
+        }
+        // A mention spares a file the walk, and a spared file stays indexed.
+        // What a shadowed tree spells is no declaration any build reads, so
+        // it spares nothing: a file only such a tree names is asked like
+        // one nothing names.
+        let mentioned = mentioned.get_or_insert_with(|| {
+            mentioned_module_names(
+                root,
+                loaded_files
+                    .iter()
+                    .filter(|(path, _)| !in_shadowed_tree(path)),
+                &mut manifests,
+            )
+        });
+        may_be_unreached(root, path, mentioned, &mut manifests, &mut target_manifests)
+    };
+    // Whether the walk would be asked about a plain suspect if no tree were
+    // set aside, that is, with what the trees spell counted as mentions.
+    let mut all_mentioned = None;
+    let mut all_manifests = BTreeMap::new();
+    let mut all_target_manifests = BTreeMap::new();
+    let mut asked_without_trees = |path: &PathBuf| {
+        shadowed_trees.is_empty() || {
+            let mentioned = all_mentioned.get_or_insert_with(|| {
+                mentioned_module_names(root, loaded_files.iter(), &mut all_manifests)
+            });
+            may_be_unreached(
+                root,
+                path,
+                mentioned,
+                &mut all_manifests,
+                &mut all_target_manifests,
+            )
+        }
+    };
+    let mut plain_suspects = BTreeSet::new();
+    let mut suspects = Vec::new();
+    // Files asked only because a shadowed tree exists: they sit in one, or
+    // only a tree names them. Without that root the run would not walk for
+    // them, so their walk stays inside the workspace: an input the unbuilt
+    // root alone brings in is not read.
+    let mut tree_only_suspects = Vec::new();
+    for (path, bytes) in &loaded_files {
+        let plain = plain_suspect(path, bytes);
+        if plain {
+            plain_suspects.insert(workspace::normalize_path(path));
+        }
+        if plain && asked_without_trees(path) {
+            suspects.push(path.as_path());
+        } else if plain || in_shadowed_tree(path) {
+            tree_only_suspects.push(path.as_path());
+        }
+    }
     // A changed file the #4435 walk already proved unreached seeds no
     // probe, but its tests would still relate to the other changed files:
     // a new test file whose `mod` was forgotten is the common case.
@@ -358,16 +413,62 @@ fn drop_unreached_test_files(
             })
         })
         .collect::<BTreeSet<_>>();
-    if !suspects.is_empty() {
+    if !suspects.is_empty() || !tree_only_suspects.is_empty() {
         let mut probe = source_role_context.clone();
         probe.module_graph_orphans.clear();
-        workspace::apply_module_graph_evidence(root, &mut probe, suspects);
-        orphans.extend(
-            probe
-                .module_graph_orphans
-                .iter()
-                .map(|path| workspace::normalize_path(path)),
-        );
+        if !suspects.is_empty() {
+            workspace::apply_module_graph_evidence(root, &mut probe, suspects);
+        }
+        if !tree_only_suspects.is_empty() {
+            workspace::apply_module_graph_evidence_inside_workspace(
+                root,
+                &mut probe,
+                tree_only_suspects,
+            );
+        }
+        let reached = shadowed_trees
+            .iter()
+            .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))
+            .map(workspace::normalize_path)
+            .collect::<BTreeSet<_>>();
+        let mut unreached = probe
+            .module_graph_orphans
+            .iter()
+            .map(|path| workspace::normalize_path(path))
+            // A changed file is asked only so its tree can be judged.
+            .filter(|path| !changed.contains(path))
+            .collect::<BTreeSet<_>>();
+        // Dropping an unbuilt root also removes the parent of every file it
+        // loads, and a test file left indexed without a parent reads as a
+        // target of its own. So a shadowed tree is settled only as a whole:
+        // each of its files is either dropped here or loaded by a test
+        // target `cargo test` runs, which then is its parent. Any other
+        // outcome (a changed file, an incomplete walk elsewhere, a loader
+        // that is a bench, an example, a library or a switched-off test)
+        // leaves the tree as it was before the #19642 rule.
+        // Trees can share a file, so a retraction in one can unsettle
+        // another: repeat until none moves.
+        loop {
+            let mut retracted = false;
+            for tree in &shadowed_trees {
+                let settled = tree.iter().all(|path| {
+                    let path = workspace::normalize_path(path);
+                    unreached.contains(&path) || orphans.contains(&path) || reached.contains(&path)
+                });
+                if !settled {
+                    for path in tree {
+                        let path = workspace::normalize_path(path);
+                        if !plain_suspects.contains(&path) {
+                            retracted |= unreached.remove(&path);
+                        }
+                    }
+                }
+            }
+            if !retracted {
+                break;
+            }
+        }
+        orphans.extend(unreached);
     }
     orphans.extend(cargo_skipped_test_files(
         root,
@@ -586,9 +687,9 @@ fn owning_manifest_dir(
     })
 }
 
-fn mentioned_module_names(
+fn mentioned_module_names<'a>(
     root: &Path,
-    loaded_files: &[(PathBuf, Vec<u8>)],
+    loaded_files: impl IntoIterator<Item = &'a (PathBuf, Vec<u8>)>,
     manifests: &mut BTreeMap<PathBuf, bool>,
 ) -> MentionedModules {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -2185,6 +2286,12 @@ fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
     finding.class == ExposureClass::StaticUnknown
         && finding.related_tests.is_empty()
         && finding.static_limit_kind.is_none()
+        // #18829: a helper-name clash already names its reason and its
+        // definition sites, and a name-only walk cannot tell the same-named
+        // functions apart, so that finding keeps its own next step.
+        && !finding
+            .stop_reasons
+            .contains(&StopReason::HelperIdentityUnresolved)
 }
 
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
