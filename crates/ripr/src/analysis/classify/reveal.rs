@@ -5696,6 +5696,15 @@ fn analyze_related_assertions(
                                 return_admission.callee_bodies,
                             )
                         });
+                // #20020: nor can it credit a comparison of values the owner
+                // cannot have written: literals, a struct literal of them, or
+                // a local bound once to one (`let other = Bag { items:
+                // vec![20] }`) and named nowhere else in the test.
+                let effect_operands_owner_independent = !assertion_outside_test(test, assertion)
+                    && owner_independent_operands::compares_only_owner_independent_values(
+                        &assertion.text,
+                        &test.body,
+                    );
                 let direct_collection_read = collection_observer_confirms(
                     &probe.expression,
                     collection_binding_reaches,
@@ -5743,6 +5752,7 @@ fn analyze_related_assertions(
                                             && effect_kind_confirms
                                             && effect_observer_confirms(assertion)
                                             && !effect_side_owner_dependent
+                                            && !effect_operands_owner_independent
                                             && (return_admission.effect_state_carried)(
                                                 test, assertion,
                                             )))))))
@@ -6741,6 +6751,8 @@ mod owner_selected_expected;
 mod kani_proofs;
 
 mod tuple_operand_read;
+
+mod owner_independent_operands;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with

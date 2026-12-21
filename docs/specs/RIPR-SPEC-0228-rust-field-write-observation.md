@@ -260,7 +260,17 @@ only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs
 the owner), and every other wrapper (`.first()`, a variable index) keep the plain
 verdict, so a literal such as `format!("{:?}", c.items)` against `"[20]"` is
-still credited. Fail closed (#18003): when one compared
+still credited. The whole-object effect observer credits no comparison whose
+operands the owner cannot have written (#20020): literals, struct literals of
+literals, `vec!`/`format!` around them, an empty std constructor
+(`String::new()`), and field reads of a local the test binds once with a plain
+`let NAME = ..;` to such a value and names nowhere else, so `let other = Bag
+{ items: vec![20] };` then `assert_eq!(format!("{:?}", other.items),
+format!("{:?}", vec![20]))` stays below `exposed`. A call, a method, a path, a
+constant, `self`, a struct-update spread, an inline format capture, an
+annotated or `mut` binding, and a local the test also names elsewhere (a move
+`let d = c;`) keep the plain verdict. The same comparison inside a same-file
+test helper is not read this way yet. Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
