@@ -91,8 +91,23 @@ fn read_root_binding(
     // virtual workspace, so the own names are the ones the test's crate
     // imports the owner's library under plus those modules.
     let (local_module_names, inline_local_module_names) = local_module_names_in_file(&root);
-    let own_crates =
+    let mut own_crates =
         owner_import_crate_names(index, Some(owner), &test.file, owner_name).into_owned();
+    // Out-of-line modules only: an inline `mod common { .. }` stays a rival
+    // for integration-test imports; `pub use real::ready` beside `mod real;`
+    // is local (#14466).
+    for item in root.items() {
+        let ast::Item::Module(module) = item else {
+            continue;
+        };
+        if module.item_list().is_some() {
+            continue;
+        }
+        let Some(name) = module.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        own_crates.insert(name);
+    }
     let library_reexport_inline_modules =
         inline_modules_library_reexport_callee(&root, owner_name, &own_crates);
     let rival_when_unsettled = root_use_renames_another_item_to(&root, owner_name) || {
