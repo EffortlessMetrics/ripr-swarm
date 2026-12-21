@@ -1053,7 +1053,18 @@ fn field_collection_wrapped_side_owner_dependent(
     // the helper's parameter, which no owner call in the test binds, so the
     // checks below cannot see that the operand is the receiver the test ran
     // the owner on. Only a field compared against literals stays credited.
-    if assertion_outside_test(test, assertion) && field_compared_against_non_literal(&text, path) {
+    // #20007: a helper parameter (`want`) whose every call in the test passes
+    // literals (`check(&c, &[21])`) counts as literals there.
+    if assertion_outside_test(test, assertion)
+        && field_compared_against_non_literal(&text, path, &|operand| {
+            helper_literal_argument::helper_parameter_bound_to_literals(
+                operand,
+                &assertion.text,
+                test.body.as_str(),
+                callee_bodies,
+            )
+        })
+    {
         return true;
     }
     let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
@@ -1083,8 +1094,13 @@ fn assertion_outside_test(test: &TestSummary, assertion: &OracleFact) -> bool {
 }
 
 /// Whether one operand of the equality `text` reads the field collection
-/// `path` and the other is not built from literals alone (`vec![21]`, `21`).
-fn field_compared_against_non_literal(text: &str, path: &str) -> bool {
+/// `path` and the other is not built from literals alone (`vec![21]`, `21`)
+/// nor a helper parameter that `bound_to_literals` reads as literals.
+fn field_compared_against_non_literal(
+    text: &str,
+    path: &str,
+    bound_to_literals: &dyn Fn(&str) -> bool,
+) -> bool {
     let Some([left, right]) = assertion_comparison_operands(text) else {
         return false;
     };
@@ -1092,8 +1108,8 @@ fn field_compared_against_non_literal(text: &str, path: &str) -> bool {
         super::propagation_witness::whole_collection_read(side, path).is_some()
             || super::propagation_witness::subject_field_collection_read(side, path).is_some()
     };
-    (reads_field(left) && !literal_only_operand(right))
-        || (reads_field(right) && !literal_only_operand(left))
+    let literal = |side: &str| literal_only_operand(side) || bound_to_literals(side);
+    (reads_field(left) && !literal(right)) || (reads_field(right) && !literal(left))
 }
 
 /// Whether `operand` holds only literals: numbers, strings, `true`/`false`
@@ -5684,6 +5700,15 @@ fn analyze_related_assertions(
                                 return_admission.callee_bodies,
                             )
                         });
+                // #20020: nor can it credit a comparison of values the owner
+                // cannot have written: literals, a struct literal of them, or
+                // a local bound once to one (`let other = Bag { items:
+                // vec![20] }`) and named nowhere else in the test.
+                let effect_operands_owner_independent = !assertion_outside_test(test, assertion)
+                    && owner_independent_operands::compares_only_owner_independent_values(
+                        &assertion.text,
+                        &test.body,
+                    );
                 let direct_collection_read = collection_observer_confirms(
                     &probe.expression,
                     collection_binding_reaches,
@@ -5731,6 +5756,7 @@ fn analyze_related_assertions(
                                             && effect_kind_confirms
                                             && effect_observer_confirms(assertion)
                                             && !effect_side_owner_dependent
+                                            && !effect_operands_owner_independent
                                             && (return_admission.effect_state_carried)(
                                                 test, assertion,
                                             )))))))
@@ -6721,6 +6747,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 mod cap_contract;
 
 mod bound_wrapped_operand;
+mod helper_literal_argument;
 
 mod owner_selected_expected;
 
@@ -6728,6 +6755,8 @@ mod owner_selected_expected;
 mod kani_proofs;
 
 mod tuple_operand_read;
+
+mod owner_independent_operands;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
@@ -8206,24 +8235,153 @@ fn use_statements_import_foreign_callee_name(
     callee: &str,
     crate_names: &std::collections::BTreeSet<String>,
 ) -> bool {
+    use_statements_import_foreign_callee_name_in_test_file(
+        statements,
+        callee,
+        crate_names,
+        false,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// Like [`use_statements_import_foreign_callee_name`], but when
+/// `integration_test_file` is true a leading `crate::`, `self::`, or `super::`
+/// names the test crate, not the owner's library. `local_module_names` holds
+/// modules declared in that file; `inline_local_module_names` is the inline
+/// subset for bare `use common::item;` paths (#19892).
+/// `library_reexport_inline_modules` names inline modules that `pub use` the
+/// callee from a workspace package without defining their own item (#19892).
+pub(in crate::analysis) fn use_statements_import_foreign_callee_name_in_test_file(
+    statements: &[String],
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
+) -> bool {
     if callee.is_empty() {
         return false;
     }
     for statement in statements {
         let statement = statement.as_str();
-        let Some(first_segment) = use_statement_first_segment(statement) else {
+        if !use_statement_binds_name(statement, callee) {
+            continue;
+        }
+        if use_statement_import_of_callee_is_foreign(
+            statement,
+            callee,
+            crate_names,
+            integration_test_file,
+            local_module_names,
+            inline_local_module_names,
+            library_reexport_inline_modules,
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn segment_names_workspace_package(
+    segment: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+) -> bool {
+    crate_names
+        .iter()
+        .any(|name| name == segment || crate_identifier(name) == segment)
+}
+
+fn segment_names_owner_crate_in_unit_tests(segment: &str) -> bool {
+    segment == "crate" || segment == "self" || segment == "super"
+}
+
+fn use_path_binds_callee(path: &UsePath, callee: &str) -> bool {
+    if path.alias.as_deref() == Some(callee) {
+        return true;
+    }
+    let terminal = path.path.rsplit("::").next().unwrap_or(&path.path);
+    terminal == callee && terminal != "*" && terminal != "self"
+}
+
+fn use_statement_paths_binding_callee(statement: &str, callee: &str) -> Vec<String> {
+    let Some(rest) = statement.trim_start().strip_prefix("use") else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    flatten_use_items("", rest.trim(), &mut paths);
+    paths
+        .into_iter()
+        .filter(|path| use_path_binds_callee(path, callee))
+        .map(|path| path.path)
+        .collect()
+}
+
+fn use_statement_import_of_callee_is_foreign(
+    statement: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
+) -> bool {
+    for path in use_statement_paths_binding_callee(statement, callee) {
+        let segments: Vec<&str> = path
+            .split("::")
+            .filter(|segment| !segment.is_empty() && *segment != "*")
+            .collect();
+        let Some(first_segment) = segments.first().copied() else {
             continue;
         };
-        // Both sides compare in crate-identifier form (#3731 review F23):
-        // a hyphenated package name (`foo-bar`) is imported through its
-        // underscore identifier (`foo_bar`), so every stored crate name
-        // admits both spellings.
-        let own = crate_names
-            .iter()
-            .any(|name| name == first_segment || crate_identifier(name) == first_segment);
-        let foreign =
-            first_segment != "crate" && first_segment != "self" && first_segment != "super" && !own;
-        if foreign && use_statement_binds_name(statement, callee) {
+        if !integration_test_file {
+            let own = segment_names_owner_crate_in_unit_tests(first_segment)
+                || segment_names_workspace_package(first_segment, crate_names);
+            if !own {
+                return true;
+            }
+            continue;
+        }
+        if segment_names_workspace_package(first_segment, crate_names) {
+            continue;
+        }
+        if segment_names_owner_crate_in_unit_tests(first_segment) {
+            let rest = &segments[1..];
+            if let Some(&module) = rest.first()
+                && local_module_names.contains(module)
+            {
+                if library_reexport_inline_modules.contains(module) {
+                    continue;
+                }
+                if inline_local_module_names.contains(module) {
+                    return true;
+                }
+                // Out-of-line module: same as bare `use module::callee` (#14466).
+                continue;
+            }
+            if rest == [callee] {
+                return true;
+            }
+            if rest
+                .first()
+                .is_some_and(|module| segment_names_workspace_package(module, crate_names))
+            {
+                continue;
+            }
+            return true;
+        }
+        if inline_local_module_names.contains(first_segment) {
+            if library_reexport_inline_modules.contains(first_segment) {
+                continue;
+            }
+            return true;
+        }
+        if local_module_names.contains(first_segment) {
+            continue;
+        }
+        if !segment_names_workspace_package(first_segment, crate_names) {
             return true;
         }
     }
@@ -8238,8 +8396,37 @@ pub(in crate::analysis) fn file_imports_foreign_callee_name(
     callee: &str,
     crate_names: &std::collections::BTreeSet<String>,
 ) -> bool {
-    use_statements_import_foreign_callee_name(&file_use_statements(source), callee, crate_names)
-        // #7985: a macro that may define an item of the name rebinds it as
+    file_imports_foreign_callee_name_in_test_file(
+        source,
+        callee,
+        crate_names,
+        false,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// [`file_imports_foreign_callee_name`] with integration-test-file context
+/// (#19892).
+pub(in crate::analysis) fn file_imports_foreign_callee_name_in_test_file(
+    source: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
+) -> bool {
+    use_statements_import_foreign_callee_name_in_test_file(
+        &file_use_statements(source),
+        callee,
+        crate_names,
+        integration_test_file,
+        local_module_names,
+        inline_local_module_names,
+        library_reexport_inline_modules,
+    ) // #7985: a macro that may define an item of the name rebinds it as
         // an import does, for every direct caller of this shared gate.
         || super::macro_item_names::macro_may_define_item_named(source, callee)
 }

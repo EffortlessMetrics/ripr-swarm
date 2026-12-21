@@ -881,6 +881,40 @@ resolved test debt, or evidence that a consumer's strict qualification passed.
 The supported direct-parameter genuine-gap case retains its canonical identity
 and missing discriminator.
 
+## Dereferenced and borrowed parameter scrutinees (#19663)
+
+Two closed spellings of a parameter scrutinee are selected like a plain
+`match k`, so the same input-ambiguity, constant (#19656) and first-match
+checks apply and the variant-token fallback does not credit them:
+
+```rust
+pub fn f(k: &Kind) -> u32 { match *k { Kind::Beta => 7, .. } }   // `*p`, p: &T
+pub fn g(k: Kind) -> u32 { match &k { Kind::Beta => 7, .. } }    // `&p`, p: T
+```
+
+- `match *p`: `p` is a non-`mut` parameter declared with exactly one `&`
+  (`&T` or `&'a T`, never `&mut T`, `&&T`, `Box<T>` or a generic). A call
+  input is read only when the argument is exactly `&<expr>` (one leading `&`,
+  not `&mut`); `<expr>` is then read like a plain argument. Any other
+  argument (a variable, `&&x`, a call, `&mut x`) is unreadable: it selects
+  nothing and does not count as selecting another arm.
+- `match &p`: `p` is a by-value, non-`mut` parameter, and no arm pattern of
+  the match contains `&` or `ref`, so the arms see `p`'s own variants.
+  Arguments are read as for `match p`.
+- The existing refusals (a guarded changed arm, a parameter that may be
+  rebound or reassigned, a `mut` parameter, a result consumed after the
+  match) apply unchanged. Method owners reading `*self` are unchanged.
+- A tuple scrutinee with a `*p` component (`match (*k, n)`) is not read: a
+  tuple input component is judged without a scrutinee type, so it would
+  lower credit for qualified variants the token route credits today.
+
+A test that fed `f(&Beta)` with `const Beta: Kind = Kind::Alpha;` therefore
+no longer reads `exposed` for a changed `Kind::Beta` arm, and a wildcard arm
+is credited when an input provably reaches it. A discriminating call whose
+argument is not exactly `&<expr>` (`f(&mut Kind::Beta)`, `f(&&Kind::Beta)`) or
+whose input is not readable under the plain rules (`Kind::Beta.clone()`) now
+reads `weakly_exposed`, the same as for a plain parameter.
+
 ## Direct record field inputs (#5500 / #5502)
 
 The canonical match-arm selector also reads a bounded direct record input:

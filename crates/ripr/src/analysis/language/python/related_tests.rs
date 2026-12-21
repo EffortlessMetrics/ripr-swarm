@@ -28,12 +28,15 @@ mod import_time_caller_tests;
 #[cfg(test)]
 mod method_result_local_tests;
 #[cfg(test)]
+mod repair_receiver_tests;
+#[cfg(test)]
 mod verify_command_tests;
 
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
 mod project_names;
+mod repair_receiver;
 mod route_response;
 mod route_response_bindings;
 mod same_class_callers;
@@ -1932,14 +1935,22 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
 /// ([`super::exception_variant::raised_builtin_chain`]), when known.
 pub(super) fn python_repair_placement(
     class: &ExposureClass,
+    owner: Option<&PythonOwner>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     repair_family: &ProbeFamily,
     raised_chain: Option<&[String]>,
 ) -> Option<PythonRepairPlacement> {
+    let method_owner = owner.filter(|owner| {
+        matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        )
+    });
     let error_path = matches!(repair_family, ProbeFamily::ErrorPath);
     repair_placement_from(
         class,
         related_candidates,
+        method_owner,
         error_path.then_some(raised_chain),
         cfg!(windows),
     )
@@ -1951,9 +1962,10 @@ pub(super) fn python_repair_placement(
 pub(super) fn python_repair_placement_on(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    method_owner: Option<&PythonOwner>,
     windows: bool,
 ) -> Option<PythonRepairPlacement> {
-    repair_placement_from(class, related_candidates, None, windows)
+    repair_placement_from(class, related_candidates, method_owner, None, windows)
 }
 
 /// The placement producer. The target is the first runnable oracle relation,
@@ -1971,9 +1983,15 @@ pub(super) fn python_repair_placement_on(
 /// raise, so a `match=` added there can never observe it (#19813); it is
 /// not counted. When every exception assertion is of that kind, no existing
 /// test can be strengthened to see the change and there is no placement.
+///
+/// `method_owner` is the changed owner when it is a method or class method:
+/// a syntactic or import-alias call relation then yields a runnable repair
+/// only when the test calls the method on a receiver bound to the owner's
+/// class (#11058, #18811).
 fn repair_placement_from(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    method_owner: Option<&PythonOwner>,
     prefer_exception_test: Option<Option<&[String]>>,
     windows: bool,
 ) -> Option<PythonRepairPlacement> {
@@ -1983,6 +2001,37 @@ fn repair_placement_from(
     let runnable: Vec<_> = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
+        // A textual method call can relate an entirely different receiver to the
+        // change. Keep that evidence row, but choose a runnable repair only if
+        // the test calls this owner's method. Protocol and constructor relations
+        // have their own identity checks. Declared and derived receivers may
+        // start a repair here that they could not support as `exposed`
+        // evidence (`repair_receiver.rs`, #18811).
+        .filter(|candidate| {
+            let Some(owner) = method_owner.filter(|_| {
+                matches!(
+                    candidate.relation,
+                    PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
+                )
+            }) else {
+                return true;
+            };
+            // A module whose bindings cannot be enumerated (a star import, a
+            // `globals()` write) may rebind the owner class out of sight, so
+            // it gets no runnable repair target (#18806 review).
+            !candidate.test.constant_rebinding.module_opaque
+                && owner
+                    .qualified_name
+                    .rsplit_once('.')
+                    .is_some_and(|(class, method)| {
+                        repair_receiver::test_calls_method_on_repair_bound_receiver(
+                            candidate.test,
+                            owner,
+                            class,
+                            method,
+                        )
+                    })
+        })
         .filter_map(|candidate| {
             verify_command_for_test_on(candidate.test, windows).map(|command| (candidate, command))
         })
@@ -5417,6 +5466,7 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
     constructions.iter().any(|&idx| {
         binding_target_for_construction(body, idx).is_some_and(|var| {
             assignment_count(body, &var) == 1
+                && !repair_receiver::nested_parameter_named(body, &var)
                 && !nested_parameter_named_in_body(body, &var)
                 && contains_attribute_call(body, &var, method)
         })
@@ -5733,6 +5783,34 @@ fn inline_construct_callee(before: &str) -> Option<&str> {
     None
 }
 
+fn test_calls_method_on_bound_receiver(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+) -> bool {
+    let locals = owner_class_locals(test, owner, class);
+    // A class name the test module binds again (`Stats = Other` after the
+    // import, or `mod = ...` for `mod.Stats`) may construct another class at
+    // run time. That holds for a local built in the body and for a `setUp` or
+    // fixture receiver alike (#18806 review). An opaque module is handled by
+    // the repair-placement caller only: `module_opaque` also covers reads
+    // such as `vars(obj)`, which must not remove relation-layer credit.
+    let rebinding = &test.constant_rebinding;
+    let valid: Vec<&String> = locals
+        .iter()
+        .filter(|local| !rebinding.module_rebinds(local.split('.').next().unwrap_or(local)))
+        .collect();
+    // A rebound spelling drops only itself: an unused one beside a valid
+    // import keeps the valid one's credit. Receivers built by a setup hook
+    // read every spelling, so one rebound spelling declines them.
+    valid
+        .iter()
+        .any(|local| body_calls_method_on_owner_bound_receiver(&test.body_text, local, method))
+        || (valid.len() == locals.len()
+            && !instance_bound_receivers(test, owner, class, method).is_empty())
+}
+
 /// Relation-layer receiver-identity evidence for a method/classmethod owner: a
 /// strong observing test calls the owner's method on a receiver statically bound
 /// to the owner class (see [`body_calls_method_on_owner_bound_receiver`]). This
@@ -5752,9 +5830,7 @@ pub(super) fn strong_test_calls_owner_method_on_bound_receiver(
     strong_tests.iter().any(|related_test| {
         all_tests.matching(related_test).any(|test| {
             super::test_activation::activation_control(test).is_none()
-                && (owner_class_locals(test, owner, class).iter().any(|local| {
-                    body_calls_method_on_owner_bound_receiver(&test.body_text, local, method)
-                }) || !instance_bound_receivers(test, owner, class, method).is_empty())
+                && test_calls_method_on_bound_receiver(test, owner, class, method)
         })
     })
 }

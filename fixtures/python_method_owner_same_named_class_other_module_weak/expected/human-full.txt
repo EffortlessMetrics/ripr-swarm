@@ -53,32 +53,6 @@ Weakness
 
 Next step
   Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
-
-Python repair card (preview/advisory)
-  card version: python_repair_card.v1
-  canonical gap: gap:python:src/pkg/manager.py:Manager.is_blocked:return_value:return_value:len_self.blocked>n
-  authority: preview_advisory_only (python/preview)
-  repair action: strengthen_existing_test
-  changed owner: Manager.is_blocked
-  changed behavior: return_value changed at src/pkg/manager.py:7: `return len(self.blocked) > n`
-  current test evidence: tests/test_manager.py:4 test_is_blocked currently has oracle_strength=strong, oracle_kind=exact_value: assert pm.is_blocked(0) is False
-  missing discriminator: return value == <expected value>
-  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
-  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
-  suggested file: tests/test_manager.py
-  suggested test: test_is_blocked
-  pytest node: tests/test_manager.py::test_is_blocked
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/input && python -m pytest tests/test_manager.py::test_is_blocked) (high)
-  receipt: unavailable_until_python_gap_ledger
-  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
-  stop conditions:
-    - Stop if imports, fixtures, or test setup cannot call the changed owner.
-    - Stop if the expected value for the missing discriminator is ambiguous.
-    - Stop if adding the test appears to require a production-code edit.
-  limits:
-    - Syntax-first Python preview evidence only.
-    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
-    - Verify success alone is not a gap-closure receipt.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/input --diff <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/diff.patch --mode fast probe:src_pkg_manager.py:python_preview:ae1c0825
