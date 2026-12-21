@@ -14007,6 +14007,7 @@ tests = [
   "crates/ripr/tests/pub_api_method_entry_reach.rs::a_glob_that_can_supply_a_trait_or_the_type_stays_unrelated",
   "crates/ripr/tests/pub_api_method_entry_reach.rs::a_twin_type_behind_a_declared_custom_cfg_keeps_the_entry_route",
   "crates/ripr/tests/pub_api_method_entry_reach.rs::a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated",
+  "crates/ripr/tests/pub_api_method_entry_reach.rs::a_workspace_member_stays_outside_the_root_library_entry_route",
   "crates/ripr/src/analysis/language/rust/default_build_view.rs::tests",
   "crates/ripr/tests/one_hop_field_projection.rs",
   "crates/ripr/src/analysis/classify/helper_transfer/field_projection.rs::tests",

@@ -123,6 +123,46 @@ index 1111111..2222222 100644
         Ok(self)
     }
 
+    /// The same package moved to the member directory `m/` of a workspace
+    /// whose root manifest is at the analysis root (#19992). Every file this
+    /// repo holds moves; the diff names the member's path.
+    fn as_workspace_member(self) -> Result<Self, String> {
+        let member = self.root.join("m");
+        std::fs::create_dir_all(&member)
+            .map_err(|error| format!("create member directory failed: {error}"))?;
+        let entries = std::fs::read_dir(&self.root)
+            .map_err(|error| format!("read repo root failed: {error}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("read repo entry failed: {error}"))?;
+            let name = entry.file_name();
+            if name == "m" || name == "diff.patch" {
+                continue;
+            }
+            std::fs::rename(entry.path(), member.join(&name))
+                .map_err(|error| format!("move {name:?} into the member failed: {error}"))?;
+        }
+        let manifest = member.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .map_err(|error| format!("read member manifest failed: {error}"))?;
+        let own = text.replace("\n[workspace]\n", "");
+        if own == text {
+            return Err("premise: the member manifest had its own [workspace] table".to_string());
+        }
+        std::fs::write(&manifest, own)
+            .map_err(|error| format!("write member manifest failed: {error}"))?;
+        std::fs::write(
+            self.root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"m\"]\nresolver = \"2\"\n",
+        )
+        .map_err(|error| format!("write workspace manifest failed: {error}"))?;
+        let diff_path = self.root.join("diff.patch");
+        let diff = std::fs::read_to_string(&diff_path)
+            .map_err(|error| format!("read diff failed: {error}"))?;
+        std::fs::write(&diff_path, diff.replace("src/eval.rs", "m/src/eval.rs"))
+            .map_err(|error| format!("write diff failed: {error}"))?;
+        Ok(self)
+    }
+
     /// Every finding the changed line produced.
     fn findings(&self) -> Result<Vec<Finding>, String> {
         let output = check_workspace(CheckInput {
@@ -1768,4 +1808,24 @@ fn a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated() -> Result<(), Strin
         DECLARING_BUILD_SCRIPT,
     )?;
     assert_still_unrelated(&repo, "default build names the twin")
+}
+
+/// #19992: the same crates as a workspace member, analysed from the
+/// workspace root. The module-qualified hop (`eval::matches_req(..)`) binds
+/// only between items of the root package's library (RIPR-SPEC-0159), so the
+/// helper chain stops below `VersionReq::matches` and the method-entry route
+/// never applies, twin or not. The twin case reads the same as the plain one:
+/// the default-build view is not what declines here (its member reading is
+/// pinned in `default_build_view/tests.rs`). When the hop learns member
+/// libraries, both cases must turn related together.
+#[test]
+fn a_workspace_member_stays_outside_the_root_library_entry_route() -> Result<(), String> {
+    let plain = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?.as_workspace_member()?;
+    assert_still_unrelated(&plain, "member without a twin")?;
+    let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
+    let twin = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.as_workspace_member()?;
+    assert_still_unrelated(&twin, "member with a twin behind a declared custom cfg")?;
+    // Control: the same files as the root package keep the route.
+    let root = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?;
+    assert_related(&root, "root package with the same twin")
 }
