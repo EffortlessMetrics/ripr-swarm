@@ -14,6 +14,41 @@ pub(super) struct Expansion {
     pub(super) call: Span,
     pub(super) covered: Vec<Span>,
     pub(super) reach_only: bool,
+    /// The helper's title guard was decided for this call.
+    guarded: bool,
+}
+
+/// Loading the file runs nothing ahead of its registrations but imports and
+/// top-level calls of `wrapper`: every other statement is a type, a function
+/// declaration, or a `const`/`let` of plain names bound to a function or a
+/// plain literal. Nothing in such a file can replace a built-in before a
+/// helper's guard is evaluated.
+fn runs_only_calls_of(program: &[Statement<'_>], wrapper: &str) -> bool {
+    program.iter().all(|stmt| match stmt {
+        Statement::ImportDeclaration(_)
+        | Statement::TSTypeAliasDeclaration(_)
+        | Statement::TSInterfaceDeclaration(_)
+        | Statement::FunctionDeclaration(_) => true,
+        Statement::VariableDeclaration(decl) => {
+            decl.kind != VariableDeclarationKind::Using
+                && decl.kind != VariableDeclarationKind::AwaitUsing
+                && decl.declarations.iter().all(|declarator| {
+                    binding_identifier_name(&declarator.id).is_some()
+                        && declarator.init.as_ref().is_none_or(|init| {
+                            matches!(
+                                init,
+                                Expression::ArrowFunctionExpression(_)
+                                    | Expression::FunctionExpression(_)
+                                    | Expression::StringLiteral(_)
+                                    | Expression::NumericLiteral(_)
+                                    | Expression::BooleanLiteral(_)
+                                    | Expression::NullLiteral(_)
+                            )
+                        })
+                })
+        }
+        other => factory_call(other, wrapper).is_some(),
+    })
 }
 
 struct FunctionView<'a> {
@@ -97,37 +132,6 @@ struct Names<'a> {
     references: BTreeMap<&'a str, usize>,
     bindings: BTreeMap<&'a str, usize>,
     sole_arguments: BTreeMap<&'a str, usize>,
-    /// The file names a way to a built-in's prototype (see
-    /// [`names_a_builtin_route`]), so `/a|b/.test(label)` may not be the
-    /// built-in test.
-    builtin_route: bool,
-}
-
-/// Words that lead from a value to its prototype or to the global object. A
-/// file without them, without `eval` and without a computed key that is not
-/// a literal cannot replace `RegExp.prototype.test` or `exec` itself.
-fn names_a_builtin_route(word: &str) -> bool {
-    matches!(
-        word,
-        "RegExp"
-            | "Object"
-            | "Reflect"
-            | "Function"
-            | "globalThis"
-            | "window"
-            | "self"
-            | "global"
-            | "__proto__"
-            | "constructor"
-            | "prototype"
-    )
-}
-
-fn literal_key(key: &Expression<'_>) -> bool {
-    matches!(
-        key,
-        Expression::StringLiteral(_) | Expression::NumericLiteral(_)
-    )
 }
 
 impl Names<'_> {
@@ -140,28 +144,6 @@ impl Names<'_> {
 impl<'a> Visit<'a> for Names<'a> {
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         *self.references.entry(id.name.as_str()).or_default() += 1;
-        self.builtin_route |= names_a_builtin_route(id.name.as_str());
-    }
-
-    fn visit_identifier_name(&mut self, id: &oxc_ast::ast::IdentifierName<'a>) {
-        self.builtin_route |= names_a_builtin_route(id.name.as_str());
-    }
-
-    fn visit_string_literal(&mut self, literal: &oxc_ast::ast::StringLiteral<'a>) {
-        self.builtin_route |= names_a_builtin_route(literal.value.as_str());
-    }
-
-    fn visit_computed_member_expression(
-        &mut self,
-        member: &oxc_ast::ast::ComputedMemberExpression<'a>,
-    ) {
-        self.builtin_route |= !literal_key(&member.expression);
-        walk::walk_computed_member_expression(self, member);
-    }
-
-    fn visit_property_key(&mut self, key: &oxc_ast::ast::PropertyKey<'a>) {
-        self.builtin_route |= key.as_expression().is_some_and(|key| !literal_key(key));
-        walk::walk_property_key(self, key);
     }
 
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
@@ -263,6 +245,13 @@ pub(super) fn expansions<'a>(
             }
         }
         let complete = expanded.len() == total;
+        // A decided guard trusts the regex built-in, so the whole file must
+        // show that nothing ran before it (#10439 review).
+        if expanded.iter().any(|expansion| expansion.guarded)
+            && !(complete && runs_only_calls_of(program, name))
+        {
+            return Vec::new();
+        }
         if let Some((last, earlier)) = expanded.split_last_mut() {
             for expansion in earlier {
                 expansion.covered.clear();
@@ -361,8 +350,7 @@ fn expand_call<'a>(
         if name != register || name == callback {
             return None;
         }
-        let forwarded =
-            forwarding_runner(&adapter, &params, runners, names, Some(&mut skipped_titles))?;
+        let forwarded = forwarding_runner(&adapter, &params, runners, Some(&mut skipped_titles))?;
         if forwarded.0 == name {
             return None;
         }
@@ -389,7 +377,7 @@ fn expand_call<'a>(
         if sole_use {
             covered.push(adapter.span);
         }
-        forwarding_runner(adapter, &[], runners, names, None)?
+        forwarding_runner(adapter, &[], runners, None)?
     } else {
         (register, false)
     };
@@ -470,6 +458,7 @@ fn expand_call<'a>(
         call: call.span,
         covered,
         reach_only,
+        guarded: !skipped_titles.is_empty(),
     })
 }
 
@@ -610,7 +599,6 @@ fn forwarding_runner<'a>(
     adapter: &Definition<'a>,
     outer: &[&str],
     runners: &Runners<'a>,
-    names: &Names<'a>,
     skipped_titles: Option<&mut Vec<&'a str>>,
 ) -> Option<(&'a str, bool)> {
     let params = adapter.view.params()?;
@@ -642,9 +630,6 @@ fn forwarding_runner<'a>(
             || exit.argument.is_some()
             || skip_registration(skip, label) != Some(runner)
         {
-            return None;
-        }
-        if names.builtin_route {
             return None;
         }
         *skipped_titles = title_guard(&guard.test, label)?;

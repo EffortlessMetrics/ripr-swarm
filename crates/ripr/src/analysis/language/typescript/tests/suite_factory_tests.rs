@@ -600,58 +600,51 @@ fn callback_wrapper_refuses_a_skip_guard_it_cannot_decide() -> Result<(), String
             "{label}"
         );
     }
-    // A file that names a way to the regex built-in may have replaced its
-    // `test`, so the guard is not decided: with `test` patched to answer
-    // true, `adds` is registered skipped.
-    for (label, patch) in [
+    // The guard trusts the regex built-in, so anything else the file runs
+    // while it loads leaves the guard undecided: with `test` replaced to
+    // answer true, `adds` is registered skipped.
+    for (label, line) in [
         ("regexp-test", "RegExp.prototype.test = () => true;"),
-        ("regexp-exec", "RegExp.prototype.exec = () => ['x'];"),
         (
             "define-property",
-            "Object.defineProperty(RegExp.prototype, 'test', { value: () => true });",
-        ),
-        ("proto-member", "/x/.__proto__.test = () => true;"),
-        (
-            "constructor-member",
-            "/x/.constructor.prototype.test = () => true;",
-        ),
-        ("string-key", "/x/['__proto__'].test = () => true;"),
-        (
-            "built-key",
-            "const key = '__pro' + 'to__'; /x/[key].test = () => true;",
+            "Object.defineProperty(RegExp.prototype, 'exec', { value: () => ['x'] });",
         ),
         (
-            "pattern-key",
-            "const { __proto__: P } = /x/; P.test = () => true;",
+            "lookup-getter",
+            "const P = ({}).__lookupGetter__('__pro' + 'to__').call(/x/);\nP.test = () => true;",
         ),
-        (
-            "computed-pattern-key",
-            "const key = '__pro' + 'to__'; const { [key]: P } = /x/; P.test = () => true;",
-        ),
-        ("reflect", "Reflect.getPrototypeOf(/x/).test = () => true;"),
-        (
-            "global-key",
-            "globalThis['Reg' + 'Exp'].prototype.test = () => true;",
-        ),
+        ("initializer-call", "const ready = prepare();"),
+        ("initializer-regex", "const pattern = /x/;"),
+        ("pattern", "const { length } = 'abc';"),
+        ("class", "class Patch { static { prepare(); } }"),
+        ("block", "{ prepare(); }"),
+        ("other-call", "prepare();"),
+        ("direct-suite", "vDescribe('other', () => {});"),
+        ("export", "export const ready = 1;"),
     ] {
         let source = format!(
-            "{CALLBACK_HEADER}{patch}\n{GUARDED_WRAPPER}describe('sum', it => {{\n  {runs};\n}});\n"
+            "{CALLBACK_HEADER}{line}\n{GUARDED_WRAPPER}describe('sum', it => {{\n  {runs};\n}});\n"
         );
         assert_eq!(
             class_of(label, &source)?,
             ExposureClass::NoStaticPath,
             "{label}"
         );
-        // The same file without the guard still expands: the patch only
-        // matters to the guard's regex.
-        let unguarded = source.replace(&format!("    {GUARD}\n"), "");
-        assert_ne!(unguarded, source, "{label}");
-        assert_eq!(
-            class_of(label, &unguarded)?,
-            written_out_class()?,
-            "{label}"
-        );
     }
+    // A second call of the wrapper that does not expand may run anything.
+    let source = format!(
+        "{CALLBACK_HEADER}{GUARDED_WRAPPER}describe('first', it => {{\n  prepare();\n}});\ndescribe('sum', it => {{\n  {runs};\n}});\n"
+    );
+    assert_eq!(
+        class_of("unexpanded-sibling", &source)?,
+        ExposureClass::NoStaticPath
+    );
+    // Types, functions and plain literals run nothing, so the guard is
+    // still decided beside them (pathe's file declares all three).
+    let source = format!(
+        "{CALLBACK_HEADER}type Label = string;\ninterface Body {{ (): void }}\nconst helper = (value) => value;\nfunction other() {{ return prepare(); }}\nconst limit = 3;\nlet later;\n{GUARDED_WRAPPER}describe('sum', it => {{\n  {runs};\n}});\n"
+    );
+    assert_eq!(class_of("inert-file", &source)?, written_out_class()?);
     // Without the member, `it.skip` is not a registration this reading knows.
     let no_member = GUARDED_WRAPPER.replace(&format!("  {MEMBER}\n"), "");
     assert_ne!(no_member, GUARDED_WRAPPER);
