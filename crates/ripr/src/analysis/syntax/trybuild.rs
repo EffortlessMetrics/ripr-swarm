@@ -8,7 +8,8 @@
 use super::parse_clean_source_file;
 use super::ra::{LineIndex, parse_rust_string_literal};
 use ra_ap_syntax::AstNode;
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs};
+use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasName};
+use std::collections::BTreeSet;
 
 const MAX_INVOCATIONS: usize = 32;
 
@@ -19,17 +20,17 @@ pub(crate) enum TrybuildProfile {
     CompileFail,
 }
 
-/// One literal `.pass("..")` or `.compile_fail("..")` in a qualified runner.
+/// One `.pass("..")` or `.compile_fail("..")` on a qualified `TestCases` binding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TrybuildSelection {
     pub(crate) profile: TrybuildProfile,
-    /// Workspace-relative path or glob, normalized to forward slashes.
-    pub(crate) pattern: String,
+    /// Literal workspace-relative path/glob, or `None` when the argument is not a string literal.
+    pub(crate) pattern: Option<String>,
     pub(crate) line: usize,
 }
 
-/// Literal trybuild fixture selections inside `#[test]` functions that
-/// construct `trybuild::TestCases::new()`.
+/// Trybuild fixture selections inside `#[test]` functions that construct
+/// `trybuild::TestCases::new()` and call `.pass` / `.compile_fail` on that binding.
 pub(crate) fn trybuild_selections(source: &str) -> Vec<TrybuildSelection> {
     let Some(parsed) = parse_clean_source_file(source) else {
         return Vec::new();
@@ -49,10 +50,17 @@ pub(crate) fn trybuild_selections(source: &str) -> Vec<TrybuildSelection> {
         let Some(body) = function.body() else {
             continue;
         };
+        let bindings = testcases_bindings(&body);
+        if bindings.is_empty() {
+            continue;
+        }
         for node in body.syntax().descendants() {
             let Some(call) = ast::MethodCallExpr::cast(node) else {
                 continue;
             };
+            if !receiver_is_testcases_binding(&call, &bindings) {
+                continue;
+            }
             let method = call
                 .name_ref()
                 .map(|name| name.text().to_string())
@@ -70,23 +78,69 @@ pub(crate) fn trybuild_selections(source: &str) -> Vec<TrybuildSelection> {
             if args.next().is_some() {
                 continue;
             }
-            let Some(literal) = string_literal_expr(&first) else {
-                continue;
+            let pattern = if let Some(literal) = string_literal_expr(&first) {
+                parse_rust_string_literal(literal.as_str()).map(|text| text.replace('\\', "/"))
+            } else {
+                None
             };
-            let Some(pattern) = parse_rust_string_literal(literal.as_str()) else {
+            if let Some(ref literal) = pattern
+                && literal.is_empty()
+            {
                 continue;
-            };
-            if pattern.is_empty() || selections.len() >= MAX_INVOCATIONS {
+            }
+            if selections.len() >= MAX_INVOCATIONS {
                 continue;
             }
             selections.push(TrybuildSelection {
                 profile,
-                pattern: pattern.replace('\\', "/"),
+                pattern,
                 line: lines.line(call.syntax().text_range().start()),
             });
         }
     }
     selections
+}
+
+fn testcases_bindings(body: &ast::BlockExpr) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for stmt in body.statements() {
+        let ast::Stmt::LetStmt(let_stmt) = stmt else {
+            continue;
+        };
+        let Some(init) = let_stmt.initializer() else {
+            continue;
+        };
+        if !init
+            .syntax()
+            .text()
+            .to_string()
+            .contains("trybuild::TestCases::new")
+        {
+            continue;
+        }
+        let Some(pat) = let_stmt.pat() else {
+            continue;
+        };
+        let ast::Pat::IdentPat(ident) = pat else {
+            continue;
+        };
+        if ident.pat().is_some() {
+            continue;
+        }
+        let Some(name) = ident.name() else {
+            continue;
+        };
+        names.insert(name.text().to_string());
+    }
+    names
+}
+
+fn receiver_is_testcases_binding(call: &ast::MethodCallExpr, bindings: &BTreeSet<String>) -> bool {
+    let Some(receiver) = call.receiver() else {
+        return false;
+    };
+    let recv = receiver.syntax().text().to_string().replace(' ', "");
+    bindings.contains(&recv)
 }
 
 fn has_test_attribute(function: &ast::Fn) -> bool {

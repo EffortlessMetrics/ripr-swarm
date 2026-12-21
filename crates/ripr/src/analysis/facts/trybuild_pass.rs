@@ -68,6 +68,16 @@ pub(super) fn register_trybuild_pass_tests(
             match selection.profile {
                 TrybuildProfile::CompileFail => {}
                 TrybuildProfile::Pass => {
+                    if selection.pattern.is_none() {
+                        limitations.push(TrybuildPassLimitation {
+                            code: "trybuild_unresolved_pass_selection",
+                            runner: runner.clone(),
+                            line: selection.line,
+                            detail: "trybuild pass selection is not a literal path or glob"
+                                .to_string(),
+                        });
+                        continue;
+                    }
                     match resolve_pass_fixtures(index, workspace_root, &crate_dir, &selection) {
                         Ok(paths) => {
                             if paths.is_empty() {
@@ -77,7 +87,10 @@ pub(super) fn register_trybuild_pass_tests(
                                     line: selection.line,
                                     detail: format!(
                                         "trybuild pass selection `{}` matched no fixtures under the qualified package",
-                                        selection.pattern
+                                        selection
+                                            .pattern
+                                            .as_deref()
+                                            .unwrap_or("<missing>")
                                     ),
                                 });
                             }
@@ -135,37 +148,36 @@ pub(super) fn register_trybuild_pass_tests(
 }
 
 fn is_trybuild_runner(path: &Path) -> bool {
-    let normalized = normalize_path(path);
-    let components: Vec<_> = Path::new(&normalized).components().collect();
-    if components.len() != 2 {
-        return false;
-    }
-    matches!(
-        components.as_slice(),
-        [Component::Normal(tests), Component::Normal(_)]
-            if tests.to_str() == Some("tests")
-                && Path::new(&normalized)
-                    .extension()
-                    .is_some_and(|ext| ext == "rs")
-    )
+    tests_integration_runner(path).is_some()
 }
 
 fn package_crate_dir(runner: &Path) -> Option<String> {
-    let normalized = normalize_path(runner);
-    let components: Vec<_> = Path::new(&normalized)
+    tests_integration_runner(runner).map(|(crate_dir, _)| crate_dir)
+}
+
+/// Workspace-relative `.../tests/<runner>.rs` integration-test harness file.
+fn tests_integration_runner(path: &Path) -> Option<(String, String)> {
+    let normalized = normalize_path(path);
+    let components: Vec<&str> = Path::new(&normalized)
         .components()
         .filter_map(|component| match component {
             Component::Normal(name) => name.to_str(),
             _ => None,
         })
         .collect();
-    if components.len() < 2 || components[0] != "tests" {
+    if components.len() < 2 {
         return None;
     }
-    if components.len() == 2 {
-        return Some(String::new());
+    let file = components[components.len() - 1];
+    if components[components.len() - 2] != "tests" || !file.ends_with(".rs") {
+        return None;
     }
-    Some(components[..components.len() - 2].join("/"))
+    let crate_dir = if components.len() == 2 {
+        String::new()
+    } else {
+        components[..components.len() - 2].join("/")
+    };
+    Some((crate_dir, normalized))
 }
 
 fn resolve_pass_fixtures(
@@ -174,16 +186,17 @@ fn resolve_pass_fixtures(
     crate_dir: &str,
     selection: &TrybuildSelection,
 ) -> Result<Vec<PathBuf>, String> {
-    if selection.pattern.contains('$') || selection.pattern.contains('{') {
+    let Some(pattern) = selection.pattern.as_deref() else {
+        return Err("trybuild pass selection is not a literal path or glob".to_string());
+    };
+    if pattern.contains('$') || pattern.contains('{') {
         return Err(format!(
-            "trybuild pass selection `{}` is not a literal path or glob",
-            selection.pattern
+            "trybuild pass selection `{pattern}` is not a literal path or glob"
         ));
     }
-    if !selection.pattern.starts_with("tests/ui/") {
+    if !pattern.starts_with("tests/ui/") {
         return Err(format!(
-            "trybuild pass selection `{}` is outside the qualified `tests/ui/` package profile",
-            selection.pattern
+            "trybuild pass selection `{pattern}` is outside the qualified `tests/ui/` package profile"
         ));
     }
     let package_prefix = if crate_dir.is_empty() {
@@ -203,20 +216,19 @@ fn resolve_pass_fixtures(
         if !relative.starts_with("tests/ui/") || !relative.ends_with(".rs") {
             continue;
         }
-        if path_glob_matches(&selection.pattern, relative) {
+        if path_glob_matches(pattern, relative) {
             matched.push(path.clone());
         }
     }
     matched.sort();
     matched.dedup();
     if matched.is_empty()
-        && crate::analysis::trybuild_fixtures::fixture_crate_dir(Path::new(&selection.pattern))
-            .is_some()
+        && crate::analysis::trybuild_fixtures::fixture_crate_dir(Path::new(pattern)).is_some()
     {
         let candidate = workspace_root.join(if crate_dir.is_empty() {
-            selection.pattern.clone()
+            pattern.to_string()
         } else {
-            format!("{crate_dir}/{}", selection.pattern)
+            format!("{crate_dir}/{pattern}")
         });
         if candidate.is_file()
             && index

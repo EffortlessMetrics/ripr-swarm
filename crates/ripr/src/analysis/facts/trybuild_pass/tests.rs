@@ -105,14 +105,77 @@ fn ui() {
 
 #[test]
 fn dynamic_pass_selection_records_a_named_limitation() -> Result<(), String> {
-    let source = r#"
-#[test]
+    let (root, paths) = write_temp(
+        "dynamic_pass",
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", LIB),
+            (
+                "tests/ui.rs",
+                r#"#[test]
 fn ui() {
     let t = trybuild::TestCases::new();
     t.pass(glob);
 }
-"#;
-    assert!(trybuild_selections(source).is_empty());
+"#,
+            ),
+        ],
+    )?;
+    let index = build_index(&root, &paths)?;
+    let Some(limit) = index.trybuild_pass_limitations.iter().find(|row| {
+        row.code == "trybuild_unresolved_pass_selection"
+            && row.detail.contains("not a literal path or glob")
+    }) else {
+        return Err(format!(
+            "expected non-literal pass limitation, got {:?}",
+            index.trybuild_pass_limitations
+        ));
+    };
+    let _ = limit;
+    let limitations = super::analysis_limitations_from(&index.trybuild_pass_limitations)?;
+    if limitations.is_empty() {
+        return Err("limitations must project to analysis outcome".to_string());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn workspace_member_trybuild_runner_is_discovered() -> Result<(), String> {
+    let member_manifest = "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dev-dependencies]\ntrybuild = \"1\"\n";
+    let (root, paths) = write_temp(
+        "workspace_member",
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+            ),
+            ("member/Cargo.toml", member_manifest),
+            ("member/src/lib.rs", "pub fn id(x: u8) -> u8 { x }\n"),
+            (
+                "member/tests/ui.rs",
+                r#"#[test]
+fn ui() {
+    let t = trybuild::TestCases::new();
+    t.pass("tests/ui/pass_*.rs");
+}
+"#,
+            ),
+            (
+                "member/tests/ui/pass_id.rs",
+                "fn main() {\n    assert_eq!(member::id(1), 1);\n}\n",
+            ),
+        ],
+    )?;
+    let index = build_index(&root, &paths)?;
+    if !index
+        .tests()
+        .iter()
+        .any(|test| test.file == Path::new("member/tests/ui/pass_id.rs"))
+    {
+        return Err("workspace-member trybuild pass fixture must register".to_string());
+    }
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

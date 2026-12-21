@@ -17,12 +17,12 @@ fn ui() {
         return Err(format!("expected two selections, got {selections:?}"));
     }
     if selections[0].profile != TrybuildProfile::Pass
-        || selections[0].pattern != "tests/ui/pass_*.rs"
+        || selections[0].pattern.as_deref() != Some("tests/ui/pass_*.rs")
     {
         return Err(format!("pass selection: {:?}", selections[0]));
     }
     if selections[1].profile != TrybuildProfile::CompileFail
-        || selections[1].pattern != "tests/ui/fail_*.rs"
+        || selections[1].pattern.as_deref() != Some("tests/ui/fail_*.rs")
     {
         return Err(format!("compile_fail selection: {:?}", selections[1]));
     }
@@ -38,7 +38,12 @@ fn ui() {
     t.pass(dir);
 }
 "#;
-    assert!(trybuild_selections(dynamic).is_empty());
+    let selections = trybuild_selections(dynamic);
+    if selections.len() != 1 || selections[0].pattern.is_some() {
+        return Err(format!(
+            "expected one non-literal pass selection, got {selections:?}"
+        ));
+    }
 
     let missing_new = r#"
 #[test]
@@ -56,5 +61,14 @@ fn ui() {
 }
 "#;
     assert!(trybuild_selections(not_test).is_empty());
+
+    let alien_receiver = r#"
+#[test]
+fn ui() {
+    let t = trybuild::TestCases::new();
+    other.pass("tests/ui/a.rs");
+}
+"#;
+    assert!(trybuild_selections(alien_receiver).is_empty());
     Ok(())
 }

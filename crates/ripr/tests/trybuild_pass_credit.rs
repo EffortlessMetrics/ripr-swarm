@@ -12,6 +12,15 @@ impl Drop for Scratch {
     }
 }
 
+fn isolated_scratch(label: &str) -> Scratch {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    Scratch(std::env::temp_dir().join(format!(
+        "ripr-{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )))
+}
+
 fn materialize_trybuild_subject(root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(root.join(".git")).map_err(|error| error.to_string())?;
     const PACKAGE_MANIFEST: &str = concat!(
@@ -101,12 +110,7 @@ fn owner_finding(root: &Path, diff_text: &str, owner: &str) -> Result<Value, Str
 
 #[test]
 fn selected_trybuild_pass_file_credits_the_changed_owner() -> Result<(), String> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let scratch = Scratch(PathBuf::from("/tmp").join(format!(
-        "ripr-trybuild-pass-credit-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )));
+    let scratch = isolated_scratch("trybuild-pass-credit");
     materialize_trybuild_subject(&scratch.0)?;
     let diff = include_str!(
         "../../../fixtures/rust-verdict-corpus/cases/lib-trybuild-pass-file-runs-assert.diff"
@@ -139,12 +143,7 @@ fn selected_trybuild_pass_file_credits_the_changed_owner() -> Result<(), String>
 
 #[test]
 fn compile_fail_fixture_does_not_credit_runtime_behavior() -> Result<(), String> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let scratch = Scratch(PathBuf::from("/tmp").join(format!(
-        "ripr-trybuild-compile-fail-control-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )));
+    let scratch = isolated_scratch("trybuild-compile-fail-control");
     materialize_trybuild_subject(&scratch.0)?;
     let diff = include_str!(
         "../../../fixtures/rust-verdict-corpus/cases/lib-trybuild-compile-fail-type-only.diff"
@@ -165,12 +164,7 @@ fn compile_fail_fixture_does_not_credit_runtime_behavior() -> Result<(), String>
 
 #[test]
 fn advisory_trybuild_fixture_disclosure_is_unchanged() -> Result<(), String> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let scratch = Scratch(PathBuf::from("/tmp").join(format!(
-        "ripr-trybuild-disclosure-still-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )));
+    let scratch = isolated_scratch("trybuild-disclosure-still");
     materialize_trybuild_subject(&scratch.0)?;
     let diff = "diff --git a/tests/ui/pass_parity.rs b/tests/ui/pass_parity.rs\n--- a/tests/ui/pass_parity.rs\n+++ b/tests/ui/pass_parity.rs\n@@ -1,2 +1,2 @@\n fn main() {\n-    assert_eq!(lib_trybuild::parity_bit(0b1011), 1);\n+    assert_eq!(lib_trybuild::parity_bit(0b1011), 1);\n";
     let diff_path = scratch.0.join("fixture.diff");

@@ -10,6 +10,7 @@ tests = [
   "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::dynamic_pass_selection_records_a_named_limitation",
   "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::compile_fail_selection_does_not_register_pass_fixtures",
   "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::zero_match_pass_glob_projects_a_named_limitation",
+  "crates/ripr/src/analysis/facts/trybuild_pass/tests.rs::workspace_member_trybuild_runner_is_discovered",
   "crates/ripr/src/analysis/syntax/trybuild/tests.rs::pass_and_compile_fail_literals_are_collected_from_qualified_runner",
   "crates/ripr/src/analysis/syntax/trybuild/tests.rs::dynamic_paths_and_unqualified_runners_contribute_nothing",
 ]
