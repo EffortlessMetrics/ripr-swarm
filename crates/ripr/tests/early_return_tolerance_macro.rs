@@ -505,6 +505,29 @@ fn controls() -> Vec<Row> {
             "id_std_name_redefined",
             &MACRO.replace("assert_delta", "assert_eq"),
         ),
+        // The same call spelled once in a shape the reader refuses taints the
+        // name for the whole test; another opaque macro keeps its refusal.
+        body_row(
+            "id_unverified_call_of_the_name_beside",
+            &format!("{call}\n        if true {{\n            {call}\n        }}"),
+        ),
+        body_row(
+            "id_other_opaque_macro_in_the_test",
+            &format!("other_check!();\n        {call}"),
+        ),
+        file_level("id_file_renames_an_import", "use std::fmt as f;"),
+        Row {
+            test_attrs: "",
+            ..{
+                let mut row = named("id_gated_module", base());
+                row.extra = format!("{DIST}#[cfg(feature = \"extra\")]\nmod unused {{}}\n");
+                row.prelude = format!(
+                    "#[cfg(feature = \"extra\")]\n    mod gated {{\n        {MACRO}\n        #[test]\n        fn gated_test() {{\n            {call}\n        }}\n    }}"
+                );
+                row.asserts = "assert_eq!(1, 1);".to_string();
+                row
+            }
+        },
         // Macro shape.
         macro_row(
             "shape_greater_or_equal",
@@ -719,10 +742,14 @@ fn more_controls() -> Vec<Row> {
     ]
 }
 
-/// The class a control read before this rule.
+/// The class a control read before this rule, measured on the unchanged tree
+/// (every positive above read `reachable_unrevealed` there too: the macro was
+/// an assertion-like macro ripr did not read).
 fn expected(name: &str) -> Option<ExposureClass> {
     match name {
-        _ => Some(ExposureClass::WeaklyExposed),
+        // The test's own function of the owner's name shadows the owner.
+        "test_local_function_of_the_owner_name" => Some(ExposureClass::StaticUnknown),
+        _ => Some(ExposureClass::ReachableUnrevealed),
     }
 }
 
