@@ -3476,8 +3476,11 @@ values.
 Every part fails closed (anything unproven keeps the row's earlier class):
 - identity: the file contains exactly one `macro_rules!` of the name, at module
   item position under the shared supported item context, with no attribute, no
-  `r#` name, not a standard macro name, not imported, no `#[macro_use]`, no
-  `include!` and no user `panic` macro anywhere in the file. The call is a bare plain statement
+  `r#` name, not a standard macro name, not imported, and no user `panic`
+  macro anywhere in the file. A file that spells `macro_use` anywhere (also
+  behind `cfg_attr`), any raw identifier, an `include!`, or an out-of-line
+  `mod child;` reads nothing: each can bring in or rename a macro this file
+  does not show (a child can hand macros up through an inner `#![macro_use]`). The call is a bare plain statement
   of a test function, in the definition's textual scope, without attributes.
   The test file must be its own target root (`src/lib.rs`, `tests/x.rs`): a
   parent file's `macro_rules!` reaches a `mod child;` file textually and could

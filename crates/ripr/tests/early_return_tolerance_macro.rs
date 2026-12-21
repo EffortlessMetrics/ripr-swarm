@@ -497,6 +497,18 @@ fn controls() -> Vec<Row> {
         ),
         file_level("id_macro_use_module", "#[macro_use]\nmod elsewhere {}"),
         file_level("id_include_in_the_file", "include!(\"more.rs\");"),
+        // A child file could hand a `panic` or a later macro of the name back
+        // up through an inner `#![macro_use]`.
+        file_level("id_out_of_line_module", "mod shim;"),
+        file_level(
+            "id_macro_use_behind_cfg_attr",
+            "#[cfg_attr(test, macro_use)]\nmod inline {}",
+        ),
+        file_level(
+            "id_raw_panic_redefined",
+            "macro_rules! r#panic { ($($t:tt)*) => {}; }",
+        ),
+        file_level("id_raw_identifier_in_the_file", "pub fn r#loop() {}"),
         file_level(
             "id_qualified_include_in_the_file",
             "core::include!(\"more.rs\");",

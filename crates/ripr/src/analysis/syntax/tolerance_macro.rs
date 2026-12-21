@@ -126,6 +126,20 @@ pub(super) fn tolerance_calls_in(
     if !source.contains("macro_rules") {
         return Vec::new();
     }
+    // What this file cannot show fails closed. A raw identifier (`r#panic`)
+    // names the same macro under another spelling, `macro_use` in any
+    // attribute (also behind `cfg_attr`) pulls macros in by name, and an
+    // out-of-line `mod child;` can hand its macros back up through an inner
+    // `#![macro_use]` this file never spells.
+    if has_raw_identifier(source)
+        || source.contains("macro_use")
+        || root
+            .descendants()
+            .filter_map(ast::Module::cast)
+            .any(|module| module.item_list().is_none())
+    {
+        return Vec::new();
+    }
     let (counts, imported) = local_macro_names(root);
     // `panic!` is spelled inside every accepted expansion: a file that
     // defines or imports another `panic` reads nothing.
@@ -214,6 +228,17 @@ pub(super) fn tolerance_calls_in(
         ));
     }
     calls
+}
+
+/// Whether `source` spells `r#` before an identifier character anywhere
+/// (a raw string opens with `r#"` or `r##`, which this does not match).
+fn has_raw_identifier(source: &str) -> bool {
+    source.match_indices("r#").any(|(at, _)| {
+        source
+            .get(at + 2..)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|next| next.is_alphabetic() || next == '_')
+    })
 }
 
 /// The top-level arguments of `tree`, as source slices: `None` for an empty
