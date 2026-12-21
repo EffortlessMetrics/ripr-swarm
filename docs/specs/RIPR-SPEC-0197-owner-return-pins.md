@@ -3460,14 +3460,14 @@ macro_rules! assert_delta {
         if ($x - $y).abs() > $d { panic!("assertion failed: ..."); }
     };
 }
-// assert_delta!(normalized("", "x"), 1.0, 0.1);
+// assert_delta!(normalized("", ""), 1.0, 0.1);
 ```
 
 The macro is an assertion only on the closed guard-return route: the owner is
 read by the `&str` emptiness reading or the integer comparison reading above,
 the changed line is an early-return float literal, and the call's arguments are
 literals that provably take the guard in both versions. Then the macro call is
-evaluated exactly, in `f64`, as `fails(v) = (x - y).abs() > d` with the owner
+evaluated exactly (at both float widths, see below) as `fails(v) = (x - y).abs() > d` with the owner
 call replaced by version `v`'s returned literal. The change reads `exposed`
 when `fails(old) != fails(new)` (one version passes, the other panics) and
 keeps its earlier class otherwise, for example when a wide delta accepts both
@@ -3507,9 +3507,11 @@ Every part fails closed (anything unproven keeps the row's earlier class):
   on an `f32` rounding tie or outside `f32` range is refused);
 - the test-level gates of the exact-pin route apply unchanged: both versions'
   literal exit must be the same guard (equal exits), the assertion must be on
-  the eager path and reached, every other macro call in the test must be a
-  verified call of this macro (an unrelated opaque macro, a renamed import or
-  a rebound `assert_eq!` refuses), and the function must not always fail.
+  the eager path and reached, no other macro call in the test may be one
+  the route cannot read (an unrelated user macro, a renamed import or a
+  rebound `assert_eq!` refuses; a verified tolerance macro of the file and
+  standard non-assertion macros such as `println!` do not), and the function
+  must not always fail.
 
 The reading lives only in the oracle-fact nomination (`tolerance_pins`, as for
 the claims-payload macros): the extractor still lists no oracle for the call,
