@@ -22,6 +22,10 @@ The finding stays `weakly_exposed`: a write to the receiver's `__dict__` (or
 `vars(receiver)`) under the method's name withholds the bound-receiver credit,
 like an assignment to `<receiver>.bump`.
 
+The finding carries no Python repair card: the only related test replaces the
+method on its receiver, so it is not a runnable repair target for
+`Counter.bump` (RIPR-SPEC-0238, #11058). The fixture has no `repair_cards.toml`.
+
 ```expected-classes
 probe:app_counter.py:python_preview:b1a2e2d0 -> weakly_exposed
 ```

@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"return by + 2","line":3}
       ],
-      "evidence": ["owner: Counter.bump", "owner_kind: method", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_counter.py", "suggested_test_name: test_bump", "suggested_test_node_id: tests/test_counter.py::test_bump", "suggested_verify_command: python -m pytest tests/test_counter.py::test_bump", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_bump)", "test_verify_command: python -m pytest tests/test_counter.py::test_bump (test_bump)", "related_test_relation: syntactic_call (test_bump)", "test_oracle: exact_value strong (test_bump)"],
+      "evidence": ["owner: Counter.bump", "owner_kind: method", "missing_discriminator: return value == <expected value>", "test_framework: pytest (test_bump)", "test_verify_command: python -m pytest tests/test_counter.py::test_bump (test_bump)", "related_test_relation: syntactic_call (test_bump)", "test_oracle: exact_value strong (test_bump)"],
       "missing": ["A strong Python oracle reaches `bump`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -97,44 +97,6 @@
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_counter.py",
-        "suggested_test_name": "test_bump",
-        "suggested_test_node_id": "tests/test_counter.py::test_bump",
-        "verify_command": "python -m pytest tests/test_counter.py::test_bump",
-        "verify_command_confidence": "high"
-       },
-      "python_repair_card": {
-        "card_version": "python_repair_card.v1",
-        "source": "check_python_preview",
-        "canonical_gap_id": "gap:python:app/counter.py:Counter.bump:return_value:return_value:by+2",
-        "language": "python",
-        "language_status": "preview",
-        "authority_boundary": "preview_advisory_only",
-        "repair_action": "strengthen_existing_test",
-        "changed_owner": "Counter.bump",
-        "changed_behavior": "return_value changed at app/counter.py:3: `return by + 2`",
-        "current_test_evidence": "tests/test_counter.py:4 test_bump currently has oracle_strength=strong, oracle_kind=exact_value: assert counter.bump(3) == 5",
-        "missing_discriminator": "return value == <expected value>",
-        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
-        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
-        "suggested_location": {
-          "test_file": "tests/test_counter.py",
-          "test_name": "test_bump",
-          "pytest_node_id": "tests/test_counter.py::test_bump"
-         },
-        "verify": {
-          "command": "python -m pytest tests/test_counter.py::test_bump",
-          "confidence": "high"
-         },
-        "receipt": {
-          "command": null,
-          "status": "unavailable_until_python_gap_ledger",
-          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
-         },
-        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
-        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
@@ -160,5 +122,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/counter.py","digest":"sha256:03f9e0bc157c2cab72bfdd3cf26bb95d1db85bd0d241089238b9a18bcbe74254"},{"path":"tests/test_counter.py","digest":"sha256:a8a7edfb0d90f6892e55077e16e6a0756cde7830672cfb663e8bdf438ccfe244"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/counter.py","digest":"sha256:03f9e0bc157c2cab72bfdd3cf26bb95d1db85bd0d241089238b9a18bcbe74254"}]}
 }
