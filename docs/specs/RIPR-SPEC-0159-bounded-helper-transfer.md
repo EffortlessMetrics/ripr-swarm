@@ -1055,6 +1055,132 @@ the chain records one call site and no control-flow condition. That is
 acceptable because only a hop whose tail is exactly the call forwards a
 result, and such a tail has no loop, branch or arm around the call.
 
+## An associated-function entry, the standard `FromStr` hop and a sibling-module test helper (#5334)
+
+semver's `dot` edit read `no_static_path` although `tests/test_version.rs`
+catches it at runtime: the test calls `version("1.2.3")`, a helper in
+`tests/util/mod.rs` that is `Version::parse(text).unwrap()`; `Version::parse`
+is `Version::from_str(text)`; and the one `impl FromStr for Version` calls
+`dot`. Three edges had no route; each is reach only (the hops are marked
+reach-only, so no forwarding or binding rule reads them) and fail-closed:
+
+- **Associated-function entry.** A test relates as `helper_owner_call` when
+  it spells `Type::name(..)` for a chain hop that is an inherent associated
+  function without `self`. The path is exactly the one type segment (a
+  longer path such as `other::Type::name(..)` beside an import of the type is
+  another function and refuses), and it must settle on the entry
+  through the shared owner-call identity (`text_calls_only_owner`: a method
+  site, a bare call and a path naming another impl refuse), the test's type
+  name must bind to the entry's data type by the lexical authority the
+  receiver entry uses (`binds_assoc_entry_type`: the type imported unrenamed,
+  no rebinding, no `as _`, no trait declared in the file). An inherent
+  associated item is chosen before any trait item on a `Type::name` path, so a
+  plain, unconditional, non-glob import of another name leaves the path
+  alone, but an import of the type's own name, a conditional import and any
+  glob import that is not provably free of traits and types refuse
+  (`use std::collections::*;` and `use the_crate::*;` both refuse). The entry
+  must be the one inherent function of its name on a once-declared type with no
+  trait, trait impl or unplaced function of that name, and an integration test
+  never reaches a private entry. The import root of the path (the package
+  name) is read only when the package manifest leaves it unambiguous: it sets
+  no `[lib] name` apart from the normalised package name, no dependency table
+  (`dependencies`, `dev-dependencies`, `build-dependencies` or a `[target.*]`
+  table) holds a key equal to the root, and the manifest is readable, in the
+  analysed snapshot and in the working tree alike.
+  Otherwise `use sv::Version;` may name another crate (`sv = { package =
+  "other" }`) and the route refuses.
+- **Standard `FromStr` hop.** The climb above `from_str` is typed by the impl
+  type, not the name five impls share. The callee is typed only when it is
+  the `from_str` of the one plain `impl FromStr for T` of std's trait (the
+  `str::parse` dispatch's authority, #5334) and no inherent `from_str` could
+  be `T`'s: every inherent `from_str` of the workspace sits on a self type
+  that is a plain identifier declared exactly once by a `struct`, `enum` or
+  `union`, by no `type` item and by no `.. as NAME` rename anywhere in the
+  workspace, and is not `T`; `r#from_str` is the same name. An inherent
+  `from_str` on `T`
+  itself, on a path spelling (`impl crate::T`), on a generic, on an alias in
+  any file (`type V = T; impl V { fn from_str }`, an alias chain, a `pub`
+  alias) or on a renamed import therefore stops the chain, because
+  `T::from_str(..)` would then run it. The caller binds only when it is a
+  production method of an `impl T` block that calls `T::from_str(..)` or
+  `Self::from_str(..)` exactly once with no macro and no item in the body (no
+  `use`, `struct`, `enum`, `union`, `type`, `trait`, `mod`, `impl`, `fn`,
+  `const`, `static`, `extern` or `macro_rules`; a call inside a nested item is
+  not a call of the enclosing function) and no import of the type's name in
+  its file. A caller whose every call of the name is a method call or a path
+  through another once-declared type is not a caller of the typed function.
+- **Sibling-module test helper.** The same-file helper credit never lends a
+  helper of another file. A test in a test-crate root `tests/<file>.rs`
+  relates through a bare call of a helper that is a top-level, visible,
+  `cfg`-free free `fn` of the one module file (`tests/<m>.rs` xor
+  `tests/<m>/mod.rs`) the root mounts with an attribute-free out-of-line
+  `mod <m>;`, when the whole file has exactly one glob import and it is
+  `crate::<m>::*` or `self::<m>::*`, no item or import of the file is named
+  like the helper, and nothing shadows the call. The helper's visibility is
+  `pub`, `pub(crate)` or `pub(super)`; `pub(self)` and `pub(in ..)` refuse.
+  Neither the test file nor the helper file may carry an attribute that can
+  make its items dead (an `#[ignore]` test, a `#[cfg(..)]` item or statement, an
+  inner `#![cfg(..)]` on the root): the liveness reading of the spelled
+  associated-function route, shared so both routes decline the same tests.
+  Neither file may hold an `extern crate` item: `extern crate other as sv;` at
+  the test-crate root rebinds the import root for the helper's module while
+  the manifest key says nothing. The
+  helper's own hop spells `Type::name(..)` for a public associated function
+  with the helper body free of items (above) and binds the type in the
+  helper's file by the same identity as a test's.
+- **A private production caller that a test helper shares a name with
+  (#15932).** A plain integration test cannot name a function its crate does
+  not export, so its call of a name that is a lone private production function
+  (and the only non-test-target definition of the name) is a test helper's and
+  does not make that function a reached caller of the chain. The rule may let a
+  chain progress to a real relation (the mirror's `comparator` helper no longer
+  hides the genuine chain through the public API). Invariant: when the rule
+  changed a decision and no test is related, the finding is exactly the
+  reading without the rule (the chain is resolved again with the rule off), so
+  it never turns an honest abstention into a verdict; a public owner, a name
+  with two production definitions and a unit test never take the rule.
+
+Named limits (each keeps its reading, none is claimed as covered):
+
+- Dead code stays a lexical imprecision shared with the free-function walk:
+  `if false { .. }`, an uncalled closure, code after `return` or `panic!`, a
+  `while false` and an unpolled `async` block still count as a call. A
+  call that sits in a nested item is not that (refused above).
+- Only the first helper caller stands: when several callers of the entry are
+  reached through reach-only hops, the first in source order is the witness and
+  tests through the others stay unrelated (under-relates, never binds a
+  value); a body that calls the name twice is refused, not read.
+- A crate-qualified spelling of the entry (`the_crate::Type::name(..)`) is
+  unsupported: only the one type segment is read, because nothing here
+  establishes what a longer path names. A test that spells the entry both
+  ways (one plain `Type::name(..)` call and one with a longer path) is
+  refused whole (under-relates).
+- Named-import (`use crate::util::version;`) and qualified (`util::version(..)`)
+  helper calls are unsupported; so is any `as Type` rename of the entry type,
+  which disables the type identity for that type, and a free-function caller
+  of `from_str`.
+- Refused although the test runs the owner (under-relates): a macro call in
+  the helper body (`format!`, `vec!`), a `'static` lifetime in a hop body
+  (read as the `static` item keyword), a `#[should_panic]` test, a
+  `::core::str::FromStr` or renamed (`FromStr as Parse`) spelling of the trait.
+  A `type $name = ..;` inside a macro body is an alias of unknown name, so a
+  workspace that has one and also has any inherent `from_str` refuses the
+  standard `FromStr` hop.
+- A related test that was linked only by a name token before can leave the
+  list once a call-shaped relation exists for the owner; the real chain a
+  dropped test takes (for semver, `req(..)` through `VersionReq::parse` and
+  `comparator`) is not followed here.
+- Accepted but unmentioned forms: a call inside a closure of the helper or of
+  `parse` is accepted (the closure may never run), as are the other dead-code
+  forms above.
+
+None of these raises a class by itself: a chain of these hops reads
+`infection_unknown` or the ordinary class the relation yields. The cross-file
+helper hop is read by the test-crate-root shape only; helpers reached by
+named imports, qualified calls (`util::version(..)`), nested modules or
+`#[path]` remaps keep their previous reading.
+Controls: `crates/ripr/tests/assoc_fn_entry_chain_reach.rs`.
+
 ## Relation to RIPR-SPEC-0114
 
 The 0114 transitive-reach walk is **lexical** (name-match only) and
@@ -1231,6 +1357,16 @@ method entry through a module-qualified hop: typed-receiver positives, and the
 untyped/constructor-factory, `str::matches`, second-method, foreign/renamed
 imports, foreign UFCS, sibling namesakes, crate/type aliases and Unicode
 qualifier refusals; the class stays below `exposed`);
+`crates/ripr/tests/assoc_fn_entry_chain_reach.rs` (#5334 associated-function
+entry, standard `FromStr` hop and sibling-module helper: the semver-shaped and
+direct positives, and the method-call, alias, missing-import, trait-function,
+cfg-twin, private-entry, inherent `from_str`, second standard impl, workspace
+`FromStr` trait, other-type call, invisible helper, nested glob, shadowing
+helper, attributed and inline module and foreign helper-type refusals; the
+alias-, path- and generic-hidden inherent `from_str`, renamed package/library,
+nested-item, ignored/cfg-gated/inner-cfg, non-`pub(super)` visibility and
+private-name-rule controls; the class stays `infection_unknown`, below
+`exposed`);
 `crates/ripr/tests/own_crate_test_helper_hop.rs` (#8387 own-library hop from an
 integration-test helper: the imported baseline, the qualified,
 public-wrapper and unrelated-import positives, the below-`exposed` bound, and
@@ -1283,6 +1419,10 @@ targeting-call, sibling-type, unknown-context, receiver, module-path and type-al
   `calls_helper_method_entry` — the inherent method entry (#8999).
 - `crates/ripr/src/analysis/classify/helper_transfer/own_crate_test_hop.rs` — the own-library
   hop from an integration-test helper (#8387).
+- `crates/ripr/src/analysis/classify/helper_transfer/assoc_hop.rs` — the typed
+  associated-function and standard `FromStr` hops and the test-helper hop;
+  `related_tests.rs` `assoc_entry_hops` and `related_tests/module_helper.rs` —
+  the entry and sibling-module helper relations (#5334).
 - `crates/ripr/src/analysis/classify/activation.rs` — transferred rows, call operands.
 - `crates/ripr/src/analysis/classify/context.rs` — the chain on `ProbeContext`.
 - `crates/ripr/src/analysis/classifier/evidence.rs` — the hop-propagation stop
