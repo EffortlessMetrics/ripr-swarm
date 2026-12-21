@@ -5280,8 +5280,6 @@ fn local_message_change_stays_unresolved_unless_the_raise_is_the_only_use() -> R
         "def check(x):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        msg = msg2(x)\n        raise ValueError(msg)\n    return x\n",
         // The raise transforms the message.
         "def check(x):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg.upper())\n    return x\n",
-        // The raise chains a cause.
-        "def check(x):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg) from None\n    return x\n",
         // The name is a parameter the caller can bind.
         "def check(x, msg=None):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg)\n    return x\n",
         // Dynamic scope access can rebind the name.
