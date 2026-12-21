@@ -2,8 +2,7 @@
 //! calls (#19954), reusing the alias-form gates from #19762 (#19634).
 
 use super::{
-    CrateLayout, anchored_rest, declaration_chain_reaches_file_for_caller,
-    declaration_chain_reaches_file_from_root, has_path_attribute, is_plain_integration_test,
+    CrateLayout, anchored_rest,     declaration_chain_reaches_file_for_caller, has_path_attribute, is_plain_integration_test,
     module_path_of, own_crate_names_of, package_key_in, package_remaps_owner_module_paths,
     source_may_splice_items, under_tests_dir,
 };
@@ -80,6 +79,7 @@ pub(in crate::analysis) fn inherent_spelled_path_admits_owner(
     };
     if rest != owner_module
         && !type_alias_in_module_targets_owner(index, test_source, owner, path_type, rest)
+        && !super::module_reexports_self_type(index, owner, &owner_module, rest, path_type)
     {
         return false;
     }
@@ -123,7 +123,7 @@ fn owner_impl_is_admissible(index: &RustIndex, owner: &FunctionSummary) -> bool 
                 .is_some_and(|visibility| visibility.syntax().text() == "pub")
                 && owner_impl_is_ungated_module_item(&declaration)
         },
-    ) && owner_module_chain_is_ungated(index, &owner.file)
+    ) && super::owner_module_chain_is_ungated(index, &owner.file)
 }
 
 /// Same-crate caller variant (#19954 review): a `#[cfg(test)]` unit test in
@@ -359,23 +359,6 @@ fn owner_chain_refused(index: &RustIndex, file: &Path) -> bool {
             super::custom_lib_root_reading(index, file),
             super::CustomRootReading::NotBelowRoot
         )
-}
-
-fn owner_module_chain_is_ungated(index: &RustIndex, file: &Path) -> bool {
-    *index
-        .call_identity_memos
-        .owner_module_chains
-        .get_or_build(&file.to_path_buf(), || {
-            if owner_chain_refused(index, file) {
-                false
-            } else {
-                declaration_chain_reaches_file_from_root(
-                    index,
-                    file,
-                    &owner_crate_root(index, file),
-                )
-            }
-        })
 }
 
 /// The chain reading for a same-crate caller: a `cfg` on an out-of-line

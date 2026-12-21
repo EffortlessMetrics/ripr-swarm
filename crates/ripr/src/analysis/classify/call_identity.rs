@@ -5083,20 +5083,11 @@ fn owner_module_chain_is_ungated(index: &RustIndex, file: &Path) -> bool {
             {
                 return false;
             }
-            let normalized = super::related_tests::normalize_path(file);
-            let root = if normalized.starts_with("src/") {
-                "src/lib.rs".to_string()
-            } else if let Some(at) = normalized.rfind("/src/") {
-                format!("{}/src/lib.rs", &normalized[..at])
-            } else {
-                return false;
-            };
-            declaration_chain_reaches_file(
+            declaration_chain_reaches_file_from_root(
                 index,
                 file,
-                Path::new(&root),
-                ChainWalk::Library(false),
-                true,
+                &super::owner_pin::target_root(file, index, &BTreeSet::new())
+                    .unwrap_or_else(|| PathBuf::from("src/lib.rs")),
             )
         })
 }
