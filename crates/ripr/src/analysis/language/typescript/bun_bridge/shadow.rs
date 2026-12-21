@@ -1,20 +1,39 @@
 //! Shadow the configured Bun profiles in the shared edge registry (#6489).
 //! The native producer remains the authority for every advisory verdict.
 
+#![expect(
+    dead_code,
+    reason = "policy:typescript-bun-shadow-parity: #6489 bulk registry projection and parity checks are owned by shadow/tests.rs; #6434 consumes single-edge emission only"
+)]
+
 use super::*;
 use crate::provider_contract::{
     BoundaryFamilyV1, CrossLanguageEdgeDirectionV1, CrossLanguageEdgeProducerRegistrationV1,
-    CrossLanguageEdgeRegistryErrorV1, CrossLanguageEdgeRegistryV1, CrossLanguageEdgeV1,
-    CrossLanguageGeneratedArtifactV1, CrossLanguageProjectIdentityV1, CrossLanguageSubjectV1,
-    EdgeCurrentnessV1, EdgeDispositionV1, EdgeExactnessV1, EdgeLimitationV1, EdgeNonClaimV1,
-    EdgeProducerBasisV1, EdgeStrengthV1, LoadedCrossLanguageEdgeRegistryV1,
-    RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSION,
+    CrossLanguageEdgeRegistryErrorCodeV1, CrossLanguageEdgeRegistryErrorV1,
+    CrossLanguageEdgeRegistryV1, CrossLanguageEdgeV1, CrossLanguageGeneratedArtifactV1,
+    CrossLanguageProjectIdentityV1, CrossLanguageSubjectV1, EdgeCurrentnessV1, EdgeDispositionV1,
+    EdgeExactnessV1, EdgeLimitationV1, EdgeNonClaimV1, EdgeProducerBasisV1, EdgeStrengthV1,
+    LoadedCrossLanguageEdgeRegistryV1, RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSION,
     analyze_cross_language_edge_registry_currentness, cross_language_edge_registry_semantic_digest,
 };
 use sha2::{Digest, Sha256};
 
 const PRODUCER: &str = "typescript.bun.configured_bridge";
 const FAMILY: BoundaryFamilyV1 = BoundaryFamilyV1::ManualRegisteredBridge;
+
+/// Producer evidence prefix for a single checked [`CrossLanguageEdgeV1`].
+pub(crate) const REGISTERED_EDGE_EVIDENCE_PREFIX: &str = "cross_language_registered_edge_v1: ";
+
+/// Placeholder project identity for configured Bun preview seams until the
+/// workspace supplies explicit registration metadata on every snapshot.
+pub(crate) fn configured_preview_project() -> CrossLanguageProjectIdentityV1 {
+    CrossLanguageProjectIdentityV1 {
+        project_id: "typescript.bun.configured_preview.v1".into(),
+        package_id: Some("configured_bridge".into()),
+        config_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+            .into(),
+    }
+}
 
 /// The project/configuration owner supplies the registered pair separately
 /// from the observed sources. A matching filename cannot register a binding.
@@ -292,6 +311,83 @@ impl NativeBridge {
             non_claims: non_claims(),
         }
     }
+}
+
+pub(crate) struct ResolvedBunBridgeInput<'a> {
+    pub hint: TypeScriptBunBridgeHint,
+    pub facts: Vec<TypeScriptBunArrayBufferFact>,
+    pub line: usize,
+    pub rust_path: &'a Path,
+    pub rust_line_text: &'a str,
+    pub external_path: &'a Path,
+    pub project: &'a CrossLanguageProjectIdentityV1,
+    pub currentness: EdgeCurrentnessV1,
+}
+
+/// Build a checked registered edge from an already-resolved native hint (#6434).
+pub(crate) fn native_bridge_from_resolved_hint(
+    input: ResolvedBunBridgeInput<'_>,
+) -> Result<NativeBridge, ProjectionError> {
+    let ResolvedBunBridgeInput {
+        hint,
+        facts,
+        line,
+        rust_path,
+        rust_line_text,
+        external_path,
+        project,
+        currentness,
+    } = input;
+    let generated = artifacts(&[])?;
+    let source = subject(
+        Source {
+            project,
+            path: rust_path,
+            text: rust_line_text,
+        },
+        "rust",
+        format!(
+            "{}:{}:{}:{}",
+            hint.rust_file, line, hint.rust_owner, hint.rust_boundary
+        ),
+    );
+    let ts_file = normalized_path(external_path);
+    let target = subject(
+        Source {
+            project,
+            path: external_path,
+            text: "",
+        },
+        "typescript",
+        external_id(&ts_file, &facts),
+    );
+    Ok(NativeBridge {
+        hint,
+        facts,
+        line,
+        source,
+        target,
+        currentness,
+        generated,
+    })
+}
+
+pub(crate) fn registered_edge_for_resolved_hint(
+    input: ResolvedBunBridgeInput<'_>,
+) -> Result<CrossLanguageEdgeV1, ProjectionError> {
+    Ok(native_bridge_from_resolved_hint(input)?.edge())
+}
+
+pub(crate) fn registered_edge_evidence_line(
+    edge: &CrossLanguageEdgeV1,
+) -> Result<String, ProjectionError> {
+    let json = serde_json::to_string(edge).map_err(|error| {
+        ProjectionError::Registry(CrossLanguageEdgeRegistryErrorV1 {
+            code: CrossLanguageEdgeRegistryErrorCodeV1::CompletenessConflict,
+            message: error.to_string(),
+        })
+    })?;
+    Ok(format!("{REGISTERED_EDGE_EVIDENCE_PREFIX}{json}"))
 }
 
 /// Produce both views from one read of the native bridge facts. No card,

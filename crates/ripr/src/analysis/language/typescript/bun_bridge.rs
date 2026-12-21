@@ -3,15 +3,9 @@
 use super::*;
 use crate::domain::EvidenceState;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "policy:6489-bun-shadow: consumer cutover follows separately in #6434"
-    )
-)]
+pub(crate) mod registered_edge_evidence;
 pub(super) mod shadow;
-
+pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TypeScriptBunArrayBufferFact {
     pub(crate) kind: TypeScriptBunArrayBufferFactKind,
@@ -81,44 +75,52 @@ pub(crate) struct TypeScriptBunBridgeHint {
 }
 
 impl TypeScriptBunBridgeHint {
-    pub(crate) fn evidence_lines(&self) -> Vec<String> {
-        let missing = self.verdict.missing_discriminators();
-        let missing = if missing.is_empty() {
-            "none".to_string()
-        } else {
-            missing.join(",")
-        };
-        let mut lines = vec![
+    pub(crate) fn bridge_boundary_evidence_line() -> &'static str {
+        "typescript_bun_ub_bridge_boundary: preview_advisory_only no_source_edits no_generated_tests no_runtime_bun_execution no_mutation_execution no_default_gates no_badge_baseline_zero_or_support_tier_authority"
+    }
+
+    pub(crate) fn test_placement_evidence_line(&self) -> Option<String> {
+        self.placement_reason().map(|reason| {
             format!(
-                "typescript_bun_ub_bridge_hint: confidence={} rust_file={} rust_owner={} rust_boundary=\"{}\" ts_test_file={}",
-                self.confidence.as_str(),
-                self.rust_file,
-                self.rust_owner,
-                self.rust_boundary,
-                normalized_path(&self.ts_test_file)
-            ),
-            format!(
-                "typescript_bun_ub_bridge_verdict: {} missing_discriminators={} action={} suggested_test_file={} repair_packet_ready=false",
-                self.verdict.as_str(),
-                missing,
-                self.verdict.expected_action(),
-                self.suggested_test_file()
-            ),
-            format!(
-                "typescript_bun_ub_cross_language_grip: state={} rust_grip=ungripped ts_verdict={} action={} authority=preview_advisory_only suggested_test_file={} repair_packet_ready=false",
-                self.verdict.cross_language_state(),
-                self.verdict.as_str(),
-                self.verdict.expected_action(),
-                self.suggested_test_file()
-            ),
-            "typescript_bun_ub_bridge_boundary: preview_advisory_only no_source_edits no_generated_tests no_runtime_bun_execution no_mutation_execution no_default_gates no_badge_baseline_zero_or_support_tier_authority".to_string(),
-        ];
-        if let Some(reason) = self.placement_reason() {
-            lines.push(format!(
                 "typescript_bun_ub_test_placement: rank=1 suggested_test_file={} reason=\"{}\" basis=configured_bridge_suggested_test_file,same_js_surface,same_boundary_vocabulary authority=preview_advisory_only repair_packet_ready=false",
                 self.suggested_test_file(),
                 reason
-            ));
+            )
+        })
+    }
+
+    pub(crate) fn evidence_lines(&self, facts: &[TypeScriptBunArrayBufferFact]) -> Vec<String> {
+        self.registered_bridge_evidence_lines(facts, 1, self.rust_boundary)
+    }
+
+    pub(crate) fn registered_bridge_evidence_lines(
+        &self,
+        facts: &[TypeScriptBunArrayBufferFact],
+        rust_line: usize,
+        rust_line_text: &str,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        let project = shadow::configured_preview_project();
+        let rust_path = Path::new(self.rust_file);
+        let external_path = Path::new(self.profile_kind.ts_test_file());
+        if let Ok(edge) =
+            shadow::registered_edge_for_resolved_hint(shadow::ResolvedBunBridgeInput {
+                hint: self.clone(),
+                facts: facts.to_vec(),
+                line: rust_line,
+                rust_path,
+                rust_line_text,
+                external_path,
+                project: &project,
+                currentness: crate::provider_contract::EdgeCurrentnessV1::Current,
+            })
+            && let Ok(line) = shadow::registered_edge_evidence_line(&edge)
+        {
+            lines.push(line);
+        }
+        lines.push(Self::bridge_boundary_evidence_line().to_string());
+        if let Some(placement) = self.test_placement_evidence_line() {
+            lines.push(placement);
         }
         lines
     }
@@ -144,15 +146,6 @@ impl TypeScriptBunBridgeHint {
 pub(crate) enum TypeScriptBunBridgeConfidence {
     ConfiguredHint,
     Unknown,
-}
-
-impl TypeScriptBunBridgeConfidence {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::ConfiguredHint => "configured_hint",
-            Self::Unknown => "unknown",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1290,7 +1283,7 @@ pub(crate) fn bun_cross_language_finding_for_changed_rust_line_with_profile(
     for fact in &facts {
         evidence.push(fact.evidence_line());
     }
-    evidence.extend(hint.evidence_lines());
+    evidence.extend(hint.registered_bridge_evidence_lines(&facts, line, line_text));
     evidence.extend(typescript_bun_cross_language_actionability_evidence(
         &actionability,
         file,
@@ -1962,6 +1955,35 @@ pub(crate) fn bun_cross_language_unlock_condition(
             "name the binding or FFI edge from the Rust seam to the external test before crediting external discriminators".to_string(),
         ),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn build_registered_edge_evidence_line_for_profile(
+    profile: TypeScriptBunBridgeProfile,
+    source: &str,
+    line: usize,
+    boundary_line: &str,
+    confidence: Option<TypeScriptBunBridgeConfidence>,
+) -> Result<String, String> {
+    let tests = extract_tests(Path::new(profile.ts_test_file), source);
+    let facts = collect_profile_bun_array_buffer_facts(&tests, profile);
+    let mut hint = bun_bridge_hint_for_profile(&facts, profile)
+        .ok_or_else(|| "missing bun bridge hint".to_string())?;
+    if let Some(confidence) = confidence {
+        hint.confidence = confidence;
+    }
+    let edge = shadow::registered_edge_for_resolved_hint(shadow::ResolvedBunBridgeInput {
+        hint,
+        facts,
+        line,
+        rust_path: Path::new(profile.rust_file),
+        rust_line_text: boundary_line,
+        external_path: Path::new(profile.ts_test_file),
+        project: &shadow::configured_preview_project(),
+        currentness: crate::provider_contract::EdgeCurrentnessV1::Current,
+    })
+    .map_err(|error| format!("{error:?}"))?;
+    shadow::registered_edge_evidence_line(&edge).map_err(|error| format!("{error:?}"))
 }
 
 #[cfg(test)]

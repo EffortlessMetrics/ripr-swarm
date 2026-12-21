@@ -36,6 +36,14 @@ pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape}
 #[cfg(feature = "lang-typescript")]
 mod typescript;
 #[cfg(feature = "lang-typescript")]
+pub(crate) use typescript::registered_edge_evidence_values;
+#[cfg(test)]
+pub(crate) use typescript::{
+    BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE, BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
+    TypeScriptBunBridgeConfidence, TypeScriptBunBridgeHint,
+    build_registered_edge_evidence_line_for_profile,
+};
+#[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call};
 
 pub(crate) use adapter::{
