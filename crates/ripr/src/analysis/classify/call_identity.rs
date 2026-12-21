@@ -4541,7 +4541,7 @@ fn anchored_type_path_reaches_owner(
     sibling_module_rivals(index, owner, self_type, &owner_path).is_some_and(|rivals| {
         rivals.iter().any(|(rival, path)| {
             path[..] == *rest
-                && !test_file_type::production_rival_method_withholds_credit(index, rival)
+                && test_file_type::production_sibling_rival_reaches_owner(index, owner, rival)
         })
     })
 }
@@ -4549,9 +4549,9 @@ fn anchored_type_path_reaches_owner(
 /// #19641 / #19948: whether every call of the owner's name in `test` is spelled
 /// `path::Type::name(..)` with a module path that settles on another impl of
 /// the same type name and method (`demo::b::C::check` beside an owner
-/// `a::C::check`) whose method is a closed non-forwarding body with no `cfg`
-/// on the rival `impl` or function. Such a test never runs the owner. A
-/// sibling method that forwards to the owner, or any other non-closed body,
+/// `a::C::check`) whose callable rival method does not reach the owner with
+/// positive evidence (a forward call, helper, closure, or `cfg` alternative).
+/// Such a test never runs the owner. A sibling that forwards to the owner
 /// stands down. Only a path that resolves to the module of a rival in the
 /// owner's own crate counts, so a re-export, an unreadable or unanchored path,
 /// a package with a `#[path]` remap, a bare `C::check`, a method call or any
@@ -4586,8 +4586,9 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
                         && anchored_rest(index, owner, test, module).is_some_and(|rest| {
                             rivals.iter().any(|(rival, path)| {
                                 path[..] == *rest
+                                    && test_file_type::production_sibling_rival_is_callable(rival)
                                     && test_file_type::production_rival_method_withholds_credit(
-                                        index, rival,
+                                        index, owner, rival,
                                     )
                             })
                         })

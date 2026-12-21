@@ -3959,7 +3959,8 @@ pub mod b {
                 && super::module_path_of(function, true).as_ref() == Some(&rival_module)
         })
         .ok_or("rival")?;
-    let withholds = super::test_file_type::production_rival_method_withholds_credit(&index, rival);
+    let withholds =
+        super::test_file_type::production_rival_method_withholds_credit(&index, owner, rival);
     let names_rival = super::every_type_path_call_names_a_rival_impl(
         &index,
         owner,

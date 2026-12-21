@@ -158,6 +158,21 @@ const FORWARD_FILE_MODULE: &str = "pub mod b {
 }
 ";
 
+const NON_FORWARDING_IF: &str = "pub mod b {
+    pub struct C;
+
+    impl C {
+        pub fn check(qty: u32) -> bool {
+            if qty > 0 {
+                qty > 99
+            } else {
+                false
+            }
+        }
+    }
+}
+";
+
 const FORWARD_CFG: &str = "pub mod b {
     pub struct C;
 
@@ -176,6 +191,18 @@ const FORWARD_CFG: &str = "pub mod b {
     }
 }
 ";
+
+#[test]
+fn non_forwarding_control_flow_sibling_still_withholds_credit() -> Result<(), String> {
+    let (class, relations) = check_owner(
+        NON_FORWARDING_IF,
+        "assert_eq!(demo::b::C::check(10), false);",
+        true,
+    )?;
+    assert_eq!(relations, vec![Some(RelationReason::WeakTokenSubstring)]);
+    assert_ne!(class, ExposureClass::Exposed);
+    Ok(())
+}
 
 #[test]
 fn closed_sibling_rival_still_withholds_credit() -> Result<(), String> {
