@@ -1,0 +1,16 @@
+# A dereferenced or borrowed parameter match scrutinee is selected like a plain parameter, not credited by the variant-name token (#19663).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_deref_scrutinee_does_not_credit_a_constant_named_like_the_variant",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_deref_scrutinee_does_not_credit_a_static_named_like_the_variant",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_borrow_scrutinee_does_not_credit_a_constant_named_like_the_variant",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_deref_scrutinee_keeps_credit_for_the_selecting_input",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_borrow_scrutinee_keeps_credit_for_the_selecting_input",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_deref_scrutinee_does_not_credit_an_input_selecting_another_arm",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_deref_scrutinee_reads_a_glob_imported_variant",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_deref_wildcard_arm_is_credited_only_by_an_input_that_reaches_it",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_deref_scrutinee_does_not_read_an_argument_that_is_not_a_borrow_expression",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_deref_scrutinee_over_an_unread_parameter_reads_as_before",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_borrow_scrutinee_with_reference_patterns_is_left_alone",
+]
