@@ -1,4 +1,9 @@
 use super::{Bindings, collapses_owner_call, result_bindings};
+use crate::analysis::classify::argument_fold::FoldScope;
+
+fn bindings(body: &str) -> Bindings {
+    result_bindings(body, "over", false, FoldScope::default())
+}
 
 #[test]
 fn a_literal_zero_multiplier_or_mask_discards_the_call() {
@@ -137,7 +142,7 @@ fn a_float_remainder_keeps_a_fraction() {
 #[test]
 fn a_name_bound_to_the_owner_call_reads_as_the_call() {
     let body = "let r = over(q);\n    assert_eq!(r as u32 * 0, e);";
-    let bound = result_bindings(body, "over");
+    let bound = result_bindings(body, "over", false, FoldScope::default());
     assert_eq!(bound.call, ["r"]);
     assert!(bound.folded.is_empty());
     assert!(collapses_owner_call("r as u32 * 0", "over", &bound));
@@ -147,18 +152,27 @@ fn a_name_bound_to_the_owner_call_reads_as_the_call() {
         "over",
         &Bindings::default()
     ));
-    assert!(result_bindings("let r = other(q);", "over").call.is_empty());
     assert!(
-        result_bindings("let r = over(q) as u32;", "over")
+        result_bindings("let r = other(q);", "over", false, FoldScope::default())
             .call
             .is_empty()
+    );
+    assert!(
+        result_bindings(
+            "let r = over(q) as u32;",
+            "over",
+            false,
+            FoldScope::default()
+        )
+        .call
+        .is_empty()
     );
 }
 
 #[test]
 fn a_name_bound_once_to_a_folded_value_is_a_constant() {
     let body = "let r = over(q) as u32 * 0;\n    assert_eq!(r, e);";
-    let bound = result_bindings(body, "over");
+    let bound = result_bindings(body, "over", false, FoldScope::default());
     assert_eq!(bound.folded, ["r"]);
     assert!(collapses_owner_call("r", "over", &bound));
     assert!(collapses_owner_call("(r as u64)", "over", &bound));
@@ -173,9 +187,158 @@ fn a_name_bound_once_to_a_folded_value_is_a_constant() {
         "let r = over(q) as u32 * 0; let r = over(q);",
         "let r = over(q) as u32 * 0; for r in [1] {}",
     ] {
-        assert!(result_bindings(body, "over").folded.is_empty(), "{body}");
+        assert!(
+            result_bindings(body, "over", false, FoldScope::default())
+                .folded
+                .is_empty(),
+            "{body}"
+        );
     }
     // One hop through a name bound to the call.
-    let two = result_bindings("let r = over(q); let z = r as u32 * 0;", "over");
+    let two = result_bindings(
+        "let r = over(q); let z = r as u32 * 0;",
+        "over",
+        false,
+        FoldScope::default(),
+    );
     assert_eq!(two.folded, ["z"]);
+}
+
+#[test]
+fn an_operand_of_folded_names_and_literals_is_constant() {
+    let bound = bindings("let a = over(q) as u32 * 0;");
+    assert_eq!(bound.folded, ["a"]);
+    for operand in [
+        "a + 0",
+        "a.min(5)",
+        "(a, 1)",
+        "[a, 2]",
+        "-(a as i64)",
+        "a == 0",
+    ] {
+        assert!(collapses_owner_call(operand, "over", &bound), "{operand}");
+    }
+    // Anything else in the operand may reach the owner.
+    for operand in [
+        "a + over(q) as u32",
+        "a + q",
+        "a.min(q)",
+        "f(a)",
+        "a + g(1)",
+        "S { x: a }",
+    ] {
+        assert!(!collapses_owner_call(operand, "over", &bound), "{operand}");
+    }
+    assert!(!collapses_owner_call("1 + 2", "over", &bound));
+}
+
+#[test]
+fn let_chains_are_followed_to_a_bounded_depth() {
+    let chain = bindings("let a = over(q) as u32 * 0; let b = a; let c = b + 0; let d = c;");
+    assert_eq!(chain.folded, ["a", "b", "c", "d"]);
+    let kept = bindings("let a = over(q) as u32 * 0; let b = a + q; let c = b;");
+    assert_eq!(kept.folded, ["a"]);
+    let aliases = bindings("let r = over(q); let s = r; let t = (s);");
+    assert_eq!(aliases.call, ["r", "s", "t"]);
+    assert!(collapses_owner_call("t as u32 * 0", "over", &aliases));
+    assert!(!collapses_owner_call("t as u32 * 2", "over", &aliases));
+    // A rebound alias is not read.
+    let rebound = bindings("let r = over(q); let s = r; let s = 3;");
+    assert_eq!(rebound.call, ["r"]);
+    // Source order resolves a long chain in one round; the cap only bounds
+    // the work for a body read out of order.
+    let mut body = String::from("let n0 = over(q) as u32 * 0;");
+    for hop in 1..=12 {
+        body.push_str(&format!(" let n{hop} = n{};", hop - 1));
+    }
+    let long = bindings(&body);
+    assert!(long.folded.contains(&"n12".to_string()));
+}
+
+#[test]
+fn a_path_call_is_the_owner_only_when_the_caller_resolved_it() {
+    let path = "crate::over(q) as u32 * 0";
+    assert!(!collapses_owner_call(path, "over", &bindings("")));
+    let resolved = result_bindings(
+        "let r = crate::over(q);",
+        "over",
+        true,
+        FoldScope::default(),
+    );
+    assert_eq!(resolved.call, ["r"]);
+    assert!(collapses_owner_call(path, "over", &resolved));
+    assert!(!collapses_owner_call(
+        "crate::over(q) as u32 * 2",
+        "over",
+        &resolved
+    ));
+    let unresolved = result_bindings(
+        "let r = crate::over(q);",
+        "over",
+        false,
+        FoldScope::default(),
+    );
+    assert!(unresolved.call.is_empty());
+}
+
+#[test]
+fn a_negated_literal_is_the_literal() {
+    let none = Bindings::default();
+    for operand in [
+        "over(q) as u8 as f64 * -0.0",
+        "over(q) as i32 % -1",
+        "over(q) as i32 % (-1)",
+        "over(q) as i32 & -0",
+    ] {
+        assert!(collapses_owner_call(operand, "over", &none), "{operand}");
+    }
+    for operand in [
+        "over(q) as f64 % -1.0",
+        "over(q) as i32 * -1",
+        "over(q) as i32 * -2",
+        "over(q) && !true",
+    ] {
+        assert!(!collapses_owner_call(operand, "over", &none), "{operand}");
+    }
+}
+
+#[test]
+fn a_same_file_zero_constant_is_a_zero_multiplier() {
+    let source = "const ZERO: u32 = 0;\nconst ONE: u32 = 1;\n#[test]\nfn t() {}\n";
+    let scope = FoldScope::of_source(source, 3);
+    let body = "assert_eq!(over(q) as u32 * ZERO, e); assert_eq!(over(q) as u32 * ONE, e);";
+    let bound = result_bindings(body, "over", false, scope);
+    assert_eq!(bound.zero, ["ZERO"]);
+    assert!(collapses_owner_call(
+        "over(q) as u32 * ZERO",
+        "over",
+        &bound
+    ));
+    assert!(collapses_owner_call(
+        "ZERO & over(q) as u32",
+        "over",
+        &bound
+    ));
+    assert!(!collapses_owner_call(
+        "over(q) as u32 * ONE",
+        "over",
+        &bound
+    ));
+    assert!(!collapses_owner_call(
+        "over(q) as u32 + ZERO",
+        "over",
+        &bound
+    ));
+    // Not read without the scope of the file, or when the test rebinds it.
+    assert!(
+        result_bindings(body, "over", false, FoldScope::default())
+            .zero
+            .is_empty()
+    );
+    let rebound = format!("let ZERO = 5; {body}");
+    assert!(
+        result_bindings(&rebound, "over", false, scope)
+            .zero
+            .is_empty()
+    );
 }

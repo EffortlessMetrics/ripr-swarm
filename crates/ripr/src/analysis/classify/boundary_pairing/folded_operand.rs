@@ -8,8 +8,15 @@
 //! `&& false` or `|| true`. Every other operand keeps its reading, so this can
 //! only withhold credit, and only where the operand's value is the same
 //! whatever the owner returns. A name the test binds to a plain owner call
-//! (`let r = over(q);`) reads as that call. A zero spelled as a named
-//! constant is not read.
+//! (`let r = over(q);`) reads as that call, through a bounded chain of
+//! `let` aliases. A zero spelled as a prefix-negated literal (`-0.0`) or as a
+//! same-file `const` with a literal initializer (`* ZERO`) is read like the
+//! literal (#19595). A name bound to a folded value is a constant, and so is
+//! an operand built from such names and literals alone (`a + 0`, `a.min(5)`,
+//! `(a, 1)`): an operand that also reaches the owner, or any name or call
+//! the scan cannot read, is not. A call spelled through a path
+//! (`crate::over(q)`) is the owner only where the caller's call identity
+//! resolved every owner-named call of the test to it.
 
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::HasName;
@@ -24,9 +31,22 @@ pub(super) struct Bindings {
     /// Bound once, immutably, to a value that folds a call of the owner
     /// away (`let r = over(q) as u32 * 0;`): the name holds a constant.
     folded: Vec<String>,
+    /// Same-file `const` names with a literal zero initializer.
+    zero: Vec<String>,
+    /// Whether a call of the owner's name through a path is the owner.
+    qualified: bool,
 }
 
-pub(super) fn result_bindings(body: &str, owner: &str) -> Bindings {
+/// Rounds of `let` aliasing and folding read from a test body: a chain of
+/// more bindings than this is not followed.
+const LET_HOPS: usize = 8;
+
+pub(super) fn result_bindings(
+    body: &str,
+    owner: &str,
+    qualified: bool,
+    scope: super::super::argument_fold::FoldScope<'_>,
+) -> Bindings {
     // Every discarding step is spelled with one of these.
     if !body.contains(owner) || !body.contains(['*', '&', '%', '|']) {
         return Bindings::default();
@@ -42,17 +62,6 @@ pub(super) fn result_bindings(body: &str, owner: &str) -> Bindings {
             .filter_map(ast::LetStmt::cast)
             .filter(|binding| binding.let_else().is_none())
     };
-    let call = lets()
-        .filter_map(|binding| {
-            let ast::Pat::IdentPat(name) = binding.pat()? else {
-                return None;
-            };
-            let ast::Expr::CallExpr(call) = binding.initializer()? else {
-                return None;
-            };
-            is_owner_call(&call, owner).then(|| name.name().map(|name| name.text().to_string()))?
-        })
-        .collect::<Vec<_>>();
     // A name any other pattern rebinds (a second `let`, a loop or closure
     // parameter) may hold something else at the assertion: not read.
     let pattern_count = |name: &str| {
@@ -62,25 +71,132 @@ pub(super) fn result_bindings(body: &str, owner: &str) -> Bindings {
             .filter(|pat| pat.name().is_some_and(|bound| bound.text() == name))
             .count()
     };
-    let one_hop = Bindings {
-        call,
-        folded: Vec::new(),
-    };
-    let folded = lets()
+    let call = lets()
         .filter_map(|binding| {
-            let ast::Pat::IdentPat(pat) = binding.pat()? else {
+            let ast::Pat::IdentPat(name) = binding.pat()? else {
                 return None;
             };
-            let name = pat.name()?.text().to_string();
-            let initializer = binding.initializer()?.syntax().text().to_string();
-            (pat.mut_token().is_none()
-                && pat.ref_token().is_none()
-                && pattern_count(&name) == 1
-                && collapses_owner_call(&initializer, owner, &one_hop))
-            .then_some(name)
+            let ast::Expr::CallExpr(call) = binding.initializer()? else {
+                return None;
+            };
+            is_owner_call(&call, owner, qualified)
+                .then(|| name.name().map(|name| name.text().to_string()))?
         })
+        .collect::<Vec<_>>();
+    let zero = tree
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+        .map(|token| token.text().to_string())
+        .filter(|name| {
+            super::super::argument_fold::is_const_like(name)
+                && pattern_count(name) == 0
+                && scope.zero_const(name)
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect();
-    Bindings { folded, ..one_hop }
+    let mut bound = Bindings {
+        call,
+        folded: Vec::new(),
+        zero,
+        qualified,
+    };
+    // Each round reads one more hop of immutable, once-bound names: an alias
+    // of a call name stays a call name, a value that folds the call away (or
+    // is built from folded names alone) is a folded constant.
+    for _ in 0..LET_HOPS {
+        let mut grew = false;
+        for binding in lets() {
+            let Some(ast::Pat::IdentPat(pat)) = binding.pat() else {
+                continue;
+            };
+            let Some(name) = pat.name().map(|name| name.text().to_string()) else {
+                continue;
+            };
+            let Some(initializer) = binding.initializer() else {
+                continue;
+            };
+            if pat.mut_token().is_some()
+                || pat.ref_token().is_some()
+                || pattern_count(&name) != 1
+                || bound.call.contains(&name)
+                || bound.folded.contains(&name)
+            {
+                continue;
+            }
+            if bare_name(&initializer).is_some_and(|source| bound.call.contains(&source)) {
+                bound.call.push(name);
+                grew = true;
+            } else if collapses_owner_call(&initializer.syntax().text().to_string(), owner, &bound)
+            {
+                bound.folded.push(name);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    bound
+}
+
+/// The unqualified name `expr` is, through parentheses.
+fn bare_name(expr: &ast::Expr) -> Option<String> {
+    match expr {
+        ast::Expr::ParenExpr(paren) => bare_name(&paren.expr()?),
+        ast::Expr::PathExpr(path) => path
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment()?.name_ref())
+            .map(|name| name.text().to_string()),
+        _ => None,
+    }
+}
+
+/// Whether `root` is built from names bound to folded values and literals
+/// alone, with at least one such name: a call, macro, closure, block, branch,
+/// struct literal or any other name keeps the operand open.
+fn built_from_folded_names(root: &ast::Expr, bound: &Bindings) -> bool {
+    use ra_ap_syntax::SyntaxKind::{
+        AWAIT_EXPR, BLOCK_EXPR, CALL_EXPR, CLOSURE_EXPR, FOR_EXPR, IF_EXPR, INDEX_EXPR, LOOP_EXPR,
+        MACRO_CALL, MACRO_EXPR, MATCH_EXPR, RECORD_EXPR, RETURN_EXPR, TRY_EXPR, WHILE_EXPR,
+    };
+    let mut names = 0;
+    let open = root.syntax().descendants().any(|node| {
+        if matches!(
+            node.kind(),
+            AWAIT_EXPR
+                | BLOCK_EXPR
+                | CALL_EXPR
+                | CLOSURE_EXPR
+                | FOR_EXPR
+                | IF_EXPR
+                | INDEX_EXPR
+                | LOOP_EXPR
+                | MACRO_CALL
+                | MACRO_EXPR
+                | MATCH_EXPR
+                | RECORD_EXPR
+                | RETURN_EXPR
+                | TRY_EXPR
+                | WHILE_EXPR
+        ) {
+            return true;
+        }
+        let Some(path) = ast::PathExpr::cast(node) else {
+            return false;
+        };
+        match bare_name(&ast::Expr::PathExpr(path)) {
+            Some(name) if bound.folded.contains(&name) => {
+                names += 1;
+                false
+            }
+            _ => true,
+        }
+    });
+    !open && names > 0
 }
 
 /// Whether some owner call named `owner` in `operand` (or a name in `bound`
@@ -107,35 +223,15 @@ pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &Bindings)
     else {
         return false;
     };
-    let name_of = |path: &ast::PathExpr| {
-        path.path()
-            .filter(|path| path.qualifier().is_none())
-            .and_then(|path| path.segment()?.name_ref())
-            .map(|name| name.text().to_string())
-    };
-    // A bare name bound to a folded value, through parentheses and casts.
-    let mut whole = root.clone();
-    loop {
-        match whole {
-            ast::Expr::ParenExpr(ref paren) if paren.expr().is_some() => {
-                whole = paren.expr().unwrap_or_else(|| root.clone());
-            }
-            ast::Expr::CastExpr(ref cast) if cast.expr().is_some() => {
-                whole = cast.expr().unwrap_or_else(|| root.clone());
-            }
-            _ => break,
-        }
-    }
-    if let ast::Expr::PathExpr(path) = &whole
-        && name_of(path).is_some_and(|name| bound.folded.contains(&name))
-    {
+    // An operand built from names bound to folded values and literals only.
+    if built_from_folded_names(&root, bound) {
         return true;
     }
     let calls = root
         .syntax()
         .descendants()
         .filter_map(ast::CallExpr::cast)
-        .filter(|call| is_owner_call(call, owner))
+        .filter(|call| is_owner_call(call, owner, bound.qualified))
         .map(|call| call.syntax().clone());
     let names = root
         .syntax()
@@ -158,7 +254,7 @@ pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &Bindings)
                 return false;
             };
             if let Some(binary) = ast::BinExpr::cast(parent.clone())
-                && step_discards(&binary, &child)
+                && step_discards(&binary, &child, bound)
             {
                 return true;
             }
@@ -168,16 +264,20 @@ pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &Bindings)
     })
 }
 
-fn is_owner_call(call: &ast::CallExpr, owner: &str) -> bool {
+fn is_owner_call(call: &ast::CallExpr, owner: &str, qualified: bool) -> bool {
     matches!(call.expr(), Some(ast::Expr::PathExpr(path)) if path.path().is_some_and(|path| {
-        path.qualifier().is_none()
+        (qualified || path.qualifier().is_none())
             && path.segment().and_then(|segment| segment.name_ref()).is_some_and(|name| name.text() == owner)
     }))
 }
 
 /// Whether `binary`, with the owner-bearing operand `child`, has the same
 /// value for every value of that operand.
-fn step_discards(binary: &ast::BinExpr, child: &ra_ap_syntax::SyntaxNode) -> bool {
+fn step_discards(
+    binary: &ast::BinExpr,
+    child: &ra_ap_syntax::SyntaxNode,
+    bound: &Bindings,
+) -> bool {
     use ast::BinaryOp::{ArithOp, LogicOp};
     let Some(op) = binary.op_kind() else {
         return false;
@@ -188,7 +288,10 @@ fn step_discards(binary: &ast::BinExpr, child: &ra_ap_syntax::SyntaxNode) -> boo
     let other = if lhs.syntax() == child { rhs } else { lhs };
     let literal = literal_text(&other);
     match op {
-        ArithOp(ast::ArithOp::Mul | ast::ArithOp::BitAnd) => literal.as_deref() == Some("0"),
+        ArithOp(ast::ArithOp::Mul | ast::ArithOp::BitAnd) => {
+            literal.as_deref() == Some("0")
+                || bare_name(&other).is_some_and(|name| bound.zero.contains(&name))
+        }
         // `x % 1` is 0 only with the call on the left and an integer one:
         // a float `x % 1.0` keeps the fraction.
         ArithOp(ast::ArithOp::Rem) => {
@@ -202,17 +305,31 @@ fn step_discards(binary: &ast::BinExpr, child: &ra_ap_syntax::SyntaxNode) -> boo
     }
 }
 
+/// `expr` without its parentheses and prefix negations (`-0.0`, `(-1)`): the
+/// sign of zero and the sign of a one never change what a discarding step
+/// reads (#19595). A negated boolean is no literal.
+fn unsigned_operand(expr: &ast::Expr) -> Option<ast::Expr> {
+    let mut expr = expr.clone();
+    let mut negated = false;
+    loop {
+        match &expr {
+            ast::Expr::ParenExpr(paren) => expr = paren.expr()?,
+            ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Neg) => {
+                negated = true;
+                expr = prefix.expr()?;
+            }
+            _ => break,
+        }
+    }
+    let boolean = matches!(&expr, ast::Expr::Literal(literal)
+        if matches!(literal.kind(), ast::LiteralKind::Bool(_)));
+    (!(negated && boolean)).then_some(expr)
+}
+
 /// Whether `expr` is an integer literal, in parentheses or not (`1`, `1u8`,
 /// `0x1`), never a float (`1.0`, `1e0`, `1f32`).
 fn is_integer_literal(expr: &ast::Expr) -> bool {
-    let mut expr = expr.clone();
-    while let ast::Expr::ParenExpr(paren) = &expr {
-        let Some(inner) = paren.expr() else {
-            return false;
-        };
-        expr = inner;
-    }
-    let ast::Expr::Literal(literal) = expr else {
+    let Some(ast::Expr::Literal(literal)) = unsigned_operand(expr) else {
         return false;
     };
     // The lexer reads `1f32` as an integer token with a float suffix; `0x1f32`
@@ -231,11 +348,7 @@ fn literal_text(expr: &ast::Expr) -> Option<String> {
     const INTEGER_SUFFIXES: [&str; 12] = [
         "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
     ];
-    let mut expr = expr.clone();
-    while let ast::Expr::ParenExpr(paren) = &expr {
-        expr = paren.expr()?;
-    }
-    let ast::Expr::Literal(literal) = expr else {
+    let ast::Expr::Literal(literal) = unsigned_operand(expr)? else {
         return None;
     };
     let text = literal.syntax().text().to_string();

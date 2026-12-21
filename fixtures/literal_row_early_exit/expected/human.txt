@@ -14,7 +14,7 @@ Start here:
   Static exposure: unrevealed (severity: warning, confidence 0.79)
   Why unrevealed: a related test asserts here, but ripr could not establish that the assertion runs and is the standard `assert_eq!`
   Not credited: `assert_eq!` in a_helper_ends_the_run_before_the_pins at tests/exit.rs:10: the assertion is inside a block that an earlier `return` can skip
-  Gap ID (for scripts): gap:rust:src/lib.rs:over:predicate_boundary:predicate:qty==10
+  Gap ID (for scripts): gap:rust:src/lib.rs:over:return_value:return_value:qty>=10
   Changed behavior: qty >= 10
   Missing check (1 of 2): No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
   Related test: tests/exit.rs:8 a_helper_ends_the_run_before_the_pins (assertion inert: this test's assertion is inside a block that an earlier `return` can skip)
@@ -25,16 +25,16 @@ Start here:
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach over: a_helper_ends_the_run_before_the_pins
-    - infection yes: Detected related test input at the changed boundary
-    - 10 more detail line(s) in --format human-full
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 5 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/literal_row_early_exit/input --diff <cwd>/fixtures/literal_row_early_exit/diff.patch --mode fast probe:src_lib.rs:predicate:63b83c61
-  ripr context --root <cwd>/fixtures/literal_row_early_exit/input --diff <cwd>/fixtures/literal_row_early_exit/diff.patch --mode fast --at probe:src_lib.rs:predicate:63b83c61
+  ripr explain --root <cwd>/fixtures/literal_row_early_exit/input --diff <cwd>/fixtures/literal_row_early_exit/diff.patch --mode fast probe:src_lib.rs:return_value:23a22a72
+  ripr context --root <cwd>/fixtures/literal_row_early_exit/input --diff <cwd>/fixtures/literal_row_early_exit/diff.patch --mode fast --at probe:src_lib.rs:return_value:23a22a72
   no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
 Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/literal_row_early_exit/input --at src/lib.rs:2 --kind predicate
+  ripr agent stub --root <cwd>/fixtures/literal_row_early_exit/input --at src/lib.rs:2 --kind return_value
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -50,7 +50,7 @@ Write a test for it:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:2 (unrevealed); kind: return_value; reason: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+    - ./src/lib.rs:2 (unrevealed); kind: predicate; reason: No detected boundary input for the changed predicate
   Hidden classes:
     unrevealed = linked to a test, with no apparent check
   Full evidence: rerun with --format human-full

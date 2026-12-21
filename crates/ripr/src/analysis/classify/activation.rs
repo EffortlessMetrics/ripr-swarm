@@ -218,6 +218,108 @@ fn settled_owner_call_views<'t>(
         .collect()
 }
 
+/// #19595: the lines of `test`'s assertions that follow a root statement that
+/// unconditionally ends the run (a `panic!`, an exit, an exiting helper),
+/// among those `wanted` selects. A line that also holds an assertion the test
+/// does run is not one. An assertion a branch, loop or closure may skip is
+/// not read: whether it runs depends on a value ripr does not evaluate.
+fn unreached_assertion_lines(
+    test: &TestSummary,
+    pin_syntax: &super::owner_pin::OwnerPinSyntax,
+    index: &crate::analysis::rust_index::RustIndex,
+    wanted: impl Fn(usize) -> bool,
+) -> std::collections::BTreeSet<usize> {
+    let lines: std::collections::BTreeSet<usize> = test
+        .assertions
+        .iter()
+        .map(|assertion| assertion.line)
+        .filter(|line| (test.start_line..=test.end_line).contains(line) && wanted(*line))
+        .collect();
+    lines
+        .into_iter()
+        .filter(|line| {
+            test.assertions
+                .iter()
+                .filter(|assertion| assertion.line == *line)
+                .all(|assertion| {
+                    pin_syntax.assertion_follows_unconditional_exit(test, assertion, index)
+                })
+        })
+        .collect()
+}
+
+/// `test` as [`reached_test_views`] read it: its view when it has one.
+pub(in crate::analysis) fn reached_view_of<'a>(
+    tests: &[&'a TestSummary],
+    views: &'a [Option<TestSummary>],
+    test: &'a TestSummary,
+) -> &'a TestSummary {
+    tests
+        .iter()
+        .position(|candidate| std::ptr::eq(*candidate, test))
+        .and_then(|at| views.get(at)?.as_ref())
+        .unwrap_or(test)
+}
+
+/// #19595: each test as the activation and infect stages should read it,
+/// `None` when it is unchanged. The facts read the whole test text, so a
+/// boundary literal pinned in an assertion after an unconditional exit (a
+/// `panic!`, a process exit, an exiting helper) would stand for an input the
+/// test never feeds. That assertion is
+/// removed from the view's assertions, blanked in its body, and its calls and
+/// literals are dropped. A test whose unreached assertion cannot be told
+/// apart in the body (the same text twice) is kept whole.
+pub(in crate::analysis) fn reached_test_views(
+    tests: &[&TestSummary],
+    pin_syntax: &super::owner_pin::OwnerPinSyntax,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<Option<TestSummary>> {
+    tests
+        .iter()
+        .map(|test| {
+            let lines = unreached_assertion_lines(test, pin_syntax, index, |_| true);
+            if lines.is_empty() {
+                return None;
+            }
+            let mut body = test.body.as_str().to_string();
+            let mut kept = Vec::new();
+            for assertion in &test.assertions {
+                if !lines.contains(&assertion.line) {
+                    kept.push(assertion.clone());
+                    continue;
+                }
+                if body.matches(assertion.text.as_str()).count() != 1 {
+                    return None;
+                }
+                let blank: String = assertion
+                    .text
+                    .chars()
+                    .map(|ch| if ch == '\n' { '\n' } else { ' ' })
+                    .collect();
+                body = body.replacen(assertion.text.as_str(), &blank, 1);
+            }
+            let mut view = (**test).clone();
+            view.body = crate::analysis::facts::SourceText::owned(body);
+            view.assertions = kept;
+            view.calls = crate::analysis::facts::SharedFactSlice::from_vec(
+                test.calls
+                    .iter()
+                    .filter(|call| !lines.contains(&call.line))
+                    .cloned()
+                    .collect(),
+            );
+            view.literals = crate::analysis::facts::SharedFactSlice::from_vec(
+                test.literals
+                    .iter()
+                    .filter(|literal| !lines.contains(&literal.line))
+                    .cloned()
+                    .collect(),
+            );
+            Some(view)
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ParameterValue {
     parameter: String,

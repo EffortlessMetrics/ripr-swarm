@@ -472,7 +472,13 @@ fn test_pairs_boundary_input_with_oracle(
             .unwrap_or_else(|| assertion.text.clone());
         // #19523: an asserted operand that folds the call's value to a
         // constant (`over(q) as u32 * 0`) observes no boundary.
-        let bound = folded_operand::result_bindings(&test.body, &owner.name);
+        // A call spelled through a path (`crate::over(q)`) is the owner when
+        // the shared call identity settles every owner-named call of the
+        // assertion and of the test on it.
+        let qualified = test.body.contains(&format!("::{}", owner.name))
+            && calls_resolve(&operands, assertion.line)
+            && calls_resolve(&test.body, test.start_line);
+        let bound = folded_operand::result_bindings(&test.body, &owner.name, qualified, scope);
         if compared_assertion_operands(&assertion.text)
             .iter()
             .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
