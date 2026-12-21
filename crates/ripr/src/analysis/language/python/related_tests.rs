@@ -1610,7 +1610,7 @@ pub(super) fn helper_owner_is_unique_top_level_function(
 /// that may rebind it (`is_adult = lambda ...` after the import, #14150).
 /// Anything else, including a plain `import M` read as `M.owner(...)` or a
 /// star import, makes no edge.
-fn cross_module_owner_binding<'o>(
+pub(super) fn cross_module_owner_binding<'o>(
     caller: &'o PythonOwner,
     owner: &PythonOwner,
     owners: &[PythonOwner],
@@ -1696,7 +1696,7 @@ fn calls_owner_through_local_import(caller: &PythonOwner, owner: &PythonOwner) -
 /// binds the same local, when a module-level statement may rebind it, or
 /// when the caller's file defines a top-level `def` or `class` of that name.
 /// A dotted receiver (`pkg.matrix.delta(`) makes no edge.
-fn cross_module_attribute_binding(
+pub(super) fn cross_module_attribute_binding(
     caller: &PythonOwner,
     owner: &PythonOwner,
     owners: &[PythonOwner],
