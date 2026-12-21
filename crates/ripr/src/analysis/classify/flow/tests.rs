@@ -2969,6 +2969,24 @@ fn predicate_flow_enclosure_contract_uncalled_closure_tuple_tail_invoked_closure
             .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 4 }),
         "invoked closure body comparisons stay nested for the outer tail: {invoked_sinks:?}"
     );
+
+    let split_body = "pub fn seven(x: u32) -> u32 {\n    let _unused = || x > 1; (|| x > 2)();\n    7\n}";
+    let split = tail_owner(split_body);
+    let mut other_predicate = probe(ProbeFamily::Predicate, "x > 2", 2);
+    other_predicate.owner = Some(split.id.clone());
+    other_predicate.location.file = split.file.clone();
+    let other_sinks = local_flow_sinks(&other_predicate, Some(&split));
+    assert!(
+        !other_sinks
+            .iter()
+            .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 3 }),
+        "a sibling predicate on the line must not piggyback on the unread let closure: {other_sinks:?}"
+    );
+    assert!(!deferred_body::predicate_return_matches_probe_enclosure(
+        &other_predicate,
+        &split,
+        3
+    ));
 }
 
 #[test]
