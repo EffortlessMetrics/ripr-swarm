@@ -349,7 +349,8 @@ assertions, and no longer counts as an unindexed test. All of the following
 must hold; otherwise the call keeps the #18542 relation above:
 
 - the table argument is a literal with an entry written out: an array with at
-  least one element that is not a spread or a hole, or an object with at least
+  least one element that is not a spread and with no hole (a hole is an
+  `undefined` row, on which the loop body throws), or an object with at least
   one plain, non-computed property other than `__proto__`. A spread or a
   computed key beside it can add entries, never remove that one. The table
   names only globals and other imports: not the function passed, nothing of

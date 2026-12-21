@@ -129,6 +129,9 @@ fn a_call_that_may_register_nothing_gets_no_credit() -> Result<(), String> {
         ("spread-only-array", suite("[...other('a', 'b')]")),
         ("spread-only-object", suite("{ ...JSON.parse('{}') }")),
         ("hole-only", suite("[,]")),
+        // A hole is an `undefined` row: the loop body throws on it.
+        ("hole-before-row", suite("[, ['a', '/', '/a']]")),
+        ("hole-after-row", suite("[['a', '/', '/a'], ,]")),
         ("computed-only", suite("{ [other('a', 'b')]: '/a' }")),
         ("proto-only", suite("{ __proto__: { a: '/a' } }")),
         ("built-table", suite("other('a', 'b').split('')")),

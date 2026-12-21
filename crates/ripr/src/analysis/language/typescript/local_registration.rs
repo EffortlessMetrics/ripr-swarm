@@ -94,14 +94,21 @@ fn setup(stmt: &Statement<'_>) -> bool {
 
 /// `table` is a literal that holds an entry whatever its other parts turn
 /// out to be: an array with an element written out, or an object with a
-/// plain property. A spread, a hole or a computed key can add entries or
-/// replace one, never remove the one that is written.
+/// plain property. A spread or a computed key can add entries or replace
+/// one, never remove the one that is written. A hole is a row of its own
+/// whose value is `undefined`: reading a position of it throws while the
+/// file is collected, so an array with a hole is no table.
 fn has_a_row(table: &Expression<'_>) -> bool {
     match runtime_expression(table) {
-        Expression::ArrayExpression(array) => array
-            .elements
-            .iter()
-            .any(|element| element.as_expression().is_some()),
+        Expression::ArrayExpression(array) => {
+            array
+                .elements
+                .iter()
+                .any(|element| element.as_expression().is_some())
+                && !array.elements.iter().any(|element| {
+                    matches!(element, oxc_ast::ast::ArrayExpressionElement::Elision(_))
+                })
+        }
         Expression::ObjectExpression(object) => object.properties.iter().any(|property| {
             let ObjectPropertyKind::ObjectProperty(property) = property else {
                 return false;
