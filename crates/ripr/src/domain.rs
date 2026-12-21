@@ -305,6 +305,11 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
     "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
 );
 
+pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
+    "Static analysis could not establish that pytest collects the related test.",
+    "Run `python -m pytest --collect-only -q` from the project root. If the test is missing, check the collection settings or add a test that pytest collects.",
+);
+
 /// Cause and next step for a nested Python function a test may reach only
 /// through a value its enclosing function hands out: the function it returns,
 /// or a callback it passes on (#17437). The witness pointer names the function
@@ -324,6 +329,7 @@ pub(crate) fn python_static_limit_guidance(
     [
         PYTHON_CALL_ARGUMENT_LIMIT,
         PYTHON_CASE_ID_LIMIT,
+        PYTHON_PYTEST_COLLECTION_LIMIT,
         PYTHON_ENCLOSING_FACTORY_LIMIT,
     ]
     .into_iter()

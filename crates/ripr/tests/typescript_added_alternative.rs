@@ -343,8 +343,25 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/-/g, "")"#,
             r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
             "'a-b'",
-            // Known under-credit: a two-character needle after a removal is
-            // not widened, so the noticed mutant keeps main's withheld reading.
+            // #19614: the empty replacement deletes `-`, so an input carrying
+            // `a-b` contains the appended needle `ab` after that step and the
+            // widened set credits it.
+            "exposed",
+        ),
+        (
+            "join-a-xb",
+            r#"s.replace(/-/g, "")"#,
+            r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
+            "'a-xb'",
+            // The deletion joins `a` to `xb`, never to `b`, so no credit.
+            "weakly_exposed",
+        ),
+        (
+            "join-nonempty-replacement",
+            r#"s.replace(/-/g, "_")"#,
+            r#"s.replace(/-/g, "_").replace(/ab/g, "X")"#,
+            "'a-b'",
+            // A non-empty replacement keeps a character between `a` and `b`.
             "weakly_exposed",
         ),
         (
