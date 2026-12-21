@@ -27,7 +27,10 @@ fn strsim() -> String {
 
 #[test]
 fn the_strsim_definition_reads_both_arities() -> Result<(), String> {
-    let source = file(&strsim(), "assert_delta!(1.0, f(\"\", \"\"));\n        assert_delta!(-0.5, f(\"a\"), 0.25);");
+    let source = file(
+        &strsim(),
+        "assert_delta!(1.0, f(\"\", \"\"));\n        assert_delta!(-0.5, f(\"a\"), 0.25);",
+    );
     let found = calls(&source);
     let [two, three] = found.as_slice() else {
         return Err(format!("expected two calls, got {found:?}"));
@@ -67,7 +70,10 @@ fn the_reversed_subtraction_is_read_in_its_written_order() {
 
 #[test]
 fn only_the_three_fragment_arm_is_needed() {
-    let source = file(THREE, "assert_delta!(1.0, f(), 0.1);\n        assert_delta!(1.0, f());");
+    let source = file(
+        THREE,
+        "assert_delta!(1.0, f(), 0.1);\n        assert_delta!(1.0, f());",
+    );
     // The two-argument call has no arm to take it.
     assert_eq!(calls(&source).len(), 1);
 }
@@ -77,20 +83,49 @@ fn every_other_definition_shape_reads_nothing() {
     let variants: Vec<(&str, String)> = vec![
         ("greater-or-equal", THREE.replace("> $d", ">= $d")),
         ("less-than", THREE.replace("> $d", "< $d")),
-        ("abs on another operand", THREE.replace("($x - $y).abs()", "($x - $y).abs() + 0.0")),
+        (
+            "abs on another operand",
+            THREE.replace("($x - $y).abs()", "($x - $y).abs() + 0.0"),
+        ),
         ("sum", THREE.replace("$x - $y", "$x + $y")),
         ("delta first", THREE.replace("> $d", "> $x")),
         ("same fragment twice", THREE.replace("$x - $y", "$x - $x")),
-        ("else branch", THREE.replace("            );\n        }\n    };", "            );\n        } else { }\n    };")),
+        (
+            "else branch",
+            THREE.replace(
+                "            );\n        }\n    };",
+                "            );\n        } else { }\n    };",
+            ),
+        ),
         ("extra statement", THREE.replace("if (", "let z = 1; if (")),
-        ("double braces", THREE.replace("=> {", "=> {{").replace("        }\n    };", "        }}\n    };")),
+        (
+            "double braces",
+            THREE
+                .replace("=> {", "=> {{")
+                .replace("        }\n    };", "        }}\n    };"),
+        ),
         ("ident fragment", THREE.replace("$d:expr", "$d:ident")),
         ("tt fragment", THREE.replace("$d:expr", "$d:tt")),
-        ("repetition", "($($x:expr),*) => { if (1.0 - 2.0).abs() > 1.0 { panic!(\"x\"); } };".to_string()),
-        ("panic computes", THREE.replace("$x, $y, $d", "$x + 1.0, $y, $d")),
-        ("panic nested macro", THREE.replace("$x, $y, $d", "format!(\"{}\", $x), $y, $d")),
-        ("panic without text", THREE.replace("panic!(", "panic!(1.0, ")),
-        ("return in panic", THREE.replace("panic!(", "return; panic!(")),
+        (
+            "repetition",
+            "($($x:expr),*) => { if (1.0 - 2.0).abs() > 1.0 { panic!(\"x\"); } };".to_string(),
+        ),
+        (
+            "panic computes",
+            THREE.replace("$x, $y, $d", "$x + 1.0, $y, $d"),
+        ),
+        (
+            "panic nested macro",
+            THREE.replace("$x, $y, $d", "format!(\"{}\", $x), $y, $d"),
+        ),
+        (
+            "panic without text",
+            THREE.replace("panic!(", "panic!(1.0, "),
+        ),
+        (
+            "return in panic",
+            THREE.replace("panic!(", "return; panic!("),
+        ),
         ("crate path", THREE.replace("panic!", "$crate::panic!")),
         ("std path", THREE.replace("panic!", "std::panic!")),
         ("other macro", THREE.replace("panic!", "unreachable!")),
@@ -98,7 +133,10 @@ fn every_other_definition_shape_reads_nothing() {
         ("minus delta", THREE.replace("> $d", "> -$d")),
     ];
     for (label, three) in variants {
-        let source = file(&format!("{TWO}\n    {three}"), "assert_delta!(1.0, f(), 0.1);");
+        let source = file(
+            &format!("{TWO}\n    {three}"),
+            "assert_delta!(1.0, f(), 0.1);",
+        );
         assert!(calls(&source).is_empty(), "{label}: {three}");
         let source = file(&three, "assert_delta!(1.0, f(), 0.1);");
         assert!(calls(&source).is_empty(), "{label} alone: {three}");
@@ -121,9 +159,21 @@ fn the_two_argument_arm_must_be_one_recursive_call_with_a_float() {
     }
     // A third arm of any kind refuses the whole macro.
     let third = "($x:expr) => { };";
-    assert!(calls(&file(&format!("{TWO}\n    {THREE}\n    {third}"), "assert_delta!(1.0, f());")).is_empty());
+    assert!(
+        calls(&file(
+            &format!("{TWO}\n    {THREE}\n    {third}"),
+            "assert_delta!(1.0, f());"
+        ))
+        .is_empty()
+    );
     // Two arms of one arity refuse it too.
-    assert!(calls(&file(&format!("{THREE}\n    {THREE}"), "assert_delta!(1.0, f(), 0.1);")).is_empty());
+    assert!(
+        calls(&file(
+            &format!("{THREE}\n    {THREE}"),
+            "assert_delta!(1.0, f(), 0.1);"
+        ))
+        .is_empty()
+    );
 }
 
 #[test]
@@ -170,7 +220,10 @@ fn identity_gates_refuse() {
         file(&def, call)
     );
     assert!(calls(&doubled).is_empty());
-    let nested = file(&def, &format!("macro_rules! assert_delta {{ ($x:expr) => {{ }}; }}\n{call}"));
+    let nested = file(
+        &def,
+        &format!("macro_rules! assert_delta {{ ($x:expr) => {{ }}; }}\n{call}"),
+    );
     assert!(calls(&nested).is_empty());
     // A call before the definition is outside its textual scope.
     let early = format!(
@@ -187,10 +240,16 @@ fn identity_gates_refuse() {
         "#[allow(unused)]",
         "#[cfg(unix)]",
     ] {
-        let source = format!("{attr}\nmacro_rules! assert_delta {{ {def} }}\n#[test]\nfn t() {{ {call} }}\n");
+        let source = format!(
+            "{attr}\nmacro_rules! assert_delta {{ {def} }}\n#[test]\nfn t() {{ {call} }}\n"
+        );
         assert!(calls(&source).is_empty(), "{attr}");
     }
-    for module_gate in ["#[cfg(unix)]", "#[cfg(not(test))]", "#[cfg(feature = \"x\")]"] {
+    for module_gate in [
+        "#[cfg(unix)]",
+        "#[cfg(not(test))]",
+        "#[cfg(feature = \"x\")]",
+    ] {
         let source = format!(
             "{module_gate}\nmod tests {{ macro_rules! assert_delta {{ {def} }}\n#[test]\nfn t() {{ {call} }} }}\n"
         );
@@ -205,7 +264,9 @@ fn identity_gates_refuse() {
         "use other::{a, assert_delta};",
         "use other::panic;",
     ] {
-        let source = format!("{import}\nmacro_rules! assert_delta {{ {def} }}\n#[test]\nfn t() {{ {call} }}\n");
+        let source = format!(
+            "{import}\nmacro_rules! assert_delta {{ {def} }}\n#[test]\nfn t() {{ {call} }}\n"
+        );
         assert!(calls(&source).is_empty(), "{import}");
     }
     // A rebound `panic!` or a `#[macro_use]` anywhere in the file.
@@ -214,14 +275,15 @@ fn identity_gates_refuse() {
         "#[macro_use]\nmod elsewhere;",
         "#[macro_use]\nextern crate other;",
     ] {
-        let source = format!("{extra}\nmacro_rules! assert_delta {{ {def} }}\n#[test]\nfn t() {{ {call} }}\n");
+        let source = format!(
+            "{extra}\nmacro_rules! assert_delta {{ {def} }}\n#[test]\nfn t() {{ {call} }}\n"
+        );
         assert!(calls(&source).is_empty(), "{extra}");
     }
     // A name of a standard macro is never read.
     for name in ["assert_eq", "assert", "panic", "debug_assert_eq"] {
-        let source = format!(
-            "macro_rules! {name} {{ {def} }}\n#[test]\nfn t() {{ {name}!(1.0, f()); }}\n"
-        );
+        let source =
+            format!("macro_rules! {name} {{ {def} }}\n#[test]\nfn t() {{ {name}!(1.0, f()); }}\n");
         assert!(calls(&source).is_empty(), "{name}");
     }
     // The plain module-level definition the strsim file has reads.

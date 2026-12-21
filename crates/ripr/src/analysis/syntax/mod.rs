@@ -79,7 +79,6 @@ pub(crate) use generated_owner_macros::{
     ExpandedOwnerMacro, expand_owner_macro_at, expand_owner_macro_with_invocation,
 };
 pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
-pub(crate) use tolerance_macro::{ToleranceCall, ToleranceOperand};
 pub(crate) use local_assertion_macros::{
     LocalMacroCall, MacroArm, local_macro_calls, local_macro_calls_many,
 };
@@ -125,4 +124,5 @@ pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_ma
 pub(crate) use source_snapshot::{
     ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
 };
+pub(crate) use tolerance_macro::{ToleranceCall, ToleranceOperand};
 pub(crate) use top_level_loads::rust_unconditional_top_level_loads;

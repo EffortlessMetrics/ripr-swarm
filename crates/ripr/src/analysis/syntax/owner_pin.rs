@@ -25,6 +25,8 @@ use super::ra::{
     LineIndex, expect_test_receiver, is_expect_test_comparison, slice_macro_call_text, slice_text,
     std_macro_root_is_unrebound,
 };
+pub(crate) use super::tolerance_macro::ToleranceCall;
+use super::tolerance_macro::tolerance_calls_in;
 use crate::analysis::facts::cfg_predicates::{
     attribute_carries_unestablished_cfg_gate, attribute_introduces_only_test,
     attribute_test_build_availability,
@@ -82,6 +84,21 @@ struct FunctionAssertions {
     /// The line of the first root statement that unconditionally ends the
     /// test run (#19595).
     unconditional_exit_line: Option<usize>,
+    /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
+    /// of this test, judged apart from every other assertion.
+    tolerance: Option<ToleranceFacts>,
+}
+
+/// The verified tolerance macro calls of one test function and the gates that
+/// decide whether each runs. The calls are keyed apart from `assertions`: the
+/// macro is no escape only for these calls, and the function-level scan that
+/// refuses its opaque macro keeps answering every other assertion.
+#[derive(Clone, Debug, Default)]
+struct ToleranceFacts {
+    /// The function-level refusal with the verified macro names read as plain.
+    refusal: Option<AssertionContextRefusal>,
+    assertions: BTreeMap<AssertionKey, Result<(), AssertionContextRefusal>>,
+    calls: Vec<ToleranceCall>,
 }
 
 /// The second text a test's facts may carry (#14558): each call through a
@@ -321,6 +338,23 @@ impl OwnerPinAssertions {
                 AssertionContextRefusal::UnparsedFile
             });
         };
+        // RIPR-SPEC-0197 (#19534): a verified tolerance macro call keeps its own
+        // function-level reading; every other gate below still applies to it.
+        let tolerance_key = (assertion.0, assertion.1.to_string());
+        if let Some(tolerance) = &facts.tolerance
+            && let Some(verdict) = tolerance.assertions.get(&tolerance_key)
+        {
+            if let Some(refusal) = &tolerance.refusal {
+                return Some(refusal.clone());
+            }
+            if facts.body != BodyFingerprint::of(body) {
+                return Some(AssertionContextRefusal::StaleSource);
+            }
+            if let Some(name) = facts.macros.intersection(ambiguous_macros).next() {
+                return Some(AssertionContextRefusal::MacroBinding(name.clone()));
+            }
+            return verdict.clone().err();
+        }
         if let Some(refusal) = &facts.refusal
             && !(trust_comparison_macros
                 && facts.comparison_clean
@@ -364,6 +398,21 @@ impl OwnerPinAssertions {
                 None => Some(AssertionContextRefusal::UnidentifiedTest),
             },
         }
+    }
+
+    /// RIPR-SPEC-0197 (#19534): the verified tolerance macro calls of
+    /// `function`, when the scan read the same function text. Whether a call
+    /// runs is [`Self::refusal`]'s answer for its key.
+    pub(crate) fn tolerance_calls(
+        &self,
+        function: (usize, usize, &str),
+        body: &str,
+    ) -> &[ToleranceCall] {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))
+            .filter(|facts| facts.body == BodyFingerprint::of(body))
+            .and_then(|facts| facts.tolerance.as_ref())
+            .map_or(&[], |tolerance| tolerance.calls.as_slice())
     }
 
     /// Whether some `use` or `extern crate` of the file binds `test`,
@@ -5010,6 +5059,13 @@ fn owner_pin_assertions_with_matches(
             .and_modify(|previous| *previous = ModuleDeclarationAdmission::default())
             .or_insert(admitted);
     }
+    // A file that spells a renaming import writes calls as other text than the
+    // source shows (#14558); no tolerance call is read there.
+    let tolerance_calls = if file_renames_imports {
+        Vec::new()
+    } else {
+        tolerance_calls_in(parse.tree().syntax(), source, &lines)
+    };
     let mut identities = BTreeMap::<FunctionKey, usize>::new();
     let mut fn_names = BTreeMap::<String, Vec<ast::Fn>>::new();
     for function in parse
@@ -5049,56 +5105,59 @@ fn owner_pin_assertions_with_matches(
         };
         // An outcome-settling attribute is named first wherever it sits: it
         // is evidence of a gap, which RIPR-SPEC-0240 must not withhold.
-        let refusal = if let Some(attr) = function.attrs().find(|attr| {
-            attribute_settles_test_outcome(&attr.syntax().text().to_string())
-                && !(matches_context && matches_preserves_assertion_execution(attr, &function))
-        }) {
-            Some(AssertionContextRefusal::TestAttribute(
-                attr.syntax().text().to_string(),
-            ))
-        } else if function.async_token().is_some()
-            && !function.attrs().any(|attr| {
-                let test = function.syntax();
-                tokio_test_runs_body(&attr, test)
-                    || argument_free_async_test_runs_body(&attr, test)
-                    || test_log_test_runs_body(&attr, test)
-            })
-        {
-            Some(AssertionContextRefusal::AsyncTest)
-        } else if let Some(refusal) = has_escape_among(
-            body.syntax(),
-            trusted,
-            &empty_macros,
-            &json_uses,
-            LITERAL_NESTED_EXPANSIONS,
-            matches_context,
-            operand_try,
-        ) {
-            if let AssertionContextRefusal::OpaqueMacro(ref path) = refusal {
-                if super::bolero::bolero_macro_escape_allowed(&function, source, path) {
-                    None
-                } else {
-                    Some(refusal)
-                }
-            } else {
-                Some(refusal)
-            }
-        } else if let Some(attr) = function.attrs().find(|attr| {
-            !(runs_body_unchanged(attr, function.syntax())
-                || default_enabled_gate(attr, default_features)
-                || matches_context && matches_preserves_assertion_execution(attr, &function))
-        }) {
-            // #14028: name the rebinding import, not the attribute itself.
-            if attr.simple_name().as_deref() == Some("test") {
-                Some(AssertionContextRefusal::TestRebound)
-            } else {
+        let ladder = |trusted: &[&str]| -> Option<AssertionContextRefusal> {
+            if let Some(attr) = function.attrs().find(|attr| {
+                attribute_settles_test_outcome(&attr.syntax().text().to_string())
+                    && !(matches_context && matches_preserves_assertion_execution(attr, &function))
+            }) {
                 Some(AssertionContextRefusal::TestAttribute(
                     attr.syntax().text().to_string(),
                 ))
+            } else if function.async_token().is_some()
+                && !function.attrs().any(|attr| {
+                    let test = function.syntax();
+                    tokio_test_runs_body(&attr, test)
+                        || argument_free_async_test_runs_body(&attr, test)
+                        || test_log_test_runs_body(&attr, test)
+                })
+            {
+                Some(AssertionContextRefusal::AsyncTest)
+            } else if let Some(refusal) = has_escape_among(
+                body.syntax(),
+                trusted,
+                &empty_macros,
+                &json_uses,
+                LITERAL_NESTED_EXPANSIONS,
+                matches_context,
+                operand_try,
+            ) {
+                if let AssertionContextRefusal::OpaqueMacro(ref path) = refusal {
+                    if super::bolero::bolero_macro_escape_allowed(&function, source, path) {
+                        None
+                    } else {
+                        Some(refusal)
+                    }
+                } else {
+                    Some(refusal)
+                }
+            } else if let Some(attr) = function.attrs().find(|attr| {
+                !(runs_body_unchanged(attr, function.syntax())
+                    || default_enabled_gate(attr, default_features)
+                    || matches_context && matches_preserves_assertion_execution(attr, &function))
+            }) {
+                // #14028: name the rebinding import, not the attribute itself.
+                if attr.simple_name().as_deref() == Some("test") {
+                    Some(AssertionContextRefusal::TestRebound)
+                } else {
+                    Some(AssertionContextRefusal::TestAttribute(
+                        attr.syntax().text().to_string(),
+                    ))
+                }
+            } else {
+                item_context_refusal(function.syntax(), default_features)
             }
-        } else {
-            item_context_refusal(function.syntax(), default_features)
         };
+        let refusal = ladder(trusted);
         // #19186: every other refusal names a limit of the reading or a shape
         // that can keep the assertion from running; this one is read last so
         // it never replaces them. An outcome-settling attribute above already
@@ -5110,6 +5169,18 @@ fn owner_pin_assertions_with_matches(
             always_failing::always_failing_statement(&body, &[])
                 .map(AssertionContextRefusal::AlwaysFailingStatement)
         });
+        let tolerance = (is_test_function(&function) && !is_test_case_function(&function))
+            .then(|| {
+                tolerance_function_facts(
+                    &function,
+                    &body,
+                    &tolerance_calls,
+                    &ladder,
+                    trusted,
+                    &process_names,
+                )
+            })
+            .flatten();
         // #10389: a function refused only for a nested comparison macro keeps
         // its per-assertion verdicts, so a caller that trusts those macros
         // still sees a dead context the function-level scan reported first.
@@ -5147,7 +5218,18 @@ fn owner_pin_assertions_with_matches(
                     &mut result.functions,
                     key,
                     FunctionAssertions {
+                        // The tolerance reading answers for this text only.
+                        body: tolerance
+                            .as_ref()
+                            .map_or_else(BodyFingerprint::default, |_| {
+                                BodyFingerprint::of(&slice_text(
+                                    source,
+                                    token.text_range().start(),
+                                    function.syntax().text_range().end(),
+                                ))
+                            }),
                         refusal: Some(refusal.clone()),
+                        tolerance,
                         ..FunctionAssertions::default()
                     },
                 );
@@ -5319,6 +5401,7 @@ fn owner_pin_assertions_with_matches(
                 aliased,
                 unconditional_exit_line: unconditional_exit_start(&function, &process_names)
                     .map(|start| lines.line(start)),
+                tolerance,
             },
         );
     }
@@ -5326,6 +5409,62 @@ fn owner_pin_assertions_with_matches(
         .functions
         .retain(|key, _| identities.get(key) == Some(&1));
     result
+}
+
+/// The verified tolerance macro calls of `function` (RIPR-SPEC-0197, #19534)
+/// and the verdicts for each. The macro's name is read as a plain, non-exiting
+/// macro only here, and only when every call of that name in the function is
+/// a verified one: a call before the definition, or in a shape the reader
+/// refuses, may be another macro that returns, so the name stays opaque.
+fn tolerance_function_facts(
+    function: &ast::Fn,
+    body: &ast::BlockExpr,
+    calls: &[(ToleranceCall, SyntaxNode)],
+    ladder: &dyn Fn(&[&str]) -> Option<AssertionContextRefusal>,
+    trusted: &[&str],
+    process_names: &StdProcessNames,
+) -> Option<ToleranceFacts> {
+    let own: Vec<&(ToleranceCall, SyntaxNode)> = calls
+        .iter()
+        .filter(|(_, node)| node.ancestors().find_map(ast::Fn::cast).as_ref() == Some(function))
+        .collect();
+    if own.is_empty() {
+        return None;
+    }
+    let names: BTreeSet<&str> = own
+        .iter()
+        .map(|(call, _)| call.macro_name.as_str())
+        .collect();
+    let every_call_verified = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|call| {
+            call.path()
+                .is_some_and(|path| names.contains(path.syntax().text().to_string().as_str()))
+        })
+        .all(|call| own.iter().any(|(_, node)| node == call.syntax()));
+    if !every_call_verified {
+        return None;
+    }
+    let plain: Vec<&str> = trusted.iter().copied().chain(names).collect();
+    let refusal = ladder(&plain).or_else(|| {
+        always_failing::always_failing_statement(body, &[])
+            .map(AssertionContextRefusal::AlwaysFailingStatement)
+    });
+    let first_return = first_execution_exit(body, function, process_names);
+    let mut candidates = MacroCandidates::new();
+    for (call, node) in &own {
+        candidates
+            .entry((call.line, call.text.clone()))
+            .or_default()
+            .push(node.clone());
+    }
+    Some(ToleranceFacts {
+        refusal,
+        assertions: admitted_assertions(candidates, function, first_return),
+        calls: own.iter().map(|(call, _)| call.clone()).collect(),
+    })
 }
 
 /// The earliest return from this function or root statement that diverges.

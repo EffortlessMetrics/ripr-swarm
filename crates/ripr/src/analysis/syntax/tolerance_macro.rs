@@ -222,35 +222,36 @@ fn call_operands(
     if arguments.iter().any(Vec::is_empty) {
         return None;
     }
-    let operand = |element: &Vec<NodeOrToken<SyntaxNode, SyntaxToken>>| -> Option<ToleranceOperand> {
-        let kinds: Vec<SyntaxKind> = element
-            .iter()
-            .map(|part: &NodeOrToken<SyntaxNode, SyntaxToken>| part.kind())
-            .collect();
-        let literal = |at: usize| -> Option<String> {
-            element
-                .get(at)?
-                .as_token()
-                .map(|token| token.text().to_string())
+    let operand =
+        |element: &Vec<NodeOrToken<SyntaxNode, SyntaxToken>>| -> Option<ToleranceOperand> {
+            let kinds: Vec<SyntaxKind> = element
+                .iter()
+                .map(|part: &NodeOrToken<SyntaxNode, SyntaxToken>| part.kind())
+                .collect();
+            let literal = |at: usize| -> Option<String> {
+                element
+                    .get(at)?
+                    .as_token()
+                    .map(|token| token.text().to_string())
+            };
+            Some(match kinds.as_slice() {
+                [SyntaxKind::FLOAT_NUMBER] => ToleranceOperand::Float {
+                    negative: false,
+                    text: literal(0)?,
+                },
+                [SyntaxKind::MINUS, SyntaxKind::FLOAT_NUMBER] => ToleranceOperand::Float {
+                    negative: true,
+                    text: literal(1)?,
+                },
+                _ => {
+                    let start = element.first()?.text_range().start();
+                    let end = element.last()?.text_range().end();
+                    let start = usize::try_from(u32::from(start)).ok()?;
+                    let end = usize::try_from(u32::from(end)).ok()?;
+                    ToleranceOperand::Other(source.get(start..end)?.trim().to_string())
+                }
+            })
         };
-        Some(match kinds.as_slice() {
-            [SyntaxKind::FLOAT_NUMBER] => ToleranceOperand::Float {
-                negative: false,
-                text: literal(0)?,
-            },
-            [SyntaxKind::MINUS, SyntaxKind::FLOAT_NUMBER] => ToleranceOperand::Float {
-                negative: true,
-                text: literal(1)?,
-            },
-            _ => {
-                let start = element.first()?.text_range().start();
-                let end = element.last()?.text_range().end();
-                let start = usize::try_from(u32::from(start)).ok()?;
-                let end = usize::try_from(u32::from(end)).ok()?;
-                ToleranceOperand::Other(source.get(start..end)?.trim().to_string())
-            }
-        })
-    };
     let (first, second, delta) = match arguments.as_slice() {
         [first, second] => (first, second, definition.default_delta.clone()?),
         [first, second, delta] => {
@@ -415,7 +416,11 @@ fn checked_expansion(tokens: &[SyntaxToken], names: &[String]) -> Option<bool> {
     // One string literal, then `, $metavariable` pairs and an optional comma.
     cursor.eat_kind(SyntaxKind::STRING)?;
     while cursor.eat(",") {
-        if cursor.tokens.get(cursor.at).is_some_and(|t| t.text() == ")") {
+        if cursor
+            .tokens
+            .get(cursor.at)
+            .is_some_and(|t| t.text() == ")")
+        {
             break;
         }
         cursor.metavariable(names)?;
@@ -446,7 +451,10 @@ fn recursive_call(tokens: &[SyntaxToken], name: &str, a: &str, b: &str) -> Optio
     cursor.eat(",").then_some(())?;
     let second = cursor.metavariable(&names)?;
     cursor.eat(",").then_some(())?;
-    let literal = cursor.eat_kind(SyntaxKind::FLOAT_NUMBER)?.text().to_string();
+    let literal = cursor
+        .eat_kind(SyntaxKind::FLOAT_NUMBER)?
+        .text()
+        .to_string();
     if !cursor.eat(")") {
         return None;
     }
