@@ -158,7 +158,7 @@ fn dot(input: &str) -> Result<&str, Error> {{
     )
 }
 
-const UTIL: &str = "#![allow(dead_code)]
+const UTIL: &str = "#![warn(dead_code)]
 
 use semver_mirror::{BuildMetadata, Comparator, Error, Prerelease, Version, VersionReq};
 
@@ -431,6 +431,21 @@ fn a_helper_in_a_sibling_module_reaches_dot_through_parse_and_from_str() -> Resu
     Ok(())
 }
 
+/// `comparator` is also the name of a helper in `tests/util/mod.rs`; an
+/// integration test cannot call the private production function of that name
+/// (#15932), so the helper's callers never make that second caller of `dot`
+/// "reached" and the one genuine chain stands.
+#[test]
+fn a_test_helper_sharing_a_private_function_name_does_not_make_it_an_entry() -> Result<(), String> {
+    let with_helper_call = Files::helper().edit(
+        "tests/test_version.rs",
+        "#[test]\nfn test_parse",
+        "#[test]\nfn test_comparator() {\n    let parsed = comparator(\"1.2\");\n    assert_eq!(parsed.major, 1);\n}\n\n#[test]\nfn test_parse",
+    )?;
+    assert!(with_helper_call.relates()?);
+    Ok(())
+}
+
 #[test]
 fn a_spelled_associated_function_call_reaches_dot_through_from_str() -> Result<(), String> {
     let findings = Files::direct().findings()?;
@@ -607,7 +622,7 @@ fn a_second_glob_import_may_bring_the_helper_name_from_elsewhere() -> Result<(),
         Files::helper().edit(
             "tests/test_version.rs",
             "use semver_mirror::Version;\n",
-            "use semver_mirror::Version;\n\nmod unrelated {\n    #[allow(unused_imports)]\n    use std::collections::*;\n}\n",
+            "use semver_mirror::Version;\n\nmod unrelated {\n    use std::collections::*;\n}\n",
         ),
     )
 }

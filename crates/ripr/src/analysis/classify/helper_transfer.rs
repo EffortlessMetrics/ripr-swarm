@@ -1664,7 +1664,24 @@ fn tests_call_any(index: &RustIndex, entries: &[&FunctionSummary]) -> bool {
         // spelled path `Type::name(..)`, which no receiver reader types.
         let assoc_type =
             inherent_self_type_of(entry).filter(|_| !entry.item.has_self_param && by_receiver_type);
+        // #15932: an integration test cannot name a function its crate does
+        // not export, so its call of that name (a test helper that shares it)
+        // never enters a private production entry. Only a lone production definition: several
+        // same-named ones keep the abstention that names them all.
+        let private_entry = super::call_identity::owner_is_private_to_its_crate(index, entry)
+            && index
+                .functions()
+                .iter()
+                .filter(|other| {
+                    other.name == entry.name
+                        && !super::call_identity::is_plain_integration_test_file(index, &other.file)
+                })
+                .count()
+                == 1;
         index.tests().iter().any(|test| {
+            if private_entry && super::call_identity::is_plain_integration_test(index, test) {
+                return false;
+            }
             test.calls.iter().any(|call| {
                 call.name == entry.name
                     && match assoc_type {
