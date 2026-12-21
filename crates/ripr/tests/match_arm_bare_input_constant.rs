@@ -242,3 +242,35 @@ fn a_variant_named_input_under_a_module_glob_is_not_read_as_the_variant() -> Res
     }
     Ok(())
 }
+
+/// #19977 review: a tuple scrutinee records no component type, so the
+/// unknown-variants rule above would refuse `Some(0)` and `None` under any
+/// module glob. A prelude variant in a tuple input keeps the reading a plain
+/// `Option` scrutinee gives it; a test-side constant of that position's
+/// name is still refused.
+#[test]
+fn a_prelude_variant_in_a_tuple_input_keeps_its_reading_under_a_module_glob() -> Result<(), String>
+{
+    let lib = "pub fn reason(value: Option<u32>, count: u32) -> u32 {\n    match (value, count) {\n        (None, _) => 0,\n        (Some(0), 1) => 7,\n        (Some(_), _) => 3,\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,7 +1,7 @@\n pub fn reason(value: Option<u32>, count: u32) -> u32 {\n     match (value, count) {\n         (None, _) => 0,\n-        (Some(0), 1) => 6,\n+        (Some(0), 1) => 7,\n         (Some(_), _) => 3,\n     }\n }\n";
+    let pinned = changed_arm_classes(
+        lib,
+        diff,
+        4,
+        "use demo::*;\n\n#[test]\nfn zero_reason() {\n    assert_eq!(reason(Some(0), 1), 7);\n}\n",
+    )?;
+    let constant = changed_arm_classes(
+        lib,
+        diff,
+        4,
+        "use demo::*;\n\n#[allow(non_upper_case_globals)]\nconst Zero: Option<u32> = None;\n\n#[test]\nfn zero_reason() {\n    assert_eq!(reason(Zero, 1), 0);\n}\n",
+    )?;
+    if pinned.iter().any(|class| class != "exposed")
+        || constant.iter().any(|class| class == "exposed")
+    {
+        return Err(format!(
+            "Some(0) under a glob read {pinned:?} (want exposed); a constant read {constant:?}"
+        ));
+    }
+    Ok(())
+}

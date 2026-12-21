@@ -1110,8 +1110,15 @@ impl ArmSelector {
             let refused = match self.bare_input_is_variant(&name) {
                 // Unknown variants (an alias such as `type Opt =
                 // Option<u32>`): a module glob may bring a constant of the
-                // input's name from any file (#19656 review).
-                None => module_glob(true),
+                // input's name from any file (#19656 review). A tuple
+                // scrutinee records no component type, so a prelude
+                // variant there (`Some(0)`, `None`) keeps the reading a
+                // plain `Option`/`Result` scrutinee gives it.
+                None => {
+                    !(matches!(self.binding, ScrutineeBinding::Tuple(_))
+                        && matches!(name.as_str(), "Some" | "None" | "Ok" | "Err"))
+                        && module_glob(true)
+                }
                 // A known variant name reaching the test through a module
                 // glob may be a constant instead (`use demo::consts::*` with
                 // `pub const Beta: Kind = Kind::Alpha`). The owner's own
