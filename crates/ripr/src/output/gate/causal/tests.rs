@@ -1,5 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
+use crate::app::causal_projection::{CanonicalDeltaLoad, CausalDeltaSubject};
+use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
@@ -122,4 +124,79 @@ fn loader_reads_versioned_delta_and_preserves_non_causal_classes() -> Result<(),
         Err(error) if error.contains("canonical delta missing coverage") => Ok(()),
         other => Err(format!("malformed delta must be a load error: {other:?}")),
     }
+}
+
+/// A FIFO at the canonical delta path must be refused without blocking load.
+#[cfg(unix)]
+#[test]
+fn load_refuses_fifo_and_device_link_without_blocking() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-causal-nonregular-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| format!("clock before epoch: {error}"))?
+            .as_nanos()
+    ));
+    let path = root.join(DEFAULT_CANONICAL_DELTA);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("create fixture: {error}"))?;
+    }
+    let fifo = root.join("fifo-delta.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|error| format!("mkfifo: {error}"))?;
+    assert!(made.success(), "mkfifo failed");
+    std::fs::rename(&fifo, &path).map_err(|error| format!("install fifo: {error}"))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe_root = root.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(CausalDeltaAuthority::load(&probe_root, None));
+    });
+    let loaded = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|error| format!("load blocked on FIFO canonical delta: {error}"))?;
+    if loaded.is_ok() {
+        return Err("fifo delta must be refused, not loaded".to_string());
+    }
+
+    fs::remove_file(&path).map_err(|error| format!("remove fifo: {error}"))?;
+    std::os::unix::fs::symlink("/dev/zero", &path).map_err(|error| format!("symlink: {error}"))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe_root = root.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(CausalDeltaAuthority::load(&probe_root, None));
+    });
+    let loaded = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|error| format!("load blocked on device link: {error}"))?;
+    if loaded.is_ok() {
+        return Err("device link must be refused".to_string());
+    }
+
+    fs::remove_file(&path).map_err(|error| format!("remove device link: {error}"))?;
+    let subject = CausalDeltaSubject::new(
+        "2222222222222222222222222222222222222222",
+        Some("1111111111111111111111111111111111111111".to_string()),
+    );
+    fs::write(
+        &path,
+        r#"{
+              "schema_version":"0.1",
+              "base":{"commit":"1111111111111111111111111111111111111111"},
+              "head":{"commit":"2222222222222222222222222222222222222222"},
+              "coverage":{"ambiguous_items":0,"unknown_items":0},
+              "deltas":[]
+            }"#,
+    )
+    .map_err(|error| format!("write control delta: {error}"))?;
+    assert!(
+        matches!(
+            CausalDeltaAuthority::load(&root, Some(&subject))?,
+            CanonicalDeltaLoad::Loaded(_)
+        ),
+        "regular file control must load"
+    );
+    fs::remove_dir_all(&root).map_err(|error| format!("remove fixture: {error}"))?;
+    Ok(())
 }

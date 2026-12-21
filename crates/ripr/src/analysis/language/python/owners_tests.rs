@@ -827,7 +827,7 @@ fn owner_from_function(
             direct_statements: direct_expression_statements(context.source, body),
             direct_class_return: direct_class_return(body),
             constructs_own_class,
-            bound_names: super::module_constants::function_bound_names(
+            bound_names: super::module_constants::closure_owner_scope_names(
                 args,
                 body,
                 &text_for_range(context.source, range),
