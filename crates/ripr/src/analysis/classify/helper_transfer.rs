@@ -1650,6 +1650,62 @@ fn resolve_multi_caller(
     }
 }
 
+/// #15932 / #5334: whether the chain walk ignores a plain integration test's
+/// call of a name that is a lone private production function (a test helper
+/// sharing it never enters that function), and whether the rule changed a
+/// decision during the current walk.
+#[derive(Clone, Copy)]
+struct PrivateEntryRule {
+    enabled: bool,
+    fired: bool,
+}
+
+thread_local! {
+    static PRIVATE_ENTRY_RULE: std::cell::Cell<PrivateEntryRule> =
+        const { std::cell::Cell::new(PrivateEntryRule { enabled: true, fired: false }) };
+}
+
+/// [`resolve_chain`] that also reports whether the private-entry rule
+/// (#15932) changed which caller a test reaches. The rule may let a chain
+/// progress to a real relation; when none results, the caller re-reads the
+/// chain with [`resolve_chain_without_private_rule`] so the finding is
+/// exactly the reading the rule-free walk gives.
+pub(crate) fn resolve_chain_noting_private_rule(
+    callee_name: &str,
+    index: &RustIndex,
+    workspace_complete: bool,
+) -> (HelperChain, bool) {
+    let before = PRIVATE_ENTRY_RULE.with(std::cell::Cell::get);
+    PRIVATE_ENTRY_RULE.with(|rule| {
+        rule.set(PrivateEntryRule {
+            enabled: true,
+            fired: false,
+        });
+    });
+    let chain = resolve_chain(callee_name, index, workspace_complete, &[]);
+    let fired = PRIVATE_ENTRY_RULE.with(|rule| rule.get().fired);
+    PRIVATE_ENTRY_RULE.with(|rule| rule.set(before));
+    (chain, fired)
+}
+
+/// [`resolve_chain`] with the private-entry rule off.
+pub(crate) fn resolve_chain_without_private_rule(
+    callee_name: &str,
+    index: &RustIndex,
+    workspace_complete: bool,
+) -> HelperChain {
+    let before = PRIVATE_ENTRY_RULE.with(std::cell::Cell::get);
+    PRIVATE_ENTRY_RULE.with(|rule| {
+        rule.set(PrivateEntryRule {
+            enabled: false,
+            fired: false,
+        });
+    });
+    let chain = resolve_chain(callee_name, index, workspace_complete, &[]);
+    PRIVATE_ENTRY_RULE.with(|rule| rule.set(before));
+    chain
+}
+
 /// Whether any test in the index calls one of `entries` (by call-fact name; a
 /// same-named method call counts, which only makes the caller look reached).
 /// An inherent method entry whose name other types' methods share counts only
@@ -1678,8 +1734,21 @@ fn tests_call_any(index: &RustIndex, entries: &[&FunctionSummary]) -> bool {
                 })
                 .count()
                 == 1;
+        let ignore_private_calls = private_entry && PRIVATE_ENTRY_RULE.with(|rule| rule.get().enabled);
         index.tests().iter().any(|test| {
-            if private_entry && super::call_identity::is_plain_integration_test(index, test) {
+            if ignore_private_calls && super::call_identity::is_plain_integration_test(index, test)
+            {
+                // The rule changes a decision only when this call would have
+                // matched; the caller then keeps the unmodified reading when
+                // no relation results ([`resolve_chain_noting_private_rule`]).
+                if test.calls.iter().any(|call| call.name == entry.name) {
+                    PRIVATE_ENTRY_RULE.with(|rule| {
+                        rule.set(PrivateEntryRule {
+                            fired: true,
+                            ..rule.get()
+                        });
+                    });
+                }
                 return false;
             }
             test.calls.iter().any(|call| {

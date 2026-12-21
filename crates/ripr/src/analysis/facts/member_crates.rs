@@ -285,6 +285,37 @@ impl MemberCrates {
         self.test_import_names(test_file, owner_root, false)
     }
 
+    /// Whether the crate identifiers `names` an import root may use name only
+    /// the package that owns `owner_file` (#5334): its manifest is readable,
+    /// sets no `[lib] name` apart from the normalised package name, and no
+    /// dependency table (dependencies, dev-, build- and `[target.*]` ones)
+    /// holds a key equal to one of `names`, which a `package =` rename could
+    /// bind to another crate. Fail closed on anything unreadable.
+    pub(crate) fn import_names_are_plain(
+        &self,
+        owner_file: &Path,
+        names: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let root = lexical(root);
+        let owner_file = lexical(&root.join(owner_file));
+        let Some(directory) = owner_file.parent() else {
+            return false;
+        };
+        let Some((package, _)) = nearest_package_snapshot(&root, directory, false) else {
+            return false;
+        };
+        let Some(package_name) = package.name() else {
+            return false;
+        };
+        package.library_identifier().as_deref() == Some(normalized(package_name).as_str())
+            && all_dependency_tables(&package.manifest)
+                .iter()
+                .all(|table| table.keys().all(|key| !names.contains(&normalized(key))))
+    }
+
     /// Rustdoc examples bind imports using the same manifest snapshot that
     /// admitted the example. Keep those answers apart from ordinary test imports.
     pub(crate) fn test_import_names(

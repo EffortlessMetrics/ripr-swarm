@@ -90,21 +90,45 @@ pub(super) fn parse_owner<'a>(
 }
 
 /// The self type `T` when `owner` is the `from_str` of the one plain
-/// `impl FromStr for T` of std's trait and no inherent `from_str` exists on
-/// `T` (#5334): a spelled `T::from_str(..)` can then only run `owner`. The
-/// same standard-impl authority as [`parse_owner`].
+/// `impl FromStr for T` of std's trait and no other spelling of `T` can carry
+/// an inherent `from_str` (#5334): a spelled `T::from_str(..)` can then only
+/// run `owner`. The same standard-impl authority as [`parse_owner`].
+///
+/// Closed rule: every inherent `from_str` of the workspace sits on a self
+/// type that is provably another type, a plain identifier declared exactly
+/// once by a `struct`, `enum` or `union` and by no `type` item. An inherent
+/// `from_str` on `T` itself, on a path (`crate::T`), on a generic, on an
+/// alias (`type V = T; impl V { fn from_str }`) or on a renamed import
+/// refuses, whatever file holds it. Answered once per owner per index.
 pub(in crate::analysis::classify) fn sole_std_impl_type<'a>(
     owner: &'a FunctionSummary,
     index: &RustIndex,
 ) -> Option<&'a str> {
-    let parse = parse_owner(owner, index)?;
-    let impl_type = parse.impl_type;
-    let inherent_rival = index.functions().iter().any(|function| {
-        function.name == "from_str"
-            && matches!(&function.item.container,
-                crate::analysis::facts::FunctionContainer::Inherent { self_ty } if self_ty == impl_type)
-    });
-    (!inherent_rival).then_some(impl_type)
+    let impl_type = from_str_impl_type(owner)?;
+    let admitted = index
+        .call_identity_memos
+        .assoc_flag(format!("sole_std_from_str:{}", owner.id.0), || {
+            parse_owner(owner, index).is_some()
+                && index
+                    .functions()
+                    .iter()
+                    .filter(|function| function.name == "from_str")
+                    .all(|function| match &function.item.container {
+                        crate::analysis::facts::FunctionContainer::Inherent { self_ty } => {
+                            self_ty != impl_type && names_another_declared_type(self_ty, index)
+                        }
+                        _ => true,
+                    })
+        });
+    admitted.then_some(impl_type)
+}
+
+/// Whether `self_ty` is a plain identifier that exactly one `struct`, `enum`
+/// or `union` declares and no `type` item names.
+fn names_another_declared_type(self_ty: &str, index: &RustIndex) -> bool {
+    crate::analysis::classify::helper_transfer::is_identifier(self_ty)
+        && crate::analysis::classify::owner_pin::workspace_type_name_count(self_ty, index) == 1
+        && !crate::analysis::classify::owner_pin::workspace_type_alias_declared(self_ty, index)
 }
 
 /// Whether `test` parses a string literal into the owner's type.

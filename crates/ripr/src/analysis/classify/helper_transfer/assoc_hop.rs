@@ -53,6 +53,14 @@ pub(super) fn assoc_callee_type<'a>(
 /// of that type and name, no trait or free function sharing it) or `ty`'s one
 /// standard `FromStr::from_str`.
 pub(super) fn assoc_callee_is_unique_for_type(name: &str, ty: &str, index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .assoc_flag(format!("assoc_unique:{name}:{ty}"), || {
+            assoc_callee_is_unique_for_type_uncached(name, ty, index)
+        })
+}
+
+fn assoc_callee_is_unique_for_type_uncached(name: &str, ty: &str, index: &RustIndex) -> bool {
     let mut typed = 0usize;
     for function in index
         .functions()
@@ -270,10 +278,24 @@ pub(super) fn assoc_helper_hop(
     })
 }
 
-/// Keywords that open an item or import which could rebind the type name or
-/// `Self` inside the caller's body.
-const ITEM_KEYWORDS: [&str; 8] = [
-    "use", "struct", "enum", "union", "type", "trait", "mod", "impl",
+/// Keywords that open an item or import inside a body. A call sitting in a
+/// nested item (a `fn` that is never called, a `const` initializer) is not a
+/// call of the enclosing function, and an item could rebind the type name or
+/// `Self`, so the body holds none.
+const ITEM_KEYWORDS: [&str; 13] = [
+    "use",
+    "struct",
+    "enum",
+    "union",
+    "type",
+    "trait",
+    "mod",
+    "impl",
+    "fn",
+    "const",
+    "static",
+    "extern",
+    "macro_rules",
 ];
 
 /// How many times `word` occurs in `text` as a whole identifier.

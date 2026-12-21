@@ -220,6 +220,14 @@ pub(crate) struct CallIdentityMemos {
     /// workspace declares, read once per index so a receiver-type check is a
     /// lookup instead of a masked scan of every indexed file.
     type_name_counts: std::sync::OnceLock<BTreeMap<String, usize>>,
+    /// #5334: every name some `type NAME` item (alias or associated type)
+    /// declares, read once per index for the sole-std-`FromStr` reading.
+    type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// #5334: per-key answers of the associated-function entry readings
+    /// (the sole std `from_str` impl of an owner, the typed uniqueness of an
+    /// associated callee), each a pure function of the index sources, so the
+    /// chain climb asks once per key instead of rescanning every function.
+    assoc_flags: crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<bool>>>,
     /// #10701: every indexed source with comments and strings masked, built
     /// once per index for the repair-start Drop-type gate.
     masked_sources: std::sync::OnceLock<Vec<String>>,
@@ -588,6 +596,24 @@ impl CallIdentityMemos {
             cache.insert(word.to_string(), computed.clone());
         }
         computed
+    }
+
+    /// The memoized `type NAME` declaration names, built by `build` on first use.
+    pub(super) fn type_alias_names(
+        &self,
+        build: impl FnOnce() -> std::collections::BTreeSet<String>,
+    ) -> &std::collections::BTreeSet<String> {
+        self.type_alias_names.get_or_init(build)
+    }
+
+    /// The memoized answer for `key`, computed by `compute` outside the lock
+    /// on first use (#5334).
+    pub(in crate::analysis) fn assoc_flag(
+        &self,
+        key: String,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        *self.assoc_flags.get_or_build(&key, compute)
     }
 
     /// The memoized type-name declaration counts, built by `build` on first use.
@@ -2778,6 +2804,25 @@ fn entry_type_identity(
 /// [`entry_prelude_macros_are_std`] refuses those. Built-in attributes
 /// (`inline`, `repr`, `must_use`, ..) need no such check: rustc rejects a
 /// use of one beside a same-named macro in scope (E0659).
+/// Whether every attribute of the indexed file `file` keeps its items live
+/// ([`entry_attributes_preserve_items`]): the liveness reading the spelled
+/// associated-function route applies to its test file, shared with the
+/// module-helper route (#5334) so an `#[ignore]` test, a `cfg`-gated item or
+/// an inner `cfg` on the crate root relates under neither. An unparsed file
+/// is not live.
+pub(super) fn file_attributes_preserve_items(index: &RustIndex, file: &Path) -> bool {
+    use ra_ap_syntax::AstNode;
+    index
+        .source_syntax
+        .get(index, file)
+        .and_then(|snapshot| {
+            snapshot
+                .tree()
+                .map(|tree| entry_attributes_preserve_items(index, tree.syntax()))
+        })
+        .unwrap_or(false)
+}
+
 fn entry_attributes_preserve_items(index: &RustIndex, source: &ra_ap_syntax::SyntaxNode) -> bool {
     use ra_ap_syntax::{AstNode, ast};
     let mut derives = false;
@@ -3419,6 +3464,17 @@ impl OwnerCallIdentity {
         let Some(scopes) = context.scopes.as_deref() else {
             return false;
         };
+        // #5334: the spelled path names the type through an import root that
+        // the package name or a dependency key could bind to another crate
+        // (`[lib] name`, `sv = { package = "other" }`); only a package whose
+        // manifest leaves the root unambiguous reads it as its own library.
+        if assoc_path
+            && !index
+                .member_crates
+                .import_names_are_plain(&self.owner_file, &context.crate_names.names)
+        {
+            return false;
+        }
         let Some(snapshot) = index.source_syntax.get(index, &test.file) else {
             return false;
         };

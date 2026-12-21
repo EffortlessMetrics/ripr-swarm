@@ -52,7 +52,9 @@ pub(super) fn test_calls_module_helper(
         return false;
     };
     let source = &facts.source;
-    if call_identity::source_may_splice_items(source, true)
+    if !call_identity::file_attributes_preserve_items(index, &test.file)
+        || !call_identity::file_attributes_preserve_items(index, &helper.file)
+        || call_identity::source_may_splice_items(source, true)
         || call_identity::source_may_splice_items(&helper_facts.source, true)
         || super::test_file_declares_item_named(source, &helper.name)
         || !super::glob_and_test_share_the_file_scope(source, &test.name)
@@ -163,6 +165,22 @@ fn file_imports_name(source: &str, name: &str) -> bool {
         })
 }
 
+/// Whether `visibility` is `pub`, `pub(crate)` or `pub(super)`: the forms a
+/// sibling module's glob import can see. `pub(self)` and `pub(in ..)` refuse.
+fn is_crate_visible(visibility: Option<ast::Visibility>) -> bool {
+    let Some(visibility) = visibility else {
+        return false;
+    };
+    let text: String = visibility
+        .syntax()
+        .text()
+        .to_string()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    matches!(text.as_str(), "pub" | "pub(crate)" | "pub(super)")
+}
+
 /// The helper's file holds the `fn` as a top-level item with a visibility,
 /// once (no nested or second function of its name), and no other top-level
 /// item named like it.
@@ -189,7 +207,7 @@ fn helper_is_the_visible_top_level_fn(index: &RustIndex, helper: &FunctionSummar
             continue;
         }
         match &item {
-            ast::Item::Fn(function) if function.visibility().is_some() => visible_fn += 1,
+            ast::Item::Fn(function) if is_crate_visible(function.visibility()) => visible_fn += 1,
             _ => other += 1,
         }
     }
