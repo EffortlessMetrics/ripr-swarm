@@ -585,9 +585,11 @@ pub(crate) fn enclosing_inline_modules(module: &ast::Module) -> Option<Vec<Strin
 /// `#[path]` below the directory those modules own (`mod m { fn f() {
 /// #[path = "x.rs"] mod x; } }` in a crate root loads `m/x.rs`).
 ///
-/// `None` when an enclosing inline module is unnamed or carries a `#[path]`
-/// of its own, in any spelling: that attribute moves the directory, so this
-/// reading cannot place the target.
+/// `None` when an enclosing inline module is unnamed or carries an outer
+/// `#[path]` of its own, in any spelling: that attribute moves the directory,
+/// so this reading cannot place the target. The inner form
+/// (`mod m { #![path = "dir"] .. }`) is not read: the block is then placed
+/// below `m/`, where rustc loads nothing.
 pub(crate) fn block_inline_modules(module: &ast::Module) -> Option<Vec<String>> {
     let mut names = Vec::new();
     for ancestor in module.syntax().ancestors().skip(1) {

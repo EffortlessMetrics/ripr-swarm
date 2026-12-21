@@ -28,6 +28,7 @@ tests = [
   "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_loader_of_a_main_rs_a_renamed_table_switches_off_is_withheld",
   "crates/ripr/tests/block_path_mod_libtest_credit.rs::item_level_loader_in_a_main_rs_a_renamed_table_switches_off_does_not_cancel_a_block",
   "crates/ripr/tests/block_path_mod_libtest_credit.rs::inner_cfg_on_an_inline_module_does_not_hide_a_nested_block_loader",
+  "crates/ripr/tests/block_path_mod_libtest_credit.rs::block_inside_an_inline_module_of_an_included_fragment_is_withheld",
   "crates/ripr/src/analysis/syntax/module_tree/tests.rs::block_level_path_mod_records_its_enclosing_inline_modules",
   "crates/ripr/src/analysis/syntax/module_tree/tests.rs::block_level_path_mod_below_a_moved_inline_module_declares_no_edge",
 ]

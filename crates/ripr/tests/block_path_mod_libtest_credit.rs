@@ -509,3 +509,20 @@ fn inner_cfg_on_an_inline_module_does_not_hide_a_nested_block_loader() -> Result
         ("tests/m/s.rs", STRONG),
     ])
 }
+
+#[test]
+fn block_inside_an_inline_module_of_an_included_fragment_is_withheld() -> Result<(), String> {
+    // The fragment is not an indexed Rust file, so no declaration fact marks
+    // the load as block-level; the file must not read as an ordinary module.
+    for (fragment, target) in [
+        ("frag.inc", "tests/m/strong.rs"),
+        ("inc/frag.inc", "tests/inc/m/strong.rs"),
+    ] {
+        assert_withheld(&[
+            ("tests/b.rs", &format!("include!(\"{fragment}\");\n{WEAK}")),
+            (&format!("tests/{fragment}"), BLOCK_IN_M),
+            (target, STRONG),
+        ])?;
+    }
+    Ok(())
+}

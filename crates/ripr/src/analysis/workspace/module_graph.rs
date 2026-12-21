@@ -2194,6 +2194,15 @@ impl PackageWalk {
                 }
                 RustModuleTreeEdge::BlockPath { inline, path } => {
                     self.seen_load_edge = true;
+                    // A block inside an inline module of an `include!`d
+                    // fragment reaches nothing here. The fragment need not
+                    // be an indexed Rust file, and then no declaration fact
+                    // marks the load as block-level; reaching the target
+                    // would read its tests as an ordinary module's, which
+                    // libtest never runs (#19984).
+                    if anchor == ChildAnchor::Included && !inline.is_empty() {
+                        continue;
+                    }
                     for target in block_path_targets(&file, &directory, anchor, &inline, &path) {
                         pending.push((target, ChildAnchor::Directory));
                     }
@@ -2414,7 +2423,6 @@ fn shared_plain_prefix_len(left: &[u8], right: &[u8]) -> usize {
     shared
 }
 
-/// The directories a file's default `mod name;` children resolve under.
 /// The files a block-level `#[path = "<path>"] mod` in `file` can load
 /// (#19984). Outside an inline module the path is read beside the file.
 /// Inside `mod a { mod b { .. } }` rustc reads it below the directory those
@@ -2440,6 +2448,7 @@ fn block_path_targets(
         .collect()
 }
 
+/// The directories a file's default `mod name;` children resolve under.
 fn child_bases(file: &Path, directory: &Path, anchor: ChildAnchor) -> Vec<PathBuf> {
     let stem_dir = file
         .file_stem()
