@@ -135,11 +135,12 @@ fn a_call_that_may_register_nothing_gets_no_credit() -> Result<(), String> {
         ("computed-only", suite("{ [other('a', 'b')]: '/a' }")),
         ("proto-only", suite("{ __proto__: { a: '/a' } }")),
         ("built-table", suite("other('a', 'b').split('')")),
+        // A named table is credited only as #19527 allows; a `let` is not.
         (
-            "named-table",
+            "named-let-table",
             literal.replace(
                 "runTest('withBase', withBase, [['a', '/', '/a']]);",
-                "const rows = [['a', '/', '/a']];\nrunTest('withBase', withBase, rows);",
+                "let rows = [['a', '/', '/a']];\nrunTest('withBase', withBase, rows);",
             ),
         ),
         (
