@@ -1713,37 +1713,15 @@ pub(super) fn cross_module_callers_exceed_cap(owner: &PythonOwner, owners: &[Pyt
     cross_module_callers(owner, owners).len() > MAX_CROSS_MODULE_CALLERS
 }
 
-/// A test protocol-invocation path to a dunder that calls a module-level
-/// helper. The import identifies the caller's module, and an asserted operator
-/// operand must be a bound instance of that class or a uniquely named
-/// same-package factory whose imports and single direct class return identify
-/// it. The resulting `helper_owner_call` relation never carries an oracle:
-/// `duration1 + duration2` can reach `Duration.__add__`, and through its bare
-/// call graph `fquotmod`, without promoting it to `exposed`.
-fn dunder_protocol_helper_call(
+fn same_package_factory_callees_for_dunder(
     test: &PythonTest,
     caller: &PythonOwner,
     owners: &[PythonOwner],
-) -> bool {
+) -> Vec<String> {
     let Some(class) = dunder_method_class(caller) else {
-        return false;
+        return Vec::new();
     };
     let top_class = class.split_once('.').map_or(class, |(top, _)| top);
-    let class_reaches_caller = test_references_owner_class(test, caller, class)
-        || test.imports.iter().any(|import| {
-            (import.imported == top_class || import.imported == "*")
-                && module_contains_owner(&import.source_module, caller)
-                && !test_rebinds_import_alias(test, &import.alias)
-                && test
-                    .imports
-                    .iter()
-                    .filter(|other| other.alias == import.alias)
-                    .count()
-                    == 1
-        });
-    if !class_reaches_caller {
-        return false;
-    }
     let factories = owners
         .iter()
         .filter(|factory| {
@@ -1774,14 +1752,10 @@ fn dunder_protocol_helper_call(
                     == 1
         })
         .collect::<Vec<_>>();
-    let factories = factories
+    factories
         .iter()
         .flat_map(|factory| {
             let mut callees = module_callees_named(test, factory, &factory.name, true);
-            // Preserve a unique discovered test-global factory convention,
-            // but never let it override a foreign import, local assignment or
-            // parameter of the same name. An explicit import or module call
-            // may disambiguate same-named factories by its own module.
             if callees.is_empty()
                 && factories
                     .iter()
@@ -1799,8 +1773,75 @@ fn dunder_protocol_helper_call(
             }
             callees
         })
-        .collect::<Vec<_>>();
-    protocol_entry_in_body_with_factories(test, caller, &factories)
+        .collect()
+}
+
+/// A test protocol-invocation path to a dunder that calls a module-level
+/// helper. The import identifies the caller's module, and an asserted operator
+/// operand must be a bound instance of that class or a uniquely named
+/// same-package factory whose imports and single direct class return identify
+/// it. The resulting `helper_owner_call` relation never carries an oracle:
+/// `duration1 + duration2` can reach `Duration.__add__`, and through its bare
+/// call graph `fquotmod`, without promoting it to `exposed`.
+/// Whether a test assertion runs the dunder through protocol syntax on a
+/// receiver the same checks accept as the owner's class or a validated factory
+/// (#13776, #19921 module-helper limit).
+pub(super) fn dunder_protocol_helper_call(
+    test: &PythonTest,
+    caller: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
+    let Some(class) = dunder_method_class(caller) else {
+        return false;
+    };
+    let top_class = class.split_once('.').map_or(class, |(top, _)| top);
+    let class_reaches_caller = test_references_owner_class(test, caller, class)
+        || test.imports.iter().any(|import| {
+            (import.imported == top_class || import.imported == "*")
+                && module_contains_owner(&import.source_module, caller)
+                && !test_rebinds_import_alias(test, &import.alias)
+                && test
+                    .imports
+                    .iter()
+                    .filter(|other| other.alias == import.alias)
+                    .count()
+                    == 1
+        });
+    if !class_reaches_caller {
+        return false;
+    }
+    protocol_entry_in_body_with_factories(
+        test,
+        caller,
+        &same_package_factory_callees_for_dunder(test, caller, owners),
+    )
+}
+
+/// Whether a test would run a reaching dunder for the module-helper
+/// `dynamic_dispatch` limit: the strict [`dunder_protocol_helper_call`] path,
+/// and for unmodeled binary dunders an asserted operator on a validated factory
+/// when the test only imports the owner module (#19921).
+pub(super) fn module_helper_dunder_test_gate(
+    test: &PythonTest,
+    dunder: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
+    if dunder_protocol_helper_call(test, dunder, owners) {
+        return true;
+    }
+    let Some(class) = dunder_method_class(dunder) else {
+        return false;
+    };
+    if !test_may_reach_owner_class(test, dunder, class)
+        || dunder_protocol::dunder_protocol_use(&test.body_text, &dunder.name).is_some()
+    {
+        return false;
+    }
+    protocol_entry_in_body_with_factories(
+        test,
+        dunder,
+        &same_package_factory_callees_for_dunder(test, dunder, owners),
+    )
 }
 
 fn strongest_rank(test: &PythonTest) -> u8 {

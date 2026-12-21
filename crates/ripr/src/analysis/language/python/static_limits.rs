@@ -20,7 +20,7 @@ use super::related_tests::{
     body_exercises_dunder_protocol, dunder_method_class, dunder_owner_index,
     helper_owner_is_unique_top_level_function, import_source_module_matches_owner,
     is_python_identifier_char, line_prefix_looks_like_comment_or_string,
-    module_function_callers_with_dunder_entries, oracle_operand_protocol_entry,
+    module_function_callers_with_dunder_entries, module_helper_dunder_test_gate,
     related_test_candidates, related_test_relation, test_imports_owner_module,
     test_may_reach_owner_class, test_references_owner_class,
 };
@@ -613,19 +613,11 @@ pub(super) fn module_helper_dunder_caller_dispatch_limit(
             .collect();
     dunders.sort_by_key(|(depth, caller, _)| (*depth, caller.qualified_name.as_str()));
     for (_, dunder, class) in dunders {
-        let dunder_related = related_test_candidates(dunder, all_tests);
-        if implicit_dunder_dispatch_limit(dunder, all_tests, &dunder_related).is_none() {
-            continue;
-        }
-        // `!=` runs an explicit `__ne__`, not `__eq__`; the dunder limit's import-only
-        // branch is too broad for equality helpers reached only from `__eq__` (#19921
-        // merge-queue look-ahead).
-        if matches!(dunder.name.as_str(), "__eq__" | "__ne__")
-            && !all_tests.iter().any(|test| {
-                test.assertions.iter().any(|assertion| {
-                    oracle_operand_protocol_entry(&assertion.gate_text, test, dunder)
-                })
-            })
+        // Importing the class is not enough: the test must assert through protocol
+        // syntax that would run this dunder (same gate as `helper_owner_call`).
+        if !all_tests
+            .iter()
+            .any(|test| module_helper_dunder_test_gate(test, dunder, owners))
         {
             continue;
         }
