@@ -1605,7 +1605,7 @@ fn list_or_unresolved(mut values: Vec<String>) -> String {
 /// The boolean condition of a changed predicate line: the control prefix
 /// (`if`/`elif`/`while`) and trailing `:` stripped, or the condition between
 /// ` if ` and ` else ` of a conditional expression.
-fn predicate_condition(line_text: &str) -> String {
+pub(super) fn predicate_condition(line_text: &str) -> String {
     if let Some(condition) = python_return_comparison(line_text) {
         return condition.to_string();
     }
@@ -1912,7 +1912,7 @@ fn literal_slice(operand: &str) -> Option<(&str, Option<i64>, Option<i64>)> {
 
 /// The name a gate operand reads from the call: the sliced name, or the
 /// operand itself.
-fn operand_name(operand: &str) -> &str {
+pub(super) fn operand_name(operand: &str) -> &str {
     literal_slice(operand).map_or(operand, |(name, _, _)| name)
 }
 
