@@ -27,13 +27,12 @@ import type {
   RiprSuggestedAssertionTarget,
   RiprTargetedTestBriefTarget,
   RiprAgentLoopCommandTarget,
-  RiprActionableGapQueueStatus,
-  RiprActionableGapQueueState,
   RiprLanguageClient,
   RiprSetupStatus,
   RiprStatusContext,
   RiprReceiptArtifactStatus
 } from './client';
+import type { RiprActionableGapQueueState, RiprActionableGapQueueStatus } from './gapQueue';
 import { blockedRepairStart, REPAIR_START_ACTION_NAME, type BlockedRepairStart } from './repairStart';
 import { repairUnavailableMessage } from './repairUnavailableMessage';
 
