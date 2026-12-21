@@ -1919,7 +1919,11 @@ impl ClassifiedProbeEvidence {
             .owner_fn
             .zip(context.owner_sole_change.as_deref())
             .filter(|_| {
-                context.workspace_complete && matches!(context.probe.family, ProbeFamily::ErrorPath)
+                context.workspace_complete
+                    && matches!(
+                        context.probe.family,
+                        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+                    )
             })
             .and_then(|(owner, old_line)| {
                 removed_exit_guard(context.probe, owner, old_line, context.index)
@@ -2449,7 +2453,11 @@ impl ClassifiedProbeEvidence {
             });
         // #12110: an exact pin of the removed variant discriminates the
         // change, so the new variant's missing exact assertion is obsolete.
-        if matches!(context.probe.family, ProbeFamily::ErrorPath)
+        // #20036: the same line's `return_value` probe reads the same pin.
+        if matches!(
+            context.probe.family,
+            ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+        )
             && reveal.removed_variant_pin_credited
         {
             activation.missing_discriminators.retain(|fact| {
