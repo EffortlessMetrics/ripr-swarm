@@ -61,10 +61,36 @@ fn use_statement_start(line: &str) -> Option<&str> {
     None
 }
 
+/// What the renamed original must look like for an alias to be read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AliasShape {
+    /// A function's name: a lower-case or `_` start excludes tuple structs
+    /// and variants renamed into call position.
+    Function,
+    /// A type's name (#19634): an upper-case start.
+    Type,
+}
+
 /// The renaming imports visible to the test whose alias binds exactly one
 /// item: in the test (and the functions around it) or in the module or file
 /// holding it.
 pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
+    unambiguous_aliases_of(scopes, AliasShape::Function)
+}
+
+/// [`unambiguous_aliases`] for a renamed type (`use demo::C as D;`, #19634).
+/// A glob import in any visible scope withholds every alias: a glob may
+/// bring a module or type of the path's first segment, or of the alias, into
+/// scope ahead of the crate name the path starts with.
+pub(crate) fn unambiguous_type_aliases(scopes: &NameScopes) -> Vec<Alias> {
+    let globbed = scopes.scopes.iter().any(|scope| !scope.globs.is_empty());
+    if globbed {
+        return Vec::new();
+    }
+    unambiguous_aliases_of(scopes, AliasShape::Type)
+}
+
+fn unambiguous_aliases_of(scopes: &NameScopes, shape: AliasShape) -> Vec<Alias> {
     let mut visible: Vec<&NameScope> = Vec::new();
     for scope in &scopes.scopes {
         visible.push(scope);
@@ -72,6 +98,10 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
             break;
         }
     }
+    // Every scope around the test, for a type alias's crate name (#19634):
+    // the path is read as the crate's own, so no scope may rebind its first
+    // segment, not only the scopes inside the import's.
+    let around: Vec<&NameScope> = scopes.scopes.iter().map(|scope| &**scope).collect();
     let mut aliases = Vec::new();
     for (depth, scope) in visible.iter().enumerate() {
         for import in &scope.imports {
@@ -82,16 +112,14 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
                 continue;
             };
             let bound = import.bound.as_str();
-            // A function's name: a lower-case or `_` start excludes tuple
-            // structs and variants renamed into call position.
-            let function_shaped = original
-                .chars()
-                .next()
-                .is_some_and(|first| first == '_' || first.is_lowercase());
+            let shaped = original.chars().next().is_some_and(|first| match shape {
+                AliasShape::Function => first == '_' || first.is_lowercase(),
+                AliasShape::Type => first.is_uppercase(),
+            });
             if import.conditional
                 || import.absolute_path.is_some()
                 || module.is_empty()
-                || !function_shaped
+                || !shaped
                 || bound == "_"
                 || bound.starts_with("r#")
                 || path
@@ -99,6 +127,7 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
                     .any(|segment| segment == "*" || segment.is_empty())
                 || !binds_only_through(&visible, bound)
                 || first_segment_is_captured(&visible[..depth], module)
+                || (shape == AliasShape::Type && first_segment_is_captured(&around, module))
                 // A glob in a scope inside the import's own may bind the
                 // alias or the path's first segment first.
                 || visible[..depth].iter().any(|inner| !inner.globs.is_empty())
