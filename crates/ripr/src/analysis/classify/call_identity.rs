@@ -2654,6 +2654,27 @@ pub(super) fn inherent_entry_type_identity(
     index: &RustIndex,
     owner: &FunctionSummary,
 ) -> Option<OwnerCallIdentity> {
+    entry_type_identity(index, owner, false)
+}
+
+/// [`inherent_entry_type_identity`] for an inherent associated function
+/// without a `self` receiver (`Version::parse(text)`), which a test reaches
+/// through the spelled path `Type::name(..)` rather than a receiver (#5334).
+/// The type binding is the same lexical authority; the receiver-dispatch
+/// refusal of method names does not apply, since an inherent associated item
+/// is selected before any trait item on a `Type::name` path.
+pub(super) fn assoc_entry_type_identity(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+) -> Option<OwnerCallIdentity> {
+    entry_type_identity(index, owner, true)
+}
+
+fn entry_type_identity(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    assoc_fn: bool,
+) -> Option<OwnerCallIdentity> {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
         return None;
@@ -2668,11 +2689,15 @@ pub(super) fn inherent_entry_type_identity(
     let signature =
         crate::analysis::syntax::fn_signature::owner_signature_at_line(source, owner.start_line)?;
     if signature.name != owner.name
-        || signature.receiver != Some(crate::analysis::syntax::fn_signature::OwnerReceiver::Ref)
+        || (if assoc_fn {
+            signature.receiver.is_some() || owner.item.has_self_param
+        } else {
+            signature.receiver != Some(crate::analysis::syntax::fn_signature::OwnerReceiver::Ref)
+                || super::owner_pin::method_may_dispatch_through_prelude(&owner.name)
+        })
         || !matches!(&signature.container,
             crate::analysis::syntax::fn_signature::OwnerContainer::Inherent { self_type }
                 if self_type == self_ty)
-        || super::owner_pin::method_may_dispatch_through_prelude(&owner.name)
     {
         return None;
     }

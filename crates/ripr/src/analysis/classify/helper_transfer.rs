@@ -40,6 +40,7 @@ mod helper_borne_tests;
 pub(in crate::analysis) use helper_borne::{
     helper_typed_parameters, hosting_helper_for_call, receivers_are_entry_type_for_call,
 };
+mod assoc_hop;
 mod audited_macro_roots;
 mod macro_argument;
 mod own_crate_test_hop;
@@ -926,6 +927,13 @@ fn inherent_self_type_of(function: &FunctionSummary) -> Option<&str> {
     }
 }
 
+/// The type a chain callee is typed by when the climb above it reads callers
+/// by that type (#19010): an inherent method's impl type, or (#5334) the type
+/// of an inherent associated function or of the one standard `FromStr` impl.
+fn chain_callee_type<'a>(function: &'a FunctionSummary, index: &RustIndex) -> Option<&'a str> {
+    inherent_self_type_of(function).or_else(|| assoc_hop::assoc_callee_type(function, index))
+}
+
 /// #19010: whether the inherent method `name` of `ty` is the one function of
 /// its name for that type while other types' inherent methods share the name:
 /// exactly one function named `name` is an inherent method of `ty`, every
@@ -1420,8 +1428,10 @@ fn resolve_chain_typed(
     let functions = index.functions();
     let rival_named = !callee_is_unique_in(&functions, callee_name);
     if rival_named
-        && !callee_type
-            .is_some_and(|ty| inherent_method_unique_for_type_name(callee_name, ty, index))
+        && !callee_type.is_some_and(|ty| {
+            inherent_method_unique_for_type_name(callee_name, ty, index)
+                || assoc_hop::assoc_callee_is_unique_for_type(callee_name, ty, index)
+        })
         && production_chain_callee_in(&functions, callee_name, index).is_none()
     {
         return stopped(uniqueness_stop_edge(callee_name));
@@ -1555,6 +1565,16 @@ fn resolve_multi_caller(
             workspace_complete,
             visited,
         );
+        // #5334: a caller whose only call of the typed callee's name is spelled
+        // through another type (`VersionReq::from_str(..)` for `Version`'s
+        // `from_str`) calls another entity, so it is not a caller of this one.
+        if chain.hops.is_empty()
+            && callee_type.is_some_and(|ty| {
+                assoc_hop::caller_spells_only_other_types(caller, callee_name, ty, index)
+            })
+        {
+            continue;
+        }
         let mut entries: Vec<&FunctionSummary> = vec![caller];
         let above = if !caller_is_its_names_chain_definition(caller, index) {
             Vec::new()
@@ -1563,7 +1583,7 @@ fn resolve_multi_caller(
             next_visited.push(callee_name.to_string());
             resolve_chain_typed(
                 &caller.name,
-                inherent_self_type_of(caller),
+                chain_callee_type(caller, index),
                 index,
                 workspace_complete,
                 &next_visited,
@@ -1641,11 +1661,20 @@ fn tests_call_any(index: &RustIndex, entries: &[&FunctionSummary]) -> bool {
     entries.iter().any(|entry| {
         let by_receiver_type =
             !callee_is_unique_cached(&entry.name, index) && inherent_entry_is_unique(entry, index);
+        // #5334: an associated function without a receiver is entered as the
+        // spelled path `Type::name(..)`, which no receiver reader types.
+        let assoc_type = inherent_self_type_of(entry)
+            .filter(|_| !entry.item.has_self_param && by_receiver_type);
         index.tests().iter().any(|test| {
             test.calls.iter().any(|call| {
                 call.name == entry.name
-                    && (!by_receiver_type
-                        || receivers_are_entry_type_for_call(index, test, entry, call))
+                    && match assoc_type {
+                        Some(ty) => assoc_hop::call_spells_type_path(&call.text, &entry.name, ty),
+                        None => {
+                            !by_receiver_type
+                                || receivers_are_entry_type_for_call(index, test, entry, call)
+                        }
+                    }
             })
         })
     })
@@ -1670,7 +1699,9 @@ fn chain_through_caller(
     // qualified and `self.` routes below read the callee by name alone, so a
     // same-named method of another type could satisfy them.
     if callee_type.is_some() && !callee_is_unique(callee_name, index) {
-        if let Some(hop) = method_hop(caller, callee_name, callee_type, index) {
+        if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
+            .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
+        {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
         return stopped(format!(
@@ -1682,7 +1713,9 @@ fn chain_through_caller(
         // #9329: not a direct free call. A receiver call of a unique
         // inherent method on the caller's own typed parameter is the one
         // other shape that binds.
-        if let Some(hop) = method_hop(caller, callee_name, callee_type, index) {
+        if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
+            .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
+        {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
         // #8999: a call spelled through an own-crate module path that
@@ -1972,7 +2005,10 @@ pub(crate) fn test_calls_method_entry(
 /// method), and a function whose container is not established cannot be
 /// placed. So any workspace function of this name that is not a free, local
 /// or inherent function refuses too.
-fn inherent_entry_type_is_unambiguous(index: &RustIndex, entry: &FunctionSummary) -> bool {
+pub(super) fn inherent_entry_type_is_unambiguous(
+    index: &RustIndex,
+    entry: &FunctionSummary,
+) -> bool {
     use crate::analysis::facts::FunctionContainer;
     let Some(entry_type) = impl_self_type(entry) else {
         return false;
@@ -2432,7 +2468,7 @@ fn extend_chain(
     } = if caller_is_its_names_chain_definition(caller, index) {
         resolve_chain_typed(
             &caller.name,
-            inherent_self_type_of(caller),
+            chain_callee_type(caller, index),
             index,
             workspace_complete,
             &next_visited,

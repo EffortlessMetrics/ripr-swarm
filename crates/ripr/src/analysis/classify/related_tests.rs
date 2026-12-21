@@ -1095,6 +1095,16 @@ struct MethodEntryHop<'a> {
     identity: super::call_identity::OwnerCallIdentity,
 }
 
+/// #5334: a helper-chain hop whose caller is an inherent associated function
+/// without a receiver (`Version::parse(text)`): the public entry a test reaches
+/// as the spelled path `Type::name(..)`.
+struct AssocEntryHop<'a> {
+    caller: &'a FunctionSummary,
+    /// The caller's impl self type, for the entity-identity refusals.
+    self_type: String,
+    identity: super::call_identity::OwnerCallIdentity,
+}
+
 /// #18589: a helper-chain hop whose caller is a trait impl method taking
 /// `self` (heck's `impl ToKebabCase for str { fn to_kebab_case(&self) }`).
 struct TraitEntryHop<'a> {
@@ -1493,6 +1503,46 @@ fn find_related_tests_with_candidates<'a>(
                         identity: super::call_identity::inherent_entry_type_identity(
                             index, caller,
                         )?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // #5334: a chain whose entry is an inherent associated function without a
+    // receiver (`impl Version { pub fn parse(text) }`), called by a test as the
+    // spelled path `Version::parse(..)`. Every hop up through the entry is a
+    // direct call, the entry is the one inherent function of its name on its
+    // bare impl type, and no trait, trait impl or unplaced function shares the
+    // name. The test's type name is bound by the same lexical authority the
+    // receiver entry uses.
+    let assoc_entry_hops: Vec<AssocEntryHop<'_>> = helper_chain
+        .map(|chain| {
+            chain
+                .hops
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| {
+                    chain.hops[..=*at]
+                        .iter()
+                        .all(|hop| !hop.through_macro && !hop.module_qualified)
+                })
+                .map(|(_, hop)| &hop.caller)
+                .filter(|caller| {
+                    matches!(caller.item.container, FunctionContainer::Inherent { .. })
+                        && !caller.item.has_self_param
+                        && !caller.source_role.is_evidence_role()
+                        && !caller
+                            .attrs
+                            .iter()
+                            .chain(&caller.impl_attrs)
+                            .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
+                        && super::helper_transfer::inherent_entry_type_is_unambiguous(index, caller)
+                })
+                .filter_map(|caller| {
+                    Some(AssocEntryHop {
+                        caller,
+                        self_type: impl_self_type_name(&caller.id.0)?,
+                        identity: super::call_identity::assoc_entry_type_identity(index, caller)?,
                     })
                 })
                 .collect()
@@ -2106,6 +2156,17 @@ fn find_related_tests_with_candidates<'a>(
                             index,
                         ))
             });
+        // #5334: a spelled `Type::name(..)` call of an associated-function
+        // entry. In-package only, like the receiver routes; the call's own
+        // path must settle on the entry through the shared owner-call
+        // identity, and the test's type name must bind to the entry's type.
+        let calls_assoc_entry = !calls_helper_entry
+            && !calls_helper_method_entry
+            && !property_only_owner_call
+            && test_in_owner_package
+            && assoc_entry_hops
+                .iter()
+                .any(|entry| test_calls_assoc_entry(test, entry, index));
         // #9638: a receiver call of a method hop's caller (`v.grow(8)` for
         // `fn grow(&mut self, ..) { self.try_grow(..) }`). It does not ride
         // the free-call bypasses of `calls_helper_entry`: a receiver call has
@@ -2162,6 +2223,7 @@ fn find_related_tests_with_candidates<'a>(
                 || calls_trait_method_entry
                 || dispatches_to_helper_fmt_entry
                 || calls_helper_method_entry
+                || calls_assoc_entry
                 || hands_owner_path_to_helper
                 || reaches_owner_through_blanket_impl);
 
@@ -7645,6 +7707,48 @@ fn helper_borne_method_entry(
             )
             && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
     })
+}
+
+/// The self type of the one standard `impl FromStr for T` whose `from_str` is
+/// `owner` (#5334), by the `str::parse` dispatch's standard-impl authority.
+pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
+    owner: &'a FunctionSummary,
+    index: &RustIndex,
+) -> Option<&'a str> {
+    parse_dispatch::sole_std_impl_type(owner, index)
+}
+
+/// #5334: whether `test` calls the associated-function `entry` as the spelled
+/// path `Type::name(..)`. The call is read by the shared owner-call identity
+/// ([`super::call_identity::text_calls_only_owner`]: a method site, a bare
+/// call and a path naming another impl all refuse), the type name must bind
+/// to the entry's data type in the test's scope, and the test must not rebind
+/// the type. A private entry is unreachable from an integration test.
+fn test_calls_assoc_entry(test: &TestSummary, entry: &AssocEntryHop<'_>, index: &RustIndex) -> bool {
+    if super::call_identity::is_plain_integration_test(index, test)
+        && super::call_identity::owner_is_private_to_its_crate(index, entry.caller)
+    {
+        return false;
+    }
+    let spelled = test.calls.iter().any(|call| {
+        call.name == entry.caller.name
+            && (test.start_line..=test.end_line).contains(&call.line)
+            && super::call_identity::text_calls_only_owner(index, entry.caller, test, &call.text)
+    });
+    spelled
+        && entry
+            .identity
+            .binds_inherent_entry_type(test, index, &entry.caller.name)
+        && !impl_identity_is_shadowed(
+            test,
+            entry.caller,
+            &entry.self_type,
+            index
+                .files()
+                .get(&test.file)
+                .map(|facts| facts.data().source.as_ref()),
+            index,
+        )
 }
 
 /// #16976: every call line of the test that names `entry` has its receivers

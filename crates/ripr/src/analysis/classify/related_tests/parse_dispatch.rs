@@ -89,6 +89,24 @@ pub(super) fn parse_owner<'a>(
     })
 }
 
+/// The self type `T` when `owner` is the `from_str` of the one plain
+/// `impl FromStr for T` of std's trait and no inherent `from_str` exists on
+/// `T` (#5334): a spelled `T::from_str(..)` can then only run `owner`. The
+/// same standard-impl authority as [`parse_owner`].
+pub(in crate::analysis::classify) fn sole_std_impl_type<'a>(
+    owner: &'a FunctionSummary,
+    index: &RustIndex,
+) -> Option<&'a str> {
+    let parse = parse_owner(owner, index)?;
+    let impl_type = parse.impl_type;
+    let inherent_rival = index.functions().iter().any(|function| {
+        function.name == "from_str"
+            && matches!(&function.item.container,
+                crate::analysis::facts::FunctionContainer::Inherent { self_ty } if self_ty == impl_type)
+    });
+    (!inherent_rival).then_some(impl_type)
+}
+
 /// Whether `test` parses a string literal into the owner's type.
 pub(super) fn test_parses_into_owner(
     test: &TestSummary,
