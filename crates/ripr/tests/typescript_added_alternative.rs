@@ -544,12 +544,27 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'ab'",
             "weakly_exposed",
         ),
-        // Known under-credit (the test notices the mutant, but the reading stays withheld as on main).
+        // #20047: `s + "b"` completes `ab` for an input ending in `a`.
         (
             "concat-join-a",
             r#"(s + "b")"#,
             r#"(s + "b").replace(/ab/g, "X")"#,
             "'a'",
+            "exposed",
+        ),
+        // The join completes `ab` only after a lowercase `a` at the very end.
+        (
+            "concat-join-A",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'A'",
+            "weakly_exposed",
+        ),
+        (
+            "concat-join-a-dash",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'a-'",
             "weakly_exposed",
         ),
         (
