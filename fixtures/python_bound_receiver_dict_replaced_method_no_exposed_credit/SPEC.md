@@ -24,8 +24,8 @@ The finding stays `weakly_exposed`: a write to the receiver's `__dict__` (or
 `.update(...)` / `.setdefault(...)`, withholds the bound-receiver credit, like
 an assignment to `<receiver>.bump`.
 
-The finding carries no Python repair card: the only related test replaces the
-method on its receiver, so it is not a runnable repair target for
+The finding carries no Python repair card: every related test replaces the
+method on its receiver, so none is a runnable repair target for
 `Counter.bump` (RIPR-SPEC-0238, #11058). The fixture has no `repair_cards.toml`.
 
 ```expected-classes
