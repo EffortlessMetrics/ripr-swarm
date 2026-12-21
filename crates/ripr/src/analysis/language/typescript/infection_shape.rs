@@ -312,8 +312,9 @@ fn normalize_literals(line: &str) -> Option<(String, bool)> {
             respelled |= raw != format!("\"{decoded}\"");
             out.push_str(&format!("\u{1}S{decoded}\u{1}"));
             i = next;
-        } else if ch.is_ascii_digit()
-            || (ch == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()))
+        } else if !(i > 0 && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '_' | '$')))
+            && (ch.is_ascii_digit()
+                || (ch == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit())))
         {
             let (raw, value, next) = read_numeric_literal(&chars, i)?;
             respelled |= raw != value;

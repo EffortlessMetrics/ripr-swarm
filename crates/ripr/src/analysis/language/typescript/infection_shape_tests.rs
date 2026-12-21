@@ -67,6 +67,11 @@ fn literal_respellings_are_behavior_neutral() {
         ("return s + \"!\";", "return s + `${s}!`;"),
         ("return s === \"a\";", "return s === '\\u0061';"),
         ("return x + 16n;", "return x + 16;"),
+        // An identifier rename is not a numeric respelling: the digits are
+        // part of the name, not a literal.
+        ("return x1;", "return x01;"),
+        ("return v2;", "return v2.0;"),
+        ("return v2;", "return v2e0;"),
     ] {
         assert_eq!(shape(old, new), None, "{old} -> {new}");
     }
