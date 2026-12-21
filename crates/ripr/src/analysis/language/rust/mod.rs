@@ -578,11 +578,20 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 /// before `.rs` in a string (`#[path]`, `include!`), which may cross
 /// packages. A textual over-approximation: it only decides which files
 /// skip the walk, so a miss costs a walk and never a verdict.
+///
+/// It also holds the exact files each loaded file's module-tree scan
+/// resolves to (#19984): a name or stem alone no longer spares a file,
+/// because `mod strong;` inside an inline module and a literal
+/// `#[path = "Q/strong.rs"]` both name a different `strong.rs` than the
+/// one beside the declaring file.
 #[derive(Default)]
 struct MentionedModules {
     /// Per package, each declared module name and the files declaring it.
     declared: BTreeMap<Option<PathBuf>, BTreeMap<String, BTreeSet<PathBuf>>>,
     path_stems: BTreeSet<String>,
+    /// Resolved module-tree targets, by normalized target path, with the
+    /// files declaring them.
+    path_targets: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
 impl MentionedModules {
@@ -594,15 +603,54 @@ impl MentionedModules {
                 .is_some_and(|names| names.contains_key(name))
     }
 
-    /// Whether a mention that a built file could make spares `name`: a path
-    /// stem, or a `mod name` in a file that is itself a target root or is
-    /// spared the same way. A mention only from files nothing mentions in
-    /// turn (`tests/common/mod.rs` with no `mod common;`, a stray
-    /// `notes/x.rs`) spares nothing (#19651): rustc never loads such a
-    /// declarer, so its `mod` text cannot keep a test file built. A cycle
+    /// Whether a mention that a built file could make spares the file at
+    /// `candidate`: some loaded file's module-tree scan resolves a module
+    /// edge to exactly that file, and the declaring file is itself a target
+    /// root or is spared the same way. A mention only from files nothing
+    /// mentions in turn (`tests/common/mod.rs` with no `mod common;`, a
+    /// stray `notes/x.rs`) spares nothing (#19651): rustc never loads such
+    /// a declarer, so its `mod` text cannot keep a test file built. A cycle
     /// spares nothing; the walk then decides, which costs a parse and never
     /// a verdict.
+    ///
+    /// The match is on the resolved target, not the declared name or the
+    /// literal's stem (#19984): `mod wrapper { #[path = "Q/strong.rs"] mod
+    /// strong; }` in `tests/real.rs` loads `tests/wrapper/Q/strong.rs`, so
+    /// it spares neither `tests/Q/strong.rs` nor an unloaded
+    /// `tests/N/strong.rs` that merely shares the stem.
     fn spared_by_reachable_mention(
+        &self,
+        root: &Path,
+        candidate: &Path,
+        manifests: &mut BTreeMap<PathBuf, bool>,
+        visiting: &mut BTreeSet<(Option<PathBuf>, String)>,
+    ) -> bool {
+        let candidate = PathBuf::from(workspace::normalize_path(candidate));
+        let Some(declarers) = self.path_targets.get(&candidate) else {
+            return false;
+        };
+        declarers.iter().any(|declarer| {
+            let Some(declarer_name) = non_root_module_name(root, declarer, manifests) else {
+                return true;
+            };
+            // Every `mod.rs` shares the stem `mod`, so a `"x/mod.rs"` literal
+            // names no particular declarer; the walk resolves real paths.
+            let stem = declarer.file_stem().and_then(|stem| stem.to_str());
+            stem.is_some_and(|stem| stem != "mod" && self.path_stems.contains(stem))
+                || self.declarer_is_reachable(
+                    root,
+                    &owning_manifest_dir(root, declarer, manifests),
+                    &declarer_name,
+                    manifests,
+                    visiting,
+                )
+        })
+    }
+
+    /// Whether a `mod name` mention of `name` comes from a file that is
+    /// itself a target root or is spared the same way (the #19651
+    /// reachable-declarer recursion, keyed by name as before).
+    fn declarer_is_reachable(
         &self,
         root: &Path,
         package: &Option<PathBuf>,
@@ -623,11 +671,9 @@ impl MentionedModules {
             let Some(declarer_name) = non_root_module_name(root, declarer, manifests) else {
                 return true;
             };
-            // Every `mod.rs` shares the stem `mod`, so a `"x/mod.rs"` literal
-            // names no particular declarer; the walk resolves real paths.
             let stem = declarer.file_stem().and_then(|stem| stem.to_str());
             stem.is_some_and(|stem| stem != "mod" && self.path_stems.contains(stem))
-                || self.spared_by_reachable_mention(
+                || self.declarer_is_reachable(
                     root,
                     &owning_manifest_dir(root, declarer, manifests),
                     &declarer_name,
@@ -750,8 +796,84 @@ fn mentioned_module_names<'a>(
                 .path_stems
                 .insert(String::from_utf8_lossy(&bytes[start..at]).into_owned());
         }
+        // The exact files this file's module edges resolve to (#19984), so
+        // the spare above can compare resolved targets instead of names.
+        let directory = path.parent().unwrap_or_else(|| Path::new(""));
+        let scan = crate::analysis::syntax::rust_module_tree_scan(&String::from_utf8_lossy(bytes));
+        let mut targets: Vec<PathBuf> = Vec::new();
+        for edge in &scan.edges {
+            use crate::analysis::syntax::RustModuleTreeEdge;
+            match edge {
+                RustModuleTreeEdge::Path(target)
+                | RustModuleTreeEdge::BlockPath(target)
+                | RustModuleTreeEdge::Include(target) => {
+                    targets.push(normalized_join(directory, target));
+                }
+                RustModuleTreeEdge::Default { inline, name } => {
+                    let stem_dir = match path.file_stem() {
+                        Some(stem) if path.file_name().is_some_and(|n| n != "mod.rs") => {
+                            directory.join(stem)
+                        }
+                        _ => directory.to_path_buf(),
+                    };
+                    for base in [directory.to_path_buf(), stem_dir] {
+                        let mut dir = base;
+                        for part in inline {
+                            dir.push(part);
+                        }
+                        targets.push(dir.join(format!("{name}.rs")));
+                        targets.push(dir.join(name).join("mod.rs"));
+                    }
+                }
+                RustModuleTreeEdge::UnresolvedPath {
+                    inline,
+                    name,
+                    candidates,
+                    default_applies,
+                    ..
+                } => {
+                    for candidate in candidates {
+                        targets.push(normalized_join(directory, candidate));
+                    }
+                    if *default_applies {
+                        let mut dir = directory.to_path_buf();
+                        for part in inline {
+                            dir.push(part);
+                        }
+                        targets.push(dir.join(format!("{name}.rs")));
+                        targets.push(dir.join(name).join("mod.rs"));
+                    }
+                }
+            }
+        }
+        for target in targets {
+            mentioned
+                .path_targets
+                .entry(PathBuf::from(workspace::normalize_path(&target)))
+                .or_default()
+                .insert(path.clone());
+        }
     }
     mentioned
+}
+
+/// Lexically joins `target` onto `directory`, resolving `.` and `..`
+/// segments the way a relative `#[path]` resolution does.
+fn normalized_join(directory: &Path, target: &Path) -> PathBuf {
+    let mut out = directory.to_path_buf();
+    for component in target.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::Normal(part) => out.push(part),
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return target.to_path_buf();
+            }
+        }
+    }
+    out
 }
 
 /// The outer attributes written directly before the item keyword at `at`,
@@ -965,19 +1087,11 @@ fn may_be_unreached(
     if below_shadowed_main {
         return true;
     }
-    let module_name = match file_name {
+    match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
-        "mod.rs" => parent_name.unwrap_or_default(),
-        _ => file_name.trim_end_matches(".rs"),
-    };
-    let package = owning_manifest_dir(root, path, manifests);
-    !mentioned.spared_by_reachable_mention(
-        root,
-        &package,
-        module_name,
-        manifests,
-        &mut BTreeSet::new(),
-    )
+        _ => {}
+    }
+    !mentioned.spared_by_reachable_mention(root, path, manifests, &mut BTreeSet::new())
 }
 
 /// The `[workspace.package] edition` a target manifest inherits, read

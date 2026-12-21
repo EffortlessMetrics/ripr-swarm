@@ -136,15 +136,113 @@ fn top_level_path_loader_still_credits() -> Result<(), String> {
 
 #[test]
 fn wrapper_module_path_loader_still_credits() -> Result<(), String> {
+    // rustc resolves `#[path]` inside `mod wrapper` below `tests/wrapper/`,
+    // not beside `tests/real.rs` (#19984).
     let finding = gate_finding(&repo(&[
         (
             "tests/real.rs",
             "mod wrapper {\n    #[path = \"N/strong.rs\"]\n    mod strong;\n}\n",
         ),
-        ("tests/N/strong.rs", STRONG),
+        ("tests/wrapper/N/strong.rs", STRONG),
     ])?)?;
     assert_eq!(finding.class, ExposureClass::Exposed);
     assert!(!finding.related_tests.is_empty());
+    Ok(())
+}
+
+const WEAK: &str = "#[test]\nfn weak() {}\n";
+
+#[test]
+fn inline_wrapper_path_loader_does_not_credit_unloaded_decoy() -> Result<(), String> {
+    let finding = gate_finding(&repo(&[
+        (
+            "tests/real.rs",
+            "mod wrapper {\n    #[path = \"Q/strong.rs\"]\n    mod strong;\n}\n",
+        ),
+        ("tests/wrapper/Q/strong.rs", WEAK),
+        ("tests/N/strong.rs", STRONG),
+    ])?)?;
+    // The weak test that does run calls nothing, and the strong decoy is
+    // loaded by nothing: no static path, as in the no-`#[path]` control.
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
+fn block_path_loader_inside_inline_module_withholds_strong_tests() -> Result<(), String> {
+    let finding = gate_finding(&repo(&[
+        (
+            "tests/real.rs",
+            "mod m {\n    fn f() {\n        #[path = \"strong.rs\"]\n        mod strong;\n    }\n}\n",
+        ),
+        ("tests/m/strong.rs", STRONG),
+        ("tests/strong.rs", WEAK),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
+fn block_path_loader_inside_inline_module_in_subdirectory_file_withholds() -> Result<(), String> {
+    let finding = gate_finding(&repo(&[
+        (
+            "tests/real/main.rs",
+            "mod m {\n    fn f() {\n        #[path = \"strong.rs\"]\n        mod strong;\n    }\n}\n",
+        ),
+        ("tests/real/m/strong.rs", STRONG),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
+fn block_path_loader_inside_test_fn_in_inline_module_withholds() -> Result<(), String> {
+    let finding = gate_finding(&repo(&[
+        (
+            "tests/real.rs",
+            "mod inner {\n    #[test]\n    fn t() {\n        #[path = \"strong.rs\"]\n        mod strong;\n    }\n}\n",
+        ),
+        ("tests/inner/strong.rs", STRONG),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
+fn same_literal_item_and_block_loaders_resolving_apart_do_not_hide_block() -> Result<(), String> {
+    // Item-level loads `tests/m/x/s.rs` (weak, runs); block-level loads
+    // `tests/x/s.rs` (strong, never runs). Same literal, different targets.
+    let finding = gate_finding(&repo(&[
+        (
+            "tests/real.rs",
+            "mod m {\n    #[path = \"x/s.rs\"]\n    mod a;\n}\nfn f() {\n    #[path = \"x/s.rs\"]\n    mod b;\n}\n",
+        ),
+        ("tests/m/x/s.rs", WEAK),
+        ("tests/x/s.rs", STRONG),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
+fn same_literal_top_item_and_inline_block_loaders_resolving_apart() -> Result<(), String> {
+    // Item-level loads `tests/x/s.rs` (weak, runs); the block inside `m`
+    // loads `tests/m/x/s.rs` (strong, never runs). Same literal.
+    let finding = gate_finding(&repo(&[
+        (
+            "tests/real.rs",
+            "#[path = \"x/s.rs\"]\nmod a;\nmod m {\n    fn f() {\n        #[path = \"x/s.rs\"]\n        mod b;\n    }\n}\n",
+        ),
+        ("tests/x/s.rs", WEAK),
+        ("tests/m/x/s.rs", STRONG),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    assert_no_related_oracle(&finding);
     Ok(())
 }
 

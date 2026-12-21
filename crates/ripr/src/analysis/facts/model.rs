@@ -660,8 +660,9 @@ pub enum ModulePathTarget {
     /// file's module directory (`<stem>/<name>.rs`, `<stem>/<name>/mod.rs`).
     Default,
     /// An exact `#[path = "..."]` string literal, resolved relative to the
-    /// declaring file's containing directory (the Rust reference rule for
-    /// non-inline `#[path]` targets).
+    /// declaring file's containing directory. A literal declared inside an
+    /// inline module is stored with the inline modules' directories
+    /// prepended, which is where rustc resolves it (#19984).
     Literal(String),
     /// A `#[path]` attribute that is not a plain string literal (macro call,
     /// concatenation, `concat!(env!("OUT_DIR"), ...)`), or a `path` attribute

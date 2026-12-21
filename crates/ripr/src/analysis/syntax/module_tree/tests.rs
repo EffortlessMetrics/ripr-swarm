@@ -145,6 +145,32 @@ fn block_level_path_mod_records_a_block_path_edge() {
 }
 
 #[test]
+fn inline_module_path_mod_resolves_below_the_inline_directory() {
+    // #19984: rustc loads `tests/wrapper/Q/strong.rs` here, not
+    // `tests/Q/strong.rs`.
+    let scan =
+        rust_module_tree_scan("mod wrapper {\n    #[path = \"Q/strong.rs\"]\n    mod strong;\n}\n");
+    assert!(scan.complete, "{scan:?}");
+    assert_eq!(
+        scan.edges,
+        vec![RustModuleTreeEdge::Path(PathBuf::from(
+            "wrapper/Q/strong.rs"
+        ))],
+    );
+}
+
+#[test]
+fn block_path_mod_inside_an_inline_module_keeps_the_inline_directory() {
+    let scan = rust_module_tree_scan(
+        "mod m {\n    fn f() {\n        #[path = \"strong.rs\"]\n        mod strong;\n    }\n}\n",
+    );
+    assert_eq!(
+        scan.edges,
+        vec![RustModuleTreeEdge::BlockPath(PathBuf::from("m/strong.rs"))],
+    );
+}
+
+#[test]
 fn scan_is_incomplete_for_edges_it_cannot_resolve() {
     for source in [
         "#[path = concat!(\"a\", \".rs\")]\nmod dynamic;\n",
@@ -152,7 +178,6 @@ fn scan_is_incomplete_for_edges_it_cannot_resolve() {
         "#[cfg_attr(unix, path = \"unix.rs\")]\nmod platform;\n",
         "#[cfg_attr(unix, r#path = \"unix.rs\")]\nmod platform_raw;\n",
         "#[path = \"inline\"]\nmod inline { mod child; }\n",
-        "mod outer { #[path = \"x.rs\"] mod child; }\n",
         "fn f() { mod hidden; }\n",
         "cfg_if::cfg_if! { if #[cfg(unix)] { mod unix; } }\n",
         "macro_rules! declare { ($name:ident) => { mod $name; }; }\n",

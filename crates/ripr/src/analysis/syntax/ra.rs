@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::module_tree::enclosing_inline_modules;
+use super::module_tree::inline_module_context;
 
 use super::super::extract::ShadowAuthority;
 use super::super::extract::arrow_row_oracles_for_fn;
@@ -1136,12 +1136,14 @@ fn summarize_file_with_collectors(
 /// - inline `mod name { ... }` bodies — their members are classified by the
 ///   same-file cfg-test membership walk;
 /// - default `mod name;` inside an inline module stays on the inline walk;
-/// - literal `#[path] mod` inside an inline module stays omitted (composition
-///   unchanged from main; #19920 withholds libtest credit for block-level
-///   loaders only);
-/// - block modules (`fn f() { #[path = "..."] mod inner; }`) — recorded with
+/// - literal `#[path] mod` inside an inline module is recorded with the
+///   inline modules' directories prepended to the literal, because rustc
+///   resolves it below those directories, not beside the declaring file
+///   (#19984); consumers then resolve it beside the declaring file as usual;
+/// - block modules (`fn f() { #[path = "..."] mod inner; }`, including a
+///   block inside an inline module) — recorded with
 ///   [`ModuleDeclarationFact::block_level`] so downstream loaders refuse
-///   libtest credit (#19920).
+///   libtest credit (#19920), with the same inline-directory prefix.
 ///
 /// The lexical fallback producer emits no module declarations at all: without
 /// a parse, the facts layer cannot see declarations, and guessing from line
@@ -1167,22 +1169,27 @@ fn module_declaration_facts(
             .attrs()
             .map(|attr| attr.syntax().text().to_string())
             .collect::<Vec<_>>();
-        let path_target = path_target_from_attributes(&attributes);
-        let block_level = match enclosing_inline_modules(&module) {
-            None => {
-                if !matches!(path_target, ModulePathTarget::Literal(_)) {
-                    continue;
+        let mut path_target = path_target_from_attributes(&attributes);
+        let (inline, block_level) = inline_module_context(&module);
+        if block_level || !inline.is_empty() {
+            match &path_target {
+                // rustc resolves a literal `#[path]` below the enclosing
+                // inline modules' directories; store it with that prefix so
+                // every consumer resolving beside the declaring file lands
+                // on the file rustc loads (#19984).
+                ModulePathTarget::Literal(literal) => {
+                    if !inline.is_empty() {
+                        let mut prefixed = inline.join("/");
+                        prefixed.push('/');
+                        prefixed.push_str(literal);
+                        path_target = ModulePathTarget::Literal(prefixed);
+                    }
                 }
-                true
+                // Default/unknown declarations inside an inline module or a
+                // block stay off this fact list, as before.
+                ModulePathTarget::Default | ModulePathTarget::Unknown => continue,
             }
-            Some(inline) if !inline.is_empty() => {
-                // Inline-module literal `#[path] mod` stays off this fact list
-                // (same as pre-#19920 composition); libtest withholding uses
-                // block-level facts only.
-                continue;
-            }
-            Some(_) => false,
-        };
+        }
         declarations.push(ModuleDeclarationFact {
             name: name.text().to_string(),
             line,
@@ -1194,11 +1201,15 @@ fn module_declaration_facts(
             block_level,
         });
     }
+    // A block-level loader is redundant only when an item-level loader of
+    // the same file resolves to the same target; the same literal text can
+    // name different files once inline directories and `./`/`../` segments
+    // are applied, so compare resolved targets, not literals (#19984).
     let item_level_path_targets = declarations
         .iter()
         .filter(|declaration| !declaration.block_level)
         .filter_map(|declaration| match &declaration.path_target {
-            ModulePathTarget::Literal(literal) => Some(literal.clone()),
+            ModulePathTarget::Literal(literal) => Some(normalized_path_literal(literal)),
             ModulePathTarget::Default | ModulePathTarget::Unknown => None,
         })
         .collect::<std::collections::BTreeSet<_>>();
@@ -1207,13 +1218,36 @@ fn module_declaration_facts(
             return true;
         }
         match &declaration.path_target {
-            ModulePathTarget::Literal(literal) => !item_level_path_targets.contains(literal),
+            ModulePathTarget::Literal(literal) => {
+                !item_level_path_targets.contains(&normalized_path_literal(literal))
+            }
             ModulePathTarget::Default | ModulePathTarget::Unknown => true,
         }
     });
     declarations.sort_by(|left, right| left.line.cmp(&right.line).then(left.name.cmp(&right.name)));
     declarations.dedup();
     declarations
+}
+
+/// Lexically resolves `.` and `..` segments of a `/`-separated path literal,
+/// so two spellings of one target compare equal. A leading `..` that cannot
+/// be resolved lexically is kept.
+fn normalized_path_literal(literal: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in literal.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else {
+                    parts.push(part);
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 /// Returns `(X, negated)` when the attributes contain exactly one cfg-like
