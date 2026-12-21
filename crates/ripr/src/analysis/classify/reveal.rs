@@ -1057,6 +1057,23 @@ fn field_collection_wrapped_side_owner_dependent(
         return true;
     }
     let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
+    // #20020: a wrapped field read against literals alone is credited only
+    // when the read's receiver is the binding the test ran the owner on.
+    // A receiver built another way (`let other = Bag { items: vec![20] };`)
+    // passes on both versions, as does a helper parameter the test fed
+    // with such a receiver (`check(&other)`).
+    if wrapped_literal_field_read_unbound(
+        path,
+        &reads,
+        owner,
+        test,
+        assertion,
+        &text,
+        getter_reads_field,
+        callee_bodies,
+    ) {
+        return true;
+    }
     let unwrapped = OracleFact {
         text,
         ..assertion.clone()
@@ -1094,6 +1111,207 @@ fn field_compared_against_non_literal(text: &str, path: &str) -> bool {
     };
     (reads_field(left) && !literal_only_operand(right))
         || (reads_field(right) && !literal_only_operand(left))
+}
+
+/// #20020: whether an unwrapped equality holds a field read against
+/// literals alone whose receiver ripr cannot bind to an owner call in the
+/// test, directly or through the same-file helper holding the assertion.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the unwrapped comparison groups the write identity (path, reads) with the test, assertion and resolver callbacks it judges"
+)]
+fn wrapped_literal_field_read_unbound(
+    path: &str,
+    reads: &[FieldCollectionRead],
+    owner: OwnerCall<'_>,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    text: &str,
+    getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> bool {
+    let Some(operands) = assertion_comparison_operands(text) else {
+        return false;
+    };
+    reads.iter().any(|read| {
+        let Some(side) = operands.iter().position(|side| {
+            super::propagation_witness::subject_field_collection_read(side, path)
+                .is_some_and(|found| found.binding == read.binding && found.getter == read.getter)
+        }) else {
+            return false;
+        };
+        if !literal_only_operand(operands[1 - side]) {
+            return false;
+        }
+        let bound = if assertion_outside_test(test, assertion) {
+            helper_parameter_owner_bound(path, read, owner, test, assertion, callee_bodies)
+        } else {
+            Some(
+                owner_call_reaches_read_unrewritten(
+                    test,
+                    &read.binding,
+                    owner.name(),
+                    assertion.line,
+                    read.getter.as_deref(),
+                    path,
+                    owner.impl_type(),
+                ) && read.getter.as_deref().is_none_or(|getter| {
+                    owner
+                        .impl_type()
+                        .is_some_and(|impl_type| getter_reads_field(impl_type, getter, path))
+                }),
+            )
+        };
+        bound == Some(false)
+    })
+}
+
+/// #20020: whether the helper parameter `read` names resolves, through the
+/// test's calls of the one helper holding `assertion`, to a receiver the
+/// test ran the owner on. `None` when no such helper can be identified, so
+/// the plain verdict stands; a resolved helper whose parameter is rebound
+/// or fed only with other receivers gives `Some(false)`.
+fn helper_parameter_owner_bound(
+    path: &str,
+    read: &FieldCollectionRead,
+    owner: OwnerCall<'_>,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> Option<bool> {
+    let masked = mask_comments_and_strings(&test.body);
+    let mut names: Vec<String> = Vec::new();
+    for (at, _) in masked.match_indices('(') {
+        let head = masked[..at].trim_end().trim_end_matches('!');
+        let start = head
+            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .map_or(0, |index| index + 1);
+        let name = &head[start..];
+        if !name.is_empty()
+            && head[..start].chars().next_back().is_none_or(|ch| ch != '.')
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    for name in names {
+        let bodies = callee_bodies(&name);
+        let [body] = bodies.as_slice() else {
+            continue;
+        };
+        if !body.contains(assertion.text.trim()) {
+            continue;
+        }
+        let masked_body = mask_comments_and_strings(body);
+        let Some(signature_at) = masked_body.find(&format!("fn {name}")) else {
+            continue;
+        };
+        let Some(open) = masked_body[signature_at..]
+            .find('(')
+            .map(|at| signature_at + at)
+        else {
+            continue;
+        };
+        let Some(close) = matching_parenthesis(&masked_body, open) else {
+            continue;
+        };
+        let Some(parameters) = split_top_level_arguments(&masked_body[open + 1..close]) else {
+            continue;
+        };
+        let Some(position) = parameters.iter().position(|parameter| {
+            parameter.split(':').next().is_some_and(|head| {
+                head.split_whitespace().next_back() == Some(read.binding.as_str())
+            })
+        }) else {
+            continue;
+        };
+        let tail = &masked_body[close + 1..];
+        let rebound = word_uses(tail, &read.binding).iter().any(|&at| {
+            let before = tail[..at].trim_end();
+            let after = tail[at + read.binding.len()..].trim_start();
+            before
+                .strip_suffix("let")
+                .is_some_and(|head| head.is_empty() || head.ends_with([' ', '\t', ';', '{', '}']))
+                || before.ends_with("let mut")
+                || (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
+        });
+        if rebound {
+            return Some(false);
+        }
+        let calls = free_call_argument_lists(&test.body, &name);
+        if calls.is_empty() {
+            return Some(false);
+        }
+        let masked = mask_comments_and_strings(&test.body);
+        return Some(calls.iter().any(|(at, arguments)| {
+            arguments.get(position).is_some_and(|argument| {
+                call_argument_binding(argument).is_some_and(|binding| {
+                    let call = format!("{binding}.{}(", owner.name());
+                    let line = test.start_line + masked[..*at].matches('\n').count();
+                    owner_calls_before_read(
+                        &test.body,
+                        test.start_line,
+                        binding,
+                        owner.name(),
+                        line,
+                        owner.impl_type(),
+                    )
+                    .into_iter()
+                    .any(|call_at| {
+                        let statement_start = masked[..call_at]
+                            .rfind([';', '{', '}'])
+                            .map_or(0, |index| index + 1);
+                        masked[statement_start..call_at].trim().is_empty()
+                            && bare_call_end(&masked, call_at, call.len()).is_some_and(|end| {
+                                only_field_reads_between(&masked, end, *at, binding, None, path)
+                            })
+                    })
+                })
+            })
+        }));
+    }
+    None
+}
+
+/// The bare binding a call argument names (`&c`, `&mut *c`), if it is one.
+fn call_argument_binding(argument: &str) -> Option<&str> {
+    let mut rest = argument.trim();
+    loop {
+        let stripped = rest
+            .strip_prefix('&')
+            .or_else(|| rest.strip_prefix('*'))
+            .or_else(|| rest.strip_prefix('('))
+            .map(str::trim_start)
+            .or_else(|| rest.strip_prefix("mut ").map(str::trim_start));
+        match stripped {
+            Some(next) => rest = next,
+            None => break,
+        }
+    }
+    let end = rest
+        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .unwrap_or(rest.len());
+    let binding = &rest[..end];
+    (end == rest.trim_end().len() && whole_binding_operand(binding)).then_some(binding)
+}
+
+/// Every argument list of a free call `name(..)` in `body`, with the
+/// call's byte offset in `body`.
+fn free_call_argument_lists(body: &str, name: &str) -> Vec<(usize, Vec<String>)> {
+    let masked = mask_comments_and_strings(body);
+    word_uses(&masked, name)
+        .into_iter()
+        .filter_map(|at| {
+            let rest = masked[at + name.len()..].trim_start();
+            if !rest.starts_with('(') {
+                return None;
+            }
+            let open = at + name.len() + (masked[at + name.len()..].len() - rest.len());
+            let close = matching_parenthesis(&masked, open)?;
+            split_top_level_arguments(&masked[open + 1..close])
+                .map(|args| (at, args.iter().map(|arg| (*arg).to_owned()).collect()))
+        })
+        .collect()
 }
 
 /// Whether `operand` holds only literals: numbers, strings, `true`/`false`

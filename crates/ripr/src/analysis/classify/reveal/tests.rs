@@ -10633,3 +10633,88 @@ fn a_wrapped_comparison_in_a_test_helper_is_withheld() -> Result<(), String> {
     assert!(!judge(wrapped, 9, &body));
     Ok(())
 }
+
+/// #20020: a wrapped field comparison against literals on a receiver the
+/// owner never ran on (`other`, built from a struct literal while `c` ran
+/// `add`) passes on both versions, so it is withheld like the plain form.
+/// The same holds inside a same-file helper called with that receiver,
+/// while a helper called with the owner-fed receiver keeps its credit.
+#[test]
+fn a_wrapped_literal_comparison_on_an_unrun_receiver_is_withheld() -> Result<(), String> {
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let helper_body =
+        r#"fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![20])); }"#;
+    let bodies = |name: &str| {
+        if name == "check" {
+            return vec![helper_body.to_owned()];
+        }
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let judge = |assertion: &str, line: usize, body: &str, end_line: usize| {
+        let test = TestSummary {
+            start_line: 1,
+            end_line,
+            ..test_with_body_assertions(
+                "t",
+                body,
+                vec![OracleFact {
+                    line,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        field_collection_wrapped_side_owner_dependent(
+            "items",
+            FieldReadMode {
+                count_reads: true,
+                append_write: true,
+            },
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    // In the test itself: `other` never ran the owner.
+    for assertion in [
+        r#"assert_eq!(format!("{:?}", other.items), format!("{:?}", vec![20]));"#,
+        r#"assert_eq!(format!("{:?}", vec![20]), format!("{:?}", other.items));"#,
+        "assert_eq!(other.items.as_slice(), vec![20].as_slice());",
+    ] {
+        let body = format!(
+            "fn t() {{\nlet mut c = Bag::new();\nc.add(20);\nlet other = Bag {{ items: vec![20] }};\n{assertion}\n}}"
+        );
+        assert!(judge(assertion, 5, &body, 6), "{assertion}");
+    }
+    // Controls in the test itself keep their credit.
+    for (setup, assertion) in [
+        (
+            "let mut other = Bag::new(); other.add(20);",
+            r#"assert_eq!(format!("{:?}", other.items), format!("{:?}", vec![20]));"#,
+        ),
+        (
+            "let other = Bag { items: vec![20] };",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![20]));"#,
+        ),
+        (
+            "let other = Bag { items: vec![20] };",
+            r#"assert_eq!(format!("{:?}", other.items), format!("{:?}", make_bag(20).items));"#,
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+        assert!(!judge(assertion, 5, &body, 6), "{setup} {assertion}");
+    }
+    // Inside a helper: the argument the test passes decides.
+    let helper_assertion = r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![20]));"#;
+    let with_other = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nlet other = Bag { items: vec![20] };\ncheck(&other);\n}";
+    assert!(judge(helper_assertion, 9, with_other, 6));
+    let with_owner = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\ncheck(&c);\n}";
+    assert!(!judge(helper_assertion, 9, with_owner, 5));
+    Ok(())
+}

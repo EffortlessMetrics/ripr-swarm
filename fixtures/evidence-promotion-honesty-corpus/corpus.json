@@ -133,6 +133,29 @@
       ]
     },
     {
+      "id": "rust_field_collection_wrapped_unrun_receiver",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_collection_wrapped_unrun_receiver",
+      "vector": "wrapped_field_comparison_on_a_receiver_the_owner_never_ran_does_not_witness",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 2
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_lib_test_false_skipped",
       "language": "rust",
       "tier": "pure",
