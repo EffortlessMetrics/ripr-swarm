@@ -8246,9 +8246,10 @@ fn assertion_calls_resolve(
     let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
         return false;
     };
+    let file_for_block_on = test_module_syntax(index, test);
     let mut matching = syntax
         .descendants()
-        .filter(|node| node_executes_in(node, function.syntax()))
+        .filter(|node| node_executes_in(node, function.syntax(), file_for_block_on.as_ref()))
         .filter_map(ast::MacroCall::cast)
         .filter(|call| {
             let offset = u32::from(call.syntax().text_range().start()) as usize;
@@ -8395,6 +8396,16 @@ pub(in crate::analysis::classify) fn assertion_has_closed_candidate_values(
     }) && candidate_seen
 }
 
+/// Syntax tree of the whole `test` file, for import-aware admission when a
+/// probe parses only the test function body as a fragment.
+pub(super) fn test_module_syntax(index: &RustIndex, test: &TestSummary) -> Option<SyntaxNode> {
+    index
+        .source_syntax
+        .get(index, &test.file)?
+        .tree()
+        .map(|tree| tree.syntax().clone())
+}
+
 /// Walk only syntax executed by the outer function. Item declarations,
 /// closures and async blocks do not execute their bodies by being declared.
 /// Even an invoked nested function stays unresolved here; its body cannot
@@ -8441,7 +8452,9 @@ fn function_calls_resolve(
     let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
         return false;
     };
-    let executable = |node: &SyntaxNode| node_executes_in(node, function.syntax());
+    let file_for_block_on = index.and_then(|index| test_module_syntax(index, test));
+    let executable =
+        |node: &SyntaxNode| node_executes_in(node, function.syntax(), file_for_block_on.as_ref());
     // #17528: a call inside a closure the test binds and then invokes by name
     // runs too. Only plain calls take this wider scope; assertion operands
     // keep the strict boundary below.
@@ -8459,6 +8472,7 @@ fn function_calls_resolve(
             node,
             function.syntax(),
             &callee_runs,
+            file_for_block_on.as_ref(),
         )
     };
     let binding_admitted = |call: &ast::MacroCall| {
@@ -8505,20 +8519,43 @@ fn function_calls_resolve(
                     &|call| executable(call.syntax()) && binding_admitted(call),
                     resolves,
                     &callee_runs,
+                    file_for_block_on.as_ref(),
                 )
         })
 }
 
 /// Both source and synthetic assertion trees obey the same execution boundary.
 /// Constructing an unpolled future does not execute calls in its body.
-pub(super) fn node_executes_in(node: &SyntaxNode, function: &SyntaxNode) -> bool {
+pub(super) fn node_executes_in(
+    node: &SyntaxNode,
+    function: &SyntaxNode,
+    file_for_block_on: Option<&SyntaxNode>,
+) -> bool {
+    let function_body = ast::Fn::cast(function.clone());
+    let admits_async_block = |block: &ast::BlockExpr| {
+        function_body.as_ref().is_some_and(|body| {
+            if let Some(file) = file_for_block_on {
+                crate::analysis::syntax::block_expr_scope_executes(block, body, file)
+            } else if let Some(file) = function.ancestors().last() {
+                crate::analysis::syntax::block_expr_scope_executes(block, body, &file)
+            } else {
+                false
+            }
+        })
+    };
     node.ancestors()
         .skip(1)
         .take_while(|scope| scope != function)
         .all(|scope| {
-            !ast::Item::can_cast(scope.kind())
-                && !ast::ClosureExpr::can_cast(scope.kind())
-                && ast::BlockExpr::cast(scope).is_none_or(|block| block.async_token().is_none())
+            if ast::Item::can_cast(scope.kind()) || ast::ClosureExpr::can_cast(scope.kind()) {
+                return false;
+            }
+            if let Some(block) = ast::BlockExpr::cast(scope)
+                && block.async_token().is_some()
+            {
+                return admits_async_block(&block);
+            }
+            true
         })
 }
 
@@ -8800,7 +8837,7 @@ fn assertion_arguments_resolve_with(
             }
         } else if syntax
             .descendants()
-            .filter(|node| node_executes_in(node, wrapper.syntax()))
+            .filter(|node| node_executes_in(node, wrapper.syntax(), None))
             .any(|node| resolves(node, Some(call.syntax())))
         {
             return true;
@@ -10178,6 +10215,9 @@ fn owner_call_relation_reason_gated(
                 test, owner_name, &impl_type, trait_name, index,
             )
         })
+        // #19634: `use demo::C as D; D::check(..)` names the owner's type
+        // through a renaming import whose spelled path settles on it.
+        || super::call_identity::renamed_type_call_names_owner(index, owner, test)
     {
         RelationReason::DirectOwnerCall
     } else {

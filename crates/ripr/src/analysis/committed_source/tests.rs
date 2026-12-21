@@ -1205,3 +1205,21 @@ fn cargo_markers_without_cachedir_tag_mark_target_as_build_output() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn toolchain_files_are_cargo_authority_inputs() {
+    // #19134 row 6: a dirty toolchain file must be served from `HEAD`, like
+    // a dirty manifest, when committed history is analysed.
+    for path in [
+        "rust-toolchain.toml",
+        "rust-toolchain",
+        "member/rust-toolchain.toml",
+        "Cargo.toml",
+        ".cargo/config.toml",
+    ] {
+        assert!(cargo_authority_input(path.as_bytes()), "{path}");
+    }
+    for path in ["rust-toolchain.md", "docs/toolchain.toml", "README.md"] {
+        assert!(!cargo_authority_input(path.as_bytes()), "{path}");
+    }
+}

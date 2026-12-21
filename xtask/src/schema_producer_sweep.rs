@@ -211,6 +211,15 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         excluded: &[],
     },
     Binding {
+        schema_path: "schemas/ripr/readiness-rehearsal-plan.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: rehearsal_plan_producer_output_conforms_to_the_published_schema in xtask/src/readiness_snapshot/tests.rs validates the receipt the plan producer builds, encoded as `cargo xtask readiness-rehearsal --sha <rev> --plan --json` prints it, and is its own negative experiment (an executing profile, a recorded write, a claimed release cut, the 1.0 version and a 1.0 receipt with no plan block are all refused); the command writes only to stdout and the receipt names the host and the planned commit and tree, so the committed plan is illustrative data kept as an edge fixture",
+        ),
+        edge_fixtures: &["fixtures/readiness-snapshot/rehearsal-receipt.plan.json"],
+        excluded: &[],
+    },
+    Binding {
         schema_path: "schemas/ripr/repo-exposure-summary.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
@@ -2546,7 +2555,12 @@ mod tests {
     fn exempt_rows_name_authorities_that_still_exist() -> Result<(), String> {
         // (name, is_test_fn, source). A helper must be defined and called; a
         // test fn must sit directly under `#[test]`.
-        let pins: [(&str, bool, &str); 6] = [
+        let pins: [(&str, bool, &str); 7] = [
+            (
+                "rehearsal_plan_producer_output_conforms_to_the_published_schema",
+                true,
+                include_str!("readiness_snapshot/tests.rs"),
+            ),
             (
                 "native_muse_fixture_routes_without_inventing_repair",
                 true,

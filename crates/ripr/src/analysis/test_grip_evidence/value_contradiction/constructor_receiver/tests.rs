@@ -46,8 +46,14 @@ fn reading(source: &str) -> Result<(bool, bool), String> {
     if baseline == owner.body.as_str() {
         return Err("the fixture's owner holds the changed text".to_string());
     }
-    let visibility =
-        owner_change_visibility_at_receiver(owner, &baseline, &tests, false, constructors.as_ref());
+    let visibility = owner_change_visibility_at_receiver(
+        owner,
+        &baseline,
+        &tests,
+        false,
+        constructors.as_ref(),
+        None,
+    );
     Ok((
         constructors.is_some(),
         matches!(

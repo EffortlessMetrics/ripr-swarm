@@ -178,6 +178,11 @@ pub(super) fn collect_owners_from_statements(
                 {
                     owner.class_facts.plain = plain;
                     owner.class_facts.no_bases = no_bases;
+                    if owner.class_facts.constructs_own_class
+                        && !super::module_callees::scope_binds_once(&class.body, &owner.name)
+                    {
+                        owner.class_facts.constructs_own_class = false;
+                    }
                 }
                 out.push(owner_from_class(
                     PythonOwnerContext {
@@ -767,6 +772,13 @@ fn owner_from_function(
     } else {
         Vec::new()
     };
+    // A routed handler is followed only through its module's own binding of
+    // the helper (#14150), so it records none.
+    let local_import_callees = if (transparent_decorators || click_command) && !routed_handler {
+        super::module_callees::own_scope_import_callees(context.file, args, body)
+    } else {
+        Vec::new()
+    };
     let constructs_own_class = context.class_context.is_some()
         && classmethod_only
         && super::owner_method_result::constructs_own_class(
@@ -812,6 +824,7 @@ fn owner_from_function(
         route_scope_awaited_callees,
         value_refs,
         alias_callees,
+        local_import_callees,
         module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
@@ -819,7 +832,7 @@ fn owner_from_function(
             direct_statements: direct_expression_statements(context.source, body),
             direct_class_return: direct_class_return(body),
             constructs_own_class,
-            bound_names: super::module_constants::function_bound_names(
+            bound_names: super::module_constants::closure_owner_scope_names(
                 args,
                 body,
                 &text_for_range(context.source, range),
@@ -967,6 +980,7 @@ fn owner_from_class(
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
         alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1023,6 +1037,7 @@ pub(super) fn module_owner(
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
         alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
