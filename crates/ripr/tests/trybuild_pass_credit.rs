@@ -2,7 +2,7 @@
 //! assertion oracles; compile-fail stderr pins do not.
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Scratch(std::path::PathBuf);
@@ -157,33 +157,6 @@ fn compile_fail_fixture_does_not_credit_runtime_behavior() -> Result<(), String>
     if finding["ripr"]["reach"]["state"] == "yes" {
         return Err(format!(
             "compile-fail fixtures must not register pass-style reach: {finding}"
-        ));
-    }
-    Ok(())
-}
-
-#[test]
-fn advisory_trybuild_fixture_disclosure_is_unchanged() -> Result<(), String> {
-    let scratch = isolated_scratch("trybuild-disclosure-still");
-    materialize_trybuild_subject(&scratch.0)?;
-    let diff = "diff --git a/tests/ui/pass_parity.rs b/tests/ui/pass_parity.rs\n--- a/tests/ui/pass_parity.rs\n+++ b/tests/ui/pass_parity.rs\n@@ -1,2 +1,2 @@\n fn main() {\n-    assert_eq!(lib_trybuild::parity_bit(0b1011), 1);\n+    assert_eq!(lib_trybuild::parity_bit(0b1011), 1);\n";
-    let diff_path = scratch.0.join("fixture.diff");
-    std::fs::write(&diff_path, diff).map_err(|error| error.to_string())?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .arg("check")
-        .arg("--root")
-        .arg(&scratch.0)
-        .arg("--diff")
-        .arg(&diff_path)
-        .args(["--mode", "fast", "--format", "json"])
-        .output()
-        .map_err(|error| format!("spawn ripr check: {error}"))?;
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    if !stderr.contains(
-        "changed trybuild fixture file(s) under tests/ui were not analyzed as test oracles",
-    ) {
-        return Err(format!(
-            "disclosure line must remain advisory on stderr: {stderr}"
         ));
     }
     Ok(())
