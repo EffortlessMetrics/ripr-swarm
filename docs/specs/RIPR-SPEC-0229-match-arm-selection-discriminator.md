@@ -589,8 +589,10 @@ implies but does not spell out:
   anywhere but the scrutinee's enum, or globs a module (`use consts::*`)
   without also bringing the name in from the enum (`use Kind::*`,
   `use self::Kind::{Alpha, Beta}`). Imports from the enum keep the reading.
-  The module-glob refusal is conservative: `use prelude::*` where `prelude`
-  re-exports the variants loses credit for a discriminating test;
+  A glob rooted at `std`, `core` or `alloc`, or of another type's variants,
+  does not count. The module-glob refusal is conservative: `use prelude::*`
+  where `prelude` re-exports the variants loses credit for a discriminating
+  test;
 - an import counts as bringing the name in "as a variant" only when its
   enclosing module or block holds the test, so a `use demo::Kind::*` inside a
   sibling `mod m { .. }` does not exempt `use demo::consts::*` (#19659);

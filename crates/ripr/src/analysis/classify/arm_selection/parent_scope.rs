@@ -279,13 +279,20 @@ fn binds_outside_enum(uses: &[UsePath], query: &ParentQuery<'_>) -> bool {
     query.module_glob_counts
         && !enum_brings_name
         && uses.iter().any(|import| {
+            // A glob of another type's variants (`Other::*`) is read by the
+            // caller's own-scope rules, and the standard library declares no
+            // CamelCase constant: `use std::collections::*;` beside the
+            // tests cannot rebind a variant's name (#19659 review).
             let mut segments = import.path.rsplit("::");
+            let root = import.path.trim_start_matches("::");
+            let root = root.split("::").next().unwrap_or("");
             import.alias.is_none()
                 && segments.next() == Some("*")
-                && !matches!(segments.next(), Some("super" | "self"))
-                && !segments
-                    .next()
-                    .is_some_and(|seg| seg.starts_with(|ch: char| ch.is_ascii_uppercase()))
+                && !segments.next().is_some_and(|module| {
+                    matches!(module, "super" | "self")
+                        || module.starts_with(|ch: char| ch.is_ascii_uppercase())
+                })
+                && !matches!(root, "std" | "core" | "alloc")
         })
 }
 

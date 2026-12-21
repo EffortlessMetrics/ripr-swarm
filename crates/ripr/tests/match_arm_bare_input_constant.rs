@@ -521,3 +521,28 @@ fn a_constant_declared_by_the_parent_is_not_read_as_the_variant() -> Result<(), 
     let items = "#[allow(non_upper_case_globals)]\nconst Beta: Kind = Kind::Alpha;\n";
     assert_not_exposed("parent const", &parent_classes(items, 1)?)
 }
+
+/// #19659 review: a standard-library glob in the mounted parent
+/// (`use std::collections::*;`) cannot rebind a variant's name, so a variant
+/// that reaches the tests through the parent's own `use super::*` keeps its
+/// reading.
+#[test]
+fn a_standard_library_glob_in_the_parent_keeps_the_variant_reading() -> Result<(), String> {
+    let lib = "use Kind::*;\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    let a = "use std::collections::*;\n#[allow(unused_imports)]\nuse super::*;\n#[cfg(test)]\nmod tests;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 7);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[("src/a.rs", a), ("src/a/tests.rs", tests)],
+    )?;
+    if classes.iter().any(|class| class != "exposed") {
+        return Err(format!(
+            "std glob in the parent read {classes:?} (want exposed)"
+        ));
+    }
+    Ok(())
+}
