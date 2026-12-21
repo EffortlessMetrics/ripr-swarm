@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const SIZE_JS: &str = "export function pad(size) {\n  return size > 21;\n}\n";
 const NODE_TEST_JS: &str = "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\n";
 const UVU_TEST_JS: &str = "import { test } from 'uvu';\nimport * as assert from 'uvu/assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\ntest.run();\n";
+const MULTILINE_NODE_TEST_JS: &str = "import {\n  test,\n} from 'node:test';\nimport assert from 'node:assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\n";
+const MIXED_NODE_TEST_JS: &str = "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { pad } from '../src/size.js';\ntest('pads', () => {\n  assert.equal(pad(30), true);\n  assert.equal(pad(5), false);\n});\ndescribe.skip('pads suite', () => {});\n";
 const DIFF: &str = "diff --git a/src/size.js b/src/size.js
 --- a/src/size.js
 +++ b/src/size.js
@@ -85,6 +87,34 @@ fn node_test_suite_under_a_dispatching_script_verifies_with_node_test() -> Resul
     if json.contains("pnpm test --") {
         return Err(format!(
             "must not forward the file through scripts.test: {json}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn multiline_node_test_import_under_a_dispatching_script_verifies_with_node_test()
+-> Result<(), String> {
+    let subject = Subject::create("pnpm run /^test:/", MULTILINE_NODE_TEST_JS)?;
+    let json = subject.check_json()?;
+    if !json.contains("node --test test/size.test.js") {
+        return Err(format!(
+            "expected a node --test verify command for a multi-line import in: {json}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_harness_global_file_gets_no_node_test_command() -> Result<(), String> {
+    let subject = Subject::create("pnpm run /^test:/", MIXED_NODE_TEST_JS)?;
+    let json = subject.check_json()?;
+    if !json.contains("src/size.js") {
+        return Err(format!("expected the size.js finding to remain: {json}"));
+    }
+    if json.contains("node --test") || json.contains("pnpm test --") {
+        return Err(format!(
+            "expected no direct verify command for a mixed harness-global file: {json}"
         ));
     }
     Ok(())

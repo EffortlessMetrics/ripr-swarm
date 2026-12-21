@@ -1329,6 +1329,48 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
 }
 
 #[test]
+fn node_test_registration_reads_a_multiline_import() {
+    // #19946: the import clause may span lines; the binding is still `test`.
+    let bindings = node_test_registration_bindings(
+        "import {\n  test,\n} from 'node:test';\ntest('pads', () => {});\n",
+    );
+    assert!(node_test_registration_line(
+        "test('pads', () => {",
+        &bindings
+    ));
+    let aliased = node_test_registration_bindings(
+        "import {\n  test as check,\n  describe,\n} from 'node:test';\n",
+    );
+    assert!(node_test_registration_line(
+        "check('pads', () => {",
+        &aliased
+    ));
+    assert!(node_test_registration_line(
+        "describe('pads', () => {",
+        &aliased
+    ));
+    assert!(!node_test_registration_line(
+        "test('pads', () => {",
+        &aliased
+    ));
+}
+
+#[test]
+fn unbound_registration_call_withholds_the_direct_command() {
+    // #19946: an imported `test` plus a bare harness-global `describe.skip`
+    // is not runnable under a bare `node --test`.
+    let mixed = "import { test } from 'node:test';\ntest('pads', () => {});\ndescribe.skip('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(mixed);
+    assert!(has_unbound_registration_call(mixed, &bindings));
+    let bound = "import { test, describe } from 'node:test';\ntest('pads', () => {});\ndescribe.skip('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(bound);
+    assert!(!has_unbound_registration_call(bound, &bindings));
+    let elsewhere = "import { test } from 'node:test';\nimport { describe } from 'vitest';\ntest('pads', () => {});\ndescribe('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(elsewhere);
+    assert!(!has_unbound_registration_call(elsewhere, &bindings));
+}
+
+#[test]
 fn a_missing_test_script_cannot_take_a_file() {
     assert!(manifest_test_script_cannot_forward_file(r#"{"name":"x"}"#));
     assert!(manifest_test_script_cannot_forward_file(

@@ -515,18 +515,28 @@ fn js_test_registered_through_node_test(
         return false;
     };
     let bindings = node_test_registration_bindings(&text);
+    if has_unbound_registration_call(&text, &bindings) {
+        return false;
+    }
     let Some(line) = text.lines().nth(test_line - 1) else {
         return false;
     };
     node_test_registration_line(line, &bindings)
 }
 
+const REGISTRATION_NAMES: [&str; 4] = ["test", "it", "describe", "suite"];
+
 /// Whether the call that opens `line` names one of `bindings`
 /// (`test('x', ...)`, `it.only('x', ...)`, `nt.test('x', ...)`).
 fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
-    let Some(open) = line.find('(') else {
-        return false;
-    };
+    registration_callee(line)
+        .is_some_and(|callee| bindings.iter().any(|binding| binding == &callee))
+}
+
+/// The callee that opens `line`, with a `.only`/`.skip`/`.todo` modifier
+/// stripped (`describe.skip('x', ...)` reads as `describe`).
+fn registration_callee(line: &str) -> Option<String> {
+    let open = line.find('(')?;
     let head = line[..open].trim_end();
     let start = head
         .rfind(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.')))
@@ -535,16 +545,90 @@ fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
     for modifier in [".only", ".skip", ".todo"] {
         callee = callee.strip_suffix(modifier).unwrap_or(callee);
     }
-    !callee.is_empty() && bindings.iter().any(|binding| binding == callee)
+    if callee.is_empty() {
+        None
+    } else {
+        Some(callee.to_string())
+    }
+}
+
+/// Statements of `text` joined across lines, so a clause that spans lines
+/// (`import {\n test,\n} from 'node:test';`) reads as one statement. A
+/// statement ends at its `;`; a trailing statement without one is kept.
+fn logical_statements(text: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if current.is_empty() && line.starts_with("//") {
+            continue;
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(line);
+        if raw.contains(';') {
+            statements.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        statements.push(current);
+    }
+    statements
+}
+
+fn contains_word(text: &str, word: &str) -> bool {
+    text.split(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+        .any(|token| token == word)
+}
+
+/// Is `name` bound by an import, `require`, or declaration outside
+/// `node:test` (for example `import { describe } from 'vitest'` or a local
+/// `function describe`)? Such a name is not a harness global.
+fn registration_name_bound_elsewhere(text: &str, name: &str) -> bool {
+    logical_statements(text).iter().any(|statement| {
+        let statement = statement.trim();
+        if statement.contains("'node:test'") || statement.contains("\"node:test\"") {
+            return false;
+        }
+        (statement.starts_with("import ")
+            || statement.contains("require(")
+            || statement.starts_with("const ")
+            || statement.starts_with("let ")
+            || statement.starts_with("var ")
+            || statement.starts_with("function "))
+            && contains_word(statement, name)
+    })
+}
+
+/// Does the file call a bare registration name (`test`, `it`, `describe`,
+/// `suite`, with an optional modifier) that no `node:test` binding and no
+/// other local binding supplies? #19946: under `node --test <file>` that
+/// bare call is not defined, so a file that mixes an imported registration
+/// with a harness global offers no direct command.
+fn has_unbound_registration_call(text: &str, bindings: &[String]) -> bool {
+    text.lines().any(|raw| {
+        let line = raw.trim();
+        if line.starts_with("//") {
+            return false;
+        }
+        let Some(callee) = registration_callee(line) else {
+            return false;
+        };
+        REGISTRATION_NAMES.contains(&callee.as_str())
+            && !bindings.iter().any(|binding| binding == &callee)
+            && !registration_name_bound_elsewhere(text, &callee)
+    })
 }
 
 /// The local names a JavaScript file binds to `node:test`'s registration
-/// functions, read from single-line `import` and `require` statements.
+/// functions, read from `import` and `require` statements, including an
+/// import clause that spans several lines (#19946).
 fn node_test_registration_bindings(text: &str) -> Vec<String> {
     const REGISTRATION: [&str; 4] = ["test", "it", "describe", "suite"];
     let mut bindings = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
+    for statement in logical_statements(text) {
+        let line = statement.trim();
         if line.starts_with("//")
             || !(line.contains("'node:test'") || line.contains("\"node:test\""))
         {
