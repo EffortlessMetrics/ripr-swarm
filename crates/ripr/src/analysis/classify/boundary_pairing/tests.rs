@@ -3199,6 +3199,43 @@ fn callback_assertion_without_owner_does_not_line_fallback_pair() {
 }
 
 #[test]
+fn same_line_sibling_assertion_keeps_its_own_spaced_owner_call() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(gate(10), true); assert_eq!(gate (9), true);";
+    let mut second = exact("assert_eq!(gate (9), true);");
+    second.line = 2;
+    let mut first = exact("assert_eq!(gate(10), true);");
+    first.line = 2;
+    let mut test = test_summary(
+        "siblings",
+        body,
+        vec![
+            call("gate", "assert_eq!(gate(10), true);"),
+            call("gate", "assert_eq!(gate (9), true);"),
+        ],
+        vec![first, second],
+        &["9", "10"],
+    );
+    test.end_line = 3;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 2,
+            text: "assert_eq!(gate (9), true); | exact input input = 9; literal operand 9 = 9"
+                .to_string(),
+            value: "input == 9".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        "the spaced second assert on a shared row must pair with its own owner call"
+    );
+}
+
+#[test]
 fn wrapped_assertions_on_a_different_call_stay_unpaired() {
     let probe = predicate_probe("input >= 10");
     let owner = gate_owner();

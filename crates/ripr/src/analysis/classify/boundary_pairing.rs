@@ -1257,23 +1257,26 @@ fn pairing_assertion_subject_text(
     owner: &str,
     test: &TestSummary,
 ) -> String {
-    let owner_call = format!("{owner}(");
-    for text in [
-        assertion.text.as_str(),
-        physical_assertion_text(test, assertion).as_str(),
-    ] {
-        if let Some(oracle) = crate::analysis::extract::assertion_oracle_text(text)
-            && oracle.contains(&owner_call)
-        {
+    let physical = physical_assertion_text(test, assertion);
+    if let Some(oracle) = crate::analysis::extract::assertion_oracle_text(&assertion.text) {
+        // A stored opening line without the balanced macro closer must read
+        // continuation rows from the test body (#19887). A complete same-line
+        // invocation (including spaced `band (9)` spellings) is authoritative
+        // and must not pick a sibling assertion on the shared row.
+        let opening_only = assertion.text.lines().count() == 1
+            && !assertion.text.contains(')')
+            && physical.len() > assertion.text.len();
+        if !opening_only {
             return oracle;
         }
     }
-    crate::analysis::extract::assertion_oracle_text(&assertion.text)
-        .or_else(|| {
-            crate::analysis::extract::assertion_oracle_text(&physical_assertion_text(
-                test, assertion,
-            ))
-        })
+    let owner_call = format!("{owner}(");
+    if let Some(oracle) = crate::analysis::extract::assertion_oracle_text(&physical)
+        && oracle.contains(&owner_call)
+    {
+        return oracle;
+    }
+    crate::analysis::extract::assertion_oracle_text(&physical)
         .unwrap_or_else(|| assertion.text.lines().next().unwrap_or("").to_string())
 }
 
