@@ -196,7 +196,9 @@ fn the_integer_reading_does_not_widen() {
         "pub fn f(a: u32) -> u32 {\n    if !(a == 0) {\n        return 1;\n    }\n    2\n}\n",
         "pub fn f(a: u32) -> f64 {\n    if a == 0 {\n        return 1.0;\n    }\n    2.0\n}\n",
     ] {
-        assert!(ClosedOwner::read(source, "f").is_none(), "{source}");
+        // The integer rule alone: the integer-guard reading (#19534, second
+        // slice) reads the last two with an opaque tail.
+        assert!(ClosedOwner::read_ints(source, "f").is_none(), "{source}");
     }
     assert!(ClosedOwner::read_ints(NORMALIZED, "normalized").is_none());
     assert!(ClosedChange::current(NORMALIZED, "normalized").is_none());

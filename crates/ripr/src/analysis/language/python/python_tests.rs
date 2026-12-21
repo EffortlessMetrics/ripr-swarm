@@ -982,6 +982,7 @@ fn verify_command_quotes_shell_metacharacters_and_leaves_plain_paths_raw() -> Re
             relation: PythonRelationKind::SyntacticCall,
             forwarder: None,
         }],
+        None,
         false,
     )
     .ok_or_else(|| "weak pytest relation should still place a repair".to_string())?;
@@ -1046,6 +1047,7 @@ fn verify_command_quotes_shell_metacharacters_and_leaves_plain_paths_raw() -> Re
             relation: PythonRelationKind::SyntacticCall,
             forwarder: None,
         }],
+        None,
         false,
     )
     .ok_or_else(|| "weak unittest relation should still place a repair".to_string())?;

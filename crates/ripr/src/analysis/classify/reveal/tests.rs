@@ -10633,3 +10633,147 @@ fn a_wrapped_comparison_in_a_test_helper_is_withheld() -> Result<(), String> {
     assert!(!judge(wrapped, 9, &body));
     Ok(())
 }
+
+/// #20007: a helper's expected side taken from a helper parameter (`want`)
+/// reads as literals when every call of that helper in the test passes
+/// literals at that position. Any other argument, a rebinding of the
+/// parameter, a second helper body or a call the reader cannot place keeps
+/// the #19658 withhold.
+#[test]
+fn a_helper_parameter_fed_only_literals_keeps_the_plain_verdict() -> Result<(), String> {
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let assertion = r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", want));"#;
+    let check = format!("fn check(b: &Bag, want: &[u32]) {{\n    {assertion}\n}}");
+    let flipped = format!("fn check(want: &[u32], b: &Bag) {{\n    {assertion}\n}}");
+    let rebinding = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    let want = &make_bag(20).items;\n    {assertion}\n}}"
+    );
+    let pattern_bound = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    if let Some(want) = other(b) {{\n        {assertion}\n    }}\n}}"
+    );
+    let arm_bound = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    match other(b) {{\n        want => {{ {assertion} }}\n    }}\n}}"
+    );
+    let tuple_bound = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    let (_, want) = (1, other(b));\n    {assertion}\n}}"
+    );
+    let labelled = format!("fn check(b: &Bag, want: &[u32], label: &str) {{\n    {assertion}\n}}");
+    let other_check = "fn check(b: &Bag) -> bool { b.items.is_empty() }".to_owned();
+    let judge = |helpers: &[&str], body: &str| {
+        let bodies = |name: &str| -> Vec<String> {
+            if name == "check" {
+                return helpers.iter().map(|helper| (*helper).to_owned()).collect();
+            }
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let test = TestSummary {
+            start_line: 1,
+            end_line: 5,
+            ..test_with_body_assertions(
+                "t",
+                body,
+                vec![OracleFact {
+                    line: 9,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        field_collection_wrapped_side_owner_dependent(
+            "items",
+            FieldReadMode {
+                count_reads: true,
+                append_write: true,
+            },
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    let test = |calls: &str| format!("fn t() {{\nlet c = make_bag(21);\n{calls}\n}}");
+    for (helpers, calls, withheld) in [
+        (vec![check.as_str()], "check(&c, &[21]);", false),
+        (vec![check.as_str()], "check(&c, &vec![21]);", false),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\ncheck(&c, &[21u32, 0x2],);",
+            false,
+        ),
+        (vec![flipped.as_str()], "check(&[21], &c);", false),
+        // A non-literal argument may be a value that ran the owner.
+        (
+            vec![check.as_str()],
+            "check(&c, &make_bag(20).items);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "let exp = vec![21];\ncheck(&c, &exp);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\ncheck(&c, &make_bag(20).items);",
+            true,
+        ),
+        // The argument at the parameter's position decides, not any literal.
+        (vec![flipped.as_str()], "check(&c, &[21]);", true),
+        // The helper rebinds the parameter before the assertion.
+        (vec![rebinding.as_str()], "check(&c, &[21]);", true),
+        // Any other binding form that may shadow the parameter (#20015).
+        (vec![pattern_bound.as_str()], "check(&c, &[21]);", true),
+        (vec![arm_bound.as_str()], "check(&c, &[21]);", true),
+        (vec![tuple_bound.as_str()], "check(&c, &[21]);", true),
+        // Two bodies under the helper's name: ripr cannot tell which runs.
+        (
+            vec![check.as_str(), check.as_str()],
+            "check(&c, &[21]);",
+            true,
+        ),
+        // A method call is not the free helper call.
+        (vec![check.as_str()], "c.check(&c, &[21]);", true),
+        // A call with a different argument count is not read.
+        (vec![check.as_str()], "check(&c, &[21], 3);", true),
+        // A masked string or char argument is still an argument (#20015).
+        (
+            vec![labelled.as_str()],
+            r#"check(&c, &[21], "case");"#,
+            false,
+        ),
+        (
+            vec![labelled.as_str()],
+            r#"check(&c, &[21], "case",);"#,
+            false,
+        ),
+        // Two different bodies under the name, one without the assertion.
+        (
+            vec![check.as_str(), other_check.as_str()],
+            "check(&c, &[21]);",
+            true,
+        ),
+        // Any other use of the helper name may pass other arguments.
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\nself::check(&c, &make_bag(20).items);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\ncheck::<u32>(&c, &make_bag(20).items);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\nlet f = check;\nf(&c, &make_bag(20).items);",
+            true,
+        ),
+    ] {
+        assert_eq!(judge(&helpers, &test(calls)), withheld, "{calls}");
+    }
+    Ok(())
+}

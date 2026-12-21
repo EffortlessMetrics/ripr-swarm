@@ -38,6 +38,9 @@ use crate::domain::{
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
+#[path = "transitive_reach/cross_module_dispatch_table.rs"]
+mod cross_module_dispatch_table;
+
 const MAX_TRANSITIVE_DEPTH: usize = 5;
 const ANALYZER_ROUTE: &str = "analysis/python-same-class-transitive-reach";
 const ENCLOSING_FACTORY_ROUTE: &str = "analysis/python-enclosing-factory-reach";
@@ -274,7 +277,13 @@ fn apply_value_reference_limit(
     owners: &[PythonOwner],
     tests: &[PythonTest],
 ) {
-    let Some((referrer, witness)) = find_value_reference_witness(owner, owners, tests) else {
+    let Some((referrer, witness)) =
+        find_value_reference_witness(owner, owners, tests).or_else(|| {
+            cross_module_dispatch_table::find_cross_module_dispatch_table_witness(
+                owner, owners, tests,
+            )
+        })
+    else {
         return;
     };
     finding.static_limit_kind = Some(StaticLimitKind::PythonTransitiveReachUnresolved);

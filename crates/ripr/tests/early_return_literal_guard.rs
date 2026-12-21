@@ -870,9 +870,9 @@ fn base_parity_rows() -> Vec<(Row, ExposureClass)> {
             ),
             ReachableUnrevealed,
         ),
-        // Integer guards with float, bool and string returns: the integer
-        // reading cannot read the payload, and the `&str` reading refuses an
-        // integer parameter.
+        // Integer guards with float, bool and string returns: only the
+        // integer-guard reading (#19534, `early_return_int_guard.rs`) reads
+        // the float and bool payloads; neither other reading does.
         (
             shape(
                 "int_guard_f64",
@@ -882,7 +882,7 @@ fn base_parity_rows() -> Vec<(Row, ExposureClass)> {
                 ("1.0", "0.0"),
                 "assert_eq!(calc(0), 1.0);",
             ),
-            WeaklyExposed,
+            Exposed,
         ),
         (
             shape(
@@ -893,7 +893,7 @@ fn base_parity_rows() -> Vec<(Row, ExposureClass)> {
                 ("1.0", "0.0"),
                 "assert_eq!(calc(0), 0.0);",
             ),
-            WeaklyExposed,
+            Exposed,
         ),
         (
             shape(
@@ -915,7 +915,7 @@ fn base_parity_rows() -> Vec<(Row, ExposureClass)> {
                 ("true", "false"),
                 "assert_eq!(calc(0), true);",
             ),
-            WeaklyExposed,
+            Exposed,
         ),
         (
             shape(
