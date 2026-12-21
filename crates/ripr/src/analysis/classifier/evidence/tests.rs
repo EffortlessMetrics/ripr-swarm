@@ -571,6 +571,13 @@ fn a_sibling_field_that_may_exit_keeps_return_value_below_exposed() -> Result<()
         class_for("[Row { total: { std::process::exit(0) } }, Row { total: a + b }]")?,
         ExposureClass::ReachableUnrevealed
     );
+    // A field that only may exit keeps the #8084 demotion.
+    assert_eq!(
+        class_for(
+            "[Row { total: { if a > 100 { std::process::exit(0) } 0 } }, Row { total: a + b }]"
+        )?,
+        ExposureClass::WeaklyExposed
+    );
     assert_eq!(
         class_for("[Row { total: 0 }, Row { total: a + b }]")?,
         ExposureClass::Exposed
