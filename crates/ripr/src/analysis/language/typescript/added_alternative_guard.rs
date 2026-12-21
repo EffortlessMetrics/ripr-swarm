@@ -131,8 +131,12 @@ impl AddedAlternative {
                 return false;
             };
             return plain_string_literal(argument.trim()).is_some_and(|value| {
-                let value = value.to_lowercase();
-                needles.iter().any(|needle| needle.to_lowercase() == value)
+                case_fold_stable(&value) && {
+                    let value = value.to_lowercase();
+                    needles
+                        .iter()
+                        .any(|needle| case_fold_stable(needle) && needle.to_lowercase() == value)
+                }
             });
         }
         self.matches_widened(argument)
@@ -179,13 +183,33 @@ fn contains_needle(needles: Option<&[String]>, case_insensitive: bool, text: &st
         return false;
     };
     if case_insensitive {
+        // The fold compares lowercase forms, which matches JavaScript only
+        // for text whose case maps round-trip (#20052).
+        if !case_fold_stable(text) {
+            return false;
+        }
         let text = text.to_lowercase();
         needles
             .iter()
-            .any(|needle| text.contains(&needle.to_lowercase()))
+            .any(|needle| case_fold_stable(needle) && text.contains(&needle.to_lowercase()))
     } else {
         needles.iter().any(|needle| text.contains(needle.as_str()))
     }
+}
+
+/// Whether comparing `text` by its lowercase form agrees with every case
+/// change JavaScript may apply before the compare (`toUpperCase`,
+/// `toLowerCase`, a regex `i` flag): each character's lowercase and
+/// uppercase forms must map back onto each other. KELVIN SIGN `K` lowercases
+/// to `k` but `toUpperCase` leaves it as itself, so `"K".toUpperCase()` never
+/// holds `K`; such text is not read as matching under a fold (#20052).
+/// Refusing only withholds credit.
+fn case_fold_stable(text: &str) -> bool {
+    text.chars().all(|ch| {
+        let lower: String = ch.to_lowercase().collect();
+        let upper: String = ch.to_uppercase().collect();
+        lower.to_uppercase() == upper && upper.to_lowercase() == lower
+    })
 }
 
 /// Array methods whose result depends on which elements match the input.

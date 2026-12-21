@@ -639,6 +639,29 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'B'",
             "weakly_exposed",
         ),
+        // #20052: KELVIN SIGN lowercases to `k`, but `toUpperCase` keeps
+        // it, so the folded result never holds `K`.
+        (
+            "upper-kelvin-stays-withheld",
+            r#"s.toUpperCase()"#,
+            r#"s.toUpperCase().replace(/K/g, "X")"#,
+            "'\u{212A}'",
+            "weakly_exposed",
+        ),
+        (
+            "upper-search-kelvin-stays-withheld",
+            r#"["A"].includes(s.toUpperCase())"#,
+            r#"["A", "K"].includes(s.toUpperCase())"#,
+            "'\u{212A}'",
+            "weakly_exposed",
+        ),
+        (
+            "upper-ascii-k-exposed",
+            r#"s.toUpperCase()"#,
+            r#"s.toUpperCase().replace(/K/g, "X")"#,
+            "'k'",
+            "exposed",
+        ),
         (
             "sticky-after-earlier-replace-stays-withheld",
             r#"s.replace(/x/g, ";")"#,

@@ -3097,7 +3097,10 @@ its activating set only where the earlier chain is read exactly (#17589).
 Walking back from the appended call: a `trim` step keeps the set unless a
 needle holds whitespace; a replace whose pattern matches a needle may remove
 it and stops the widening; a case change keeps only needles already in its
-case and folds the comparison (none left means never activated); an earlier
+case and folds the comparison (none left means never activated; a folded
+comparison reads no text whose characters' lowercase and uppercase forms do
+not map back onto each other, such as KELVIN SIGN `K`, which `toUpperCase`
+keeps although it lowercases to `k`, #20052); an earlier
 replace adds its pattern needles only when its replacement is a plain string
 without `$`, or an arrow function whose body is a plain string (where a `$` is
 literal text, #19614), that holds a current needle, compared case-sensitively unless the
