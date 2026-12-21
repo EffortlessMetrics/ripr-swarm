@@ -527,15 +527,19 @@ wrong credits.
    every later invocation; an exit some path can skip (one branch, a closure or
    nested function) does not count. Helpers are read beside the test, in its
    body, and in an enclosing module imported by `use super::*` or `use
-   super::name`, never from another file. A macro operand calling one refuses
-   its own assertion. An asserted operand that discards the owner's value (`*
+   super::name`, never from another file. A macro operand calling one refuses its own assertion. An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
    on the call or a name bound to it) is no boundary observation. A table cell
    reads like a plain literal: a cell both versions return alike (`[(0, 0)]`
    for `qty * 2` changed to `qty * 3`) credits nothing, and a test whose every
    owner call passes an unresolved cast (`over(-1i64 as u32)`) has no resolved
    activating input; a cast of an integer literal whose value the target type
-   keeps (`10u8 as u32`) is resolved. A two-operand `&&`/`||` owner whose other
+   keeps (`10u8 as u32`) is resolved. The word `as` inside a string, byte
+   string, raw string or character literal of an argument
+   (`over("sold as is")`) is not a cast (#19606). A test body that holds any
+   comment, and an argument that leaves a string open, keep the raw text: the
+   argument split is not comment-aware, so a quote inside a comment could
+   otherwise hide a real cast. A two-operand `&&`/`||` owner whose other
    operand is an unchanged comparison reads like one guarded by a Boolean
    parameter: the changed operand counts only on a pinned call where the other
    operand lets it decide. A row value counts
@@ -4392,7 +4396,11 @@ assertions. This repair shares the existing callback without that larger migrati
     not withhold
     `exposed`, while a helper in the parent module reached by `use super::*`
     that exits at its top level does. A `10u8 as u32` row is read as `10`
-    but, since #16114, pairs with no assertion.
+    but, since #16114, pairs with no assertion. Also stays `exposed` (#19606):
+    a string argument that says `as` (`over("sold as is")` for an owner
+    returning `s.len() >= 10`). `over(("as", -1i64 as u32).1)`,
+    `over(/* as */ -1i64 as u32)` and
+    `over(/* a, " */ -1i64 as u32 /* " */)` stay below `exposed`.
     Also none of these reads `exposed` (#19595): a folded oracle through a
     crate-qualified owner call whose identity the shared call identity
     resolves (`crate::over(q) as u32 * 0`), through a folded `let` name inside
@@ -4472,7 +4480,9 @@ assertions. This repair shares the existing callback without that larger migrati
 - Literal-row honesty (#19523): `crates/ripr/tests/literal_row_honesty.rs`
   (one refusal case per shape above and the controls that stay `exposed`,
   each checked against a compiled run of the changed and the original owner)
-  and the evidence-promotion honesty corpus cases `rust_literal_row_*`.
+  and the evidence-promotion honesty corpus cases `rust_literal_row_*`. The
+  #19606 rows (a string argument that says `as`, and the casts that keep
+  their refusal) sit in the same file.
 
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`
