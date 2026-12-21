@@ -3107,6 +3107,246 @@
       ]
     },
     {
+      "id": "rust_literal_row_shadowed_owner_predicate",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_shadowed_owner",
+      "vector": "a_use_in_a_for_row_body_rebinds_the_owner_so_the_rows_never_reach_it",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_shadowed_owner_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_shadowed_owner",
+      "vector": "a_use_in_a_for_row_body_rebinds_the_owner_so_the_rows_never_reach_it",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_folded_oracle_predicate",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_folded_oracle",
+      "vector": "an_asserted_value_multiplied_by_zero_observes_no_boundary",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_early_exit_predicate",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_early_exit",
+      "vector": "a_helper_that_exits_the_process_before_the_pins_keeps_them_from_running",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_early_exit_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_early_exit",
+      "vector": "a_helper_that_exits_the_process_before_the_pins_keeps_them_from_running",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_zero_cell_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_zero_cell",
+      "vector": "a_zero_table_cell_returns_the_same_value_on_both_versions",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_nested_unrelated_item_predicate_control",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_nested_unrelated_item",
+      "vector": "an_unrelated_const_in_a_for_row_body_cannot_rebind_the_owner_so_the_rows_stay_credited",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_nested_unrelated_item_return_value_control",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_nested_unrelated_item",
+      "vector": "an_unrelated_const_in_a_for_row_body_cannot_rebind_the_owner_so_the_rows_stay_credited",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_cast_argument_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_cast_argument",
+      "vector": "a_cast_argument_has_no_resolved_activating_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "infection_unknown"
+        },
+        {
+          "type": "maximum_class",
+          "class": "infection_unknown"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_short_circuit_operand_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_short_circuit_operand",
+      "vector": "the_other_and_operand_is_false_so_the_changed_operand_never_decides",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "propagation_unknown"
+        },
+        {
+          "type": "maximum_class",
+          "class": "propagation_unknown"
+        }
+      ]
+    },
+    {
       "id": "rust_json_unrelated_equality",
       "language": "rust",
       "tier": "pure",
