@@ -1299,3 +1299,121 @@ fn attributes_and_string_keys_are_separate_selectors() -> Result<(), String> {
     ));
     Ok(())
 }
+
+/// #18735: list-literal return edits select changed indices only.
+#[test]
+fn list_literal_return_edits_select_changed_indices() -> Result<(), String> {
+    const SOURCE: &str = "class View:\n    def pairs(self):\n        return [10, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), SOURCE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    let line = SOURCE.lines().nth(2).ok_or("expected the return line")?;
+    assert_eq!(
+        changed_result_selectors(Some(SOURCE), owner, 3, line, Some("        return [20, 7]")),
+        Some(vec!["#0".to_string()])
+    );
+    assert_eq!(
+        changed_result_selectors(Some(SOURCE), owner, 3, line, Some("        return [10, 8]")),
+        Some(vec!["#1".to_string()])
+    );
+    assert_eq!(line_selectors("    return [10, 7]"), vec!["#0", "#1"]);
+    assert!(oracle_reads_result_local(
+        "assert response[0] == 10",
+        "response",
+        Some(&["#0".to_string()])
+    ));
+    assert!(!oracle_reads_result_local(
+        "assert response[1] == 7",
+        "response",
+        Some(&["#0".to_string()])
+    ));
+    Ok(())
+}
+
+/// #18735 fail-closed controls for list-index selectors.
+#[test]
+fn list_literal_index_selectors_fail_closed() -> Result<(), String> {
+    const SOURCE: &str = "class View:\n    def pairs(self):\n        return [10, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), SOURCE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    let line = SOURCE.lines().nth(2).ok_or("expected the return line")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            line,
+            Some("        return [10, 7, 8]")
+        ),
+        Some(vec![])
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            line,
+            Some("        return [*items, 7]")
+        ),
+        Some(vec![])
+    );
+    assert!(line_selectors("    return [{\"k\": 1}]").is_empty());
+    assert!(!oracle_reads_result_local(
+        "assert response[9] == 1",
+        "response",
+        Some(&["#0".to_string()])
+    ));
+    Ok(())
+}
+
+/// #18735: `setattr` attribute names survive nested commas in the first argument.
+#[test]
+fn setattr_selector_uses_depth_zero_comma_scan() {
+    assert_eq!(
+        line_selectors("    setattr(get_obj(x, y), \"attr\", v)"),
+        vec![".attr"]
+    );
+    assert_eq!(
+        line_selectors("    setattr(obj, \"a, b\", v)"),
+        vec![".a, b"]
+    );
+    assert!(line_selectors("    setattr(obj, \"a\"), \"b\", v)").is_empty());
+    assert!(line_selectors("    setattr(obj, \"a\", v, extra)").is_empty());
+    assert_eq!(line_selectors("    setattr(obj, \"a\", v)"), vec![".a"]);
+}
+
+/// #18735: large owners with plain assignments do not re-scan every later line.
+#[test]
+fn thousand_assignment_owner_selector_scan_is_bounded() -> Result<(), String> {
+    use std::time::{Duration, Instant};
+
+    let mut source = String::from("class View:\n    def build(self):\n        seed = 1\n");
+    for index in 1..1000 {
+        source.push_str(&format!("        v{index} = v{}\n", index - 1));
+    }
+    source.push_str("        out[\"k\"] = v999\n        return out\n");
+    let owners = extract_owners(Path::new("src/view.py"), &source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let new_line = "        seed = 2";
+    let old_line = "        seed = 1";
+    let started = Instant::now();
+    for _ in 0..5 {
+        let _ = changed_result_selectors(Some(&source), owner, 3, new_line, Some(old_line));
+    }
+    let elapsed = started.elapsed() / 5;
+    eprintln!("selector_scan_1000_assignments_per_call={elapsed:?} (#18735 timing probe)");
+    if elapsed > Duration::from_millis(250) {
+        return Err(format!(
+            "selector scan for a 1,000-assignment owner took {elapsed:?} per call"
+        ));
+    }
+    Ok(())
+}

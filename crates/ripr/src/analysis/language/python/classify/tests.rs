@@ -149,6 +149,32 @@ fn unittest_list_equal_preserves_ast_call_identity() -> Result<(), String> {
     Ok(())
 }
 
+/// #18735: method-result locals credit a changed list index only when the
+/// assertion subscripts that index.
+#[test]
+fn method_result_local_list_index_subscript_observes_changed_index() -> Result<(), String> {
+    let source = "class View:\n    def pairs(self):\n        return [10, 7]\n";
+    let exposed = "from src.subject import View\n\n\ndef test_pairs():\n    response = View().pairs()\n    assert response[0] == 10\n";
+    let finding = classify_case(
+        source,
+        exposed,
+        3,
+        "        return [20, 7]",
+        "        return [10, 7]",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    let weak = "from src.subject import View\n\n\ndef test_pairs():\n    response = View().pairs()\n    assert response[1] == 7\n";
+    let finding = classify_case(
+        source,
+        weak,
+        3,
+        "        return [20, 7]",
+        "        return [10, 7]",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
 #[test]
 fn unittest_list_equal_withholds_unresolved_or_nonobserving_calls() -> Result<(), String> {
     let before = "    return [10, 21]";

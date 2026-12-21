@@ -881,7 +881,7 @@ fn build_production_file_evidence(
             continue;
         };
         let (candidates, _) = &owner_relations[index];
-        let item = build_behavior_item(relative, owner, line, &text, candidates, all_tests);
+        let item = build_behavior_item(relative, owner, line, &text, source, candidates, all_tests);
         if let Some(kind) = item.static_limit {
             limitations.push(PythonRepoLimitation::StaticLimit {
                 file: normalized_path(relative),
@@ -971,6 +971,7 @@ fn build_behavior_item(
     owner: &PythonOwner,
     line: usize,
     text: &str,
+    owner_source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
 ) -> PythonRepoBehaviorItem {
@@ -980,6 +981,19 @@ fn build_behavior_item(
     let focus = PythonAssertionFocus::for_change(family.clone(), text, None);
     let related = related_tests_for_candidates(candidates, Some(&focus));
     let related = related.as_slice();
+    let result_selectors = super::super::method_result_local::changed_result_selectors(
+        Some(owner_source),
+        owner,
+        line,
+        text,
+        None,
+    );
+    let module_globals = super::super::sink_alignment::owner_global_names(owner_source, owner);
+    let feeds_return = matches!(
+        owner.owner_kind,
+        Some(crate::domain::OwnerKind::Method | crate::domain::OwnerKind::ClassMethod)
+    ) && matches!(family, crate::domain::ProbeFamily::Predicate)
+        && super::super::owner_method_result::changed_line_feeds_return(owner_source, owner, line);
     let alignment = classify_sink_alignment_with_old(
         owner,
         text,
@@ -987,7 +1001,14 @@ fn build_behavior_item(
         related,
         all_tests,
         Default::default(),
-        super::super::sink_alignment::AlignmentSite::default(),
+        super::super::sink_alignment::AlignmentSite {
+            literal_pair: None,
+            result_selectors: result_selectors.as_deref(),
+            module_globals: &module_globals,
+            feeds_return,
+            unreturned_field_store: false,
+            self_returned_fields: &[],
+        },
     );
     // The same credited test the finding classifier sees, so a live reader
     // beside a rebinding test is not limited here while its finding is

@@ -15,6 +15,7 @@
 //!   assertion can be skipped ([`result_local_mutated`],
 //!   [`assertion_runs_after_bind`]).
 
+use super::discriminators::top_level_python_segments;
 use super::guard_activation::leading_whitespace;
 use super::related_tests::{is_python_identifier_char, python_text_hides_code};
 use super::sink_alignment::blank_quoted_strings;
@@ -110,6 +111,9 @@ pub(super) fn changed_result_selectors(
     if !replaced.is_empty() {
         return Some(selectors);
     }
+    if selectors.is_empty() && list_literal_length_mismatch(line_text, old_line_text) {
+        return Some(Vec::new());
+    }
     // A changed line that stores nothing writes through later stores only
     // when they depend on it (#18730 review): a changed condition through the
     // stores its own branches hold, and a changed `name = ...` through a later
@@ -120,22 +124,37 @@ pub(super) fn changed_result_selectors(
         && let Some(source) = owner_source
     {
         let mut nesting = scan_line(line_text, &start_nesting).1;
-        let later: Vec<(&str, Nesting)> = source
+        let may_write_selectors = owner_writes_selectors(source, owner);
+        let later: Vec<ScannedLaterLine<'_>> = source
             .lines()
             .enumerate()
             .skip(line)
             .take_while(|(index, _)| *index < owner.end_line)
             .map(|(_, text)| {
                 let at_start = nesting.clone();
-                nesting = scan_line(text, &at_start).1;
-                (text, at_start)
+                let (writes, next) = scan_line(text, &at_start);
+                nesting = next;
+                ScannedLaterLine {
+                    text,
+                    at_start,
+                    writes: if may_write_selectors {
+                        writes
+                    } else {
+                        Vec::new()
+                    },
+                }
             })
             .collect();
         if is_condition_line(line_text) {
-            push_unique(&mut selectors, branch_selectors(line_text, &later));
+            let branch_lines: Vec<(&str, Nesting)> = later
+                .iter()
+                .map(|line| (line.text, line.at_start.clone()))
+                .collect();
+            push_unique(&mut selectors, branch_selectors(line_text, &branch_lines));
         } else if let Some(name) = assigned_name(line_text) {
             let depth = indentation(line_text);
-            for (offset, (text, at_start)) in later.iter().enumerate() {
+            for (offset, later_line) in later.iter().enumerate() {
+                let text = later_line.text;
                 // #18742: a later plain rebinding at the same or an outer
                 // depth replaces the changed value; nothing after it reads it.
                 // A rebinding that reads the name (`code = int(code)`)
@@ -149,24 +168,42 @@ pub(super) fn changed_result_selectors(
                     break;
                 }
                 if indentation(text) == depth && !is_condition_line(text) {
-                    let overwritten = line_selectors_in(text, at_start);
+                    let overwritten = line_selectors_in(text, &later_line.at_start);
                     selectors.retain(|selector| !overwritten.contains(selector));
                 }
                 if is_condition_line(text)
                     && super::module_constants::mentions_identifier(text, name)
                 {
-                    push_unique(&mut selectors, branch_selectors(text, &later[offset + 1..]));
+                    let branch_lines: Vec<(&str, Nesting)> = later[offset + 1..]
+                        .iter()
+                        .map(|line| (line.text, line.at_start.clone()))
+                        .collect();
+                    push_unique(&mut selectors, branch_selectors(text, &branch_lines));
                 }
-                for (selector, wrapped) in
-                    selectors_whose_value_reads_name(text, at_start, &later[offset + 1..], name)
-                {
+                let following: Vec<(&str, Nesting)> = later[offset + 1..]
+                    .iter()
+                    .map(|later_line| (later_line.text, later_line.at_start.clone()))
+                    .collect();
+                for (selector, wrapped) in selectors_whose_value_reads_name_from_writes(
+                    text,
+                    &later_line.writes,
+                    &following,
+                    name,
+                ) {
                     // A wrapped store that a later plain store into the same
                     // key replaces before any exit never reaches the result
                     // (#19881 review), by the same scan that drops a replaced
                     // key of the changed line itself.
                     if wrapped
-                        && replaced_later(source, owner, line + offset + 1, text, None, at_start)
-                            .contains(&selector)
+                        && replaced_later(
+                            source,
+                            owner,
+                            line + offset + 1,
+                            text,
+                            None,
+                            &later_line.at_start,
+                        )
+                        .contains(&selector)
                     {
                         continue;
                     }
@@ -573,29 +610,28 @@ fn is_lambda_keyword_at(line: &str, at: usize) -> bool {
 /// selector's value. Its text is the string-masked copy, and the name must
 /// be a load of the local: a string literal that spells it, an attribute
 /// (`self.mode`) and a keyword of a call (`dict(mode=1)`) read nothing.
-fn selectors_whose_value_reads_name(
-    line: &str,
-    at_start: &Nesting,
+fn selectors_whose_value_reads_name_from_writes(
+    _line: &str,
+    writes: &[(String, String)],
     following: &[(&str, Nesting)],
     name: &str,
 ) -> Vec<(String, bool)> {
-    let writes = scan_line(line, at_start).0;
     let mut found: Vec<(String, bool)> = Vec::new();
     for (selector, value) in writes {
-        let open = open_bracket_depth(&value);
+        let open = open_bracket_depth(value);
         let (reads, wrapped) = if open == 0 {
             (
-                super::module_constants::mentions_identifier(&value, name),
+                super::module_constants::mentions_identifier(value, name),
                 false,
             )
         } else {
             (
-                loads_name(&wrapped_value_text(&value, open, following), name),
+                loads_name(&wrapped_value_text(value, open, following), name),
                 true,
             )
         };
-        if reads && !found.iter().any(|(known, _)| *known == selector) {
-            found.push((selector, wrapped));
+        if reads && !found.iter().any(|(known, _)| known == selector) {
+            found.push((selector.clone(), wrapped));
         }
     }
     found
@@ -750,6 +786,119 @@ fn push_unique(selectors: &mut Vec<String>, more: Vec<String>) {
     }
 }
 
+/// One owner-body line after the changed line, with selector writes and the
+/// nesting where it starts (#18735 selector scan cost).
+struct ScannedLaterLine<'a> {
+    text: &'a str,
+    at_start: Nesting,
+    writes: Vec<(String, String)>,
+}
+
+/// Whether any line of the owner body may write dict/list/attribute selectors.
+fn owner_writes_selectors(source: &str, owner: &PythonOwner) -> bool {
+    source
+        .lines()
+        .enumerate()
+        .skip(owner.start_line.saturating_sub(1))
+        .take_while(|(index, _)| *index < owner.end_line)
+        .any(|(_, line)| line_may_write_selectors(line))
+}
+
+fn line_may_write_selectors(line: &str) -> bool {
+    let (_, blank) = code_and_blank(line);
+    blank.contains('[')
+        || blank.contains('{')
+        || blank.contains("setattr(")
+        || (blank.contains('=') && blank.contains('('))
+}
+
+/// The top-level elements of a `return [...]` or plain `name = [...]` line.
+/// Returns `None` when the line is not a list literal, carries starred
+/// unpack, or nests another display inside any element (#18735 list-index).
+fn list_literal_length_mismatch(new_line: &str, old_line: Option<&str>) -> bool {
+    let Some(old_line) = old_line else {
+        return false;
+    };
+    match (
+        top_level_list_literal_elements(new_line),
+        top_level_list_literal_elements(old_line),
+    ) {
+        (Some(new_elements), Some(old_elements)) => new_elements.len() != old_elements.len(),
+        (Some(_), None) | (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
+fn top_level_list_literal_elements(line: &str) -> Option<Vec<String>> {
+    let (code, _) = code_and_blank(line);
+    let trimmed = code.trim();
+    let expr = if let Some(returned) = trimmed.strip_prefix("return ") {
+        returned.trim()
+    } else {
+        let (target, value) = trimmed.split_once('=')?;
+        if value.starts_with('=') {
+            return None;
+        }
+        let target = target.trim();
+        if !target.chars().all(is_python_identifier_char)
+            || target.starts_with(|ch: char| ch.is_ascii_digit())
+        {
+            return None;
+        }
+        value.trim()
+    };
+    let body = expr.strip_prefix('[')?.strip_suffix(']')?;
+    let segments = top_level_python_segments(body);
+    if segments.is_empty() {
+        return None;
+    }
+    let mut elements = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let segment = segment.trim();
+        if segment.starts_with('*') || segment.starts_with('{') || segment.starts_with('[') {
+            return None;
+        }
+        elements.push(segment.to_string());
+    }
+    Some(elements)
+}
+
+/// Ranges of call arguments at depth 0, or a fail-closed parse error.
+enum CallArgRanges {
+    Ok(Vec<(usize, usize)>),
+    Fail,
+}
+
+fn call_arg_ranges(blank: &str, open_paren: usize) -> CallArgRanges {
+    let bytes = blank.as_bytes();
+    let mut depth = 0usize;
+    let mut arg_start = open_paren.saturating_add(1);
+    let mut args = Vec::new();
+    for (index, &byte) in bytes.iter().enumerate().skip(open_paren + 1) {
+        match byte {
+            b'[' | b'(' | b'{' => depth += 1,
+            b']' | b')' | b'}' => {
+                if depth == 0 {
+                    if byte == b')' {
+                        if arg_start <= index {
+                            args.push((arg_start, index));
+                        }
+                        return CallArgRanges::Ok(args);
+                    }
+                    return CallArgRanges::Fail;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            b',' if depth == 0 => {
+                args.push((arg_start, index));
+                arg_start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    CallArgRanges::Fail
+}
+
 /// Subscript and attribute stores, `setattr` names, dict-literal keys and
 /// keyword arguments one line writes.
 #[cfg(test)]
@@ -772,6 +921,26 @@ fn line_selectors_in(line: &str, open: &[Opener]) -> Vec<String> {
 /// (added, removed or re-valued), so `Resp(status=200, kind="html")` after
 /// `kind="plain"` selects only `kind`.
 fn changed_line_selectors(line: &str, old_line: &str, open: &[Opener]) -> Vec<String> {
+    if open.is_empty() {
+        let new_elements = top_level_list_literal_elements(line);
+        let old_elements = top_level_list_literal_elements(old_line);
+        match (new_elements, old_elements) {
+            (Some(new_elements), Some(old_elements)) => {
+                if new_elements.len() != old_elements.len() {
+                    return Vec::new();
+                }
+                return new_elements
+                    .iter()
+                    .zip(old_elements.iter())
+                    .enumerate()
+                    .filter(|(_, (new_value, old_value))| new_value != old_value)
+                    .map(|(index, _)| format!("#{index}"))
+                    .collect();
+            }
+            (Some(_), None) | (None, Some(_)) => return Vec::new(),
+            _ => {}
+        }
+    }
     let new = scan_line(line, open).0;
     let old = scan_line(old_line, open).0;
     let mut selectors: Vec<String> = Vec::new();
@@ -974,13 +1143,28 @@ fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
             _ => {}
         }
     }
-    // `setattr(obj, "attr", value)`
+    if open.is_empty()
+        && let Some(elements) = top_level_list_literal_elements(line)
+    {
+        for (index, element) in elements.iter().enumerate() {
+            push(format!("#{index}"), element);
+        }
+    }
+    // `setattr(obj, "attr", value)` — depth-0 comma scan (#18735 item 4).
     for (at, _) in blank.match_indices("setattr(") {
-        let args = &code[at + "setattr(".len()..];
-        if let Some(name) = args.split(',').nth(1).and_then(literal_key)
+        let open_paren = at + "setattr(".len() - 1;
+        if blank.as_bytes().get(open_paren) != Some(&b'(') {
+            continue;
+        }
+        if let CallArgRanges::Ok(args) = call_arg_ranges(&blank, open_paren)
+            && args.len() == 3
+            && let Some((start, end)) = args.get(1)
+            && let Some(name) =
+                literal_key(code.get(*start..*end).map(str::trim).unwrap_or_default())
             && !name.starts_with('#')
         {
-            push(attribute_selector(&name), args);
+            let tail = code.get(*start..).unwrap_or_default();
+            push(attribute_selector(&name), tail);
         }
     }
     (selectors, nesting)
