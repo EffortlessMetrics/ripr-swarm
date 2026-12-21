@@ -219,6 +219,43 @@ fn shape_e_extern_crate_rename_is_not_demo_owner_exposed() -> Result<(), String>
 }
 
 #[test]
+fn shape_b_private_inherent_from_sibling_unit_test_is_not_owner_exposed() -> Result<(), String> {
+    withhold(
+        "shape B unit sibling",
+        "\
+pub mod api {\n    pub struct C;\n    impl C {\n        fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }\n    pub trait Check {\n        fn check(_qty: u32) -> bool {\n            false\n        }\n    }\n    impl Check for C {}\n}\n\
+#[cfg(test)]\nmod tests {\n    use crate::api::Check;\n    fn check(q: u32) -> bool {\n        q > 10\n    }\n    #[test]\n    fn t() {\n        assert_eq!(crate::api::C::check(10), false);\n    }\n}\n",
+        "",
+    )
+}
+
+#[test]
+fn shape_d_type_alias_from_unit_test_is_not_owner_exposed() -> Result<(), String> {
+    withhold(
+        "shape D unit",
+        "\
+pub struct Real;\nimpl Real {\n    pub fn check(qty: u32) -> bool {\n        qty > 10\n    }\n}\n\
+pub mod n {\n    pub type C = crate::Real;\n    pub struct Shadow;\n    impl Shadow {\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }\n}\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(crate::n::C::check(10), false);\n    }\n}\n",
+        "",
+    )
+}
+
+#[test]
+fn shape_c_not_test_impl_from_unit_test_is_not_owner_exposed() -> Result<(), String> {
+    withhold(
+        "shape C unit not(test)",
+        "\
+pub struct C;\n\
+pub trait Check {\n    fn check(_qty: u32) -> bool {\n        false\n    }\n}\n\
+impl Check for C {}\n\
+#[cfg(not(test))]\nimpl C {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n\
+#[cfg(test)]\nmod tests {\n    use crate::Check;\n    #[test]\n    fn t() {\n        assert_eq!(crate::C::check(10), false);\n    }\n}\n",
+        "",
+    )
+}
+
+#[test]
 fn genuine_spelled_crate_paths_stay_exposed() -> Result<(), String> {
     keeps_exposed("demo::C::check", POSITIVE_LIB, POSITIVE_TEST)?;
     keeps_exposed(
@@ -242,6 +279,12 @@ pub mod api {\n    pub struct C;\n    impl C {\n        pub fn check(qty: u32) -
 pub struct C;\n\
 impl C {\n    fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n\
 #[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(crate::C::check(10), false);\n    }\n}\n",
+        "",
+    )?;
+    keeps_exposed(
+        "crate::api::C::check on a private inherent fn from a descendant unit test",
+        "\
+pub mod api {\n    pub struct C;\n    impl C {\n        fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }\n    #[cfg(test)]\n    mod tests {\n        #[test]\n        fn t() {\n            assert_eq!(crate::api::C::check(10), false);\n        }\n    }\n}\n",
         "",
     )?;
     keeps_exposed(

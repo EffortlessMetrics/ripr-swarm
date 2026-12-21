@@ -52,7 +52,11 @@ pub(in crate::analysis) fn inherent_spelled_path_admits_owner(
         return false;
     }
     let strict = spelled_path_strict_external_caller(index, owner, test);
-    if strict && !owner_impl_is_admissible(index, owner) {
+    if strict {
+        if !owner_impl_is_admissible(index, owner) {
+            return false;
+        }
+    } else if !owner_impl_is_admissible_for_same_crate_caller(index, owner, test) {
         return false;
     }
     let Some(facts) = index.files().get(&test.file) else {
@@ -118,6 +122,226 @@ fn owner_impl_is_admissible(index: &RustIndex, owner: &FunctionSummary) -> bool 
                 && owner_impl_is_ungated_module_item(&declaration)
         },
     ) && owner_module_chain_is_ungated(index, &owner.file)
+}
+
+/// Same-crate caller variant (#19954 review): a `#[cfg(test)]` unit test in
+/// a sibling module is not an external caller, but it also cannot see a
+/// private inherent fn in that sibling, and a `#[cfg(not(test))]` (or other
+/// non-test) impl is not compiled for it. Admit only when the fn's
+/// visibility reaches the caller's module and every `cfg` on the fn, its
+/// impl and enclosing modules is established for the caller's build
+/// (`cfg(test)` for a unit-test caller, non-test otherwise). Unknown
+/// callers, visibilities and cfg predicates fail closed.
+fn owner_impl_is_admissible_for_same_crate_caller(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let Some(caller) = caller_context(index, test) else {
+        return false;
+    };
+    let Some(owner_module) = module_path_of(owner, true) else {
+        return false;
+    };
+    let same_crate = {
+        let owner_package = package_key_in(index, &owner.file);
+        let layout = CrateLayout::new(index, owner_package.as_deref());
+        package_key_in(index, &test.file) == owner_package
+            && layout.class(index, &test.file).is_some()
+            && layout.class(index, &test.file) == layout.class(index, &owner.file)
+    };
+    crate::analysis::classify::transitive_reach::indexed_declaration(index, owner).is_some_and(
+        |declaration| {
+            visibility_admits(
+                declaration.visibility(),
+                &owner_module,
+                &caller.module,
+                same_crate,
+            ) && owner_impl_cfg_is_admissible(&declaration, caller.in_test_build)
+        },
+    ) && owner_module_chain_is_ungated(index, &owner.file)
+}
+
+fn visibility_admits(
+    visibility: Option<ast::Visibility>,
+    owner_module: &[String],
+    caller_module: &[String],
+    same_crate: bool,
+) -> bool {
+    let descendant_or_equal =
+        |base: &[String]| caller_module.len() >= base.len() && caller_module[..base.len()] == *base;
+    let Some(visibility) = visibility else {
+        return descendant_or_equal(owner_module);
+    };
+    let text: String = visibility
+        .syntax()
+        .text()
+        .to_string()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    match text.as_str() {
+        "pub" => true,
+        "pub(crate)" => same_crate,
+        "pub(self)" => descendant_or_equal(owner_module),
+        "pub(super)" => descendant_or_equal(&owner_module[..owner_module.len().saturating_sub(1)]),
+        _ => {
+            let Some(path) = text
+                .strip_prefix("pub(in")
+                .and_then(|rest| rest.strip_suffix(')'))
+            else {
+                return false;
+            };
+            let mut resolved: Vec<String> = Vec::new();
+            for (at, segment) in path.split("::").filter(|s| !s.is_empty()).enumerate() {
+                let segment = segment.trim_start_matches("r#");
+                match (at, segment) {
+                    (0, "crate") => {}
+                    (0, "self") => resolved = owner_module.to_vec(),
+                    (0, "super") => {
+                        resolved = owner_module[..owner_module.len().saturating_sub(1)].to_vec();
+                    }
+                    (_, "super") => {
+                        resolved.pop();
+                    }
+                    (_, "self") => {}
+                    (_, name) => resolved.push(name.to_string()),
+                }
+            }
+            descendant_or_equal(&resolved)
+        }
+    }
+}
+
+fn owner_impl_cfg_is_admissible(declaration: &ast::Fn, in_test_build: bool) -> bool {
+    fn admissible(item: &dyn HasAttrs, in_test_build: bool) -> bool {
+        ast::attrs_including_inner(item).all(|attr| {
+            crate::analysis::facts::cfg_predicates::attribute_build_availability(
+                &attr.syntax().text().to_string(),
+                in_test_build,
+            ) == Some(true)
+        })
+    }
+    if !admissible(declaration, in_test_build) {
+        return false;
+    }
+    let Some(impl_item) = declaration
+        .syntax()
+        .parent()
+        .filter(|parent| ast::AssocItemList::can_cast(parent.kind()))
+        .and_then(|list| list.parent())
+        .and_then(ast::Impl::cast)
+    else {
+        return false;
+    };
+    if impl_item
+        .self_ty()
+        .is_some_and(|ty| ty.syntax().text().to_string().contains("::"))
+    {
+        return false;
+    }
+    if !admissible(&impl_item, in_test_build) {
+        return false;
+    }
+    let mut parent = impl_item.syntax().parent();
+    loop {
+        let Some(node) = parent else {
+            return false;
+        };
+        if let Some(file) = ast::SourceFile::cast(node.clone()) {
+            return admissible(&file, in_test_build);
+        }
+        let Some(module) = ast::ItemList::cast(node)
+            .and_then(|list| list.syntax().parent())
+            .and_then(ast::Module::cast)
+        else {
+            return false;
+        };
+        if !admissible(&module, in_test_build) {
+            return false;
+        }
+        parent = module.syntax().parent();
+    }
+}
+
+struct CallerContext {
+    module: Vec<String>,
+    in_test_build: bool,
+}
+
+fn caller_context(index: &RustIndex, test: &TestSummary) -> Option<CallerContext> {
+    let facts = index.files().get(&test.file)?;
+    let parse = parse_clean_source_file(&facts.source)?;
+    let tree = parse.tree();
+    let line_of = |offset: ra_ap_syntax::TextSize| {
+        facts
+            .source
+            .get(..usize::from(offset))
+            .map(|before| 1 + before.bytes().filter(|byte| *byte == b'\n').count())
+    };
+    let test_name = test.name.trim_start_matches("r#");
+    let mut found = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function
+                .name()
+                .is_some_and(|name| name.text().trim_start_matches("r#") == test_name)
+                && function.fn_token().is_some_and(|token| {
+                    line_of(token.text_range().start()) == Some(test.start_line)
+                })
+        });
+    let (Some(caller_fn), None) = (found.next(), found.next()) else {
+        return None;
+    };
+    let mut inline: Vec<String> = Vec::new();
+    let mut in_test_build = caller_fn.attrs().any(|attr| {
+        attr.path()
+            .and_then(|path| path.segment())
+            .is_some_and(|segment| {
+                segment.syntax().text().to_string().trim_start_matches("r#") == "test"
+            })
+            || crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
+                &attr.syntax().text().to_string(),
+            )
+    }) || test
+        .attrs
+        .iter()
+        .any(|attr| attr.trim().trim_start_matches('#').contains("test"));
+    for ancestor in caller_fn.syntax().ancestors().skip(1) {
+        if ast::BlockExpr::can_cast(ancestor.kind()) || ast::Fn::can_cast(ancestor.kind()) {
+            return None;
+        }
+        if let Some(file) = ast::SourceFile::cast(ancestor.clone())
+            && file.attrs().any(|attr| {
+                crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
+                    &attr.syntax().text().to_string(),
+                )
+            })
+        {
+            in_test_build = true;
+        }
+        if let Some(module) = ast::Module::cast(ancestor) {
+            if module.attrs().any(|attr| {
+                crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
+                    &attr.syntax().text().to_string(),
+                )
+            }) {
+                in_test_build = true;
+            }
+            let name = module.name()?;
+            let text = name.text();
+            inline.push(text.strip_prefix("r#").unwrap_or(text).to_string());
+        }
+    }
+    inline.reverse();
+    let mut module = super::file_module_segments(&test.file)?;
+    module.extend(inline);
+    Some(CallerContext {
+        module,
+        in_test_build,
+    })
 }
 
 fn owner_module_chain_is_ungated(index: &RustIndex, file: &Path) -> bool {
