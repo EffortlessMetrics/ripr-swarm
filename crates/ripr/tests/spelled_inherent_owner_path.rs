@@ -87,6 +87,73 @@ fn predicate_class(
         .ok_or_else(|| "no predicate finding".to_string())
 }
 
+/// Like [`predicate_class`], but for a fixture whose changed file is not
+/// the root package's `src/lib.rs` (a binary root, an out-of-line module, a
+/// workspace member). `files` includes the manifest(s).
+fn class_of_files(files: &[(&str, &str)], diff_target: &str) -> Result<ExposureClass, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(10_000);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let repo = TempRepo {
+        root: std::env::temp_dir().join(format!(
+            "ripr-spelled-inherent-owner-files-{}-{sequence}",
+            std::process::id()
+        )),
+    };
+    let root = &repo.root;
+    let write = |path: &str, text: &str| {
+        let target = root.join(path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("dir {path}: {error}"))?;
+        }
+        std::fs::write(target, text).map_err(|error| format!("write {path}: {error}"))
+    };
+    for (path, text) in files {
+        write(path, text)?;
+    }
+    let changed = files
+        .iter()
+        .find(|(path, _)| *path == diff_target)
+        .map(|(_, text)| *text)
+        .ok_or_else(|| format!("no fixture file {diff_target}"))?;
+    let lines = changed.lines().collect::<Vec<_>>();
+    let hunk = lines
+        .iter()
+        .map(|line| {
+            if line.contains("qty >= 10") {
+                format!("-{}\n+{line}\n", line.replace(">= 10", "> 10"))
+            } else {
+                format!(" {line}\n")
+            }
+        })
+        .collect::<String>();
+    let count = lines.len();
+    write(
+        "diff.patch",
+        &format!(
+            "diff --git a/{diff_target} b/{diff_target}\nindex 0000000..1111111 100644\n--- a/{diff_target}\n+++ b/{diff_target}\n@@ -1,{count} +1,{count} @@\n{hunk}"
+        ),
+    )?;
+    let output = check_workspace(CheckInput {
+        root: root.clone(),
+        base: None,
+        diff_file: Some(root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })
+    .map_err(|error| format!("check failed: {error}"))?;
+    output
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.family.as_str() == "predicate")
+        .map(|finding| finding.class)
+        .ok_or_else(|| "no predicate finding".to_string())
+}
+
+const DEMO_MANIFEST: &str =
+    "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
+
 fn withhold(label: &str, lib: &str, test: &str) -> Result<(), String> {
     let class = predicate_class(lib, &[("tests/t.rs", test)], &[])?;
     if matches!(class, ExposureClass::Exposed) {
@@ -253,6 +320,160 @@ impl Check for C {}\n\
 #[cfg(test)]\nmod tests {\n    use crate::Check;\n    #[test]\n    fn t() {\n        assert_eq!(crate::C::check(10), false);\n    }\n}\n",
         "",
     )
+}
+
+/// Review: a generic alias target must reduce to the owner's generic-stripped
+/// head. Alias-spelled calls are capped below `exposed` by the reveal layer
+/// with or without generics, so the end-to-end witness is parity: the generic
+/// spelling reads exactly the plain alias's class. The comparison itself is
+/// pinned by the `type_path_tail` unit tests.
+#[test]
+fn generic_alias_matches_plain_alias_class() -> Result<(), String> {
+    let generic = predicate_class(
+        "\
+pub struct Real;\n\
+impl Real {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n\
+pub mod n {\n    pub type C = crate::Real<std::vec::Vec<u8>>;\n}\n",
+        &[("tests/t.rs", SHAPE_D_TEST)],
+        &[],
+    )?;
+    let plain = predicate_class(
+        "\
+pub struct Real;\n\
+impl Real {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n\
+pub mod n {\n    pub type C = crate::Real;\n}\n",
+        &[("tests/t.rs", SHAPE_D_TEST)],
+        &[],
+    )?;
+    if generic != plain {
+        return Err(format!(
+            "generic alias class {generic:?} differs from plain alias class {plain:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Review: a crate-level `cfg_attr` that only applies other attributes does
+/// not gate the owner; one that introduces a `cfg` does.
+#[test]
+fn cfg_attr_without_cfg_keeps_owner_exposed_and_with_cfg_withholds() -> Result<(), String> {
+    keeps_exposed(
+        "docsrs cfg_attr crate root",
+        "#![cfg_attr(docsrs, feature(doc_cfg))]\npub struct C;\n\
+impl C {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n",
+        POSITIVE_TEST,
+    )?;
+    withhold(
+        "cfg_attr introducing cfg(any())",
+        "\
+pub struct C;\n\
+#[cfg_attr(all(), cfg(any()))]\nimpl C {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n",
+        POSITIVE_TEST,
+    )
+}
+
+/// Review: an unrenamed `extern crate demo;` names the owner crate itself.
+#[test]
+fn unrenamed_extern_crate_owner_stays_exposed() -> Result<(), String> {
+    keeps_exposed(
+        "extern crate demo;",
+        POSITIVE_LIB,
+        "\
+extern crate demo;\n\
+fn check(q: u32) -> bool {\n    q > 10\n}\n\
+#[test]\nfn t() {\n    assert_eq!(demo::C::check(10), false);\n}\n",
+    )
+}
+
+/// Review: a same-crate unit-test caller keeps an owner behind
+/// `#[cfg(all())] pub mod api;`, and loses it behind `#[cfg(any())]`.
+#[test]
+fn cfg_all_out_of_line_module_admits_same_crate_caller() -> Result<(), String> {
+    let api = "\
+pub struct C;\n\
+impl C {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n";
+    let class = class_of_files(
+        &[
+            ("Cargo.toml", DEMO_MANIFEST),
+            (
+                "src/lib.rs",
+                "#[cfg(all())]\npub mod api;\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(crate::api::C::check(10), false);\n    }\n}\n",
+            ),
+            ("src/api.rs", api),
+        ],
+        "src/api.rs",
+    )?;
+    if class != ExposureClass::Exposed {
+        return Err(format!(
+            "cfg(all()) module: expected exposed, got {class:?}"
+        ));
+    }
+    // A known-off gate may leave no predicate finding at all; anything but
+    // `exposed` is withheld.
+    let disabled = class_of_files(
+        &[
+            ("Cargo.toml", DEMO_MANIFEST),
+            (
+                "src/lib.rs",
+                "#[cfg(any())]\npub mod api;\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(crate::api::C::check(10), false);\n    }\n}\n",
+            ),
+            ("src/api.rs", api),
+        ],
+        "src/api.rs",
+    );
+    if matches!(disabled, Ok(ExposureClass::Exposed)) {
+        return Err("cfg(any()) module: falsely read exposed".to_string());
+    }
+    Ok(())
+}
+
+/// Review: the declaration walk starts at the owner's own target root, so a
+/// binary-root owner and a workspace-member library owner stay reachable.
+#[test]
+fn binary_and_workspace_member_owner_roots_stay_exposed() -> Result<(), String> {
+    let class = class_of_files(
+        &[
+            ("Cargo.toml", DEMO_MANIFEST),
+            (
+                "src/main.rs",
+                "\
+pub struct C;\n\
+impl C {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(crate::C::check(10), false);\n    }\n}\n",
+            ),
+        ],
+        "src/main.rs",
+    )?;
+    if class != ExposureClass::Exposed {
+        return Err(format!(
+            "binary root owner: expected exposed, got {class:?}"
+        ));
+    }
+    let class = class_of_files(
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/demo\"]\nresolver = \"2\"\n",
+            ),
+            ("crates/demo/Cargo.toml", DEMO_MANIFEST),
+            ("crates/demo/src/lib.rs", POSITIVE_LIB),
+            (
+                "crates/demo/tests/t.rs",
+                "\
+fn check(q: u32) -> bool {\n    q > 10\n}\n\
+#[test]\nfn t() {\n    assert_eq!(demo::C::check(10), false);\n}\n",
+            ),
+        ],
+        "crates/demo/src/lib.rs",
+    )?;
+    if class != ExposureClass::Exposed {
+        return Err(format!(
+            "workspace member owner: expected exposed, got {class:?}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]

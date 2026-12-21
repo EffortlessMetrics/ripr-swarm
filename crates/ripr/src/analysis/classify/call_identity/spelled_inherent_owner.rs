@@ -2,9 +2,10 @@
 //! calls (#19954), reusing the alias-form gates from #19762 (#19634).
 
 use super::{
-    CrateLayout, anchored_rest, has_path_attribute, is_plain_integration_test,
-    library_declaration_chain_reaches_file, module_path_of, own_crate_names_of, package_key_in,
-    package_remaps_owner_module_paths, source_may_splice_items, under_tests_dir,
+    CrateLayout, anchored_rest, declaration_chain_reaches_file_for_caller,
+    declaration_chain_reaches_file_from_root, has_path_attribute, is_plain_integration_test,
+    module_path_of, own_crate_names_of, package_key_in, package_remaps_owner_module_paths,
+    source_may_splice_items, under_tests_dir,
 };
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::{RustIndex, TestSummary};
@@ -13,7 +14,8 @@ use ra_ap_syntax::{
     AstNode,
     ast::{self, HasAttrs, HasName, HasVisibility},
 };
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 /// Whether a type-path call of an inherent associated function may credit the
 /// owner. Method-call syntax and free functions are unchanged.
@@ -159,7 +161,7 @@ fn owner_impl_is_admissible_for_same_crate_caller(
                 same_crate,
             ) && owner_impl_cfg_is_admissible(&declaration, caller.in_test_build)
         },
-    ) && owner_module_chain_is_ungated(index, &owner.file)
+    ) && owner_module_chain_is_available(index, &owner.file, caller.in_test_build)
 }
 
 fn visibility_admits(
@@ -344,32 +346,105 @@ fn caller_context(index: &RustIndex, test: &TestSummary) -> Option<CallerContext
     })
 }
 
+/// The crate root `file` composes under, or `src/lib.rs` when composition
+/// is not established (the reading the chain walk had before #19954 review).
+fn owner_crate_root(index: &RustIndex, file: &Path) -> PathBuf {
+    crate::analysis::classify::owner_pin::target_root(file, index, &BTreeSet::new())
+        .unwrap_or_else(|| PathBuf::from("src/lib.rs"))
+}
+
+fn owner_chain_refused(index: &RustIndex, file: &Path) -> bool {
+    super::mounted_flat_bin(index, file).is_some()
+        || !matches!(
+            super::custom_lib_root_reading(index, file),
+            super::CustomRootReading::NotBelowRoot
+        )
+}
+
 fn owner_module_chain_is_ungated(index: &RustIndex, file: &Path) -> bool {
     *index
         .call_identity_memos
         .owner_module_chains
         .get_or_build(&file.to_path_buf(), || {
-            if super::mounted_flat_bin(index, file).is_some()
-                || !matches!(
-                    super::custom_lib_root_reading(index, file),
-                    super::CustomRootReading::NotBelowRoot
-                )
-            {
+            if owner_chain_refused(index, file) {
                 false
             } else {
-                library_declaration_chain_reaches_file(index, file, false)
+                declaration_chain_reaches_file_from_root(
+                    index,
+                    file,
+                    &owner_crate_root(index, file),
+                )
             }
         })
 }
 
+/// The chain reading for a same-crate caller: a `cfg` on an out-of-line
+/// module declaration that is established for the caller's build (for
+/// example `#[cfg(all())]`) does not gate the chain for it, so the answer is
+/// keyed by that build. Unknown or known-off predicates still refuse.
+fn owner_module_chain_is_available(index: &RustIndex, file: &Path, in_test_build: bool) -> bool {
+    *index
+        .call_identity_memos
+        .owner_module_chains_for_build
+        .get_or_build(&(file.to_path_buf(), in_test_build), || {
+            if owner_chain_refused(index, file) {
+                false
+            } else {
+                declaration_chain_reaches_file_for_caller(
+                    index,
+                    file,
+                    &owner_crate_root(index, file),
+                    in_test_build,
+                )
+            }
+        })
+}
+
+/// Whether a `cfg_attr` introduces a `cfg` attribute, the one way it can
+/// gate an item's existence (verified: `#[cfg_attr(all(), cfg(any()))]`
+/// strips the item). The scan reads the introduced list after the first
+/// top-level comma; a `cfg(` inside a string there reads as gating, which
+/// only withholds, never credits.
+fn cfg_attr_introduces_cfg(attr_text: &str) -> bool {
+    let Some(rest) = attr_text.split("cfg_attr").nth(1) else {
+        return true;
+    };
+    let mut depth = 0i32;
+    let mut after_condition = false;
+    let mut word = String::new();
+    for ch in rest.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 1 => after_condition = true,
+            _ => {}
+        }
+        if ch.is_alphanumeric() || ch == '_' {
+            word.push(ch);
+        } else {
+            if after_condition && depth >= 1 && word == "cfg" && ch == '(' {
+                return true;
+            }
+            word.clear();
+        }
+    }
+    false
+}
+
 fn owner_impl_is_ungated_module_item(declaration: &ast::Fn) -> bool {
+    // Only a `cfg` gates an item's existence. A `cfg_attr` that merely
+    // applies other attributes (the common `#![cfg_attr(docsrs,
+    // feature(doc_cfg))]` in `lib.rs`) does not; one that introduces a
+    // `cfg` does, and an attribute this reader cannot classify fails
+    // closed.
     fn ungated(item: &dyn HasAttrs) -> bool {
-        ast::attrs_including_inner(item).all(|attr| {
-            attr.path()
-                .and_then(|path| path.segment())
-                .is_some_and(|segment| {
-                    !matches!(segment.syntax().to_string().as_str(), "cfg" | "cfg_attr")
-                })
+        ast::attrs_including_inner(item).all(|attr| match attr.meta() {
+            Some(ast::Meta::CfgMeta(_)) => false,
+            Some(ast::Meta::CfgAttrMeta(_)) => {
+                !cfg_attr_introduces_cfg(&attr.syntax().text().to_string())
+            }
+            Some(_) => true,
+            None => false,
         })
     }
     if !ungated(declaration) {
@@ -450,9 +525,12 @@ fn extern_crate_binds_segment(source: &str, alias: &str) -> bool {
     };
     parse.tree().syntax().descendants().any(|node| {
         ast::ExternCrate::cast(node).is_some_and(|item| {
+            // Only a rename rebinds the segment to a different crate. An
+            // unrenamed `extern crate demo;` names that crate itself, which
+            // the own-crate-names check below judges; `extern crate other
+            // as demo;` is the foreign rebinding this guard exists for.
             item.rename()
                 .and_then(|rename| rename.name().map(|name| name.text().to_string()))
-                .or_else(|| item.name_ref().map(|name| name.text().to_string()))
                 .as_deref()
                 == Some(alias)
         })
@@ -574,9 +652,23 @@ fn type_alias_enclosing_module(alias: &ast::TypeAlias) -> Option<String> {
 }
 
 fn type_path_tail(ty_text: &str) -> String {
-    match ty_text.rsplit("::").next() {
+    // Strip generic arguments first, the way `type_head` strips them from
+    // the owner's impl type: `crate::Real<u32>` and
+    // `Foo<std::vec::Vec<u8>>` name `Real` and `Foo`, not `Real<u32>` or
+    // the garbage a `::` split inside the arguments would leave.
+    let mut head = String::with_capacity(ty_text.len());
+    let mut depth = 0usize;
+    for ch in ty_text.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth == 0 => head.push(ch),
+            _ => {}
+        }
+    }
+    match head.rsplit("::").next() {
         Some(segment) => segment.trim().trim_start_matches("r#").to_string(),
-        None => ty_text.trim().to_string(),
+        None => head.trim().to_string(),
     }
 }
 
