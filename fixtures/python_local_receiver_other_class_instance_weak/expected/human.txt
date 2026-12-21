@@ -9,6 +9,18 @@ Changed file(s) by language: python = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Start here:
   State: preview language, advisory only
@@ -25,12 +37,7 @@ Start here:
     changed owner's output; static evidence cannot confirm the changed behavior is discriminated.
     Add an assertion on the changed owner's output
   Related test: tests/test_ver.py:9 test_bump_pre_empty_token (ripr could not confirm that this assertion observes the changed behavior)
-  Suggested test file: tests/test_ver.py
-  Suggested test: test_bump_pre_empty_token
-  Test node: tests/test_ver.py::test_bump_pre_empty_token
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_empty_token) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `bump_pre`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `pre = "0"`
     - 5 more detail line(s) in --format human-full
@@ -40,18 +47,6 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input --diff <cwd>/fixtures/python_local_receiver_other_class_instance_weak/diff.patch --mode fast probe:src_ver.py:python_preview:29cea518
   ripr context --root <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input --diff <cwd>/fixtures/python_local_receiver_other_class_instance_weak/diff.patch --mode fast --at probe:src_ver.py:python_preview:29cea518
   no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
-  Evidence terms:
-    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
-      propagation = changed effect reaches output; observation = related test/assertion evidence;
-      assertion = a test assertion tells intended from wrong behavior
-    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
-      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
-    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
-      both can rest on a test link ripr could not confirm; the reach stage says which;
-      no test path = no test path found; unclear = analysis limited, not a verdict;
-      found = listed for review; suppressed by your settings = hidden by your suppression policy;
-      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 More:
   Full evidence: rerun with --format human-full

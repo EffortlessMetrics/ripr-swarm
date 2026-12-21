@@ -787,3 +787,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_method_owner_imported_unbound_receiver (48)
+
+Reason:
+RIPR-SPEC-0238: repair card only on a receiver bound to the owner class (#19942); unbound receiver loses its card
+
+Command:
+`cargo xtask goldens bless python_adversarial_method_owner_imported_unbound_receiver --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

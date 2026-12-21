@@ -99,6 +99,14 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown, which keeps every consumer closed.
     #[serde(default)]
     pub(in crate::analysis::language::python) dunder_entries: Vec<String>,
+    /// The owner's class has its method, `__new__` or attribute lookup
+    /// rewritten outside the class body in its own module or a package
+    /// `__init__.py` above it (#19942), so a test constructing the class does
+    /// not run the changed method. Filled by the workspace pass in
+    /// `bool_oracle::method`; `false` when unknown, which keeps the repair
+    /// card. Only the repair-placement filter reads it.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) repair_blocked_by_class_rewrite: bool,
 }
 
 /// Most `self.` hops followed from a dunder method to a helper.

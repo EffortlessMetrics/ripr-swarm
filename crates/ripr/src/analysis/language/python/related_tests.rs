@@ -1877,6 +1877,7 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
 
 /// `raised_chain` is the changed raise's builtin class and its ancestors
 /// ([`super::exception_variant::raised_builtin_chain`]), when known.
+#[cfg(test)]
 pub(super) fn python_repair_placement(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -1889,6 +1890,28 @@ pub(super) fn python_repair_placement(
         related_candidates,
         error_path.then_some(raised_chain),
         cfg!(windows),
+        None,
+    )
+}
+
+/// [`python_repair_placement`] for a known owner: a method finding keeps a
+/// card only on a test that calls the method on a receiver bound to the
+/// owner's class, and never when that class is rewritten outside its body
+/// in its own module or package (#19942, #11058).
+pub(super) fn python_repair_placement_for_owner(
+    class: &ExposureClass,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    repair_family: &ProbeFamily,
+    raised_chain: Option<&[String]>,
+    owner: &PythonOwner,
+) -> Option<PythonRepairPlacement> {
+    let error_path = matches!(repair_family, ProbeFamily::ErrorPath);
+    repair_placement_from(
+        class,
+        related_candidates,
+        error_path.then_some(raised_chain),
+        cfg!(windows),
+        Some(owner),
     )
 }
 
@@ -1900,7 +1923,120 @@ pub(super) fn python_repair_placement_on(
     related_candidates: &[PythonRelatedCandidate<'_>],
     windows: bool,
 ) -> Option<PythonRepairPlacement> {
-    repair_placement_from(class, related_candidates, None, windows)
+    repair_placement_from(class, related_candidates, None, windows, None)
+}
+
+/// Whether `test` calls the owner's method on a receiver bound to the
+/// owner's class: an inline construction, a once-bound local, a setup or
+/// fixture instance (#11058). A fixture parameter or an unrelated receiver
+/// is not bound, so strengthening that test cannot observe the method.
+fn repair_receiver_is_bound(test: &PythonTest, owner: &PythonOwner) -> bool {
+    let locals = owner_class_locals(test, owner, &owner.class_path);
+    if locals
+        .iter()
+        .any(|local| body_calls_method_on_owner_bound_receiver(&test.body_text, local, &owner.name))
+        || !instance_bound_receivers(test, owner, &owner.class_path, &owner.name).is_empty()
+    {
+        return true;
+    }
+    // A classmethod factory of the class builds the receiver
+    // (`Counter.parse("1").step()`), and a callable instance is invoked
+    // directly (`stop = Stop(..); stop(..)` for a `__call__` owner).
+    let body = test.body_text.as_str();
+    // Constructing the class is itself the call for an `__init__` owner, and
+    // for a dataclass `__post_init__`, which construction also runs.
+    if matches!(owner.name.as_str(), "__init__" | "__post_init__")
+        && locals.iter().any(|local| {
+            let construct = format!("{local}(");
+            body.match_indices(&construct).any(|(idx, _)| {
+                python_callee_start_has_boundary(body, idx)
+                    && !line_prefix_looks_like_comment_or_string(body, idx)
+            })
+        })
+    {
+        return true;
+    }
+    // A local bound once to a factory of the class, then called
+    // (`ledger = Ledger.start(); ledger.add(..)`).
+    if locals.iter().any(|local| {
+        owner.class_facts.instance_factories.iter().any(|factory| {
+            let needle = format!("{local}.{factory}(");
+            body.match_indices(&needle).any(|(idx, _)| {
+                python_callee_start_has_boundary(body, idx)
+                    && !line_prefix_looks_like_comment_or_string(body, idx)
+                    && binding_target_for_construction(body, idx).is_some_and(|var| {
+                        assignment_count(body, &var) == 1
+                            && contains_attribute_call(body, &var, &owner.name)
+                    })
+            })
+        })
+    }) {
+        return true;
+    }
+    // A property is read, not called, on the receiver
+    // (`Response(302).is_redirect`, a bound local's `.is_redirect`).
+    if owner
+        .decorators
+        .iter()
+        .any(|decorator| decorator.rsplit('.').next() == Some("property"))
+        && locals.iter().any(|local| {
+            let attribute = format!(".{}", owner.name);
+            body.match_indices(&attribute).any(|(idx, _)| {
+                if line_prefix_looks_like_comment_or_string(body, idx) {
+                    return false;
+                }
+                let before = body[..idx].trim_end();
+                if before.ends_with(')') {
+                    return inline_construct_callee(before) == Some(local.as_str());
+                }
+                let receiver = before
+                    .rsplit(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
+                    .next()
+                    .unwrap_or("");
+                !receiver.is_empty()
+                    && assignment_count(body, receiver) == 1
+                    && body
+                        .match_indices(&format!("{receiver} = {local}("))
+                        .any(|(at, _)| !line_prefix_looks_like_comment_or_string(body, at))
+            })
+        })
+    {
+        return true;
+    }
+    locals.iter().any(|local| {
+        owner.class_facts.instance_factories.iter().any(|factory| {
+            let needle = format!("{local}.{factory}(");
+            body.match_indices(&needle).any(|(idx, _)| {
+                python_callee_start_has_boundary(body, idx)
+                    && !line_prefix_looks_like_comment_or_string(body, idx)
+                    && construct_result_calls_method(body, idx + needle.len() - 1, &owner.name)
+            })
+        }) || (is_dunder_name(&owner.name) && {
+            let construct = format!("{local}(");
+            body.match_indices(&construct).any(|(idx, _)| {
+                python_callee_start_has_boundary(body, idx)
+                    && !line_prefix_looks_like_comment_or_string(body, idx)
+                    && binding_target_for_construction(body, idx).is_some_and(|var| {
+                        assignment_count(body, &var) == 1
+                            && (body.match_indices(&format!("{var}(")).any(|(call, _)| {
+                                call > idx
+                                    && python_callee_start_has_boundary(body, call)
+                                    && !line_prefix_looks_like_comment_or_string(body, call)
+                            })
+                                // A protocol entry (`hash(v)`) runs the
+                                // dunder on a bound instance used as a call
+                                // argument, never as `v.__hash__(..)`.
+                                || body
+                                    .split(|ch: char| {
+                                        !(is_python_identifier_char(ch) || ch == '_')
+                                    })
+                                    .filter(|word| *word == var)
+                                    .count()
+                                    >= 2)
+                    })
+            })
+        })
+    })
 }
 
 /// The placement producer. The target is the first runnable oracle relation,
@@ -1923,13 +2059,32 @@ fn repair_placement_from(
     related_candidates: &[PythonRelatedCandidate<'_>],
     prefer_exception_test: Option<Option<&[String]>>,
     windows: bool,
+    owner: Option<&PythonOwner>,
 ) -> Option<PythonRepairPlacement> {
     if !matches!(class, ExposureClass::WeaklyExposed) {
+        return None;
+    }
+    // A method owner whose class is rewritten outside its body runs a
+    // different method at test time, so no test constructing it can observe
+    // the change and no card is offered (#19942).
+    let method_owner = owner.filter(|owner| {
+        matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        ) && !owner.class_path.is_empty()
+    });
+    if method_owner.is_some_and(|owner| owner.class_facts.repair_blocked_by_class_rewrite) {
         return None;
     }
     let runnable: Vec<_> = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
+        // A method card targets only a test whose receiver is bound to the
+        // owner's class; another class's or a fixture's same-named method
+        // cannot observe it (#11058, #19942).
+        .filter(|candidate| {
+            method_owner.is_none_or(|owner| repair_receiver_is_bound(candidate.test, owner))
+        })
         .filter_map(|candidate| {
             verify_command_for_test_on(candidate.test, windows).map(|command| (candidate, command))
         })

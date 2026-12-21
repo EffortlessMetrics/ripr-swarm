@@ -193,6 +193,83 @@ fn package_inits_keep_class<'a>(
     })
 }
 
+/// Attribute names whose rewrite outside the class body replaces what a
+/// construction of the class runs: the changed method itself, the
+/// construction hook, or attribute lookup (#19942). An unrelated attribute
+/// write (`Cls.other = ..`) does not block a repair card.
+const REPAIR_BLOCKING_ATTRIBUTES: [&str; 3] = ["__new__", "__getattribute__", "__getattr__"];
+
+/// Whether `body` rewrites `class_name`'s changed method or construction /
+/// lookup hooks outside the class body, narrowly for repair placement
+/// (#19942). The bool reader's broader [`rewrites_class`] already refuses
+/// credit for every shape this accepts, plus unrelated attribute writes.
+fn rewrites_class_for_repair(body: &[Stmt], method: &str, class_name: &str) -> bool {
+    let names = class_names_with_aliases(body, &[class_name]);
+    writes_attribute(body, &|attribute| {
+        let name = attribute.attr.as_str();
+        (name == method || REPAIR_BLOCKING_ATTRIBUTES.contains(&name))
+            && path_names_class(&attribute.value, &names)
+    })
+}
+
+/// Whether any `__init__.py` above the owner file rewrites the class in the
+/// narrow repair sense. An unreadable or unparsable initializer does not
+/// block: the bool reader already fails closed there for credit, and a
+/// repair card is only advisory.
+fn package_inits_rewrite_class_for_repair<'a>(
+    owner_file: &Path,
+    method: &str,
+    class_name: &str,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> bool {
+    owner_file.ancestors().skip(1).any(|dir| {
+        let init = dir.join("__init__.py");
+        if init == owner_file {
+            return false;
+        }
+        let Some(source) = read_source(&init) else {
+            return false;
+        };
+        let Ok(Mod::Module(module)) = parse_module_result(&init, source) else {
+            return false;
+        };
+        rewrites_class_for_repair(&module.body, method, class_name)
+    })
+}
+
+/// Fill `repair_blocked_by_class_rewrite` for every method owner whose class
+/// is rewritten in its own module or a package `__init__.py` (#19942). The
+/// repair-placement filter is the only reader; classification is unchanged.
+pub(in super::super) fn mark_repair_blocked_by_class_rewrite<'a>(
+    owners: &mut [PythonOwner],
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) {
+    let mut parsed: BTreeMap<PathBuf, Option<(Mod, &'a str)>> = BTreeMap::new();
+    for owner in owners.iter_mut() {
+        if !matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        ) || owner.class_path.is_empty()
+        {
+            continue;
+        }
+        let class_name = owner
+            .class_path
+            .rsplit('.')
+            .next()
+            .unwrap_or(&owner.class_path);
+        let own_rewrites = parsed_module(&mut parsed, &owner.file, read_source)
+            .is_some_and(|(module, _)| rewrites_class_for_repair(module, &owner.name, class_name));
+        owner.class_facts.repair_blocked_by_class_rewrite = own_rewrites
+            || package_inits_rewrite_class_for_repair(
+                &owner.file,
+                &owner.name,
+                class_name,
+                read_source,
+            );
+    }
+}
+
 /// Fill the constructor class of each `assert local.m(..)` whose local is bound
 /// exactly once, at the test function's top level before the assertion, and is
 /// used nowhere else but as the receiver of such assertions (#18687). Any other

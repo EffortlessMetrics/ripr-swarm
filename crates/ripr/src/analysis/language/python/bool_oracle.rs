@@ -50,6 +50,7 @@
 mod method;
 mod patch_scope;
 
+pub(super) use method::mark_repair_blocked_by_class_rewrite;
 pub(super) use method::settle_method_receivers;
 
 use super::import_source_module_matches_owner;

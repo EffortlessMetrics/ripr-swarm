@@ -2087,6 +2087,9 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
+        bool_oracle::mark_repair_blocked_by_class_rewrite(&mut all_owners, &|file| {
+            workspace_read.sources.get(file).map(String::as_str)
+        });
         // A client over a factory that returns a route's application, or over
         // an application that includes its router, is identified through
         // these aliases (#14144, #14145).

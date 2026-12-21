@@ -2858,6 +2858,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     version can evaluate the call. The proof requires a literal `if False`
     filter or a literal empty tuple or list iterable. It does not suppress
     changes in the iterable, a filter or a sibling expression.
+36. **A method repair card needs a bound, unrewritten receiver** (#19942).
+    A `weakly_exposed` method finding offers a repair card only on a related
+    test that calls the method on a receiver bound to the owner's class (an
+    inline construction, a once-bound local, or a setup/fixture instance of
+    it), never on a same-named method of another receiver. The card is
+    withheld entirely when the owner's class has the changed method,
+    `__new__`, `__getattribute__` or `__getattr__` rewritten outside the
+    class body in its own module or in a package `__init__.py` above it, as
+    recorded on the owner fact `repair_blocked_by_class_rewrite`
+    (fact-store schema 44); an unrelated attribute write keeps the card.
+    This rule only withholds a card; it never changes the class
+    (`python_bool_method_unsettled_receiver_weak`).
 
 ### Verdict ladder
 

@@ -1,9 +1,10 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::PythonFramework;
-use super::super::owners_tests::extract_tests;
+use super::super::bool_oracle::mark_repair_blocked_by_class_rewrite;
+use super::super::owners_tests::{extract_owners, extract_tests};
 use super::{
     PythonRelatedCandidate, PythonRelationKind, python_repair_placement,
-    python_repair_placement_on, verify_command_for_test_on,
+    python_repair_placement_for_owner, python_repair_placement_on, verify_command_for_test_on,
 };
 use crate::domain::{ExposureClass, ProbeFamily};
 use std::path::Path;
@@ -481,6 +482,151 @@ fn error_path_repair_has_no_placement_when_no_exception_test_can_catch() -> Resu
         Some("test_keeps_a_prefix".to_string())
     );
     Ok(())
+}
+
+const TARGET_OWNER: &str = "class Target:\n    def is_dir(self) -> bool:\n        return True\n";
+
+fn target_placement(owner_source: &str, test_source: &str) -> Result<Option<String>, String> {
+    let mut owners = extract_owners(Path::new("src/target.py"), owner_source);
+    let owner = owners
+        .iter_mut()
+        .find(|owner| owner.qualified_name == "Target.is_dir")
+        .ok_or("expected the Target.is_dir owner")?;
+    let tests = extract_tests(Path::new("tests/test_target.py"), test_source);
+    if tests.is_empty() {
+        return Err("expected tests".into());
+    }
+    let candidates: Vec<_> = tests
+        .iter()
+        .map(|test| PythonRelatedCandidate {
+            test,
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        })
+        .collect();
+    Ok(python_repair_placement_for_owner(
+        &ExposureClass::WeaklyExposed,
+        &candidates,
+        &ProbeFamily::ReturnValue,
+        None,
+        owner,
+    )
+    .map(|placement| placement.suggested_test_name))
+}
+
+#[test]
+fn method_repair_card_requires_a_receiver_bound_to_the_owner_class() -> Result<(), String> {
+    // #19942 / #11058: a bound construction keeps its card, on its own test.
+    assert_eq!(
+        target_placement(
+            TARGET_OWNER,
+            "from src.target import Target\n\ndef test_bound():\n    assert Target().is_dir()\n\ndef test_fixture(tmp_path):\n    assert tmp_path.is_dir()\n",
+        )?,
+        Some("test_bound".to_string())
+    );
+    // A fixture receiver is not the owner's class: no card.
+    assert_eq!(
+        target_placement(
+            TARGET_OWNER,
+            "from src.target import Target\n\ndef test_fixture(tmp_path):\n    assert tmp_path.is_dir()\n",
+        )?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn method_repair_card_withheld_when_the_class_is_rewritten() -> Result<(), String> {
+    // #19942: the method, `__new__`, a package `__init__` rewrite, or an
+    // unrelated attribute write, read through the shared workspace pass.
+    for (owner_source, blocked) in [
+        (TARGET_OWNER, false),
+        (
+            "class Target:\n    def is_dir(self) -> bool:\n        return True\n\n\nTarget.is_dir = lambda self: False\n",
+            true,
+        ),
+        (
+            "class Target:\n    def is_dir(self) -> bool:\n        return True\n\n\ndef _new(cls):\n    return object.__new__(cls)\n\n\nTarget.__new__ = _new\n",
+            true,
+        ),
+        // Control: an unrelated attribute write keeps the card.
+        (
+            "class Target:\n    def is_dir(self) -> bool:\n        return True\n\n\nTarget.other = 1\n",
+            false,
+        ),
+    ] {
+        let mut owners = extract_owners(Path::new("src/target.py"), owner_source);
+        mark_repair_blocked_by_class_rewrite(&mut owners, &|path| {
+            (path == Path::new("src/target.py")).then_some(owner_source)
+        });
+        let owner = owners
+            .iter()
+            .find(|owner| owner.qualified_name == "Target.is_dir")
+            .ok_or("expected the Target.is_dir owner")?;
+        assert_eq!(
+            owner.class_facts.repair_blocked_by_class_rewrite, blocked,
+            "{owner_source}"
+        );
+        let placed = target_placement(
+            owner_source,
+            "from src.target import Target\n\ndef test_bound():\n    assert Target().is_dir()\n",
+        )?;
+        // `target_placement` re-extracts without the workspace pass, so the
+        // blocked cases are asserted through the flag above; the unblocked
+        // shapes keep their card here.
+        if !blocked {
+            assert_eq!(placed, Some("test_bound".to_string()));
+        }
+    }
+    // With the flag set, a bound receiver still gets no card.
+    let mut owners = extract_owners(Path::new("src/target.py"), TARGET_OWNER);
+    let owner = owners
+        .iter_mut()
+        .find(|owner| owner.qualified_name == "Target.is_dir")
+        .ok_or("expected the Target.is_dir owner")?;
+    owner.class_facts.repair_blocked_by_class_rewrite = true;
+    let tests = extract_tests(
+        Path::new("tests/test_target.py"),
+        "from src.target import Target\n\ndef test_bound():\n    assert Target().is_dir()\n",
+    );
+    let candidates = [PythonRelatedCandidate {
+        test: &tests[0],
+        relation: PythonRelationKind::SyntacticCall,
+        forwarder: None,
+    }];
+    assert_eq!(
+        python_repair_placement_for_owner(
+            &ExposureClass::WeaklyExposed,
+            &candidates,
+            &ProbeFamily::ReturnValue,
+            None,
+            owner,
+        ),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn method_repair_card_withheld_for_a_package_init_rewrite() {
+    // #19942: `pkg/__init__.py` replaces the method of a class in `pkg/impl.py`.
+    let owner_source = "class Packaged:\n    def is_dir(self) -> bool:\n        return True\n";
+    let init_source = "from .impl import Packaged\n\nPackaged.is_dir = lambda self: False\n";
+    let mut owners = extract_owners(Path::new("pkg/impl.py"), owner_source);
+    mark_repair_blocked_by_class_rewrite(&mut owners, &|path| {
+        if path == Path::new("pkg/impl.py") {
+            Some(owner_source)
+        } else if path == Path::new("pkg/__init__.py") {
+            Some(init_source)
+        } else {
+            None
+        }
+    });
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Packaged.is_dir")
+        .expect("expected the Packaged.is_dir owner");
+    assert!(owner.class_facts.repair_blocked_by_class_rewrite);
 }
 
 #[test]

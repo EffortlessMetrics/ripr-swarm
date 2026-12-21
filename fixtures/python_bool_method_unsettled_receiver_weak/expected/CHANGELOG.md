@@ -37,3 +37,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (4)
+
+Reason:
+RIPR-SPEC-0238: method repair card only on a bound unrewritten receiver (#19942); Fake keeps its card
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

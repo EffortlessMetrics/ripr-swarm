@@ -206,3 +206,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_assertion_helper_rebound_class (18)
+
+Reason:
+RIPR-SPEC-0238: repair placement only on a receiver bound to the owner class (#19942); rebound class loses placement, class unchanged
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_rebound_class --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

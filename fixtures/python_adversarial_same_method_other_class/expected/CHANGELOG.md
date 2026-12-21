@@ -787,3 +787,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_same_method_other_class (48)
+
+Reason:
+RIPR-SPEC-0238: repair card only on a receiver bound to the owner class (#19942); same method on another class loses its card
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

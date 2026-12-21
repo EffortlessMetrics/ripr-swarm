@@ -39,5 +39,9 @@ promotion after an incorrect re-bless.
 ## Repair cards
 
 Each of the five refused bare asserts leaves its finding `weakly_exposed` with a
-smoke oracle, so the fixture carries five `no_strong_oracle` Python repair cards
-(pinned in this fixture's `repair_cards.toml`).
+smoke oracle. Only `Fake` keeps a `no_strong_oracle` Python repair card, on
+`test_fake_constructor_argument`, whose receiver is bound to the changed class
+and whose class is not rewritten (#19942, pinned in this fixture's
+`repair_cards.toml`): `Swapped`, `Reborn` and `Packaged` are rewritten in their
+own module or package, and `Workspace` is only asserted through the `tmp_path`
+fixture receiver, so strengthening those tests cannot observe the change.

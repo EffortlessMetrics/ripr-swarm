@@ -23,3 +23,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_method_result_local_other_receiver_weak (3)
+
+Reason:
+RIPR-SPEC-0238: repair placement only on a receiver bound to the owner class (#19942); Other receiver loses placement, class unchanged
+
+Command:
+`cargo xtask goldens bless python_method_result_local_other_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

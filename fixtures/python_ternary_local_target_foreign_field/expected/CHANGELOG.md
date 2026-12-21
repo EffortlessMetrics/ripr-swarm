@@ -23,3 +23,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_ternary_local_target_foreign_field (3)
+
+Reason:
+RIPR-SPEC-0238: repair placement only on a receiver bound to the owner class (#19942); unrelated client loses placement, class unchanged
+
+Command:
+`cargo xtask goldens bless python_ternary_local_target_foreign_field --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
