@@ -514,3 +514,10 @@ fn a_variant_glob_in_a_sibling_scope_does_not_exempt_a_constant_glob() -> Result
 }
 
 const CONSTS_MOD_PUB: &str = "pub mod consts {\n    use super::Kind;\n    #[allow(non_upper_case_globals)]\n    pub const Beta: Kind = Kind::Alpha;\n}\n";
+
+/// A constant the mounting parent declares itself (not the owner's test file).
+#[test]
+fn a_constant_declared_by_the_parent_is_not_read_as_the_variant() -> Result<(), String> {
+    let items = "#[allow(non_upper_case_globals)]\nconst Beta: Kind = Kind::Alpha;\n";
+    assert_not_exposed("parent const", &parent_classes(items, 1)?)
+}

@@ -9,4 +9,5 @@ tests = [
   "crates/ripr/tests/match_arm_bare_input_constant.rs::an_inline_test_module_sees_its_parents_constant_import",
   "crates/ripr/tests/match_arm_bare_input_constant.rs::a_parent_that_imports_the_variant_keeps_its_reading",
   "crates/ripr/tests/match_arm_bare_input_constant.rs::a_variant_glob_in_a_sibling_scope_does_not_exempt_a_constant_glob",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_constant_declared_by_the_parent_is_not_read_as_the_variant",
 ]
