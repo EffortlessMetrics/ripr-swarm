@@ -546,3 +546,60 @@ fn a_standard_library_glob_in_the_parent_keeps_the_variant_reading() -> Result<(
     }
     Ok(())
 }
+
+/// #19659 review: `r#Beta` binds the same name as `Beta`, in an import, a
+/// rename and a declaration alike.
+#[test]
+fn a_raw_identifier_in_the_parent_binds_the_same_name() -> Result<(), String> {
+    for (label, items) in [
+        (
+            "raw rename",
+            format!("{CONSTS_MOD}use consts::Zed as r#Beta;\n"),
+        ),
+        ("raw import", format!("{CONSTS_MOD}use consts::r#Beta;\n")),
+        (
+            "raw const",
+            "#[allow(non_upper_case_globals)]\nconst r#Beta: Kind = Kind::Alpha;\n".to_string(),
+        ),
+    ] {
+        assert_not_exposed(label, &parent_classes(&items, 1)?)?;
+    }
+    Ok(())
+}
+
+/// #19659 review: a parent that declares its own `mod std;` (or renames a
+/// module to `alloc`) makes `use std::*;` a workspace glob, which can bring a
+/// constant of the variant's name.
+#[test]
+fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<(), String> {
+    let lib = "pub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\npub mod consts;\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,5 +7,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let local =
+        "#[allow(non_upper_case_globals)]\npub const Beta: crate::Kind = crate::Kind::Alpha;\n";
+    for (label, a) in [
+        (
+            "mod std",
+            "#[allow(unused_imports)]\nuse crate::{pick, Kind};\nmod std;\nuse std::*;\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "renamed to alloc",
+            "#[allow(unused_imports)]\nuse crate::{pick, Kind};\nuse crate::consts as alloc;\nuse alloc::*;\n#[cfg(test)]\nmod tests;\n",
+        ),
+    ] {
+        let classes = changed_arm_classes_with(
+            lib,
+            diff,
+            9,
+            "",
+            &[
+                ("src/a.rs", a),
+                ("src/a/std.rs", local),
+                ("src/a/tests.rs", tests),
+                ("src/consts.rs", CONSTS_FILE),
+            ],
+        )?;
+        assert_not_exposed(label, &classes)?;
+    }
+    Ok(())
+}

@@ -42,6 +42,13 @@ struct InlineParent {
 pub(super) struct ParentModule {
     uses: Vec<UsePath>,
     consts: Vec<String>,
+    /// The names of the modules it declares (`mod std;` rebinds `std`).
+    modules: Vec<String>,
+}
+
+/// A name as it binds: `r#Beta` and `Beta` are the same identifier.
+fn plain(name: &str) -> String {
+    name.replace("r#", "")
 }
 
 impl ParentModule {
@@ -61,17 +68,26 @@ impl ParentModule {
         let mut module = Self::default();
         for child in scope.children() {
             if let Some(item) = ast::Use::cast(child.clone()) {
-                module
-                    .uses
-                    .extend(flattened_use_paths(&item.syntax().text().to_string()));
+                module.uses.extend(
+                    flattened_use_paths(&item.syntax().text().to_string())
+                        .into_iter()
+                        .map(|import| UsePath {
+                            path: plain(&import.path),
+                            alias: import.alias.as_deref().map(plain),
+                        }),
+                );
             } else if let Some(item) = ast::Const::cast(child.clone()) {
                 module
                     .consts
-                    .extend(item.name().map(|name| name.text().to_string()));
-            } else if let Some(item) = ast::Static::cast(child) {
+                    .extend(item.name().map(|name| plain(&name.text())));
+            } else if let Some(item) = ast::Static::cast(child.clone()) {
                 module
                     .consts
-                    .extend(item.name().map(|name| name.text().to_string()));
+                    .extend(item.name().map(|name| plain(&name.text())));
+            } else if let Some(item) = ast::Module::cast(child) {
+                module
+                    .modules
+                    .extend(item.name().map(|name| plain(&name.text())));
             }
         }
         module
@@ -222,7 +238,7 @@ impl TestFileScopes {
             .flatten()
             .any(|module| {
                 module.consts.iter().any(|name| name == query.name)
-                    || binds_outside_enum(&module.uses, query)
+                    || binds_outside_enum(module, query)
             })
     }
 }
@@ -231,7 +247,17 @@ impl TestFileScopes {
 /// other than the scrutinee's variant: an explicit import or alias of the
 /// name that does not come from the enum, or a module glob when no import of
 /// the module brings the name in as the enum's variant.
-fn binds_outside_enum(uses: &[UsePath], query: &ParentQuery<'_>) -> bool {
+fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
+    let uses = module.uses.as_slice();
+    // `mod std;`, `use other as alloc;` or `use other::core;` in the module
+    // makes a bare `std::*` name the workspace's own module.
+    let rebound = |root: &str| {
+        module.modules.iter().any(|name| name == root)
+            || uses.iter().any(|import| match &import.alias {
+                Some(alias) => alias == root,
+                None => import.path.contains("::") && import.path.rsplit("::").next() == Some(root),
+            })
+    };
     let from_enum = |import: &UsePath| {
         let mut segments = import.path.rsplit("::");
         let last = segments.next().unwrap_or("");
@@ -284,6 +310,7 @@ fn binds_outside_enum(uses: &[UsePath], query: &ParentQuery<'_>) -> bool {
             // CamelCase constant: `use std::collections::*;` beside the
             // tests cannot rebind a variant's name (#19659 review).
             let mut segments = import.path.rsplit("::");
+            let extern_root = import.path.starts_with("::");
             let root = import.path.trim_start_matches("::");
             let root = root.split("::").next().unwrap_or("");
             import.alias.is_none()
@@ -292,7 +319,7 @@ fn binds_outside_enum(uses: &[UsePath], query: &ParentQuery<'_>) -> bool {
                     matches!(module, "super" | "self")
                         || module.starts_with(|ch: char| ch.is_ascii_uppercase())
                 })
-                && !matches!(root, "std" | "core" | "alloc")
+                && !(matches!(root, "std" | "core" | "alloc") && (extern_root || !rebound(root)))
         })
 }
 
