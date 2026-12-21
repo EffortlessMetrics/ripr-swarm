@@ -4764,6 +4764,8 @@ fn test_macro_calls_are_inert(body: &str) -> bool {
     }
     // A macro defined in the body (a doc example keeps its `macro_rules!`)
     // may declare the alias, or shadow an allow-listed name, when expanded.
+    // A precaution: other test files with a macro definition are refused by
+    // `source_may_splice_items` before this reads them.
     if tree
         .syntax()
         .descendants()
@@ -4820,10 +4822,10 @@ fn test_macro_calls_are_inert(body: &str) -> bool {
 /// (`self`/`super`/`crate`) or `crate_name` (the alias's crate, whose files
 /// are read here) in the test's file or in any non-integration-test file of
 /// the owner's or the test's package. A macro called in item position there
-/// (it may expand to such a definition) also answers yes. An unparseable
-/// file, and one with a
-/// `cfg` spelled as a raw identifier (`#[r#cfg(..)]`, which the cfg readers
-/// of the owner's impl and module chain do not see), also answer yes.
+/// (it may expand to such a definition) also answers yes. So do an
+/// unparseable file and one with a `cfg` spelled as a raw identifier
+/// (`#[r#cfg(..)]`, which the cfg readers of the owner's impl and module
+/// chain do not see).
 fn inert_macro_names_may_be_rebound(
     index: &RustIndex,
     owner: &FunctionSummary,
