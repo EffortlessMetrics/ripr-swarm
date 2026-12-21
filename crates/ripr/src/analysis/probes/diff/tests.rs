@@ -3555,6 +3555,11 @@ fn probes_for_file_preserves_wildcard_discard_head() -> Result<(), String> {
     if probe.expression != changed_text {
         return Err(format!("wildcard discard context was erased: {probe:?}"));
     }
+    if probe.family != ProbeFamily::CallDeletion {
+        return Err(format!(
+            "wildcard-discard call must reach infection stage via call_deletion, got {probe:?}"
+        ));
+    }
     Ok(())
 }
 

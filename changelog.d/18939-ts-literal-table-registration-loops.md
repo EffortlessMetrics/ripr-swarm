@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript preview: a test loop over a literal table no longer reads `exposed` when the file empties the table (`rows.length = 0`, `rows.splice(0)`, `delete`) or when a `continue`, `break` or early `return` can skip the registration; those tests are reached without credit. Nested literal tables (`for (const [name, cases] of Object.entries(table))` then `for (... of cases)`) and a per-row `if (todo) ... else ...` around the registration are now read from the literal's rows instead of being left unknown (#18939).

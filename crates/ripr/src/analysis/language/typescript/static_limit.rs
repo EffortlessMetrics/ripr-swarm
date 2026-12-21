@@ -188,13 +188,21 @@ fn conditional_registration_named(
 /// language-agnostic and do not have a TS-specific named limitation in the
 /// PR 4 taxonomy.
 ///
-/// `file` and `line` are the changed source location used as the `sample_source`.
+/// `file` and `line` are the changed source location used as the fallback
+/// `sample_source` when no mock call site is recorded.
 pub(crate) fn named_limitation_for_static_limit(
     limit: &TypeScriptStaticLimit,
     file: &Path,
     line: usize,
+    kept_mock_paths: &[String],
+    related_candidates: &[TypeScriptRelatedCandidate<'_>],
 ) -> Option<TypeScriptNamedLimitation> {
-    let sample_source = format!("{}:{}", normalized_path(file), line);
+    let sample_source = match limit.kind {
+        StaticLimitKind::MockedModule => {
+            mocked_module_limitation_sample_source(kept_mock_paths, related_candidates, file, line)
+        }
+        _ => format!("{}:{}", normalized_path(file), line),
+    };
     match limit.kind {
         StaticLimitKind::MockedModule => Some(TypeScriptNamedLimitation {
             name: "typescript_mock_only_observer",
@@ -210,6 +218,43 @@ pub(crate) fn named_limitation_for_static_limit(
         }),
         _ => None,
     }
+}
+
+/// Sample location for a kept `mocked_module` limit: the declaring mock call
+/// (`file:line` at the `vi.mock` / `jest.mock` site), not the changed line.
+/// When several kept mocks apply, pick the first by `(file, line)`. When no
+/// mock call site is known, fall back to the changed line.
+pub(crate) fn mocked_module_limitation_sample_source(
+    kept_mock_paths: &[String],
+    related_candidates: &[TypeScriptRelatedCandidate<'_>],
+    fallback_file: &Path,
+    fallback_line: usize,
+) -> String {
+    if kept_mock_paths.is_empty() {
+        return format!("{}:{}", normalized_path(fallback_file), fallback_line);
+    }
+    let kept: std::collections::BTreeSet<&str> =
+        kept_mock_paths.iter().map(String::as_str).collect();
+    let mut sites: Vec<(String, usize)> = Vec::new();
+    for candidate in related_candidates {
+        for mock in &candidate.test.mocks_in_file {
+            if !kept.contains(mock.specifier.as_str()) || mock.line == 0 {
+                continue;
+            }
+            let file = if mock.file.as_os_str().is_empty() {
+                normalized_path(&candidate.test.file)
+            } else {
+                normalized_path(&mock.file)
+            };
+            sites.push((file, mock.line));
+        }
+    }
+    sites.sort();
+    sites.dedup();
+    sites
+        .first()
+        .map(|(file, line)| format!("{file}:{line}"))
+        .unwrap_or_else(|| format!("{}:{}", normalized_path(fallback_file), fallback_line))
 }
 
 /// Build the `typescript_owner_extraction_partial` named limitation from one
@@ -1403,7 +1448,7 @@ pub(crate) fn changed_line_callee_mocked_by_every_file(
         for test in test_files {
             let mock = test.mocks_in_file.iter().find(|mock| {
                 mock_names_import_module(
-                    mock,
+                    mock.specifier(),
                     &test.file,
                     import,
                     &owner.file,
@@ -1419,7 +1464,7 @@ pub(crate) fn changed_line_callee_mocked_by_every_file(
                         import.local.clone()
                     },
                     source: import.source.clone(),
-                    mock: mock.clone(),
+                    mock: mock.specifier().to_string(),
                     test_file: test.file.clone(),
                 });
             }
