@@ -151,7 +151,7 @@ fn a_factory_the_calls_cannot_rename_into_credits_nothing() -> Result<(), String
         ),
         (
             "escaped-spelling-in-the-file",
-            file(&format!("{FACTORY}{CALL}const key = '\\u0061';\n")),
+            file(&format!("{FACTORY}{CALL}const \\u0061lias = 1;\n")),
         ),
     ] {
         assert_ne!(class_of(label, &source)?, written_out, "{label}");
