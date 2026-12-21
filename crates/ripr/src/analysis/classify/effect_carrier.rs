@@ -1412,6 +1412,9 @@ impl<'a> EffectStateCarrier<'a> {
             if index > 0 && punct(tokens, index - 1, '.') {
                 continue;
             }
+            if index > 0 && punct(tokens, index - 1, '&') {
+                continue;
+            }
             if name == self.self_ty || name == "Self" || name == "self" {
                 return None;
             }
@@ -1562,7 +1565,14 @@ impl<'a> EffectStateCarrier<'a> {
                 || inline_format_captures(&assertion.text)
                     .into_iter()
                     .any(|name| self.may_carry(&[Tok::Ident(name)], &body, 0))
-                || self.may_carry(&tokenize(&assertion.text), &body, 0)
+                || {
+                    let operands = Self::whole_object_assertion_operand_tokens(&assertion.text);
+                    if operands.is_empty() {
+                        self.may_carry(&tokenize(&assertion.text), &body, 0)
+                    } else {
+                        self.may_carry(&operands, &body, 0)
+                    }
+                }
             {
                 return true;
             }
@@ -1582,7 +1592,10 @@ impl<'a> EffectStateCarrier<'a> {
         body: &TestBody,
         test: &TestSummary,
     ) -> bool {
-        let mut tokens = tokenize(&assertion.text);
+        let mut tokens = Self::whole_object_assertion_operand_tokens(&assertion.text);
+        if tokens.is_empty() {
+            tokens = tokenize(&assertion.text);
+        }
         for name in inline_format_captures(&assertion.text) {
             // `{s:?}` compares the whole value.
             tokens.push(Tok::Punct(','));
@@ -1593,8 +1606,8 @@ impl<'a> EffectStateCarrier<'a> {
             && !self.operand_observes_written_fields(&tokens, body, 0, visibility)
     }
 
-    /// Whether compared tokens read a field or reader method the established
-    /// carrier bounds (so a projection-only operand still confirms the effect).
+    /// Whether compared tokens read a written field the established carrier
+    /// bounds (so a projection-only operand still confirms the effect).
     fn operand_observes_written_fields(
         &self,
         tokens: &[Tok],
@@ -1615,23 +1628,8 @@ impl<'a> EffectStateCarrier<'a> {
             if index > 0 && punct(tokens, index - 1, '.') {
                 continue;
             }
-            if punct(tokens, index + 1, '(') {
-                if self.reader_methods.contains(name) {
-                    return true;
-                }
-                if let Some(call_projection) =
-                    self.projection_of_free_helper_call(tokens, index, body, depth, visibility_byte)
-                    && call_projection
-                {
-                    continue;
-                }
-            }
-            if punct(tokens, index + 1, '.')
-                && let Some(method) = ident(tokens, index + 2)
-                && punct(tokens, index + 3, '(')
-                && self.reader_methods.contains(method)
-            {
-                return true;
+            if index > 0 && punct(tokens, index - 1, '&') {
+                continue;
             }
             if depth >= MAX_BINDING_DEPTH {
                 continue;
@@ -1687,6 +1685,32 @@ impl<'a> EffectStateCarrier<'a> {
                 assertion.line,
             )
         })
+    }
+
+    /// Tokens inside the parentheses of a std whole-object assertion macro.
+    fn whole_object_assertion_operand_tokens(assertion: &str) -> Vec<Tok> {
+        let tokens = tokenize(assertion.trim());
+        let macro_at = tokens.iter().position(|token| {
+            matches!(
+                token,
+                Tok::Ident(name)
+                    if name == "assert_eq" || name == "assert_ne" || name == "assert"
+            )
+        });
+        let Some(macro_at) = macro_at else {
+            return Vec::new();
+        };
+        let open = (macro_at + 1..tokens.len()).find(|index| punct(&tokens, *index, '('));
+        let Some(open) = open else {
+            return Vec::new();
+        };
+        let Some(close) = matching_close(&tokens, open) else {
+            return Vec::new();
+        };
+        if open + 1 >= close {
+            return Vec::new();
+        }
+        tokens[open + 1..close].to_vec()
     }
 
     /// The compared receiver binding(s) in a whole-object `assert_eq!` /

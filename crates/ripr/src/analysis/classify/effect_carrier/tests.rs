@@ -970,7 +970,7 @@ fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
          let plain = { let inner = [1, 2]; inner[0] }; \
          let (unsupported,) = (4,); let pending: u8; let empty = ;",
     ));
-    for name in ["both", "veto", "missing", "pending"] {
+    for name in ["both", "veto", "missing", "unsupported", "pending"] {
         assert!(body.single_let_initializer(name).is_none(), "{name}");
     }
     for (name, annotation, value) in [
@@ -978,7 +978,6 @@ fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
         ("plain", "", "{ let inner = [1, 2]; inner[0] }"),
         ("inner", "", "[1, 2]"),
         ("empty", "", ""),
-        ("unsupported", "", "4"),
     ] {
         let actual = body.single_let_initializer(name);
         let ann = tokenize(annotation);
@@ -1611,8 +1610,8 @@ mod tests {
         (strict, open)
     }
 
-    fn projection(text: &str) -> OracleFact {
-        whole_object(text)
+    fn projection(test: &TestSummary, text: &str) -> OracleFact {
+        super::source_whole_object(test, text)
     }
 
     const HISTORY: &str = "assert_eq!(s.history(), &[Event::Received { qty: 3 }]);";
@@ -1639,9 +1638,9 @@ mod tests {
                 return;
             };
             let test = the_test(&index);
-            assert!(!carrier.admits(test, &projection(HISTORY)), "{call}");
+            assert!(!carrier.admits(test, &projection(test, HISTORY)), "{call}");
             assert!(
-                carrier.admits(test, &projection("assert_eq!(s.is_low(), true);")),
+                carrier.admits(test, &projection(test, "assert_eq!(s.is_low(), true);")),
                 "a projection that reads the written field still carries: {call}"
             );
         }
@@ -1664,8 +1663,8 @@ mod tests {
             return;
         };
         let test = the_test(&index);
-        assert!(!open.admits(test, &projection(HISTORY)));
-        assert!(!open.admits(test, &projection("assert_eq!(s.log, vec![]);")));
+        assert!(!open.admits(test, &projection(test, HISTORY)));
+        assert!(!open.admits(test, &projection(test, "assert_eq!(s.log, vec![]);")));
     }
 
     #[test]
@@ -1694,9 +1693,9 @@ mod tests {
         };
         assert!(!open.unbounded, "a field lend writes only that field");
         let test = the_test(&index);
-        assert!(!open.admits(test, &projection(HISTORY)));
+        assert!(!open.admits(test, &projection(test, HISTORY)));
         assert!(
-            open.admits(test, &projection("assert_eq!(s.is_low(), true);")),
+            open.admits(test, &projection(test, "assert_eq!(s.is_low(), true);")),
             "a reader of the lent field still carries"
         );
 
@@ -1746,9 +1745,9 @@ mod tests {
         let test = the_test(&index);
         assert!(!open.admits(
             test,
-            &projection("assert_eq!(h, &[Event::Received { qty: 3 }]);")
+            &projection(test, "assert_eq!(h, &[Event::Received { qty: 3 }]);")
         ));
-        assert!(open.admits(test, &projection("assert_eq!(s, e);")));
+        assert!(open.admits(test, &projection(test, "assert_eq!(s, e);")));
     }
 
     #[test]
@@ -1767,7 +1766,7 @@ mod tests {
             return;
         };
         assert!(!open.unbounded);
-        assert!(open.admits(the_test(&index), &projection(HISTORY)));
+        assert!(open.admits(the_test(&index), &projection(the_test(&index), HISTORY)));
     }
 
     #[test]
@@ -1837,8 +1836,8 @@ mod tests {
         };
         assert!(!open.unbounded);
         let test = the_test(&index);
-        assert!(open.admits(test, &projection(HISTORY)));
-        assert!(!open.admits(test, &projection("assert_eq!(s.is_low(), true);")));
+        assert!(open.admits(test, &projection(test, HISTORY)));
+        assert!(!open.admits(test, &projection(test, "assert_eq!(s.is_low(), true);")));
     }
 
     #[test]
@@ -1851,7 +1850,8 @@ mod tests {
             let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", test_src)]);
             let (_, open) = carriers(&index, call);
             open.is_some_and(|carrier| {
-                carrier.unbounded && !carrier.admits(the_test(&index), &projection(assertion))
+                carrier.unbounded
+                    && !carrier.admits(the_test(&index), &projection(the_test(&index), assertion))
             })
         };
         const BASE: &str = r#"#[cfg(test)]
@@ -1911,9 +1911,22 @@ mod tests {
             let lib = source(call, extra);
             let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", test_src)]);
             let (strict, _) = carriers(&index, call);
-            strict.is_some_and(|carrier| carrier.admits(the_test(&index), &projection(assertion)))
+            strict.is_some_and(|carrier| {
+                carrier.admits(the_test(&index), &projection(the_test(&index), assertion))
+            })
         };
-        assert!(admit(TEST, "assert_eq!(low_of(&s), true);"));
+        const LOW_OF_TEST: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() {
+        let mut s = Store::default();
+        s.receive(3);
+        assert_eq!(low_of(&s), true);
+    }
+}
+"#;
+        assert!(admit(LOW_OF_TEST, "assert_eq!(low_of(&s), true);"));
         const SHADOW_TEST: &str = r#"#[cfg(test)]
 mod tests {
     use super::*;

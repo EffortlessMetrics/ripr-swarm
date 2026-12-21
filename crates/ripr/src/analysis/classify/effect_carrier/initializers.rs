@@ -17,10 +17,12 @@ struct Declarations {
     initializer: OnceLock<Option<Initializer>>,
 }
 
+#[derive(Clone)]
 struct BindingSite {
     pattern_start: usize,
     depth: usize,
     mutable_binding: bool,
+    tuple_element: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -159,6 +161,7 @@ fn index_declarations(body: &[Tok]) -> BTreeMap<String, Declarations> {
             };
             let pattern_start = at;
             let mut cursor = at + 1;
+            let mut tuple_element = 0usize;
             while cursor < close {
                 let mut mutable_binding = pattern_mutable;
                 if ident(body, cursor) == Some("mut") {
@@ -174,7 +177,9 @@ fn index_declarations(body: &[Tok]) -> BTreeMap<String, Declarations> {
                             pattern_start,
                             depth,
                             mutable_binding,
+                            tuple_element: Some(tuple_element),
                         });
+                    tuple_element += 1;
                 }
                 cursor += 1;
             }
@@ -189,6 +194,7 @@ fn index_declarations(body: &[Tok]) -> BTreeMap<String, Declarations> {
                     pattern_start: at,
                     depth,
                     mutable_binding: pattern_mutable,
+                    tuple_element: None,
                 });
         }
     }
@@ -198,28 +204,125 @@ fn index_declarations(body: &[Tok]) -> BTreeMap<String, Declarations> {
 impl Declarations {
     fn resolve(&self, body: &[Tok], vis_token: usize, scoped: bool) -> Option<Initializer> {
         let mut found = None;
-        for site in &self.sites {
-            if site.mutable_binding {
-                if !scoped {
-                    return None;
-                }
-                if binding_in_scope(body, site, vis_token) {
-                    return None;
-                }
+        let sites: &[BindingSite] = if scoped {
+            let mut ordered = self.sites.clone();
+            ordered.reverse();
+            // Scoped lookup prefers the latest visible `let` at the assertion.
+            return ordered
+                .into_iter()
+                .find_map(|site| site_initializer(body, vis_token, scoped, &site));
+        } else {
+            &self.sites
+        };
+        for site in sites {
+            let Some(initializer) = site_initializer(body, vis_token, scoped, site) else {
                 continue;
+            };
+            if found.is_some() {
+                return None;
             }
-            if scoped && !binding_in_scope(body, site, vis_token) {
-                continue;
-            }
-            if let Some(initializer) = initializer_after(body, site.pattern_start) {
-                if !scoped && found.is_some() {
-                    return None;
-                }
-                found = Some(initializer);
-            }
+            found = Some(initializer);
         }
         found
     }
+}
+
+fn site_initializer(
+    body: &[Tok],
+    vis_token: usize,
+    scoped: bool,
+    site: &BindingSite,
+) -> Option<Initializer> {
+    if !scoped
+        && site.tuple_element.is_some()
+        && tuple_pattern_binding_count(body, site.pattern_start) <= 1
+    {
+        return None;
+    }
+    if site.mutable_binding {
+        if !scoped {
+            return None;
+        }
+        if binding_in_scope(body, site, vis_token) {
+            return None;
+        }
+        return None;
+    }
+    if scoped && !binding_in_scope(body, site, vis_token) {
+        return None;
+    }
+    let Some(mut initializer) = initializer_after(body, site.pattern_start) else {
+        return None;
+    };
+    if let Some(element) = site.tuple_element {
+        initializer = tuple_element_initializer(body, initializer, element)?;
+    }
+    Some(initializer)
+}
+
+fn tuple_pattern_binding_count(body: &[Tok], open: usize) -> usize {
+    let Some(close) = matching_close(body, open) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    let mut cursor = open + 1;
+    while cursor < close {
+        if ident(body, cursor) == Some("mut") {
+            cursor += 1;
+        }
+        if ident(body, cursor).is_some() {
+            count += 1;
+        }
+        cursor += 1;
+    }
+    count
+}
+
+fn top_level_argument_span(args: &[Tok], want: usize) -> Option<(usize, usize)> {
+    let mut arg_index = 0usize;
+    let mut start = 0usize;
+    let mut depth = 0isize;
+    for (at, token) in args.iter().enumerate() {
+        match token {
+            Tok::Punct('(' | '[' | '<' | '{') => depth += 1,
+            Tok::Punct(')' | ']' | '>' | '}') => depth -= 1,
+            Tok::Punct(',') if depth == 0 => {
+                if arg_index == want {
+                    return Some((start, at));
+                }
+                arg_index += 1;
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    (arg_index == want).then_some((start, args.len()))
+}
+
+fn tuple_element_initializer(
+    body: &[Tok],
+    init: Initializer,
+    element: usize,
+) -> Option<Initializer> {
+    let rhs_start = init.equals + 1;
+    let rhs = &body[rhs_start..init.end];
+    let (inner_start, inner_end) = if punct(rhs, 0, '(') && punct(rhs, rhs.len() - 1, ')') {
+        (1, rhs.len().saturating_sub(1))
+    } else {
+        (0, rhs.len())
+    };
+    let inner = &rhs[inner_start..inner_end];
+    let (rel_start, rel_end) = top_level_argument_span(inner, element)?;
+    let elem_start = rhs_start + inner_start + rel_start;
+    let elem_end = rhs_start + inner_start + rel_end;
+    if elem_start >= elem_end {
+        return None;
+    }
+    Some(Initializer {
+        annotation_start: elem_start,
+        equals: elem_start.saturating_sub(1),
+        end: elem_end,
+    })
 }
 
 fn brace_depth_before(body: &[Tok], index: usize) -> usize {
