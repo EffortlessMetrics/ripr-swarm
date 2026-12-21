@@ -1393,8 +1393,24 @@ pub fn terminal_idempotency(fixture: &BoundaryFixture) -> RowReport {
         );
     }
     let attempt_id = ids[0].clone();
-    let pricing =
-        std::fs::read_to_string(fixture.root.join("tests/pricing.rs")).unwrap_or_default();
+    let pricing = match std::fs::read_to_string(fixture.root.join("tests/pricing.rs")) {
+        Ok(pricing) => pricing,
+        Err(error) => {
+            return row!(
+                "terminal_idempotency",
+                "terminal idempotency",
+                "ripr continue",
+                true,
+                true,
+                RowResult::InstrumentFailure,
+                &error.to_string(),
+                "repeat leaves one finished attempt and one receipt",
+                "could not read focused test file",
+                &attempt_id,
+                &root_arg,
+            );
+        }
+    };
     if std::fs::write(
         fixture.root.join("tests/pricing.rs"),
         format!("{pricing}{BOUNDARY_TEST_APPEND}"),
