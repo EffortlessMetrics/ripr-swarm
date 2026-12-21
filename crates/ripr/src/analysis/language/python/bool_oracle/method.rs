@@ -193,6 +193,279 @@ fn package_inits_keep_class<'a>(
     })
 }
 
+/// Most files followed in one owner's import closure.
+const MAX_RUNTIME_CLOSURE_FILES: usize = 256;
+
+/// One parsed file of an owner's import closure.
+struct RuntimeClosureFile<'a> {
+    file: PathBuf,
+    source: &'a str,
+    body: Vec<Stmt>,
+}
+
+/// Candidate workspace files for a dotted module under `bases`.
+fn module_candidates<'a>(
+    bases: &[PathBuf],
+    dotted: &str,
+    extra: Option<&str>,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> Vec<PathBuf> {
+    let mut parts: Vec<&str> = dotted.split('.').filter(|part| !part.is_empty()).collect();
+    if let Some(extra) = extra.filter(|extra| !extra.is_empty()) {
+        parts.push(extra);
+    }
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for base in bases {
+        let mut dir = base.clone();
+        for part in &parts[..parts.len() - 1] {
+            dir.push(part);
+        }
+        for candidate in [
+            dir.join(format!("{}.py", parts[parts.len() - 1])),
+            dir.join(parts[parts.len() - 1]).join("__init__.py"),
+        ] {
+            if read_source(&candidate).is_some() && !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+    }
+    out
+}
+
+/// Bases an import in `current` resolves against: the enclosing package
+/// for a relative import, or every ancestor directory for an absolute one.
+fn import_bases(current: &Path, level: usize) -> Vec<PathBuf> {
+    let parent = current.parent().unwrap_or_else(|| Path::new(""));
+    if level > 0 {
+        let mut base = parent.to_path_buf();
+        for _ in 1..level {
+            base = base.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+        }
+        return vec![base];
+    }
+    parent.ancestors().map(Path::to_path_buf).collect()
+}
+
+/// Literal entries of a top-level `__all__` assignment.
+fn all_entries(body: &[Stmt]) -> Vec<String> {
+    let mut entries = Vec::new();
+    for stmt in body {
+        let Stmt::Assign(assign) = stmt else { continue };
+        if !assign
+            .targets
+            .iter()
+            .any(|target| matches!(target, Expr::Name(name) if name.id.as_str() == "__all__"))
+        {
+            continue;
+        }
+        let items = match assign.value.as_ref() {
+            Expr::List(list) => &list.elts,
+            Expr::Tuple(tuple) => &tuple.elts,
+            _ => continue,
+        };
+        entries.extend(items.iter().filter_map(|item| match item {
+            Expr::Constant(constant) => match &constant.value {
+                ast::Constant::Str(value) => Some(value.clone()),
+                _ => None,
+            },
+            _ => None,
+        }));
+    }
+    entries
+}
+
+/// Whether `body` binds a name for the class through an import or a plain
+/// alias assignment, given the class spellings `aliases`.
+fn imports_class_alias(body: &[Stmt], aliases: &[String]) -> bool {
+    let mut found = false;
+    visit_statements(body, &mut |stmt| match stmt {
+        Stmt::ImportFrom(import) => {
+            found |= import
+                .names
+                .iter()
+                .any(|alias| aliases.iter().any(|name| name == alias.name.as_str()));
+        }
+        Stmt::Import(import) => {
+            found |= import.names.iter().any(|alias| {
+                aliases
+                    .iter()
+                    .any(|name| alias.name.rsplit('.').next() == Some(name.as_str()))
+            });
+        }
+        Stmt::Assign(assign) => {
+            if let Expr::Name(value) = assign.value.as_ref() {
+                found |= aliases.iter().any(|name| name == value.id.as_str());
+            }
+        }
+        _ => {}
+    });
+    found
+}
+
+/// The import closure of `owner_file`: the file itself, the package
+/// `__init__.py` files above it, and every workspace file those files'
+/// imports name, to any depth. A star import of a package follows the
+/// entries of its `__all__` as submodules.
+fn runtime_closure<'a>(
+    owner_file: &Path,
+    class_name: &str,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) -> (Vec<RuntimeClosureFile<'a>>, Vec<String>) {
+    let mut queue: Vec<PathBuf> = vec![owner_file.to_path_buf()];
+    for dir in owner_file.ancestors().skip(1) {
+        let init = dir.join("__init__.py");
+        if init != owner_file && read_source(&init).is_some() && !queue.contains(&init) {
+            queue.push(init);
+        }
+    }
+    let mut aliases: Vec<String> = vec![class_name.to_string()];
+    let mut files: Vec<RuntimeClosureFile<'a>> = Vec::new();
+    let mut index = 0;
+    while index < queue.len() && queue.len() <= MAX_RUNTIME_CLOSURE_FILES {
+        let file = queue[index].clone();
+        index += 1;
+        let Some(source) = read_source(&file) else {
+            continue;
+        };
+        let Ok(Mod::Module(module)) = parse_module_result(&file, source) else {
+            continue;
+        };
+        let body = module.body;
+        let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
+        for name in class_names_with_aliases(&body, &alias_refs) {
+            if !aliases.contains(&name) {
+                aliases.push(name);
+            }
+        }
+        let mut expansions: Vec<PathBuf> = Vec::new();
+        visit_statements(&body, &mut |stmt| match stmt {
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    expansions.extend(module_candidates(
+                        &import_bases(&file, 0),
+                        alias.name.as_str(),
+                        None,
+                        read_source,
+                    ));
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                let level = import
+                    .level
+                    .as_ref()
+                    .map(rustpython_parser::ast::Int::to_usize)
+                    .unwrap_or(0);
+                let bases = import_bases(&file, level);
+                let module = import.module.as_deref().unwrap_or("");
+                for alias in &import.names {
+                    if alias.name.as_str() == "*" {
+                        for target in module_candidates(&bases, module, None, read_source) {
+                            if let Some(target_source) = read_source(&target)
+                                && let Ok(Mod::Module(target_module)) =
+                                    parse_module_result(&target, target_source)
+                            {
+                                let target_base = target
+                                    .parent()
+                                    .map(Path::to_path_buf)
+                                    .into_iter()
+                                    .collect::<Vec<_>>();
+                                for entry in all_entries(&target_module.body) {
+                                    expansions.extend(module_candidates(
+                                        &target_base,
+                                        &entry,
+                                        None,
+                                        read_source,
+                                    ));
+                                }
+                            }
+                            expansions.push(target);
+                        }
+                    } else {
+                        expansions.extend(module_candidates(&bases, module, None, read_source));
+                        expansions.extend(module_candidates(
+                            &bases,
+                            module,
+                            Some(alias.name.as_str()),
+                            read_source,
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        });
+        for candidate in expansions {
+            if !queue.contains(&candidate) {
+                queue.push(candidate);
+            }
+        }
+        files.push(RuntimeClosureFile { file, source, body });
+    }
+    (files, aliases)
+}
+
+/// Fill `repair_blocked_by_runtime_rewrite` for every method owner whose
+/// class can be replaced from another module of its import closure under
+/// a name that module does not spell as the method (#19982): a
+/// `setattr(alias, chr(..), ..)` or table-driven write through a re-export
+/// alias, or a direct method write in a submodule loaded only through
+/// `__all__`. A writer word alone refuses nothing: the file must bind the
+/// class or an alias of it, so a base model that only writes its own
+/// instance attributes keeps the card. Only the repair-placement filter
+/// reads this fact; classification is unchanged.
+pub(in super::super) fn mark_repair_blocked_by_runtime_rewrite<'a>(
+    owners: &mut [PythonOwner],
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) {
+    let mut closures: BTreeMap<(PathBuf, String), (Vec<RuntimeClosureFile<'a>>, Vec<String>)> =
+        BTreeMap::new();
+    for owner in owners.iter_mut() {
+        if owner.class_path.is_empty()
+            || !matches!(
+                owner.owner_kind,
+                Some(OwnerKind::Method | OwnerKind::ClassMethod)
+            )
+        {
+            continue;
+        }
+        let class_name = owner
+            .class_path
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        if class_name.is_empty() {
+            continue;
+        }
+        let key = (owner.file.clone(), class_name.clone());
+        if !closures.contains_key(&key) {
+            let closure = runtime_closure(&owner.file, &class_name, read_source);
+            closures.insert(key.clone(), closure);
+        }
+        let Some((files, aliases)) = closures.get(&key) else {
+            continue;
+        };
+        let alias_refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
+        let blocked = files
+            .iter()
+            .filter(|closure_file| closure_file.file != owner.file)
+            .any(|closure_file| {
+                let local_names = class_names_with_aliases(&closure_file.body, &alias_refs);
+                writes_attribute(&closure_file.body, &|attribute| {
+                    let name = attribute.attr.as_str();
+                    (name == owner.name || is_dunder(name))
+                        && path_names_class(&attribute.value, &local_names)
+                }) || (closure_file.source.contains("setattr")
+                    && imports_class_alias(&closure_file.body, aliases))
+            });
+        if blocked {
+            owner.class_facts.repair_blocked_by_runtime_rewrite = true;
+        }
+    }
+}
+
 /// Fill the constructor class of each `assert local.m(..)` whose local is bound
 /// exactly once, at the test function's top level before the assertion, and is
 /// used nowhere else but as the receiver of such assertions (#18687). Any other

@@ -1,12 +1,14 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::PythonFramework;
-use super::super::owners_tests::extract_tests;
+use super::super::bool_oracle::mark_repair_blocked_by_runtime_rewrite;
+use super::super::owners_tests::{extract_owners, extract_tests};
 use super::{
     PythonRelatedCandidate, PythonRelationKind, python_repair_placement,
-    python_repair_placement_on, verify_command_for_test_on,
+    python_repair_placement_for_owner, python_repair_placement_on, verify_command_for_test_on,
 };
 use crate::domain::{ExposureClass, ProbeFamily};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 const UNITTEST: &str = "import unittest\nclass CheckoutTests(unittest.TestCase):\n    def test_same(self):\n        self.assertTrue(checkout())\n";
 
@@ -479,6 +481,105 @@ fn error_path_repair_has_no_placement_when_no_exception_test_can_catch() -> Resu
     assert_eq!(
         first_placement(happy, &value_error)?,
         Some("test_keeps_a_prefix".to_string())
+    );
+    Ok(())
+}
+
+fn runtime_rewrite_placement(sources: &BTreeMap<PathBuf, &str>) -> Result<Option<String>, String> {
+    let mut owners = extract_owners(
+        Path::new("pkg/mod.py"),
+        sources.get(Path::new("pkg/mod.py")).ok_or("owner source")?,
+    );
+    mark_repair_blocked_by_runtime_rewrite(&mut owners, &|path| sources.get(path).copied());
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "f")
+        .ok_or("method owner")?;
+    let tests = extract_tests(
+        Path::new("tests/test_c.py"),
+        "from pkg.mod import C\n\ndef test_f():\n    assert C().f() == 1\n",
+    );
+    let candidates = [PythonRelatedCandidate {
+        test: &tests[0],
+        relation: PythonRelationKind::SyntacticCall,
+        forwarder: None,
+    }];
+    Ok(python_repair_placement_for_owner(
+        &ExposureClass::WeaklyExposed,
+        &candidates,
+        &ProbeFamily::ReturnValue,
+        None,
+        owner,
+    )
+    .map(|placement| placement.suggested_test_name))
+}
+
+#[test]
+fn runtime_name_alias_rewrite_withholds_repair_card() -> Result<(), String> {
+    // #19982 case 1: `sib` replaces the method under a run-time name
+    // through the package's re-export alias.
+    let sources = BTreeMap::from([
+        (
+            PathBuf::from("pkg/mod.py"),
+            concat!("class C:", "\n    def f(self):\n        return 1\n"),
+        ),
+        (
+            PathBuf::from("pkg/__init__.py"),
+            "from .mod import C as Alias\nfrom . import sib\n",
+        ),
+        (
+            PathBuf::from("pkg/sib.py"),
+            "from pkg import Alias\nsetattr(Alias, chr(102), lambda self: 99)\n",
+        ),
+    ]);
+    assert_eq!(runtime_rewrite_placement(&sources)?, None);
+    Ok(())
+}
+
+#[test]
+fn all_star_submodule_rewrite_withholds_repair_card() -> Result<(), String> {
+    // #19982 case 2: `sib` is loaded only through `__all__` of a
+    // star-imported subpackage and writes the method directly.
+    let sources = BTreeMap::from([
+        (
+            PathBuf::from("pkg/mod.py"),
+            concat!("class C:", "\n    def f(self):\n        return 1\n"),
+        ),
+        (PathBuf::from("pkg/__init__.py"), "from pkg.sub import *\n"),
+        (
+            PathBuf::from("pkg/sub/__init__.py"),
+            "__all__ = [\"sib\"]\n",
+        ),
+        (
+            PathBuf::from("pkg/sub/sib.py"),
+            "from pkg.mod import C\nC.f = lambda self: 99\n",
+        ),
+    ]);
+    assert_eq!(runtime_rewrite_placement(&sources)?, None);
+    Ok(())
+}
+
+#[test]
+fn unrelated_setattr_without_class_import_keeps_repair_card() -> Result<(), String> {
+    // #19982 control: a base model that writes its own instance attributes
+    // and never imports the class must not lose the card.
+    let sources = BTreeMap::from([
+        (
+            PathBuf::from("pkg/mod.py"),
+            concat!("class C:", "\n    def f(self):\n        return 1\n"),
+        ),
+        (
+            PathBuf::from("pkg/__init__.py"),
+            "from .mod import C\nfrom . import base\n",
+        ),
+        (
+            PathBuf::from("pkg/base.py"),
+            "class Base:\n    def fill(self, key, value):\n        setattr(self, key, value)\n",
+        ),
+    ]);
+    assert_eq!(
+        runtime_rewrite_placement(&sources)?,
+        Some("test_f".to_string())
     );
     Ok(())
 }

@@ -20070,6 +20070,9 @@ tests = [
   "crates/ripr/src/analysis/language/python/collection_config_tests.rs::irrelevant_configuration_keeps_credit",
   "crates/ripr/src/analysis/language/python/collection_config_tests.rs::nested_package_configuration_applies_below_its_directory",
   "crates/ripr/src/analysis/language/python/membership_activation_tests.rs",
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::runtime_name_alias_rewrite_withholds_repair_card",
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::all_star_submodule_rewrite_withholds_repair_card",
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::unrelated_setattr_without_class_import_keeps_repair_card",
 ]
 fixtures = [
   "fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit",

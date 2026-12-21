@@ -2868,6 +2868,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     filter or a literal empty tuple or list iterable. It does not suppress
     changes in the iterable, a filter or a sibling expression.
 
+36. **A method replaced from another module of the owner's import closure
+    under a run-time name gets no repair card** (#19982). The closure is
+    the owner module, the package `__init__.py` files above it, and the
+    workspace files their imports name to any depth; a star import of a
+    package follows the literal entries of its `__all__` as submodules.
+    Class aliases are followed through re-exports in that closure. A file
+    other than the owner module blocks the card when it writes the method
+    or a dunder through the class or an alias, or when it names a writer
+    (`setattr`) while binding the class or an alias. A writer word alone
+    blocks nothing, so a module that writes only its own instance
+    attributes and never imports the class keeps the card. The finding
+    stays `weakly_exposed`; only the repair placement is withheld.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only

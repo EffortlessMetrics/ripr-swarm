@@ -42,9 +42,9 @@ use super::probe_shape::{
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
-    prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
-    related_tests_for_candidates, sort_related_candidates, unfollowed_method_caller,
-    verify_command_for_test,
+    prefer_candidates_passing_changed_parameters, python_repair_placement_for_owner,
+    related_test_candidates, related_tests_for_candidates, sort_related_candidates,
+    unfollowed_method_caller, verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
@@ -3676,11 +3676,12 @@ fn classify_change_for_owner_inner<'a>(
         // skips a test whose expected classes cannot catch it.
         let raised_chain = owner_source
             .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
-        python_repair_placement(
+        python_repair_placement_for_owner(
             &class,
             &related_candidates,
             &repair_family,
             raised_chain.as_deref(),
+            owner,
         )
     })
     .flatten();

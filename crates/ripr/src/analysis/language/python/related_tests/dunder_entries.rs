@@ -99,6 +99,13 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown, which keeps every consumer closed.
     #[serde(default)]
     pub(in crate::analysis::language::python) dunder_entries: Vec<String>,
+    /// A workspace module in this owner's import closure replaces the
+    /// method under a run-time name or through a class alias, so a test
+    /// that constructs the class cannot observe the changed method
+    /// (`bool_oracle::method`, #19982). Filled after extraction; `false`
+    /// when unknown, which keeps the repair card.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) repair_blocked_by_runtime_rewrite: bool,
 }
 
 /// Most `self.` hops followed from a dunder method to a helper.
