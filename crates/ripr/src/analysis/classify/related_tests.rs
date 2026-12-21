@@ -7774,14 +7774,17 @@ pub(in crate::analysis::classify) fn spelled_assoc_call_binds_entry_type(
     identity: &super::call_identity::OwnerCallIdentity,
     index: &RustIndex,
 ) -> bool {
-    let spelled = test.calls.iter().any(|call| {
-        call.name == entry.name
-            && (test.start_line..=test.end_line).contains(&call.line)
-            && super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
-    });
     let Some(self_type) = impl_self_type_name(&entry.id.0) else {
         return false;
     };
+    // The qualifier is the one type segment: `std::path::PathBuf::new()`
+    // beside an import of a workspace `PathBuf` names another function.
+    let spelled = test.calls.iter().any(|call| {
+        call.name == entry.name
+            && (test.start_line..=test.end_line).contains(&call.line)
+            && super::helper_transfer::call_spells_type_path(&call.text, &entry.name, &self_type)
+            && super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
+    });
     spelled
         && identity.binds_assoc_entry_type(test, index, &entry.name)
         && !impl_identity_is_shadowed(

@@ -71,7 +71,10 @@ pub(super) fn test_calls_module_helper(
     test.calls.iter().any(|call| {
         call.name == helper.name
             && (test.start_line..=test.end_line).contains(&call.line)
-            && helper_transfer::is_direct_call_site(&call.text, &helper.name)
+            && helper_transfer::is_direct_call_site(
+                &crate::analysis::language::mask_rust_comments_and_strings(&call.text),
+                &helper.name,
+            )
             && !helper_transfer::test_call_is_shadowed_for_entry(index, test, helper, call.line)
     })
 }
@@ -102,17 +105,18 @@ fn mounted_module_name(
     if tests_dir.file_name()? != "tests" || test.file.extension()? != "rs" {
         return None;
     }
-    let (module, via_mod_rs) = match helper.file.strip_prefix(tests_dir).ok()?.to_str()? {
-        relative if relative.ends_with("/mod.rs") => {
-            let module = relative.strip_suffix("/mod.rs")?;
-            (module, true)
+    // Read by path components, so the host separator does not matter.
+    let relative = helper.file.strip_prefix(tests_dir).ok()?;
+    let mut components = relative.components();
+    let first = components.next()?.as_os_str().to_str()?;
+    let (module, via_mod_rs) = match components.next() {
+        Some(second) if second.as_os_str() == "mod.rs" && components.next().is_none() => {
+            (first, true)
         }
-        relative => (relative.strip_suffix(".rs")?, false),
+        Some(_) => return None,
+        None => (first.strip_suffix(".rs")?, false),
     };
-    if module.is_empty()
-        || module.contains('/')
-        || !crate::analysis::classify::helper_transfer::is_identifier(module)
-    {
+    if module.is_empty() || !crate::analysis::classify::helper_transfer::is_identifier(module) {
         return None;
     }
     let twin = if via_mod_rs {

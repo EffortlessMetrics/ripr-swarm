@@ -856,6 +856,68 @@ fn an_inherent_from_str_on_a_path_spelling_of_the_type_stops_the_chain() -> Resu
     )
 }
 
+/// A renamed import gives the type a name that an unrelated type also
+/// declares, so "declared once, no alias" alone would pass it.
+#[test]
+fn an_inherent_from_str_behind_a_renamed_import_stops_the_chain() -> Result<(), String> {
+    assert_hidden_inherent_refused(
+        "pub struct Alias;\nmod hidden {\n    use crate::Error;\n    use crate::Version as Alias;\n    impl Alias {\n        pub(crate) fn from_str(_text: &str) -> Result<Self, Error> {\n            Ok(Alias { major: 1, minor: 2 })\n        }\n    }\n}\n",
+        "",
+    )
+}
+
+/// `r#from_str` is the same Rust name.
+#[test]
+fn an_inherent_raw_spelled_from_str_stops_the_chain() -> Result<(), String> {
+    assert_hidden_inherent_refused(
+        "impl Version {\n    pub(crate) fn r#from_str(_text: &str) -> Result<Self, Error> {\n        Ok(Version { major: 1, minor: 2 })\n    }\n}\n",
+        "",
+    )
+}
+
+/// A raw-identifier field named `r#type` is not a `type` item, so it must not
+/// read as an unknown alias and refuse every chain of the workspace.
+#[test]
+fn a_raw_type_field_is_not_an_alias_declaration() -> Result<(), String> {
+    let with_field = Files::direct().edit(
+        "src/lib.rs",
+        LIB,
+        &lib_with(
+            "pub struct Metadata {\n    pub r#type: String,\n}\npub struct Other;\nimpl Other {\n    pub fn from_str(_text: &str) -> Option<Self> {\n        None\n    }\n}\n",
+        ),
+    )?;
+    assert!(with_field.relates()?);
+    Ok(())
+}
+
+/// A longer path ending in the type's name is another function when the
+/// leading segments name another crate or module.
+#[test]
+fn a_path_with_more_than_the_type_segment_is_not_the_spelled_entry() -> Result<(), String> {
+    assert_sibling_refused(
+        "#[test]\nfn test_foreign() {\n    let parsed = other::Version::parse(\"1.2\");\n    assert!(parsed.is_ok());\n}\n",
+        "test_foreign",
+    )
+}
+
+/// The helper's name inside a string beside a path call of the same name is
+/// not a bare call of the helper.
+#[test]
+fn a_quoted_helper_call_is_not_a_call_of_the_helper() -> Result<(), String> {
+    let files = Files::helper().edit(
+        "tests/test_version.rs",
+        "#[test]\nfn test_parse",
+        "#[test]\nfn test_quoted() {\n    other::version(\"1.2\"); let _text = \"version(\";\n}\n\n#[test]\nfn test_parse",
+    )?;
+    assert!(files.relates()?, "premise: the accepted test relates");
+    let any = any_related(&files.findings()?);
+    assert!(
+        !any.iter().any(|name| name == "test_quoted"),
+        "test_quoted must not relate under any relation: {any:?}"
+    );
+    Ok(())
+}
+
 /// The accepted counterpart: an inherent `from_str` of another once-declared
 /// data type leaves the chain of `Version` alone.
 #[test]

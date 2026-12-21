@@ -1045,7 +1045,9 @@ reach-only, so no forwarding or binding rule reads them) and fail-closed:
 
 - **Associated-function entry.** A test relates as `helper_owner_call` when
   it spells `Type::name(..)` for a chain hop that is an inherent associated
-  function without `self`. The one-segment path must settle on the entry
+  function without `self`. The path is exactly the one type segment (a
+  longer path such as `other::Type::name(..)` beside an import of the type is
+  another function and refuses), and it must settle on the entry
   through the shared owner-call identity (`text_calls_only_owner`: a method
   site, a bare call and a path naming another impl refuse), the test's type
   name must bind to the entry's data type by the lexical authority the
@@ -1062,7 +1064,8 @@ reach-only, so no forwarding or binding rule reads them) and fail-closed:
   name) is read only when the package manifest leaves it unambiguous: it sets
   no `[lib] name` apart from the normalised package name, no dependency table
   (`dependencies`, `dev-dependencies`, `build-dependencies` or a `[target.*]`
-  table) holds a key equal to the root, and the manifest is readable.
+  table) holds a key equal to the root, and the manifest is readable, in the
+  analysed snapshot and in the working tree alike.
   Otherwise `use sv::Version;` may name another crate (`sv = { package =
   "other" }`) and the route refuses.
 - **Standard `FromStr` hop.** The climb above `from_str` is typed by the impl
@@ -1071,7 +1074,9 @@ reach-only, so no forwarding or binding rule reads them) and fail-closed:
   `str::parse` dispatch's authority, #5334) and no inherent `from_str` could
   be `T`'s: every inherent `from_str` of the workspace sits on a self type
   that is a plain identifier declared exactly once by a `struct`, `enum` or
-  `union` and by no `type` item, and is not `T`. An inherent `from_str` on `T`
+  `union`, by no `type` item and by no `.. as NAME` rename anywhere in the
+  workspace, and is not `T`; `r#from_str` is the same name. An inherent
+  `from_str` on `T`
   itself, on a path spelling (`impl crate::T`), on a generic, on an alias in
   any file (`type V = T; impl V { fn from_str }`, an alias chain, a `pub`
   alias) or on a renamed import therefore stops the chain, because

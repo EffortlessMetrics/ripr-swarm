@@ -113,7 +113,7 @@ pub(in crate::analysis::classify) fn sole_std_impl_type<'a>(
                     && index
                         .functions()
                         .iter()
-                        .filter(|function| function.name == "from_str")
+                        .filter(|function| function.name.trim_start_matches("r#") == "from_str")
                         .all(|function| match &function.item.container {
                             crate::analysis::facts::FunctionContainer::Inherent { self_ty } => {
                                 self_ty != impl_type && names_another_declared_type(self_ty, index)

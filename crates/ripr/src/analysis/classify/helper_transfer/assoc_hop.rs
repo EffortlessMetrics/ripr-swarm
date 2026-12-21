@@ -65,7 +65,7 @@ fn assoc_callee_is_unique_for_type_uncached(name: &str, ty: &str, index: &RustIn
     for function in index
         .functions()
         .iter()
-        .filter(|function| function.name == name)
+        .filter(|function| function.name.trim_start_matches("r#") == name)
     {
         match &function.item.container {
             FunctionContainer::Inherent { self_ty } if self_ty == ty => {
@@ -312,7 +312,11 @@ fn word_count(text: &str, word: &str) -> usize {
 /// Whether `text` is a path call `Type::name(..)` of exactly the one-segment
 /// type `ty`. A lexical reading that only selects which chain a test enters;
 /// the relation itself is judged by the shared owner-call identity.
-pub(super) fn call_spells_type_path(text: &str, name: &str, ty: &str) -> bool {
+pub(in crate::analysis::classify) fn call_spells_type_path(
+    text: &str,
+    name: &str,
+    ty: &str,
+) -> bool {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
     super::qualified_hop::sole_qualified_call(&masked, name)
         .is_some_and(|(qualifier, _)| matches!(qualifier.as_slice(), [only] if only == ty))

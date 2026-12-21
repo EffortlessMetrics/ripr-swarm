@@ -304,16 +304,20 @@ impl MemberCrates {
         let Some(directory) = owner_file.parent() else {
             return false;
         };
-        let Some((package, _)) = nearest_package_snapshot(&root, directory, false) else {
-            return false;
-        };
-        let Some(package_name) = package.name() else {
-            return false;
-        };
-        package.library_identifier().as_deref() == Some(normalized(package_name).as_str())
-            && all_dependency_tables(&package.manifest)
-                .iter()
-                .all(|table| table.keys().all(|key| !names.contains(&normalized(key))))
+        // Both the analysed snapshot and the working tree must leave the
+        // root plain: a committed-source run reads the first, cargo the second.
+        [true, false].into_iter().all(|snapshot| {
+            let Some((package, _)) = nearest_package_snapshot(&root, directory, snapshot) else {
+                return false;
+            };
+            let Some(package_name) = package.name() else {
+                return false;
+            };
+            package.library_identifier().as_deref() == Some(normalized(package_name).as_str())
+                && all_dependency_tables(&package.manifest)
+                    .iter()
+                    .all(|table| table.keys().all(|key| !names.contains(&normalized(key))))
+        })
     }
 
     /// Rustdoc examples bind imports using the same manifest snapshot that

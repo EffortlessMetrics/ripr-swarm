@@ -41,6 +41,7 @@ pub(in crate::analysis) use helper_borne::{
     helper_typed_parameters, hosting_helper_for_call, receivers_are_entry_type_for_call,
 };
 mod assoc_hop;
+pub(in crate::analysis::classify) use assoc_hop::call_spells_type_path;
 mod audited_macro_roots;
 mod macro_argument;
 mod own_crate_test_hop;

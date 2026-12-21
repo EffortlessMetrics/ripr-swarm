@@ -20985,7 +20985,8 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
 }
 
 /// Whether some `type NAME` item of the workspace (a type alias, or an
-/// associated type) declares `name` (#5334). Built once per index.
+/// associated type) or some `.. as NAME` rename declares `name` (#5334).
+/// Built once per index.
 pub(super) fn workspace_type_alias_declared(name: &str, index: &RustIndex) -> bool {
     index
         .call_identity_memos
@@ -20993,7 +20994,23 @@ pub(super) fn workspace_type_alias_declared(name: &str, index: &RustIndex) -> bo
             let mut names = std::collections::BTreeSet::new();
             for facts in index.files().values() {
                 let masked = mask_comments_and_strings(&facts.source);
+                // `use path::T as NAME;` gives `NAME` to another type just as
+                // an alias does. Every identifier after `as` counts (a cast
+                // target only adds a name no impl is written on).
+                for offset in whole_word_offsets(&masked, "as") {
+                    let rest = masked[offset + "as".len()..].trim_start();
+                    let end = rest
+                        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                        .unwrap_or(rest.len());
+                    if end > 0 {
+                        names.insert(rest[..end].to_string());
+                    }
+                }
                 for offset in whole_word_offsets(&masked, "type") {
+                    // `r#type` is a field or binding name, not the keyword.
+                    if masked[..offset].ends_with("r#") {
+                        continue;
+                    }
                     let rest = masked[offset + "type".len()..].trim_start();
                     let end = rest
                         .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
