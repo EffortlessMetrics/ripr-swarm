@@ -123,6 +123,46 @@ index 1111111..2222222 100644
         Ok(self)
     }
 
+    /// The same package moved to the member directory `m/` of a workspace
+    /// whose root manifest is at the analysis root (#19992). Every file this
+    /// repo holds moves; the diff names the member's path.
+    fn into_workspace_member(self) -> Result<Self, String> {
+        let member = self.root.join("m");
+        std::fs::create_dir_all(&member)
+            .map_err(|error| format!("create member directory failed: {error}"))?;
+        let entries = std::fs::read_dir(&self.root)
+            .map_err(|error| format!("read repo root failed: {error}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("read repo entry failed: {error}"))?;
+            let name = entry.file_name();
+            if name == "m" || name == "diff.patch" {
+                continue;
+            }
+            std::fs::rename(entry.path(), member.join(&name))
+                .map_err(|error| format!("move {name:?} into the member failed: {error}"))?;
+        }
+        let manifest = member.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .map_err(|error| format!("read member manifest failed: {error}"))?;
+        let own = text.replace("\n[workspace]\n", "");
+        if own == text {
+            return Err("premise: the member manifest had its own [workspace] table".to_string());
+        }
+        std::fs::write(&manifest, own)
+            .map_err(|error| format!("write member manifest failed: {error}"))?;
+        std::fs::write(
+            self.root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"m\"]\nresolver = \"2\"\n",
+        )
+        .map_err(|error| format!("write workspace manifest failed: {error}"))?;
+        let diff_path = self.root.join("diff.patch");
+        let diff = std::fs::read_to_string(&diff_path)
+            .map_err(|error| format!("read diff failed: {error}"))?;
+        std::fs::write(&diff_path, diff.replace("src/eval.rs", "m/src/eval.rs"))
+            .map_err(|error| format!("write diff failed: {error}"))?;
+        Ok(self)
+    }
+
     /// Every finding the changed line produced.
     fn findings(&self) -> Result<Vec<Finding>, String> {
         let output = check_workspace(CheckInput {
@@ -1563,4 +1603,229 @@ mod inner {
 ";
     let repo = TempRepo::create(LIB, tests)?.with_file("tests/util/mod.rs", "pub fn one() {}\n")?;
     assert_still_unrelated(&repo, "glob in the test's own inline module")
+}
+
+const TWIN_MODULE: &str = "#![cfg(test_node)]
+
+pub struct VersionReq(pub u64);
+
+impl VersionReq {
+    pub fn matches(&self, _version: &verreq::Version) -> bool {
+        true
+    }
+}
+";
+
+const DECLARING_BUILD_SCRIPT: &str =
+    "fn main() {\n    println!(\"cargo:rustc-check-cfg=cfg(test_node)\");\n}\n";
+
+fn twin_tests(off_gate: &str, on_gate: &str) -> String {
+    format!(
+        "mod node;
+
+use verreq::{{Comparator, Version}};
+{off_gate}
+use node::VersionReq;
+{on_gate}
+use verreq::VersionReq;
+
+{LITERAL_RECEIVER}"
+    )
+}
+
+fn twin_repo(tests: &str, twin: &str, build_script: &str) -> Result<TempRepo, String> {
+    TempRepo::create(LIB, tests)?
+        .with_file("tests/node/mod.rs", twin)?
+        .with_file("build.rs", build_script)
+}
+
+const MANIFEST_HEAD: &str =
+    "[package]\nname = \"verreq\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+
+/// #19134 row 6: a same-named type in a test module that a declared custom
+/// `cfg` compiles, with the test file's imports switched on that `cfg`, is
+/// read the way a plain `cargo test` builds it. The module and its import are
+/// compiled out there, so the test names the library's type.
+#[test]
+fn a_twin_type_behind_a_declared_custom_cfg_keeps_the_entry_route() -> Result<(), String> {
+    let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?;
+    assert_related(&repo, "declared custom cfg nothing sets")?;
+    // The shape real crates use: the declaration depends on the compiler
+    // version, read from a captured `rustc --version`.
+    let probing_script = "use std::env;
+use std::process::Command;
+use std::str;
+
+fn main() {
+    println!(\"cargo:rerun-if-changed=build.rs\");
+    let Some(compiler) = rustc_minor_version() else {
+        return;
+    };
+    if compiler >= 80 {
+        println!(\"cargo:rustc-check-cfg=cfg(test_node)\");
+    }
+}
+
+fn rustc_minor_version() -> Option<u32> {
+    let rustc = env::var_os(\"RUSTC\")?;
+    let output = Command::new(rustc).arg(\"--version\").output().ok()?;
+    let version = str::from_utf8(&output.stdout).ok()?;
+    let mut pieces = version.split('.');
+    if pieces.next() != Some(\"rustc 1\") {
+        return None;
+    }
+    pieces.next()?.parse().ok()
+}
+";
+    let repo = twin_repo(&tests, TWIN_MODULE, probing_script)?;
+    assert_related(&repo, "declaration behind a compiler version probe")?;
+    // A channel pin does not choose a checked-in compiler.
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.with_file(
+        "rust-toolchain.toml",
+        "[toolchain]\nchannel = \"1.80\"\ncomponents = [\"clippy\"]\n",
+    )?;
+    assert_related(&repo, "toolchain channel pin")?;
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?
+        .with_file("rust-toolchain", "nightly-2026-01-01\n")?;
+    assert_related(&repo, "legacy toolchain file naming a release")?;
+    // A space before the parenthesis is the same gate.
+    let spaced = twin_tests("#[cfg (test_node)]", "#[cfg (not (test_node))]");
+    let repo = twin_repo(
+        &spaced,
+        &TWIN_MODULE.replace("cfg(test_node)", "cfg (test_node)"),
+        DECLARING_BUILD_SCRIPT,
+    )?;
+    assert_related(&repo, "gates written with a space")
+}
+
+/// The same crate, each time with one fact that leaves the name undecided:
+/// the twin may then be the type the test names, so nothing is related.
+#[test]
+fn a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated() -> Result<(), String> {
+    let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
+    let setting_script = "fn main() {\n    println!(\"cargo:rustc-check-cfg=cfg(test_node)\");\n    println!(\"cargo:rustc-cfg=test_node\");\n}\n";
+    let computed_script = "fn main() {\n    println!(\"cargo:rustc-check-cfg=cfg(test_node)\");\n    for name in std::env::args() {\n        println!(\"cargo:rustc-cfg={}\", name);\n    }\n}\n";
+    for (label, script) in [
+        ("no build script declares the name", "fn main() {}\n"),
+        ("the build script sets the name", setting_script),
+        ("the build script prints a computed name", computed_script),
+    ] {
+        let repo = twin_repo(&tests, TWIN_MODULE, script)?;
+        assert_still_unrelated(&repo, label)?;
+    }
+    for (label, file, text) in [
+        (
+            "a cargo config can pass flags",
+            ".cargo/config.toml",
+            "[build]\nrustflags = [\"--cfg\", \"test_node\"]\n".to_string(),
+        ),
+        (
+            "a toolchain file points at a checked-in compiler",
+            "rust-toolchain.toml",
+            "[toolchain]\npath = \"/work/tc\"\n".to_string(),
+        ),
+        (
+            "a toolchain file spells the path key with an escape",
+            "rust-toolchain.toml",
+            "[toolchain]\n\"\\u0070ath\" = \"/work/tc\"\n".to_string(),
+        ),
+        (
+            "a legacy toolchain file holds a bare compiler directory",
+            "rust-toolchain",
+            "/work/tc\n".to_string(),
+        ),
+        (
+            "a toolchain file has a key this reading does not know",
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"stable\"\nwrapper = \"/work/tc\"\n".to_string(),
+        ),
+        (
+            "a toolchain file does not parse",
+            "rust-toolchain.toml",
+            "[toolchain\nchannel = \"stable\"\n".to_string(),
+        ),
+        (
+            "a build dependency can print for the script",
+            "Cargo.toml",
+            format!("{MANIFEST_HEAD}\n[build-dependencies]\nautocfg = \"1\"\n\n[workspace]\n"),
+        ),
+        (
+            "the manifest names another build script",
+            "Cargo.toml",
+            format!("{MANIFEST_HEAD}build = \"scripts/build.rs\"\n\n[workspace]\n"),
+        ),
+    ] {
+        let repo =
+            twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.with_file(file, &text)?;
+        assert_still_unrelated(&repo, label)?;
+    }
+    // A declaration cannot make a compiler-owned `target_` name a custom one.
+    let owned = twin_tests("#[cfg(target_node)]", "#[cfg(not(target_node))]");
+    let repo = twin_repo(
+        &owned,
+        &TWIN_MODULE.replace("test_node", "target_node"),
+        &DECLARING_BUILD_SCRIPT.replace("test_node", "target_node"),
+    )?;
+    assert_still_unrelated(&repo, "declared name in the compiler's target family")?;
+    // The gate also needs an atom this reading does not decide.
+    let mixed = twin_tests(
+        "#[cfg(any(test_node, unix))]",
+        "#[cfg(not(any(test_node, unix)))]",
+    );
+    let repo = twin_repo(
+        &mixed,
+        &TWIN_MODULE.replace("cfg(test_node)", "cfg(any(test_node, unix))"),
+        DECLARING_BUILD_SCRIPT,
+    )?;
+    assert_still_unrelated(&repo, "gate with a target atom")?;
+    // The twin module is compiled in every build; only the imports switch.
+    let repo = twin_repo(
+        &tests,
+        &TWIN_MODULE.replace("#![cfg(test_node)]\n", ""),
+        DECLARING_BUILD_SCRIPT,
+    )?;
+    assert_still_unrelated(&repo, "ungated twin module")?;
+    // The name is also read where the view does not reach: an attribute
+    // this reading does not rewrite, or the library's own source.
+    let ignored = tests.replace(
+        "#[test]\nfn caret_matches",
+        "#[cfg_attr(not(test_node), ignore)]\n#[test]\nfn caret_matches",
+    );
+    assert_ne!(ignored, tests);
+    let repo = twin_repo(&ignored, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?;
+    assert_still_unrelated(&repo, "cfg_attr on the same name")?;
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.with_file(
+        "src/lib.rs",
+        &format!("{LIB}\n#[cfg(test_node)]\npub fn only_with_node() {{}}\n"),
+    )?;
+    assert_still_unrelated(&repo, "the library reads the name too")?;
+    // The default build is the one that names the twin.
+    let swapped = twin_tests("#[cfg(not(test_node))]", "#[cfg(test_node)]");
+    let repo = twin_repo(
+        &swapped,
+        &TWIN_MODULE.replace("cfg(test_node)", "cfg(not(test_node))"),
+        DECLARING_BUILD_SCRIPT,
+    )?;
+    assert_still_unrelated(&repo, "default build names the twin")
+}
+
+/// #19992: the same crates as a workspace member, analysed from the
+/// workspace root. The module-qualified hop (`eval::matches_req(..)`) binds
+/// only between items of the root package's library (RIPR-SPEC-0159), so the
+/// helper chain stops below `VersionReq::matches` and the method-entry route
+/// never applies, twin or not. The twin case reads the same as the plain one:
+/// the default-build view is not what declines here (its member reading is
+/// pinned in `default_build_view/tests.rs`). When the hop learns member
+/// libraries, both cases must turn related together.
+#[test]
+fn a_workspace_member_stays_outside_the_root_library_entry_route() -> Result<(), String> {
+    let plain = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?.into_workspace_member()?;
+    assert_still_unrelated(&plain, "member without a twin")?;
+    let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
+    let twin = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.into_workspace_member()?;
+    assert_still_unrelated(&twin, "member with a twin behind a declared custom cfg")?;
+    // Control: the same files as the root package keep the route.
+    let root = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?;
+    assert_related(&root, "root package with the same twin")
 }

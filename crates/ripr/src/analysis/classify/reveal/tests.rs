@@ -512,6 +512,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         constructor_starts_empty: &|_, _, _| true,
         call_cannot_store: &|_, _, _, _| Some(EarlierWrite::Reads),
         captured_log_exact_membership_confirms: &|_, _| false,
+        removed_exit_entered: &|_| false,
         self_copy_comparison_admitted: &|_, _| false,
     };
     let confirms = |test: &TestSummary| {
@@ -2274,6 +2275,7 @@ fn discriminate_with_owner_pin(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -2385,6 +2387,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
                 self_copy_comparison_admitted: &|_, _| false,
             },
             None,
@@ -2579,6 +2582,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
                 self_copy_comparison_admitted: &|_, _| false,
             },
             None,
@@ -2704,6 +2708,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
                 self_copy_comparison_admitted: &|_, _| false,
             },
             None,
@@ -3147,6 +3152,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -3254,6 +3260,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -3568,6 +3575,8 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
+            removed_variant_exit: None,
+            removed_variant_exit_payload: None,
             removed_variant_selected: false,
         };
         let (_, has_token) = assertion_matches_probe_detail_with_literals(
@@ -4683,6 +4692,7 @@ fn reveal_with_assigned_field_read(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -5189,6 +5199,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -5275,6 +5286,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -5330,6 +5342,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -5406,6 +5419,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -5484,6 +5498,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -5742,6 +5757,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -5802,6 +5818,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -6246,6 +6263,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     expected_operand_value: &|_, _| None,
                     call_cannot_store: &|_, _, _, _| None,
                     captured_log_exact_membership_confirms: &|_, _| false,
+                    removed_exit_entered: &|_| false,
                     self_copy_comparison_admitted: &|_, _| false,
                     constructor_starts_empty: &|_, _, _| false,
                     owner_may_exit_before_probe: false,
@@ -6340,6 +6358,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 expected_operand_value: &|_, _| None,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
                 self_copy_comparison_admitted: &|_, _| false,
                 constructor_starts_empty: &|_, _, _| false,
                 owner_may_exit_before_probe: false,
@@ -6486,6 +6505,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
                 self_copy_comparison_admitted: &|_, _| false,
             },
             None,
@@ -6832,6 +6852,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -6953,6 +6974,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
                 self_copy_comparison_admitted: &|_, _| false,
             },
             None,
@@ -7017,6 +7039,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -7838,6 +7861,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -8401,6 +8425,7 @@ fn tax_reveal_with_operand(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -10519,5 +10544,92 @@ fn a_bound_wrapped_expected_value_is_read_in_place() -> Result<(), String> {
             "{setup} {assertion}"
         );
     }
+    Ok(())
+}
+
+/// #19658: a same-file helper's assertion (`fn check(b: &Bag)` called as
+/// `check(&c)`) names the helper's parameter, so the owner-fed checks cannot
+/// bind it to the receiver the test ran the owner on. A wrapped comparison
+/// of the field against anything but literals is withheld there; the same
+/// comparison written in the test, or one against literals, keeps the plain
+/// verdict.
+#[test]
+fn a_wrapped_comparison_in_a_test_helper_is_withheld() -> Result<(), String> {
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let bodies = |name: &str| {
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let judge = |assertion: &str, line: usize, body: &str| {
+        let test = TestSummary {
+            start_line: 1,
+            end_line: 5,
+            ..test_with_body_assertions(
+                "t",
+                body,
+                vec![OracleFact {
+                    line,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        field_collection_wrapped_side_owner_dependent(
+            "items",
+            FieldReadMode {
+                count_reads: true,
+                append_write: true,
+            },
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    let called = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\ncheck(&c);\n}";
+    for (assertion, withheld) in [
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", exp.items));"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(b.items.as_slice(), make_bag(20).items.as_slice());"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", make_bag(20).items), format!("{:?}", b.items));"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![21]));"#,
+            false,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", [21u32, 0x2]));"#,
+            false,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec!["a", "b"]));"#,
+            false,
+        ),
+    ] {
+        assert_eq!(judge(assertion, 9, called), withheld, "{assertion}");
+    }
+    // Written in the test itself, the literal comparison keeps its credit.
+    let inline = r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![21]));"#;
+    let body = format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{inline}\n}}");
+    assert!(!judge(inline, 4, &body));
+    // A test whose span is off but whose body holds the assertion text is
+    // not read as a helper assertion.
+    let wrapped = r#"assert_eq!(format!("{:?}", d.items), format!("{:?}", other(20)));"#;
+    let body = format!("fn t() {{\nlet d = Bag::new();\n{wrapped}\n}}");
+    assert!(!judge(wrapped, 9, &body));
     Ok(())
 }

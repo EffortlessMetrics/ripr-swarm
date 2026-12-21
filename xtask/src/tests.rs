@@ -12281,16 +12281,22 @@ fn golden_drift_human_evidence_classification() {
     let before = include_str!("../../fixtures/manual_let_else_pairing/expected/human.txt");
     let classify =
         |after: &str| super::golden_drift_type(&golden_drift_semantics("human.txt", before, after));
-    let window = before.replace("    - propagation yes: Complete propagation witness reaches returned value: let Some(rhs) = rhs.next() else {", "    - infection unknown: No reachable tests were found, so infection cannot be established");
+    let detail =
+        "    - infection yes: Reachable tests can plausibly activate this changed behavior";
+    assert!(before.contains(detail) && before.contains(" · infection yes ·"));
+    let window = before.replace(
+        detail,
+        "    - infection unknown: No reachable tests were found, so infection cannot be established",
+    );
     assert_eq!(classify(&window), "detail_window_changed");
-    let semantic = window.replace(" · infection unknown ·", " · infection yes ·");
+    let semantic = window.replace(" · infection yes ·", " · infection unknown ·");
     assert_eq!(
         classify(&semantic),
-        "stage_states_changed [infection: unknown -> yes]"
+        "stage_states_changed [infection: yes -> unknown]"
     );
     for malformed in [" · infection nonsense ·", " · reach weak ·", " · "] {
         assert_eq!(
-            classify(&before.replace(" · infection unknown ·", malformed)),
+            classify(&before.replace(" · infection yes ·", malformed)),
             "stage_states_unavailable"
         );
     }

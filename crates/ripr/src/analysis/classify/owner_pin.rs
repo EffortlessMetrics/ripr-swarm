@@ -1714,6 +1714,36 @@ impl OwnerPinSyntax {
         self.refusal(test, assertion, index).is_none()
     }
 
+    /// #19595: whether `assertion` follows a root statement that
+    /// unconditionally ends the test run (a `panic!`, a process exit, a root
+    /// `return`, an always-failing `?`, a call of an exiting helper). The
+    /// shared execution admission refused it for that reason, so a literal
+    /// read from it names an input the test never feeds. An assertion a
+    /// branch, loop or closure merely may skip is not one.
+    pub(in crate::analysis) fn assertion_follows_unconditional_exit(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> bool {
+        matches!(
+            self.context_refusal(test, assertion, index, false),
+            Some(AssertionRefusal::Syntax(
+                AssertionContextRefusal::ConditionalPath(_)
+            ))
+        ) && self
+            .by_file
+            .borrow()
+            .get(&test.file)
+            .and_then(|scan| {
+                scan.unconditional_exit_line(
+                    (test.start_line, test.end_line, &test.name),
+                    &test.body,
+                )
+            })
+            .is_some_and(|line| assertion.line > line)
+    }
+
     /// The context gates every assertion shares (parser-backed file,
     /// resolved module composition) with no visible binding that may rebind
     /// `assert!`, `assert_ne!` or `matches!` on the assertion's line.
@@ -6473,6 +6503,15 @@ impl OwnerReturnPin {
                                 probe.before.as_deref(),
                                 (probe.location.column > 1).then_some(probe.location.column),
                             )
+                            // RIPR-SPEC-0197: the `&str` and integer-guard readings
+                            // credit only a plain free fn whose declaration they read.
+                            .filter(|gate| {
+                                !matches!(
+                                    gate,
+                                    ReturnPathGate::ClosedGuardReturn { change, .. }
+                                        if !guard_owner_established(change, owner, index)
+                                )
+                            })
                         })?
                 }
             }
@@ -7322,7 +7361,7 @@ impl OwnerReturnPin {
             }
             let helper =
                 unique_same_file_integer_helper(test, helper_name, owner_type, index, syntax)?;
-            let reader = super::owner_value::ClosedOwner::read(&helper.body, helper_name)?;
+            let reader = super::owner_value::ClosedOwner::read_ints(&helper.body, helper_name)?;
             let owner_expected =
                 closed.through_helper_value(&self.name, inner, &reader, operands[other])?;
             Some((shape, inner, owner_expected))
@@ -7429,6 +7468,15 @@ impl OwnerReturnPin {
         imports_foreign: ForeignImport<'_>,
         syntax: &OwnerPinSyntax,
     ) -> bool {
+        // RIPR-SPEC-0197: the `&str` and integer-guard readings are not extended
+        // to a check that runs only under debug assertions; such a row keeps its reading.
+        if matches!(
+            &self.path,
+            ReturnPathGate::ClosedGuardReturn { change, .. }
+                if change.reads_strings() || change.reads_int_guards()
+        ) {
+            return false;
+        }
         self.admits_spelled(
             test,
             assertion,
@@ -10159,6 +10207,112 @@ pub(in crate::analysis) fn inherent_factory_declaration_is_authoritative(
         == Some(true)
 }
 
+/// Whether `source` may bind the type name `str` to something other than the
+/// primitive: a `struct`/`enum`/`union`/`type`/`trait` named `str`, or a `use`
+/// that renames to it or imports a leaf named `str` other than the standard
+/// `str` module (`use std::str;` and `use std::str::Chars;` leave the
+/// primitive alone). A group import that lists `str` is read as a rebinding.
+fn source_may_rebind_str(source: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    let declared = whole_word_offsets(&masked, "str")
+        .into_iter()
+        .any(|offset| {
+            let before = masked[..offset]
+                .strip_suffix("r#")
+                .unwrap_or(&masked[..offset])
+                .trim_end();
+            ["struct", "enum", "union", "type", "trait", "mod"]
+                .iter()
+                .any(|keyword| before.ends_with(keyword))
+        });
+    let imported = whole_word_offsets(&masked, "use")
+        .into_iter()
+        .any(|offset| {
+            let rest = &masked[offset..];
+            let end = rest.find(';').unwrap_or(rest.len());
+            let item: String = rest[..end].split_whitespace().collect();
+            if !contains_as_whole_word(&rest[..end], "str") {
+                return false;
+            }
+            let standard =
+                ["usestd::str", "usecore::str", "usealloc::str"].contains(&item.as_str());
+            item.contains("asstr")
+                || item.contains(['{', '}', ','])
+                || (item.ends_with("::str") && !standard)
+                || item == "usestr"
+        });
+    declared || imported
+}
+
+/// RIPR-SPEC-0197 early-return literal guards: whether the `&str` reading of
+/// `owner` (see `owner_value::ClosedOwner::read_strs`) may credit a pin. The
+/// owner must be a plain module-level free `fn` (no qualifier, generic,
+/// receiver, `where` clause or attribute that could rewrite its body), the
+/// file must leave the type name `str` unbound, and no trait method named
+/// `is_empty` may exist anywhere in the workspace that `p.is_empty()` could
+/// dispatch to instead of `str::is_empty`.
+fn str_guard_owner_established(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    plain_guard_owner(owner, index)
+        && index
+            .files()
+            .get(&owner.file)
+            .is_some_and(|facts| !source_may_rebind_str(&facts.source))
+        && !index.functions().iter().any(|function| {
+            function.name == "is_empty"
+                && matches!(
+                    function.item.container,
+                    FunctionContainer::Unknown
+                        | FunctionContainer::Trait { .. }
+                        | FunctionContainer::TraitImpl { .. }
+                )
+        })
+}
+
+/// A plain module-level free `fn` that no qualifier, attribute, generic or
+/// nested item can reinterpret: the declaration both opaque-tail guard
+/// readings (RIPR-SPEC-0197) require before a pin may credit.
+fn plain_guard_owner(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    index
+        .source_syntax
+        .get(index, &owner.file)
+        .and_then(|snapshot| snapshot.plain_free_fn_declaration(owner))
+        == Some(true)
+        && matches!(owner.item.container, FunctionContainer::Free)
+        && owner.nested_fn_names.is_empty()
+        && !declares_async(owner, index)
+}
+
+/// RIPR-SPEC-0197 integer guards: whether the integer-guard reading of `owner`
+/// (see `owner_value::ClosedOwner::read_int_guards`) may credit a pin. The
+/// declaration is plain, and the file binds no integer, `f64` or `bool` type
+/// name and glob-imports nothing foreign, since the reading evaluates both by
+/// their built-in spelling.
+fn int_guard_owner_established(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    plain_guard_owner(owner, index)
+        && owner_file_keeps_integer_names(owner, index)
+        && index.files().get(&owner.file).is_some_and(|facts| {
+            ["f64", "bool"]
+                .iter()
+                .all(|name| !source_binds_type_name(&facts.source, name))
+        })
+}
+
+/// Whether the owner-level declaration checks of the reading `change` uses
+/// hold; the integer reading has none beyond its own rules.
+fn guard_owner_established(
+    change: &super::owner_value::ClosedChange,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    if change.reads_strings() {
+        str_guard_owner_established(owner, index)
+    } else if change.reads_int_guards() {
+        int_guard_owner_established(owner, index)
+    } else {
+        true
+    }
+}
+
 /// Read the complete source declaration: indexed body slices start at `fn`
 /// and omit qualifiers such as `async`. Unknown/ambiguous declarations stay
 /// distinct from a synchronous declaration for execution admission.
@@ -10987,10 +11141,17 @@ fn closed_guard_return(
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
 }
 
+/// RIPR-SPEC-0197: whether `payload` is a float, bool or plain string literal
+/// the `&str` reading of a guard `return` evaluates.
+pub(in crate::analysis) fn closed_guard_literal_payload(payload: &str) -> bool {
+    super::owner_value::is_str_reading_literal(payload)
+}
+
 /// #15274: whether [`closed_guard_return`] reads the changed guard `return`
 /// on `changed_line` in both versions of the owner. The propagation witness
 /// asks only that the changed exit leaves the owner directly; the pin's
 /// per-call reading stays [`OwnerReturnPin`]'s.
+#[cfg(test)]
 pub(in crate::analysis) fn closed_guard_return_reads(
     body: &str,
     name: &str,
@@ -11000,6 +11161,26 @@ pub(in crate::analysis) fn closed_guard_return_reads(
 ) -> bool {
     expression.trim_start().starts_with("return ")
         && closed_guard_return(body, name, changed_line, expression, before, None).is_some()
+}
+
+/// [`closed_guard_return_reads`] for the propagation witness: the `&str`
+/// reading (RIPR-SPEC-0197) completes a witness only for an owner whose
+/// declaration the pin also establishes ([`guard_owner_established`]), so
+/// the witness never credits an owner the pin refuses. The integer reading is
+/// unchanged.
+pub(in crate::analysis) fn closed_guard_return_reads_for_owner(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    changed_line: usize,
+    expression: &str,
+    before: Option<&str>,
+) -> bool {
+    expression.trim_start().starts_with("return ")
+        && matches!(
+            closed_guard_return(&owner.body, &owner.name, changed_line, expression, before, None),
+            Some(ReturnPathGate::ClosedGuardReturn { change, .. })
+                if guard_owner_established(&change, owner, index)
+        )
 }
 
 /// Whether the owner's return value can only have come through the changed

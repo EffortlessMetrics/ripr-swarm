@@ -640,6 +640,11 @@ pub struct ModuleDeclarationFact {
     /// never grants exclusivity.
     #[serde(default)]
     pub cfg_guard: Option<(String, bool)>,
+    /// True when the declaration sits outside the item tree (a function body,
+    /// `const` initializer block, or other expression context). Libtest cannot
+    /// collect `#[test]` items in a module loaded only through such edges.
+    #[serde(default)]
+    pub block_level: bool,
 }
 
 /// The `#[path]` target shape of one out-of-line module declaration (#3533).
@@ -711,6 +716,9 @@ pub struct SourceRoleProvenanceEdge {
     pub line: usize,
     /// Whether this edge structurally requires a test build.
     pub requires_test: bool,
+    /// True for a `mod` / `#[path] mod` declaration outside the item tree.
+    #[serde(default)]
+    pub block_level: bool,
 }
 
 /// The composition edge kind of one provenance entry (#3533).
