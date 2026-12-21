@@ -1131,7 +1131,9 @@ Named limits (each keeps its reading, none is claimed as covered):
   value); a body that calls the name twice is refused, not read.
 - A crate-qualified spelling of the entry (`the_crate::Type::name(..)`) is
   unsupported: only the one type segment is read, because nothing here
-  establishes what a longer path names.
+  establishes what a longer path names. A test that spells the entry both
+  ways (one plain `Type::name(..)` call and one with a longer path) is
+  refused whole (under-relates).
 - Named-import (`use crate::util::version;`) and qualified (`util::version(..)`)
   helper calls are unsupported; so is any `as Type` rename of the entry type,
   which disables the type identity for that type, and a free-function caller
