@@ -970,8 +970,21 @@ it can show are off there:
   cannot decide what the committed build compiles; a link or a directory in
   place of one of them decides nothing. A name in the compiler's `target_`
   family is never custom, whatever the build script declares.
-  Named limit: files above the analysis root (a narrowed `--root` below the
-  checkout top), a cargo run from a subdirectory holding its own
+  Above the analysis root, Cargo keeps reading (#19993): when the root is
+  inside a git work tree, every directory strictly above it up to and
+  including the work-tree top (the nearest ancestor with a `.git` entry) is
+  read from the working tree, never past it. There a `Cargo.toml` spells no
+  `rustflags` key, a toolchain file only pins a channel, and a
+  `.cargo/config.toml` or `.cargo/config` parses, spells no `rustflags` key
+  and holds only tables that leave the compiler and its flags alone:
+  `alias`, `net`, `http`, `registry`, `registries`, `source`, `term`,
+  `cargo-new`, `credential-alias`; `build` with only `jobs`, `target-dir`,
+  `incremental` or `dep-info-basedir`; `target.<triple or cfg>` with only
+  `linker`, `runner` or `ar` (a `<links>` override table can print
+  `rustc-cfg`); and `env` naming no `RUST*` or `CARGO*` variable. Inside
+  the analysis root any cargo configuration still decides nothing.
+  Named limit: files past the work-tree top (or above a root outside any
+  work tree), a cargo run from a subdirectory holding its own
   `.cargo/config.toml`, the user's own cargo configuration and an exported
   `RUSTFLAGS` are the caller's environment and are not read.
 - The name is read nowhere the view does not cover. No library, binary, bench
@@ -990,7 +1003,7 @@ a wider character is not rewritten, which drops the name. Every later reading
 (type and method uniqueness, imports, test discovery) then sees one build.
 
 This is a reading of the default build and says so here: a build that passes
-`--cfg NAME` through `RUSTFLAGS`, a cargo config above the analysis root or an
+`--cfg NAME` through `RUSTFLAGS`, a cargo config past the work-tree top or an
 environment variable compiles the other code, where these tests call the twin
 type and do not reach the owner. That configuration is outside what the
 analysis describes, as a non-default feature set already is. Not covered: a
