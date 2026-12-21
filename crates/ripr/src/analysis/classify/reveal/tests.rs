@@ -8682,10 +8682,12 @@ fn self_computed_expected_value_is_weak_and_unconfirmed() {
 /// value with reflexive equality. Neither side calls the owner, so the #5830 self-computed
 /// reading does not apply. The row is capped at weak and observation
 /// stays unconfirmed. The control calls the owner and compares its return
-/// value with an independent literal (`assert_eq!(tax(100), 800)`), so it
-/// keeps its credit by observing the owner's own return, not by naming the
-/// changed constant: a sink-level identity cap (#12010) leaves it standing,
-/// where a bare `assert_eq!(RATE, 8)` pin would be capped too (#20014).
+/// value with an independent literal (`assert_eq!(tax(subtotal), 800)`). It
+/// is confirmed by the #5830 rule (an owner parameter named inside an
+/// assertion that calls the owner), so it keeps its credit by observing the
+/// owner's own return, not by naming the changed constant: a sink-level
+/// identity cap (#12010) leaves it standing, where a bare
+/// `assert_eq!(RATE, 8)` pin would be capped too (#20014).
 #[test]
 fn comparison_with_own_copy_is_weak_and_unconfirmed() {
     let params = vec!["subtotal".to_string()];
@@ -8703,7 +8705,10 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
             discriminate.summary
         );
     }
-    let test = test_with_assertions("tax_is_pinned", vec![exact("assert_eq!(tax(100), 800);")]);
+    let test = test_with_assertions(
+        "tax_is_pinned",
+        vec![exact("assert_eq!(tax(subtotal), 800);")],
+    );
     let (discriminate, strength) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
     assert_eq!(strength, OracleStrength::Strong);
     assert_eq!(
@@ -8760,7 +8765,7 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
         "rate_is_itself_and_tax_pinned",
         vec![
             exact("assert_eq!(RATE, RATE.clone());"),
-            exact("assert_eq!(tax(100), 800);"),
+            exact("assert_eq!(tax(subtotal), 800);"),
         ],
     );
     let (discriminate, first_row) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
