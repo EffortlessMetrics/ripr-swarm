@@ -3300,6 +3300,153 @@ from 15 to 18 gives a pin at weight 30 credit for the charge. A call at
 weight 22 switches exits and cannot isolate the charge. The predicate
 keeps its independent boundary verdict.
 
+#### `&str` emptiness guards (#19534)
+
+The closed subset also reads an owner whose every parameter is `&str`, so an
+early `return <literal>;` behind `is_empty()` guards is credited without a
+computed sibling exit refusing the pin. This is the same #14387 per-call rule
+(both versions run on the call's literal arguments, reach the same exit, return
+different values, and the pinned value is one of the two), over a second
+reading of the same owner; it is a pin credit, not a new evaluator.
+
+```rust
+pub fn normalized(a: &str, b: &str) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 0.0; // was 1.0
+    }
+    1.0 - (dist(a, b) as f64) / (a.len().max(b.len()) as f64)
+}
+// assert_eq!(normalized("", ""), 1.0);   exposed: the literals take the guard
+// assert_eq!(normalized("a", "a"), 1.0); weakly_exposed: the tail answers
+```
+
+The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
+- every parameter is spelled `ident: &str`, and `T` is `f64`, `bool`, an integer
+  type or `&str`; generics, `where` clauses, `impl` returns, `String`, `&String`,
+  `&[T]`, `Option<&str>`, `&mut str` and any other parameter type refuse;
+- a guard is `if COND { return LIT; }` where `COND` joins `<parameter>.is_empty()`
+  with `!`, `&&`, `||` and parentheses, and `LIT` is an integer, a float
+  `digits.digits`, `true`, `false` or a plain string literal, optionally signed.
+  A float needs the `f64` return type, and two float spellings are one value
+  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`);
+- the sequence of guards ends at the first statement that is not such a guard
+  (a `let`, a macro, a loop, a call, an `else`, `.len() == 0`, `a == b`, a call
+  inside the condition, a computed return); everything after is the tail, which
+  is never evaluated, so a call that reaches it, or any guard after the first
+  non-guard statement, is "no evidence". A guard that carries an `else` is
+  still read when the call takes its `if` branch (the `else` cannot run); it
+  ends the sequence for every guard after it. A shadowing `let a = a.trim();`
+  before the guard therefore refuses.
+
+An argument is read only as a plain string literal (`""`, `"abc"`) with no
+escape, no raw, byte or C prefix; its length is compared with zero and nothing
+else is read of it. A variable, a const, `String::new()`, `&..`, `concat!` or
+an escaped literal refuses. The pinned value is read with the same literal
+rules. Both versions are the one `&str` reading, the diff must change only that
+one `return` line (the #14387 rule above), and the propagation witness
+`closed_guard_return_owner_exit` completes for the float, bool and string
+payloads as it does for integers, only for an owner the pin's declaration
+checks below also establish. A `debug_assert_eq!` pin is never read through
+this reading (debug assertions do not run in release test profiles), so such a
+row keeps the reading it had.
+
+The rule, like the integer rule it reuses, assumes the pinning test passes on
+one of the two versions: a test that panics before its pin on both versions
+(for example `if true { panic!(); }` ahead of the assertion) is not detected.
+This is a recorded limit shared with the integer rule, not a new one.
+
+The pin is a bare call of a plain module-level free `fn`: no `async`, `const`,
+`unsafe`, ABI or `default` qualifier, no generic, receiver or `where` clause, no
+attribute other than `#[inline]`, `#[inline(always)]` and `#[must_use]` (an
+attribute may rewrite the body), no enclosing module `cfg` other than
+`cfg(test)`. `p.is_empty()` must be `str::is_empty`, so the file may not declare
+or alias a type named `str` (`use std::str::Chars;` is fine), and a trait
+method named `is_empty` that the index sees in the workspace refuses. That
+refusal is conservative, not load-bearing: an inherent `str::is_empty` wins
+method resolution, so a trait the index does not see (declared in a macro body
+or a generated file) cannot change which method runs. The refuse-only
+neither-version gate (#12716) and the current-owner audit never read this
+reading, so no unproven shape gains a refusal or a credit through it.
+
+Controls that keep their earlier reading are listed in
+`crates/ripr/tests/early_return_literal_guard.rs` (non-empty arguments, one
+empty argument under `&&`, a negated guard that the input does not take, a
+guard changed in the same diff, a second early return the input takes first,
+`let` and macro statements before the guard, other parameter types, variable
+and const arguments, a user trait `is_empty`, a pinned literal neither version
+returns, equal float spellings, a non-exact assertion, an assertion inside a
+branch or loop, `#[should_panic]`, `#[ignore]`, a test-local same-named
+function, two changed lines, a non-literal early return, a nested or `else`
+return, and the real strsim `sorensen_dice` shape). Fixtures
+`rust_str_guard_early_return_exposed` and
+`rust_str_guard_early_return_skips_guard` are the corpus cases.
+Real strsim's own `assert_delta!` tests stay unread (#7089): only a plain exact
+pin is credited.
+
+#### Integer comparison guards with an opaque tail (#19534)
+
+The integer rule above reads an owner only when the whole owner, tail included,
+is inside its integer subset with integer payloads, so an early literal return
+before a float division, a `bool` payload or a helper-call tail stayed
+`weakly_exposed` even when the test provably takes the changed guard. A third
+reading, tried only after the integer rule and the `&str` reading refuse the
+owner, applies the same per-call rule with an opaque tail:
+
+```rust
+pub fn ratio(n: u32, d: u32) -> f64 {
+    if d == 0 {
+        return 0.0; // was 1.0
+    }
+    n as f64 / d as f64
+}
+// assert_eq!(ratio(3, 0), 1.0);   exposed: `d == 0` holds for the literals
+// assert_eq!(ratio(3, 2), 1.0);   weakly_exposed: the tail answers
+```
+
+The reading is `fn name(n: T, ..) -> R { guards; <tail> }`:
+- every parameter is `ident: T` for one built-in integer type `T` (the types the
+  integer evaluator knows; `usize` and `isize` take its 32-bit range). Mixed
+  integer types, `&str` parameters beside integers, floats, `char`, references,
+  generics, `mut` bindings and receivers refuse, because one range checks every
+  value; `R` is a bare `f64`, `bool` or integer type;
+- a guard is `if COND { return LIT; }`. `COND` is the integer rule's own
+  comparison (`== != < <= > >=` over decimal literals and parameters joined by
+  `+ - * / %`, unary `-` and parentheses) joined by `&&`, `||`, parentheses and
+  `!(..)`. `!` negates a parenthesised condition only (`!n < 5` is a bitwise
+  not of the integer and refuses). A cast, method call, const, path, call,
+  suffixed or non-decimal literal, shift or bit operator refuses;
+- `LIT` is a float (`R` is `f64`), `true`/`false` (`R` is `bool`) or an integer
+  that fits `R` (and the parameters' type, the one range the evaluator checks).
+  A string payload, `&str`, `String`, `Option` and `Result` returns refuse;
+- the guards end at the first statement that is not one (a `let`, a macro, a
+  call); the rest is the never-evaluated tail, so reaching it is "no evidence".
+
+The call's arguments are read as the integer rule reads them: plain decimal
+literals, optionally negative, that fit the parameter type; a suffix, radix
+prefix, underscore, const, variable, cast or expression refuses. Guards run
+through the shared evaluator with its overflow rules, and every condition is
+evaluated even where `&&` or `||` would short circuit, so a division by zero,
+an overflow or a literal outside the type's range is no evidence.
+The both-versions arithmetic-panic withhold (#19571) applies to this reading:
+a guard that panics in both versions is no evidence, whatever the pin names.
+
+Both versions are the one reading, and the diff must change exactly one guard's
+`return` literal with every parameter, condition and the tail otherwise equal
+(a moved condition, a changed tail and two changed returns keep their earlier
+reading). The refuse-only neither-version gate, the current-owner audit and the
+helper projection never read this reading, and a `debug_assert_eq!` pin is never
+credited through it. The owner's declaration checks are the `&str` reading's
+(a plain module-level free `fn`) and the file must bind no integer, `f64` or
+`bool` type name nor glob-import a foreign module, since the reading evaluates
+them by their built-in spelling. The assumption that the pinning test passes on
+one version is the integer rule's recorded limit.
+
+Recorded limits: an integer payload must fit the parameters' type as well as
+the return type, and a `&str` parameter beside an integer one is not read.
+Controls and the integer-rule parity rows, each with the class it read before
+this reading, are in `crates/ripr/tests/early_return_int_guard.rs`; fixture
+`rust_int_guard_early_return_exposed` is the corpus case.
+
 ### Manifest-rebound standard assertion roots (#10150)
 
 Owner-pin admission proves a `std::` or `core::` assertion root against the
@@ -4236,25 +4383,89 @@ assertions. This repair shares the existing callback without that larger migrati
     `[(0, 0)]` stays below `exposed` and `[(2, 6)]` reads `exposed`; given
     `fn over2(a: u32, b: u32) -> bool { a >= 10 && b > 10 }` changed from
     `a > 10`, `assert_eq!(over2(10, 10), false)` stays below `exposed`
-    because `b > 10` is false. Unrelated items in a nested block (`const K` in
-    a `for` body, `use std::collections::HashMap;`, `use super::over;`), a
-    helper whose only exit is on an error branch or follows a statement that
-    can leave it (`if x > 5 { return; }`, `Err::<(), u32>(x)?;`, a `break` out
-    of its loop), a helper with a path that does not exit, and a local
-    variable named like an exiting helper do not withhold `exposed`, while a
-    helper in the parent module reached by `use super::*` that exits at its
-    top level does. A `10u8 as u32` row is read as `10` but, since #16114,
-    pairs with no assertion. Residual limits, tracked in #19595, are missed
-    refusals unless noted: after an early exit the return-value family still
-    credits the boundary literal of a pin that never runs; a `?` on a bound
-    always-`Err` value, a zero spelled `* ZERO` or `* -0.0`, a float `% 1.0`
-    of an integer-derived value, a qualified owner call or three `let` hops in
-    a folded oracle, an exit inside a compound operand of a helper, and
-    exiting helpers reached as values, aliases, associated functions, nested
-    or re-exported modules or through another scope are not read. A local
-    closure named like an exiting helper, a `?` or `return` inside a macro
-    argument of a helper, and an inner block's `use super::over;` under an
-    outer block's rebinding item over-refuse.
+    because `b > 10` is false. Unrelated items in a nested block (`const K`
+    in a `for` body, `use std::collections::HashMap;`, `use super::over;`),
+    a helper whose only exit is on an error branch
+    or follows a statement that can leave it (`if x > 5 { return; }`,
+    `Err::<(), u32>(x)?;`, a `break` out of its loop), a helper with a path
+    that does not exit, and a local variable named like an exiting helper do
+    not withhold
+    `exposed`, while a helper in the parent module reached by `use super::*`
+    that exits at its top level does. A `10u8 as u32` row is read as `10`
+    but, since #16114, pairs with no assertion.
+    Also none of these reads `exposed` (#19595): a folded oracle through a
+    crate-qualified owner call whose identity the shared call identity
+    resolves (`crate::over(q) as u32 * 0`), through a folded `let` name inside
+    a larger operand built from folded names and literals alone
+    (`a + 0`, `a.min(5)`, `(a, 1)` after `let a = over(q) as u32 * 0;`, but
+    `a + over(q) as u32` still reads the owner), through a chain of `let`
+    aliases or folded values (read to a bounded depth), through a
+    prefix-negated literal (`* -0.0`, `% -1`) or through a same-file
+    `const ZERO: u32 = 0;` multiplier; a helper whose exit sits inside a
+    tuple, array, struct literal, cast or non-short-circuit operand (not an
+    `[x; n]` repeat or the right side of `&&` / `||`), a helper that ends in
+    `while true { exit }` or in a labeled `loop { exit }` (a `break` out of
+    it is read first), `Some(1).map(f)` and `Ok(1).and_then(f)` for an
+    exiting `f` (an iterator adaptor is lazy and is not read), an associated
+    function `H::f()` of an inherent `impl`, a function of an inline module
+    (`m::f()`, `m::outer()` through `m::inner()`), a helper imported by
+    `use super::h::f` or `use m::f`, a function-pointer alias bound once by
+    `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
+    (`let r: Result<(), &str> = Err("x"); r?;`). After a root `panic!`,
+    `unreachable!`, an always-failing `?`, a process exit, a root `return` or
+    a call of an exiting helper, the return-value family no longer credits a
+    boundary literal pinned in an assertion that follows it, as the predicate
+    family already did: the assertion's calls and literals are dropped from
+    the facts the activation and infection stages read. A root plain or
+    `unsafe` block whose own statements diverge (`{ std::process::exit(0); }`,
+    `{ panic!("x"); }`, nested to any depth) and a root `let` whose
+    initializer diverges (`let _x: u32 = std::process::exit(0);`) end the run
+    like a root statement; a block holding only quiet statements does not,
+    and a `let` bound to a `todo!()` or `unimplemented!()` placeholder that a
+    later statement reads keeps the unfilled-placeholder reading
+    (RIPR-SPEC-0231). Pins inside a plain block before its exit still run. A
+    `?` or `return` inside a macro argument of a helper leaves it, so such a
+    helper is no longer read as exiting, unless the outermost macro argument
+    holds a closure-like token (`|`, `||`, `move`, `async`, `fn`, `static`)
+    anywhere in it: a closure body's braces are a nested token tree the
+    reading cannot tie to its closure, so every `?` and `return` in that whole
+    argument is read as the closure's own (`vec![(|| { return 1; })()]`,
+    `vec![async { return 1; }]`) and the helper stays exiting. Controls that stay `exposed`: a path call of a different module
+    (`n::f()` next to an exiting `m::f`), an associated function that exits
+    only on a branch, a function-pointer alias of a quiet helper, a labeled
+    loop that breaks before its exit, `x && finish()` called with `false`, and
+    a lazy iterator adaptor.
+    Residual limits that remain, each a missed refusal rather than a
+    downgrade: the return-value family still credits a boundary literal
+    pinned in an assertion that only a branch, a `match` arm, a loop or a
+    closure may skip (`if cond { assert_eq!(over(10), true); }`), since
+    whether it runs depends on a value ripr does not evaluate, and a literal
+    on a `let` line after an unconditional exit (`let r = over(10);`) keeps
+    its credit because only the assertion lines are dropped; a chain of more
+    than eight `let` hops; a zero named by a constant that is not a
+    same-file integer literal `const` (`const ZERO: f64 = 0.0`, a constant
+    of another file, a `static`); a helper handed to any other value
+    consumer (a bound `Option`, `map_or`, `unwrap_or_else`, `for_each`), a
+    path through `self::`, `crate::` or `super::`, `Self::f()`, a trait or
+    generic `impl`, a function-pointer alias held by a `const` or `static`
+    or bound `mut`, a pointer chain of more than eight aliases, and a helper
+    reached through a function of another scope that spells its callee by
+    such a path are not followed. A local closure named like an exiting helper
+    over-refuses, and so does an inner block's `use super::over;` under an
+    outer block's rebinding item. Over-refusals, each a downgrade of a test that may
+    discriminate: `assert_eq!(over(10), over(9) as u32 * 0 == 0)` loses its
+    predicate reading because one operand folds away and the other is not
+    read separately (the folded call's input stays in the same line's
+    facts, so reading the operands apart would need per-call facts), and a
+    float remainder by `1.0` of a value cast from an integer or `bool`
+    (`over(q) as f64 % 1.0`) is read as keeping a fraction, since the cast
+    does not show the owner's return type; the whole macro argument that
+    holds any closure-like token, including a bitwise `|`, is read as not
+    leaving; a helper whose `exit(..)` or call carries pins inside its own
+    argument block (`exit({ assert_eq!(over(10), true); 0 })`) is read as
+    exiting before them; and generic impls (`impl H<u8>` and `impl H<u16>`)
+    share one `H::f` name, so a quiet one is read as exiting when the other
+    exits.
 
 ## Test Mapping
 

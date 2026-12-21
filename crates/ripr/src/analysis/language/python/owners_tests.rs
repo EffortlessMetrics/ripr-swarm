@@ -178,6 +178,19 @@ pub(super) fn collect_owners_from_statements(
                 {
                     owner.class_facts.plain = plain;
                     owner.class_facts.no_bases = no_bases;
+                    if owner.class_facts.constructs_own_class
+                        && !super::module_callees::scope_binds_once(&class.body, &owner.name)
+                    {
+                        owner.class_facts.constructs_own_class = false;
+                    }
+                    // A class-scope assignment, `del` or import of the name
+                    // beside its `def` (`make = Rival`) replaces it: no
+                    // factory for the repair-placement reader (#18811).
+                    if owner.class_facts.constructs_own_class_on_every_path
+                        && !super::module_constants::scope_binds_once(&class.body, &owner.name)
+                    {
+                        owner.class_facts.constructs_own_class_on_every_path = false;
+                    }
                 }
                 out.push(owner_from_class(
                     PythonOwnerContext {
@@ -782,6 +795,11 @@ fn owner_from_function(
             is_async,
             term_facts.may_yield(),
         );
+    // The repair-placement reader needs more than `constructs_own_class`: a
+    // body that can run off its end hands back `None` on that path, so it is
+    // no factory for a receiver the repair card names (#18811).
+    let constructs_own_class_on_every_path =
+        constructs_own_class && matches!(body.last(), Some(Stmt::Return(_)));
     PythonOwner {
         name: name.to_string(),
         qualified_name,
@@ -827,7 +845,8 @@ fn owner_from_function(
             direct_statements: direct_expression_statements(context.source, body),
             direct_class_return: direct_class_return(body),
             constructs_own_class,
-            bound_names: super::module_constants::function_bound_names(
+            constructs_own_class_on_every_path,
+            bound_names: super::module_constants::closure_owner_scope_names(
                 args,
                 body,
                 &text_for_range(context.source, range),

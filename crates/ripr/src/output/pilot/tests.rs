@@ -23,6 +23,7 @@ use crate::output::markdown::powershell_command;
 use crate::output::path::display_path;
 use crate::output::pilot::ranking::{top_actionable_seams, withheld_static_limitations};
 use crate::output::python_repair_card::PythonRepairCard;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod framework_snapshot;
@@ -221,6 +222,7 @@ fn classified_with(
             missing_discriminators,
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -2420,6 +2422,7 @@ fn why_line_uses_static_discriminator_summary_when_no_missing_discriminator() {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::WeaklyGripped,
@@ -2447,6 +2450,7 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::Opaque,

@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"if token != \"\":","line":24}
       ],
-      "evidence": ["owner: Version.bump_pre", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_ver.py", "suggested_test_name: test_bump_pre_on_a_loaded_draft", "suggested_test_node_id: tests/test_ver.py::test_bump_pre_on_a_loaded_draft", "suggested_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_on_a_loaded_draft", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_bump_pre_on_a_loaded_draft)", "test_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_on_a_loaded_draft (test_bump_pre_on_a_loaded_draft)", "related_test_relation: syntactic_call (test_bump_pre_on_a_loaded_draft)", "test_oracle: exact_value strong (test_bump_pre_on_a_loaded_draft)"],
+      "evidence": ["owner: Version.bump_pre", "owner_kind: method", "test_framework: pytest (test_bump_pre_on_a_loaded_draft)", "test_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_on_a_loaded_draft (test_bump_pre_on_a_loaded_draft)", "related_test_relation: syntactic_call (test_bump_pre_on_a_loaded_draft)", "test_oracle: exact_value strong (test_bump_pre_on_a_loaded_draft)"],
       "missing": ["A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -87,13 +87,6 @@
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_ver.py",
-        "suggested_test_name": "test_bump_pre_on_a_loaded_draft",
-        "suggested_test_node_id": "tests/test_ver.py::test_bump_pre_on_a_loaded_draft",
-        "verify_command": "python -m pytest tests/test_ver.py::test_bump_pre_on_a_loaded_draft",
-        "verify_command_confidence": "high"
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",

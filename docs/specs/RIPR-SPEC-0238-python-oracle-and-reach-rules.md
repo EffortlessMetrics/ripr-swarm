@@ -971,6 +971,57 @@ Relations, first match wins (rank, oracle-eligible):
 - R7: `same_stem` (3, heuristic), `test_name_similarity` (2, heuristic),
   `fixture_name` (1, heuristic).
 
+For a method or class-method owner, an R1 or R2 relation supplies a suggested
+repair target only when the test calls the changed owner's method on its class
+or on an instance bound to it. A class name that the test module binds again
+(`Stats = Other` after the import), or a module whose bindings cannot be
+enumerated (a star import, a `globals()` write), supplies no such binding for
+a local, `setUp` or fixture receiver. A same-named call can
+remain a related row without a runnable repair target (#11058).
+
+For that repair target only, the receiver may also be a declared or derived
+binding: a local annotated once with the class (`t: Target = ...`), a module
+global bound once to a construction of it (`SUBJECT = Target()`), an instance
+of a module class whose only base is the class and that does not define the
+method, or an instance built by a classmethod of the class whose every return
+is `cls(...)`. Each name must be bound once and not shadowed by the test:
+a tuple, list, chained or one-line assignment counts, and so does a `for`
+target list (a comprehension's included), a `with` or `except` `as` clause,
+an `import` list or a `case` pattern that spells the name, or one that
+continues on a later line. A local bound to a construction must hold the call itself, with
+nothing after its closing bracket (`Target.make(1) if flag else Rival()` and
+`Sub().child` are not read). An annotation is taken as declared: the assigned
+value is not read beyond rejecting a construction of another class
+(`t: Target = Rival()`), a callee other than the class's own constructors
+with a whole word that names a test double (`mock`, `spec`, `stub`, `fake`,
+`patch`) and a value whose first line leaves a bracket open or ends in a
+comma or backslash. A test
+file that assigns an attribute named like the method gets no repair target
+through these shapes, and one that assigns an attribute named like a
+constructor classmethod gets none through that classmethod. A write to a
+double-underscore attribute in the test file, a fixture or hook that
+substitutes the owner, and another file's write to the test module's global,
+subclass or class name also close these shapes. These bindings are
+not evidence for an `exposed` classification, which keeps its narrower
+receiver rule. An unannotated factory, a loop element and a classmethod of
+another class stay unbound. A classmethod is a constructor for this reader only
+when it is the one non-async, non-generator definition decorated with exactly
+`@classmethod`, its body ends in a top-level `return cls(...)`, and every `return`
+in its own scope is `cls(...)` on an unrebound `cls`. A body that ends in an
+`if`/`else` (even with both arms returning `cls(...)`), a `raise` or a nested
+`def`, or can run off its end, is not read (#18811). The factory name must also
+be bound once in the class body: `make = Rival` or `del make` beside it removes
+it, as does a walrus in a class-body statement or `if`/`while` test. A
+construction is read by call syntax (`Rival ()` counts, a string argument does
+not), and `Target[int]()` counts as a construction of `Target`; a generic
+construction is read only when the subscript is one-line type-looking text, and
+an f-string or triple-quoted value declines. A module global or subclass whose
+class name the test body imports or binds again, and a receiver name a nested
+`def` or `lambda` takes as a parameter (a nested signature containing a string
+or comment declines), get no card; the bound-receiver reader's direct
+bound-local call pattern in the shared classification reader drops the latter
+too.
+
 This order is the existing behavior and is normative. A callable passed
 by name, as in `self.assertRaisesRegex(E, r, f, '')` or
 `pytest.raises(E, f, '')`, is a reference without a recognized call
@@ -1476,7 +1527,18 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    whose callee names `setattr`, `patch` or `monkeypatch` with a string
    constant whose last dotted segment is the method
    (`patch.object(c, "add")` over several lines, `mocker.patch("pkg.C.add")`),
-   or a `@patch(...)` decorator naming it, withholds. A test body that cannot
+   or a `@patch(...)` decorator naming it, withholds. So does a write to the
+   instance dict under the method's name or a key that is not a string
+   constant (`c.__dict__["add"] = f`, `vars(c)["add"] = f`), a patch call that
+   names the method as a keyword (`patch.multiple(c, add=f)`), and a
+   `setattr`-style call whose name argument is not a string constant
+   (`setattr(c, name, f)`) (#19495 item 3). An instance-dict call that may
+   write the method withholds too: `.update(...)` with a keyword naming it,
+   a `**` keyword, a non-literal positional argument or a dict literal key
+   that is the name or not a string constant (`c.__dict__.update(add=f)`),
+   and `.setdefault(...)` whose first argument is the name or not a string
+   constant (#19495). A replacement made inside a
+   fixture or helper the test calls is not read. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
    line with several targets keeps its credit when any of their fields
@@ -2213,7 +2275,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
-    `addopts`) withholds credit for its scope. A `norecursedirs` entry with
+    `addopts`) withholds credit for its scope. The detailed report directs the
+    reader to check collection with `python -m pytest --collect-only -q`.
+    A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an
     interior `/` (`tests/mypy_test_cases`: no glob metacharacter, no `\`,

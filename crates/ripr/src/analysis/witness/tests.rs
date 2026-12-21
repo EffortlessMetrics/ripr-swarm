@@ -13,6 +13,7 @@ use crate::domain::{
     RiprEvidence, SourceCurrentness, SourceLocation, StageEvidence, StageState, StaticLimitKind,
     StopReason, SymbolId,
 };
+use std::collections::BTreeMap;
 
 use super::{
     AdapterInput, InputCurrentness, ParityDisposition, ParityReport, SubjectSet, TargetState,
@@ -301,6 +302,7 @@ impl SeamSpec {
                     .collect(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: self.class,
         }

@@ -709,7 +709,7 @@ test("chained mock registration", () => {
         tests[0]
             .mocks_in_file
             .iter()
-            .any(|mock| mock == "../src/pricing"),
+            .any(|mock| mock.specifier() == "../src/pricing"),
         "a registration chained after jest.mock(...) must be collected, got {:?}",
         tests[0].mocks_in_file
     );
