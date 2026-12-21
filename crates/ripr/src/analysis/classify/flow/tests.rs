@@ -2925,6 +2925,18 @@ fn predicate_return_matches_probe_enclosure_uses_one_parse_scope_identity() {
 }
 
 #[test]
+fn uncalled_let_bound_closure_predicate_may_credit_owner_tail_return() {
+    let body = "pub fn seven(x: u32) -> u32 {\n    let _unused = || x > 1;\n    7\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "x > 1", 2);
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    assert!(deferred_body::predicate_return_matches_probe_enclosure(
+        &probe, &owner, 3
+    ));
+}
+
+#[test]
 fn predicate_probe_line_anchor_prefers_expression_over_err_on_same_line() -> Result<(), String> {
     let body =
         "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || Err::<(), ()>(()); (a, a >= 0)\n}";

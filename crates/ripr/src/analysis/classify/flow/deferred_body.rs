@@ -16,7 +16,7 @@
 use super::super::super::rust_index::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::domain::Probe;
-use ra_ap_syntax::{AstNode, TextSize, ast};
+use ra_ap_syntax::{AstNode, TextSize, ast, ast::HasName};
 
 fn owner_body_line_start(owner: &FunctionSummary, line: usize) -> Option<usize> {
     let offset = line.checked_sub(owner.start_line)?;
@@ -100,7 +100,98 @@ pub(super) fn predicate_return_matches_probe_enclosure(
     let Some(return_scope) = predicate_flow_scope_key(root, &owner_fn_node, return_anchor) else {
         return false;
     };
-    probe_scope == return_scope
+    if probe_scope == return_scope {
+        return true;
+    }
+    matches!(return_scope, PredicateFlowScope::OwnerBody)
+        && predicate_in_uncalled_let_bound_closure(probe, owner_fn)
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn let_binding_is_unread(owner: &FunctionSummary, name: &str) -> bool {
+    if name.starts_with("r#") {
+        return false;
+    }
+    let bytes = owner.body.as_bytes();
+    owner
+        .body
+        .match_indices(name)
+        .filter(|(start, text)| {
+            let before_ok = *start == 0
+                || !bytes
+                    .get(start - 1)
+                    .is_some_and(|byte| is_ident_byte(*byte));
+            let after_ok = !bytes
+                .get(start + text.len())
+                .is_some_and(|byte| is_ident_byte(*byte));
+            before_ok && after_ok
+        })
+        .count()
+        == 1
+}
+
+fn predicate_in_uncalled_let_bound_closure(probe: &Probe, owner_fn: &FunctionSummary) -> bool {
+    let Some(offset) = probe.location.line.checked_sub(owner_fn.start_line) else {
+        return false;
+    };
+    let Some(parse) = parse_clean_source_file(&owner_fn.body) else {
+        return false;
+    };
+    let mut lets = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|statement| {
+            let start = usize::from(statement.syntax().text_range().start());
+            owner_fn.body.get(..start).is_some_and(|before| {
+                before.bytes().filter(|byte| *byte == b'\n').count() == offset
+            })
+        });
+    let Some(statement) = lets.next() else {
+        return false;
+    };
+    if lets.next().is_some() || statement.let_else().is_some() {
+        return false;
+    }
+    let Some(mut initializer) = statement.initializer() else {
+        return false;
+    };
+    while let ast::Expr::ParenExpr(parenthesized) = initializer.clone() {
+        let Some(inner) = parenthesized.expr() else {
+            return false;
+        };
+        initializer = inner;
+    }
+    let ast::Expr::ClosureExpr(closure) = initializer else {
+        return false;
+    };
+    if let Some(body) = closure.body() {
+        if body
+            .syntax()
+            .descendants()
+            .any(|node| ast::ReturnExpr::can_cast(node.kind()))
+        {
+            return false;
+        }
+    }
+    let Some(pat) = statement.pat() else {
+        return false;
+    };
+    match pat {
+        ast::Pat::WildcardPat(_) => true,
+        ast::Pat::IdentPat(ident)
+            if ident.ref_token().is_none() && ident.at_token().is_none() =>
+        {
+            ident
+                .name()
+                .is_some_and(|name| let_binding_is_unread(owner_fn, &name.text().to_string()))
+        }
+        _ => false,
+    }
 }
 
 fn predicate_probe_line_byte_anchor(owner: &FunctionSummary, probe: &Probe) -> Option<TextSize> {
