@@ -86,11 +86,11 @@ fn assert_unread(case: &str, body: &str) -> Result<(), String> {
     Ok(())
 }
 
-const TARGET_REBOUND_FACTORY: &str = "class Rival:\n    def total(self, k):\n        return k * 2\n\n\nclass Target:\n    @classmethod\n    def make(cls, n):\n        return cls(n)\n\n    make = Rival\n\n    def total(self, k):\n        return k + 1\n";
-const TARGET_SINGLE_FACTORY: &str = "class Rival:\n    def total(self, k):\n        return k * 2\n\n\nclass Target:\n    @classmethod\n    def make(cls, n):\n        return cls(n)\n\n    def total(self, k):\n        return k + 1\n";
-const TARGET_RETURN_LINE: usize = 14;
-const TARGET_RETURN_NEW: &str = "        return k + 2";
-const TARGET_RETURN_OLD: &str = "        return k + 1";
+const TARGET_REBOUND_FACTORY: &str = "class Rival:\n    def total(self, token=\"rc\"):\n        return Target(5, \"1\")\n\n\nclass Target:\n    def __init__(self, n, pre=None):\n        self.n = n\n        self.pre = pre\n\n    @classmethod\n    def make(cls, n):\n        return cls(n)\n\n    make = Rival\n\n    def total(self, token=\"rc\"):\n        if token != \"\":\n            pre = \"1\"\n        else:\n            pre = token + \".1\"\n        return Target(self.n, pre)\n";
+const TARGET_SINGLE_FACTORY: &str = "class Rival:\n    def total(self, token=\"rc\"):\n        return Target(5, \"1\")\n\n\nclass Target:\n    def __init__(self, n, pre=None):\n        self.n = n\n        self.pre = pre\n\n    @classmethod\n    def make(cls, n):\n        return cls(n)\n\n    def total(self, token=\"rc\"):\n        if token != \"\":\n            pre = \"1\"\n        else:\n            pre = token + \".1\"\n        return Target(self.n, pre)\n";
+const TARGET_RETURN_LINE: usize = 18;
+const TARGET_RETURN_NEW: &str = "        if token != \"\":";
+const TARGET_RETURN_OLD: &str = "        if token == \"\":";
 
 #[test]
 fn a_class_body_rebound_factory_is_not_an_instance_factory() -> Result<(), String> {
@@ -113,7 +113,7 @@ fn a_class_body_rebound_factory_is_not_an_instance_factory() -> Result<(), Strin
         TARGET_RETURN_LINE,
         TARGET_RETURN_NEW,
         TARGET_RETURN_OLD,
-        "    assert Target.make(1).total(1) == 2\n",
+        "    assert Target.make(5).total(\"\") == Target(5, \"1\")\n",
     )?;
     if finding.class == ExposureClass::Exposed
         || finding.alignment_reason.as_deref() == Some(REASON)
@@ -139,10 +139,10 @@ fn a_class_body_rebound_factory_is_not_an_instance_factory() -> Result<(), Strin
     let credited = classify_in(
         &single_changed,
         "Target, Rival",
-        12,
+        16,
         TARGET_RETURN_NEW,
         TARGET_RETURN_OLD,
-        "    v = Target.make(1)\n    assert v.total(1) == 3\n",
+        "    v = Target.make(5)\n    assert v.total(\"\") == Target(5, \"1\")\n",
     )?;
     if credited.class != ExposureClass::Exposed
         || credited.alignment_reason.as_deref() != Some(REASON)
