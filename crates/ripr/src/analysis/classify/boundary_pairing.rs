@@ -1973,8 +1973,13 @@ pub(in crate::analysis) fn every_owner_call_casts_an_argument(
         // #19606 review: the call-site and argument splits are string-aware
         // but not comment-aware, so a quote inside a comment can make a real
         // cast look like string text. A test body holding any comment keeps
-        // the raw reading.
-        let commented = test.body.contains("//") || test.body.contains("/*");
+        // the raw reading. So does one holding a quote character literal
+        // (`'"'`, `b'"'`, `'\"'`): the splits read its quote as opening a
+        // string and can cut an argument mid-string, and the cut fragments'
+        // quotes can pair up around a real cast.
+        let commented = ["//", "/*", "'\"", "'\\\""]
+            .iter()
+            .any(|marker| test.body.contains(marker));
         for arguments in sites {
             // A literal the target type keeps (`10u8 as u32`) is as resolved
             // as the literal itself.
