@@ -1010,9 +1010,9 @@ fn widen_through_steps(
                             .any(|text| text.to_lowercase() != text.to_uppercase())
                     };
                     if deleted.chars().count() == 1
-                        && !steps[index + 1..]
-                            .iter()
-                            .any(|older| matches!(older, ChainStep::Replace { .. } | ChainStep::Concat(_)))
+                        && !steps[index + 1..].iter().any(|older| {
+                            matches!(older, ChainStep::Replace { .. } | ChainStep::Concat(_))
+                        })
                         && !(*pattern_folded != folded
                             && (cased(std::slice::from_ref(&deleted)) || cased(&targets)))
                     {
@@ -1020,8 +1020,7 @@ fn widen_through_steps(
                         for target in &targets {
                             let chars: Vec<char> = target.chars().collect();
                             for boundary in 1..chars.len() {
-                                let mut preimage: String =
-                                    chars[..boundary].iter().collect();
+                                let mut preimage: String = chars[..boundary].iter().collect();
                                 preimage.push_str(&deleted);
                                 preimage.extend(&chars[boundary..]);
                                 if !widened.contains(&preimage) {
