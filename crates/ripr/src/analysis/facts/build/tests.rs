@@ -256,7 +256,9 @@ fn test_add() {
 /// is DISTINCT from the normalized package name (#3731 review G5: a
 /// `[lib] name` equal to the underscore package spelling would satisfy
 /// both assertions even if lib-target insertion regressed), so both
-/// spellings of each name are asserted.
+/// spellings of the lib name are asserted. The package name itself is
+/// not a crate name here (#20017): with the lib renamed, `use foo_bar::...`
+/// names a dependency keyed `foo-bar`, never this package.
 #[test]
 fn manifest_package_names_include_lib_target_and_underscore_forms() -> Result<(), Box<dyn Error>> {
     let root = temp_dir("index_package_names")?;
@@ -268,13 +270,8 @@ fn manifest_package_names_include_lib_target_and_underscore_forms() -> Result<()
     )?;
     let index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
     assert!(
-        index.package_names.contains("foo-bar"),
-        "the raw package name is listed: {:?}",
-        index.package_names
-    );
-    assert!(
-        index.package_names.contains("foo_bar"),
-        "the package's underscore crate identifier is listed: {:?}",
+        !index.package_names.contains("foo-bar") && !index.package_names.contains("foo_bar"),
+        "a package name the renamed library does not answer to is not listed: {:?}",
         index.package_names
     );
     assert!(
@@ -289,8 +286,34 @@ fn manifest_package_names_include_lib_target_and_underscore_forms() -> Result<()
     );
     assert_eq!(
         index.package_names.len(),
-        4,
-        "each name in both spellings, nothing else: {:?}",
+        2,
+        "the lib name in both spellings, nothing else: {:?}",
+        index.package_names
+    );
+    Ok(())
+}
+
+/// #20017 twin: a `[lib] name` that is the package name's crate identifier
+/// keeps the package name in both spellings, so an import by the package
+/// name still binds the library.
+#[test]
+fn manifest_package_names_keep_a_package_name_equal_to_the_lib_name() -> Result<(), Box<dyn Error>>
+{
+    let root = temp_dir("index_package_names_same_lib")?;
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(root.join("src/lib.rs"), "pub fn existing() {}\n")?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='foo-bar'\nversion='0.1.0'\nedition='2024'\n\n[lib]\nname='foo_bar'\n",
+    )?;
+    let index = build_index(&root, &[PathBuf::from("src/lib.rs")])?;
+    assert_eq!(
+        index.package_names,
+        ["foo-bar", "foo_bar"]
+            .map(String::from)
+            .into_iter()
+            .collect(),
+        "the package name is the library's name: {:?}",
         index.package_names
     );
     Ok(())
