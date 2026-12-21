@@ -391,3 +391,367 @@ fn every_positive_reads_as_its_assert_eq_twin() -> Result<(), String> {
     );
     Ok(())
 }
+
+const TWO: &str = "($x:expr, $y:expr) => { assert_delta!($x, $y, 1e-5); };";
+const PANIC: &str = "panic!(\"bad {} {}\", $x, $y);";
+
+/// A macro of the strsim shape with the three-argument arm's condition and
+/// body, and the two-argument arm, given.
+fn mac(two: &str, cond: &str, body: &str) -> String {
+    format!(
+        "macro_rules! assert_delta {{\n        {two}\n        ($x:expr, $y:expr, $d:expr) => {{ if {cond} {{ {body} }} }};\n    }}"
+    )
+}
+
+const COND: &str = "($x - $y).abs() > $d";
+
+fn base() -> Row {
+    s("base", ("1.0", "0.0"), &delta("1.0", None))
+}
+
+fn named(name: &'static str, mut row: Row) -> Row {
+    row.name = name;
+    row
+}
+
+fn macro_row(name: &'static str, definition: &str) -> Row {
+    with_macro(named(name, base()), definition)
+}
+
+fn body_row(name: &'static str, asserts: &str) -> Row {
+    named(name, rewritten(&base(), asserts))
+}
+
+fn with_attrs(name: &'static str, attrs: &'static str) -> Row {
+    Row {
+        test_attrs: attrs,
+        ..named(name, base())
+    }
+}
+
+fn prefixed(name: &'static str, prefix: &str) -> Row {
+    let mut row = named(name, base());
+    row.prelude = format!("{prefix}\n    {MACRO}");
+    row
+}
+
+fn file_level(name: &'static str, items: &str) -> Row {
+    let mut row = named(name, base());
+    row.extra = format!("{DIST}{items}\n");
+    row
+}
+
+fn f32_owner(name: &'static str, asserts: &str) -> Row {
+    let owner = |early: &str| {
+        format!(
+            "pub fn normalized(a: &str, b: &str) -> f32 {{\n    if {BOTH} {{\n        return {early};\n    }}\n    (dist(a, b) as f32)\n}}"
+        )
+    };
+    Row {
+        before: owner("1.0"),
+        after: owner("0.0"),
+        ..body_row(name, asserts)
+    }
+}
+
+/// The controls and the class each read on the tree before this rule
+/// (measured on the unchanged tree and pinned here; none may move).
+fn controls() -> Vec<Row> {
+    let call = delta("1.0", None);
+    let three = |cond: &str, body: &str| mac(TWO, cond, body);
+    let mut rows = vec![
+        // Macro identity.
+        prefixed("id_macro_export", "#[macro_export]"),
+        prefixed("id_macro_use", "#[macro_use]"),
+        prefixed("id_cfg_test_on_the_macro", "#[cfg(test)]"),
+        prefixed("id_allow_on_the_macro", "#[allow(unused_macros)]"),
+        macro_row(
+            "id_second_definition_after",
+            &format!("{MACRO}\n    macro_rules! assert_delta {{ ($x:expr) => {{}}; }}"),
+        ),
+        file_level(
+            "id_second_definition_at_file_level",
+            "macro_rules! assert_delta { ($x:expr) => {}; }",
+        ),
+        body_row(
+            "id_shadowed_in_the_test",
+            &format!("macro_rules! assert_delta {{ ($x:expr, $y:expr) => {{}}; }}\n        {call}"),
+        ),
+        Row {
+            prelude: String::new(),
+            postlude: format!("    {MACRO}\n"),
+            ..named("id_call_before_the_definition", base())
+        },
+        body_row("id_self_path_call", &format!("self::{call}")),
+        body_row("id_crate_path_call", &format!("crate::tests::{call}")),
+        prefixed(
+            "id_imported_under_the_name",
+            "use std::assert_eq as assert_delta;",
+        ),
+        body_row(
+            "id_defined_in_the_test",
+            &format!("{MACRO}\n        {call}"),
+        ),
+        file_level("id_macro_use_module", "#[macro_use]\nmod elsewhere {}"),
+        file_level(
+            "id_panic_redefined",
+            "macro_rules! panic { ($($t:tt)*) => {}; }",
+        ),
+        body_row(
+            "id_undefined_macro",
+            "assert_close!(1.0, normalized(\"\", \"\"));",
+        ),
+        macro_row(
+            "id_std_name_redefined",
+            &MACRO.replace("assert_delta", "assert_eq"),
+        ),
+        // Macro shape.
+        macro_row(
+            "shape_greater_or_equal",
+            &three("($x - $y).abs() >= $d", PANIC),
+        ),
+        macro_row("shape_less_than", &three("($x - $y).abs() < $d", PANIC)),
+        macro_row("shape_sum", &three("($x + $y).abs() > $d", PANIC)),
+        macro_row("shape_no_abs", &three("($x - $y).sqrt() > $d", PANIC)),
+        macro_row(
+            "shape_abs_of_more",
+            &three("($x - $y).abs() + 1.0 > $d", PANIC),
+        ),
+        macro_row(
+            "shape_delta_twice",
+            &three("($x - $y).abs() > $d + $d", PANIC),
+        ),
+        macro_row(
+            "shape_extra_statement",
+            &three(COND, &format!("let z = 1.0; {PANIC}")),
+        ),
+        macro_row(
+            "shape_else_branch",
+            &three(COND, &format!("{PANIC} }} else {{ 1.0;")),
+        ),
+        macro_row("shape_other_macro", &three(COND, "unreachable!();")),
+        macro_row(
+            "shape_panic_computes",
+            &three(COND, "panic!(\"bad {}\", $x + 1.0);"),
+        ),
+        macro_row("shape_returns", &three(COND, "return;")),
+        macro_row("shape_crate_path", &three(COND, "$crate::panic!(\"bad\");")),
+        macro_row(
+            "shape_ident_fragment",
+            &MACRO.replace("$d:expr", "$d:ident"),
+        ),
+        macro_row(
+            "shape_repetition",
+            "macro_rules! assert_delta { ($($x:expr),*) => { if (1.0 - 2.0).abs() > 1.0 { panic!(\"bad\"); } }; }",
+        ),
+        macro_row(
+            "shape_third_arm",
+            &MACRO.replace("    }", "        ($x:expr) => {};\n    }"),
+        ),
+        macro_row(
+            "shape_two_argument_arm_with_an_integer",
+            &MACRO.replace("1e-5", "1"),
+        ),
+        macro_row(
+            "shape_two_argument_arm_swaps",
+            &MACRO.replace("assert_delta!($x, $y, 1e-5)", "assert_delta!($y, $x, 1e-5)"),
+        ),
+        macro_row(
+            "shape_two_argument_arm_other_macro",
+            &MACRO.replace("assert_delta!($x, $y, 1e-5)", "assert_eq!($x, $y)"),
+        ),
+        macro_row(
+            "shape_only_the_two_argument_arm",
+            &format!("macro_rules! assert_delta {{\n        {TWO}\n    }}"),
+        ),
+        // Call shape.
+        body_row("call_integer_pin", &format!("assert_delta!(1, {CALL});")),
+        body_row("call_const_pin", &format!("assert_delta!(ONE, {CALL});")),
+        body_row(
+            "call_expression_pin",
+            &format!("assert_delta!(1.0 + 0.0, {CALL});"),
+        ),
+        body_row(
+            "call_cast_pin",
+            &format!("assert_delta!(1 as f64, {CALL});"),
+        ),
+        body_row(
+            "call_reference_pin",
+            &format!("assert_delta!(&1.0, {CALL});"),
+        ),
+        body_row(
+            "call_method_pin",
+            &format!("assert_delta!(1.0f64.abs(), {CALL});"),
+        ),
+        body_row(
+            "call_nested_in_arithmetic",
+            "assert_delta!(1.0, normalized(\"\", \"\") + 0.0);",
+        ),
+        body_row(
+            "call_two_owner_calls",
+            &format!("assert_delta!({CALL}, {CALL});"),
+        ),
+        body_row("call_const_delta", &delta("1.0", Some("TOLERANCE"))),
+        body_row("call_negative_delta", &delta("1.0", Some("-0.5"))),
+        body_row("call_integer_delta", &delta("1.0", Some("1"))),
+        body_row(
+            "call_trailing_comma",
+            &format!("assert_delta!(1.0, {CALL}, 0.5,);"),
+        ),
+        body_row("call_f32_pin", &delta("1.0f32", None)),
+        body_row("call_f32_delta", &delta("1.0", Some("0.5f32"))),
+        body_row("call_infinite_pin", &delta("1e999", None)),
+        body_row("call_one_argument", "assert_delta!(1.0);"),
+        body_row(
+            "call_four_arguments",
+            &format!("assert_delta!(1.0, {CALL}, 0.5, 1);"),
+        ),
+        body_row(
+            "call_variable_arguments",
+            "let a = \"\";\n        assert_delta!(1.0, normalized(a, \"\"));",
+        ),
+        body_row(
+            "call_arguments_skip_the_guard",
+            "assert_delta!(1.0, normalized(\"x\", \"\"));",
+        ),
+        body_row(
+            "call_bound_first",
+            &format!("let got = {CALL};\n        assert_delta!(1.0, got);"),
+        ),
+        // The arithmetic.
+        body_row("math_wide_delta_accepts_both", &delta("1.0", Some("2.0"))),
+        body_row("math_pin_between_inside_delta", &delta("0.5", Some("0.5"))),
+        body_row("math_pin_far_from_both", &delta("7.0", None)),
+        body_row("math_pin_far_wide_delta", &delta("7.0", Some("10.0"))),
+        body_row("math_pin_near_neither", &delta("0.5", None)),
+        f32_owner("math_f32_owner", &delta("1.0", None)),
+        // The test's own context.
+        body_row(
+            "test_inside_if",
+            &format!("if true {{\n            {call}\n        }}"),
+        ),
+        body_row(
+            "test_inside_loop",
+            &format!("for _ in 0..1 {{\n            {call}\n        }}"),
+        ),
+        body_row(
+            "test_inside_closure",
+            &format!("let check = || {{\n            {call}\n        }};\n        check();"),
+        ),
+        body_row(
+            "test_inside_match",
+            &format!(
+                "match 1 {{\n            1 => {{\n                {call}\n            }}\n            _ => {{}}\n        }}"
+            ),
+        ),
+        body_row(
+            "test_after_an_early_return",
+            &format!(
+                "if std::env::var(\"X\").is_ok() {{\n            return;\n        }}\n        {call}"
+            ),
+        ),
+        body_row(
+            "test_after_a_panic",
+            &format!("panic!(\"no\");\n        {call}"),
+        ),
+        body_row(
+            "test_in_a_helper",
+            &format!("fn check() {{\n            {call}\n        }}\n        check();"),
+        ),
+        body_row(
+            "test_in_a_block",
+            &format!("{{\n            {call}\n        }}"),
+        ),
+        with_attrs("test_should_panic", "\n    #[should_panic]"),
+        with_attrs("test_ignored", "\n    #[ignore]"),
+        with_attrs("test_cfg_feature", "\n    #[cfg(feature = \"extra\")]"),
+        with_attrs("test_cfg_unix", "\n    #[cfg(unix)]"),
+        Row {
+            prelude: format!(
+                "{MACRO}\n    fn normalized(_a: &str, _b: &str) -> f64 {{\n        0.5\n    }}"
+            ),
+            ..named("test_local_function_of_the_owner_name", base())
+        },
+        // The route: a changed tail, another owner, a second change.
+        Row {
+            before: str_owner("1.0", "0.0 + 1.0 - (dist(a, b) as f64)"),
+            after: str_owner("1.0", "0.0 - (dist(a, b) as f64) + 1.0"),
+            ..named("route_tail_change", base())
+        },
+        Row {
+            before: str_owner("1.0", TAIL),
+            after: str_owner("0.0", "1.0 - (dist(a, b) as f64) / (a.len() as f64)"),
+            ..named("route_two_changed_lines", base())
+        },
+        body_row(
+            "route_another_owner",
+            "assert_delta!(0.0, dist(\"\", \"\") as f64);",
+        ),
+        body_row("route_no_owner_call", "assert_delta!(1.0, 1.0);"),
+    ];
+    rows.extend(more_controls());
+    rows
+}
+
+/// Controls outside the closed guard-return route: an owner no closed reading
+/// reads, and an owner whose changed line is not an early return.
+fn more_controls() -> Vec<Row> {
+    let owner = |lit: &str| {
+        format!(
+            "pub fn score(a: &str, b: &str) -> f64 {{\n    if a.len() > b.len() {{\n        return {lit};\n    }}\n    helper(1)\n}}"
+        )
+    };
+    let opaque = |name: &'static str, asserts: &str| Row {
+        before: owner("1.0"),
+        after: owner("0.0"),
+        ..body_row(name, asserts)
+    };
+    vec![
+        opaque(
+            "closed_no_str_guard",
+            "assert_delta!(1.0, score(\"ab\", \"a\"));",
+        ),
+        Row {
+            before: "pub fn tail(n: u32) -> f64 {\n    helper(n) + 1.0\n}".to_string(),
+            after: "pub fn tail(n: u32) -> f64 {\n    helper(n) + 2.0\n}".to_string(),
+            ..body_row("closed_tail_expression", "assert_delta!(2.0, tail(1));")
+        },
+    ]
+}
+
+/// The class a control read before this rule.
+fn expected(name: &str) -> Option<ExposureClass> {
+    match name {
+        _ => Some(ExposureClass::WeaklyExposed),
+    }
+}
+
+#[test]
+fn every_other_shape_keeps_the_reading_it_had() -> Result<(), String> {
+    let mut moved = Vec::new();
+    for row in controls() {
+        let class = class_of(&row)?;
+        if class != expected(row.name) {
+            moved.push(format!(
+                "{}: {class:?} (was {:?})",
+                row.name,
+                expected(row.name)
+            ));
+        }
+    }
+    assert!(moved.is_empty(), "moved: {moved:#?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "measurement aid"]
+fn measure_classes() -> Result<(), String> {
+    let mut out = String::new();
+    for (row, _) in positives() {
+        out.push_str(&format!("POS {}: {:?}\n", row.name, class_of(&row)?));
+    }
+    for row in controls() {
+        out.push_str(&format!("CTL {}: {:?}\n", row.name, class_of(&row)?));
+    }
+    std::fs::write("/tmp/tolerance_measure.txt", out).map_err(|e| e.to_string())
+}
