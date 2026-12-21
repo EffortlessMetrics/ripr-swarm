@@ -234,6 +234,11 @@ compared by the file they name, not by their spelling, and an item-level
 declaration inside an inline module, with or without a `#[path]`, counts
 only when neither it nor a module around it carries a `cfg` other than a
 plain `#[cfg(test)]` or a `cfg_attr` that can add a `cfg` or a `path`.
+A top-level declaration is compared this way only with a block outside
+every inline module; against a block inside one, where the file's module
+directory decides whether the two name one file, the pair is left to the
+rule across files, so outside a proven integration-test root it stays
+withheld.
 Across files, the block is set aside only when the run is proven by an
 integration-test root Cargo discovers and runs (`tests/<name>.rs`, or
 `tests/<name>/main.rs` with no `tests/<name>.rs` beside it): an
