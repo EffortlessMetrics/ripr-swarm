@@ -48,6 +48,7 @@ mod into_dispatch;
 mod invoked_closure;
 mod iterator_dispatch;
 mod member_qualifier;
+mod module_helper;
 mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
@@ -1100,8 +1101,6 @@ struct MethodEntryHop<'a> {
 /// as the spelled path `Type::name(..)`.
 struct AssocEntryHop<'a> {
     caller: &'a FunctionSummary,
-    /// The caller's impl self type, for the entity-identity refusals.
-    self_type: String,
     identity: super::call_identity::OwnerCallIdentity,
 }
 
@@ -1541,9 +1540,26 @@ fn find_related_tests_with_candidates<'a>(
                 .filter_map(|caller| {
                     Some(AssocEntryHop {
                         caller,
-                        self_type: impl_self_type_name(&caller.id.0)?,
                         identity: super::call_identity::assoc_entry_type_identity(index, caller)?,
                     })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // #5334: a chain hop that is a free helper of a sibling module file of an
+    // integration-test crate (`tests/util/mod.rs`), which the same-file
+    // helper credit never lends. Every hop up through it is a direct call.
+    let module_helper_hops: Vec<&FunctionSummary> = helper_chain
+        .map(|chain| {
+            chain
+                .hops
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| chain.hops[..=*at].iter().all(|hop| !hop.through_macro))
+                .map(|(_, hop)| &hop.caller)
+                .filter(|caller| {
+                    caller.item.container == FunctionContainer::Free
+                        && caller.source_role == crate::analysis::facts::FunctionSourceRole::Production
                 })
                 .collect()
         })
@@ -2167,6 +2183,15 @@ fn find_related_tests_with_candidates<'a>(
             && assoc_entry_hops
                 .iter()
                 .any(|entry| test_calls_assoc_entry(test, entry, index));
+        // #5334: a bare call of a helper that lives in a sibling module file of
+        // the test's own integration-test crate and is the one name the file's
+        // lone glob import brings in.
+        let calls_module_helper_entry = !calls_helper_entry
+            && !property_only_owner_call
+            && test_in_owner_package
+            && module_helper_hops
+                .iter()
+                .any(|helper| module_helper::test_calls_module_helper(test, helper, index));
         // #9638: a receiver call of a method hop's caller (`v.grow(8)` for
         // `fn grow(&mut self, ..) { self.try_grow(..) }`). It does not ride
         // the free-call bypasses of `calls_helper_entry`: a receiver call has
@@ -2224,6 +2249,7 @@ fn find_related_tests_with_candidates<'a>(
                 || dispatches_to_helper_fmt_entry
                 || calls_helper_method_entry
                 || calls_assoc_entry
+                || calls_module_helper_entry
                 || hands_owner_path_to_helper
                 || reaches_owner_through_blanket_impl);
 
@@ -7730,19 +7756,33 @@ fn test_calls_assoc_entry(test: &TestSummary, entry: &AssocEntryHop<'_>, index: 
     {
         return false;
     }
+    spelled_assoc_call_binds_entry_type(test, entry.caller, &entry.identity, index)
+}
+
+/// #5334: `test` (or a helper read as one) holds a call fact of `entry` whose
+/// spelled path `Type::name(..)` settles on the entry through the shared
+/// owner-call identity, with the type name bound to the entry's data type in
+/// the test's scope and not rebound by the test.
+pub(in crate::analysis::classify) fn spelled_assoc_call_binds_entry_type(
+    test: &TestSummary,
+    entry: &FunctionSummary,
+    identity: &super::call_identity::OwnerCallIdentity,
+    index: &RustIndex,
+) -> bool {
     let spelled = test.calls.iter().any(|call| {
-        call.name == entry.caller.name
+        call.name == entry.name
             && (test.start_line..=test.end_line).contains(&call.line)
-            && super::call_identity::text_calls_only_owner(index, entry.caller, test, &call.text)
+            && super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
     });
+    let Some(self_type) = impl_self_type_name(&entry.id.0) else {
+        return false;
+    };
     spelled
-        && entry
-            .identity
-            .binds_inherent_entry_type(test, index, &entry.caller.name)
+        && identity.binds_assoc_entry_type(test, index, &entry.name)
         && !impl_identity_is_shadowed(
             test,
-            entry.caller,
-            &entry.self_type,
+            entry,
+            &self_type,
             index
                 .files()
                 .get(&test.file)

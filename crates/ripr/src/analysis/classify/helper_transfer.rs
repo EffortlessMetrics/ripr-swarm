@@ -1441,7 +1441,15 @@ fn resolve_chain_typed(
             "recursion through helper `{callee_name}` at the transfer bound"
         ));
     }
-    let callers = chain_callers(callee_name, index);
+    let mut callers = chain_callers(callee_name, index);
+    // #5334: a caller whose every call of the name provably names another
+    // entity (a method call, or a path through another type) is not a caller
+    // of the typed associated function.
+    if let Some(ty) = callee_type
+        && assoc_hop::assoc_callee_is_unique_for_type(callee_name, ty, index)
+    {
+        callers.retain(|caller| !assoc_hop::caller_cannot_call_typed(caller, callee_name, ty, index));
+    }
     if callers.is_empty() && rival_named {
         // #19010: the macro-argument caller reads the bare name, which a
         // shared method name does not identify.
@@ -1565,16 +1573,6 @@ fn resolve_multi_caller(
             workspace_complete,
             visited,
         );
-        // #5334: a caller whose only call of the typed callee's name is spelled
-        // through another type (`VersionReq::from_str(..)` for `Version`'s
-        // `from_str`) calls another entity, so it is not a caller of this one.
-        if chain.hops.is_empty()
-            && callee_type.is_some_and(|ty| {
-                assoc_hop::caller_spells_only_other_types(caller, callee_name, ty, index)
-            })
-        {
-            continue;
-        }
         let mut entries: Vec<&FunctionSummary> = vec![caller];
         let above = if !caller_is_its_names_chain_definition(caller, index) {
             Vec::new()
@@ -1596,6 +1594,9 @@ fn resolve_multi_caller(
         // A test that calls the callee itself reaches it by a path of its
         // own, so it counts as reached (a test is never a hop).
         let is_test = caller.source_role.registers_executable_test();
+        if std::env::var("RIPR_DBG_CHAIN").is_ok() {
+            eprintln!("DBGMULTI callee={callee_name} caller={} file={:?} hops={} is_test={is_test} entries={:?} reached_by_tests={}", caller.name, caller.file, chain.hops.len(), entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>(), tests_call_any(index, &entries));
+        }
         if is_test || tests_call_any(index, &entries) {
             reached.push((chain, is_test));
         }
@@ -1701,6 +1702,7 @@ fn chain_through_caller(
     if callee_type.is_some() && !callee_is_unique(callee_name, index) {
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
+            .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
@@ -1715,6 +1717,7 @@ fn chain_through_caller(
         // other shape that binds.
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
+            .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }

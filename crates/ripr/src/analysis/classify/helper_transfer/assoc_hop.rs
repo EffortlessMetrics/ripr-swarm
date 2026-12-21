@@ -31,6 +31,7 @@ use super::HelperHop;
 use crate::analysis::classify::{call_identity, related_tests};
 use crate::analysis::facts::{FunctionContainer, FunctionSourceRole, FunctionSummary, RustIndex};
 
+
 /// The type an associated-function callee is typed by when the chain climbs
 /// above it: the impl type of an inherent associated function, or the type of
 /// the one standard `FromStr` impl whose `from_str` it is.
@@ -145,12 +146,14 @@ pub(super) fn assoc_path_hop(
     })
 }
 
-/// Whether some call fact of `caller` that names `callee_name` is a path call
-/// qualified by exactly one segment other than `ty` and `Self` (or `Self` in
-/// another type's impl): a call of another entity, never of the `ty` callee
-/// (#5334). A bare, method or deeper-path spelling is not provably another
+/// Whether every call fact of `caller` that names `callee_name` provably is
+/// not a call of the typed associated function (#5334): a method call
+/// (`text.parse::<u64>()`, which never reaches a function without `self`), or a
+/// path call qualified by one segment that names another once-declared type
+/// (`VersionReq::from_str(..)`, or `Self::..` in another type's impl). A bare,
+/// deeper-path or otherwise unreadable spelling is not provably another
 /// entity, so it keeps the caller.
-pub(super) fn caller_spells_only_other_types(
+pub(super) fn caller_cannot_call_typed(
     caller: &FunctionSummary,
     callee_name: &str,
     ty: &str,
@@ -158,6 +161,10 @@ pub(super) fn caller_spells_only_other_types(
 ) -> bool {
     let mut any = false;
     for call in caller.calls.iter().filter(|call| call.name == callee_name) {
+        any = true;
+        if super::mentions_only_as_receiver_call(&call.text, callee_name) {
+            continue;
+        }
         let masked = crate::analysis::language::mask_rust_comments_and_strings(&call.text);
         let Some((qualifier, _)) = super::qualified_hop::sole_qualified_call(&masked, callee_name)
         else {
@@ -176,9 +183,92 @@ pub(super) fn caller_spells_only_other_types(
         if !names_other {
             return false;
         }
-        any = true;
     }
     any
+}
+
+/// The hop for an integration-test helper that spells the typed entry as
+/// `Type::name(..)` (`fn version(text) -> Version { Version::parse(text).unwrap() }`
+/// in `tests/util/mod.rs`, #5334). The helper is a free production-role
+/// function of a plain integration-test file, the callee is a public inherent
+/// associated function, and the helper's own file binds `Type` to the
+/// callee's data type by the shared entry-type identity. Reach only.
+pub(super) fn assoc_helper_hop(
+    caller: &FunctionSummary,
+    callee_name: &str,
+    callee_type: Option<&str>,
+    index: &RustIndex,
+) -> Option<HelperHop> {
+    let ty = callee_type?;
+    if !assoc_callee_is_unique_for_type(callee_name, ty, index)
+        || caller.item.container != FunctionContainer::Free
+        || caller.source_role != FunctionSourceRole::Production
+        || !caller.item.has_body
+        || !call_identity::is_plain_integration_test_file(index, &caller.file)
+    {
+        return None;
+    }
+    let callee = index.functions().iter().find(|function| {
+        function.name == callee_name
+            && matches!(&function.item.container,
+                FunctionContainer::Inherent { self_ty } if self_ty == ty)
+    })?;
+    if call_identity::owner_is_private_to_its_crate(index, callee) {
+        return None;
+    }
+    let mut calls = caller.calls.iter().filter(|call| call.name == callee_name);
+    let call = calls.next()?;
+    if calls.next().is_some() {
+        return None;
+    }
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(&call.text);
+    if masked.len() != call.text.len() {
+        return None;
+    }
+    let (qualifier, _paren) = super::qualified_hop::sole_qualified_call(&masked, callee_name)?;
+    if !matches!(qualifier.as_slice(), [only] if only == ty) {
+        return None;
+    }
+    let masked_body = crate::analysis::language::mask_rust_comments_and_strings(&caller.body);
+    let open = masked_body.find('{')?;
+    let body = &masked_body[open + 1..];
+    if word_count(body, callee_name) != 1
+        || body.contains('!')
+        || ITEM_KEYWORDS.iter().any(|word| word_count(body, word) > 0)
+    {
+        return None;
+    }
+    let identity = call_identity::assoc_entry_type_identity(index, callee)?;
+    let helper = crate::analysis::facts::TestFact {
+        name: caller.name.clone(),
+        file: caller.file.clone(),
+        start_line: caller.start_line,
+        end_line: caller.end_line,
+        body: caller.body.clone(),
+        calls: caller.calls.clone(),
+        assertions: Vec::new(),
+        literals: caller.literals.clone(),
+        attrs: caller.attrs.clone(),
+        nested_fn_names: caller.nested_fn_names.clone(),
+        let_bindings: caller.let_bindings.clone(),
+        generated: None,
+    };
+    if !related_tests::spelled_assoc_call_binds_entry_type(&helper, callee, &identity, index) {
+        return None;
+    }
+    Some(HelperHop {
+        caller: caller.clone(),
+        call_text: call.text.to_string(),
+        arguments: Vec::new(),
+        receiver: None,
+        through_macro: false,
+        multi_site: true,
+        module_qualified: false,
+        crate_qualifier: None,
+        transparent_macros_rebound: super::transparent_macro_name_rebound(&caller.body, index),
+        verified_macro_roots: super::audited_macro_roots::verified_macro_roots(caller, index),
+        diverging_handlers: Vec::new(),
+    })
 }
 
 /// Keywords that open an item or import which could rebind the type name or

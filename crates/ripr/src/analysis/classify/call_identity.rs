@@ -3384,6 +3384,30 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
+        self.binds_entry_type(test, index, method, false)
+    }
+
+    /// [`Self::binds_inherent_entry_type`] for a spelled associated-function
+    /// path `Type::name(..)` (#5334). An inherent associated item is chosen
+    /// before any trait item on such a path, so an import that leaves the
+    /// type's name alone cannot redirect the call, whatever it brings into
+    /// scope; only the type's own binding is read.
+    pub(super) fn binds_assoc_entry_type(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        method: &str,
+    ) -> bool {
+        self.binds_entry_type(test, index, method, true)
+    }
+
+    fn binds_entry_type(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        method: &str,
+        assoc_path: bool,
+    ) -> bool {
         use ra_ap_syntax::{AstNode, ast, ast::HasName};
         let Some(facts) = index.files().get(&test.file) else {
             return false;
@@ -3494,7 +3518,10 @@ impl OwnerCallIdentity {
                 if import.bound == self.name || import.conditional {
                     return false;
                 }
-                if resolves_to_data_type || std_import_cannot_redirect(path, scope, method) {
+                if resolves_to_data_type
+                    || assoc_path
+                    || std_import_cannot_redirect(path, scope, method)
+                {
                     continue;
                 }
                 return false;
