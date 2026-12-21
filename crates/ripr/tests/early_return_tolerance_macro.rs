@@ -514,6 +514,19 @@ fn controls() -> Vec<Row> {
             "core::include!(\"more.rs\");",
         ),
         file_level(
+            "id_spaced_include_in_the_file",
+            "std :: include!(\"more.rs\");",
+        ),
+        file_level("id_renamed_include_import", "use std::include as inc;"),
+        file_level(
+            "id_float_alias_in_the_file",
+            "#[allow(non_camel_case_types)]\npub type f64 = f32;",
+        ),
+        file_level(
+            "id_float_alias_emitted_by_a_macro",
+            "macro_rules! mk { ($n:ident) => { pub type $n = f32; }; }\nmk!(f64);",
+        ),
+        file_level(
             "id_panic_redefined",
             "macro_rules! panic { ($($t:tt)*) => {}; }",
         ),

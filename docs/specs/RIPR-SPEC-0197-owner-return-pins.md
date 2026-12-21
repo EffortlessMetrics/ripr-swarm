@@ -3478,9 +3478,13 @@ Every part fails closed (anything unproven keeps the row's earlier class):
   item position under the shared supported item context, with no attribute, no
   `r#` name, not a standard macro name, not imported, and no user `panic`
   macro anywhere in the file. A file that spells `macro_use` anywhere (also
-  behind `cfg_attr`), any raw identifier, an `include!`, or an out-of-line
+  behind `cfg_attr`), any raw identifier, the word `include` (any path
+  spelling or `use .. as` rename of `include!`), or an out-of-line
   `mod child;` reads nothing: each can bring in or rename a macro this file
-  does not show (a child can hand macros up through an inner `#![macro_use]`). The call is a bare plain statement
+  does not show (a child can hand macros up through an inner `#![macro_use]`).
+  So does a file that could rebind a float primitive: a type alias or `use`
+  rename named `f64` or `f32`, or a `type` keyword inside any macro token
+  tree (a macro could emit `type f64 = f32;`). The call is a bare plain statement
   of a test function, in the definition's textual scope, without attributes.
   The test file must be its own target root (`src/lib.rs`, `tests/x.rs`): a
   parent file's `macro_rules!` reaches a `mod child;` file textually and could
@@ -3495,8 +3499,8 @@ Every part fails closed (anything unproven keeps the row's earlier class):
   single float literal (the two-argument form uses the macro's default);
 - arithmetic: literals are `f64` only (an `f64` suffix, no other suffix, no
   `inf`/`nan`), all values and the difference must be finite and NaN never
-  compares as failing. Owners returning `f32` are never closed-read (both
-  closed readers refuse non-`f64` float returns), so `f32` is not credited;
+  compares as failing. Owners spelled as returning `f32` are never closed-read
+  (both closed readers refuse non-`f64` float returns);
 - the test-level gates of the exact-pin route apply unchanged: both versions'
   literal exit must be the same guard (equal exits), the assertion must be on
   the eager path and reached, every other macro call in the test must be a
@@ -3508,6 +3512,12 @@ the claims-payload macros): the extractor still lists no oracle for the call,
 no shared reader such as the projected operands changes, and no assertion is
 credited anywhere else. The macro expands `$x` twice, but the second use is
 inside the panic arm, so the owner call runs once on the passing path.
+
+Recorded limits shared with the `assert_eq!` exact-pin route (#19534 review,
+not specific to this reading): a test that fails elsewhere on both versions
+(another failing assertion before or after the pin, an `unwrap` on `None`),
+and a test whose own code turns the panic into a clean exit (a panic hook or
+a `Drop` that calls `process::exit(0)`), still read `exposed`.
 
 Recorded limits: a macro defined inside a function, behind `#[macro_export]` or
 `#[cfg(test)]`, a `>=` comparison, `f32`, and a tolerance macro imported from
