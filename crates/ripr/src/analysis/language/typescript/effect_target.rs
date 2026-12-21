@@ -1030,3 +1030,560 @@ pub(super) fn observed_may_reach_changed_statement(
         )
     })
 }
+
+/// `console` methods that write one message and call no other `console`
+/// method by name (`trace`, `assert`, `table`, `count`, `group` and the
+/// timers go through `error`, `warn` or `log`).
+const CONSOLE_WRITERS: &[&str] = &["log", "info", "debug", "warn", "error"];
+
+/// Words that end, suspend or redirect the code that follows a statement, or
+/// that loop (a loop may not end, and a `for..of`/`for..in` head assigns).
+const FLOW_WORDS: &[&str] = &[
+    "throw", "await", "yield", "delete", "break", "continue", "for", "while", "do", "of", "in",
+    "with",
+];
+
+/// `true` when `observed` is a plain state read (no call, no operator).
+pub(super) fn is_plain_state_read(observed: &str) -> bool {
+    state_path_segments(observed).is_some()
+}
+
+/// `true` when `code` (masked) is balanced and holds nothing that can change
+/// what later code does or hide a call from [`callees`]: no flow word, no
+/// assignment or update (a `const name =` declaration aside), no template,
+/// and no call through a generic, non-null or tagged callee.
+fn only_plain_calls(code: &str) -> bool {
+    let mut depth = 0i32;
+    for ch in code.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    if depth != 0
+        || !code.is_ascii()
+        || code.contains(['`', '@'])
+        || code.contains("++")
+        || code.contains("--")
+        || identifiers(code).iter().any(|t| FLOW_WORDS.contains(t))
+    {
+        return false;
+    }
+    let chars: Vec<char> = code.chars().collect();
+    let before = |at: usize| {
+        chars
+            .get(..at)
+            .and_then(|head| head.iter().rev().find(|c| !c.is_whitespace()))
+            .copied()
+    };
+    for (index, &ch) in chars.iter().enumerate() {
+        match ch {
+            // `f<T>(..)` and `f!(..)` call a callee the scanner does not name.
+            '(' if matches!(before(index), Some('>' | '!')) => return false,
+            // The call scanner allows only spaces between a callee and its `(`.
+            '(' if before(index).is_some_and(|c| ident_char(c) || matches!(c, ')' | ']' | '.'))
+                && chars
+                    .get(..index)
+                    .and_then(|head| head.iter().rev().find(|c| **c != ' '))
+                    .is_some_and(|c| c.is_whitespace()) =>
+            {
+                return false;
+            }
+            '=' if {
+                let at = |back: usize| index.checked_sub(back).and_then(|i| chars.get(i)).copied();
+                // `==`, `!=`, `<=`, `>=` compare; `<<=`, `>>=` and `>>>=` write.
+                let compares = match at(1) {
+                    Some('=' | '!') => true,
+                    Some(angle @ ('<' | '>')) => at(2) != Some(angle),
+                    _ => false,
+                };
+                !compares && !matches!(chars.get(index + 1), Some('=' | '>'))
+            } =>
+            {
+                // The one write allowed is a `const name =` declaration.
+                let head: String = chars.get(..index).unwrap_or_default().iter().collect();
+                let head = head.trim_end();
+                let declared = head
+                    .trim_end_matches(ident_char)
+                    .strip_suffix(char::is_whitespace)
+                    .map(str::trim_end)
+                    .and_then(|rest| rest.strip_suffix("const"))
+                    .is_some_and(|rest| !rest.ends_with(|c: char| ident_char(c) || c == '.'))
+                    && head.ends_with(ident_char);
+                if !declared {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// `true` when every `console` in `source` (masked) is the receiver of a
+/// direct call (`console.name(`): the file neither declares its own
+/// `console`, hands the global to other code, nor rewires one of its methods.
+fn console_is_only_called(source: &str) -> bool {
+    let mut rest = source;
+    let mut previous = None;
+    while let Some(at) = rest.find("console") {
+        let before = rest
+            .get(..at)
+            .and_then(|head| head.chars().next_back())
+            .or(previous);
+        let after = rest.get(at + "console".len()..).unwrap_or_default();
+        previous = Some('e');
+        rest = after;
+        if before.is_some_and(ident_char) || after.starts_with(ident_char) {
+            continue;
+        }
+        let called = after
+            .trim_start()
+            .strip_prefix('.')
+            .map(|member| member.trim_start().trim_start_matches(ident_char))
+            .is_some_and(|tail| tail.trim_start().starts_with('('));
+        if before == Some('.') || !called {
+            return false;
+        }
+    }
+    true
+}
+
+/// `true` only when `call` affirmatively cannot run the spied `method`,
+/// change what later code does, or throw: a sibling writer on the spied
+/// `console` itself. A helper or a global callee may throw on the test's
+/// input (`BigInt('x')`), which the test would notice, so it keeps the
+/// reading.
+fn call_cannot_run_spied(call: &Call, source: &str, spied_receiver: &str, method: &str) -> bool {
+    !(call.dynamic || call.is_new)
+        && call.receiver.as_deref().map(str::trim) == Some("console")
+        && spied_receiver == "console"
+        && call.name != method
+        && CONSOLE_WRITERS.contains(&call.name.as_str())
+        && console_is_only_called(source)
+}
+
+/// `true` when the argument list `arguments` (masked) holds only string,
+/// number and `true`/`false`/`null` literals: evaluating it cannot throw. A
+/// name can (an unbound or not yet initialised one), and so can a member
+/// read, an operator, a spread or a nested call.
+fn arguments_cannot_throw(arguments: &str) -> bool {
+    arguments
+        .chars()
+        .all(|ch| ident_char(ch) || ch.is_whitespace() || matches!(ch, ',' | '\'' | '"'))
+        && identifiers(arguments).iter().all(|word| {
+            matches!(*word, "true" | "false" | "null")
+                || word.starts_with(|ch: char| ch.is_ascii_digit())
+        })
+}
+
+/// `true` when every code line of the owner's file (masked) starts a
+/// statement and ends one: it is a lone `;`, or begins with a name, a quote
+/// or `}` and ends with `;`, `{` or `}`. Deleting a whole call statement from such a file
+/// cannot hand the next statement to a brace-less `if`, `else` or loop head
+/// above it, and cannot join two lines that a missing semicolon kept apart.
+fn every_line_is_a_whole_statement(masked_source: &str) -> bool {
+    masked_source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .all(|line| {
+            line == ";"
+                || (line.starts_with(|ch: char| ident_char(ch) || matches!(ch, '}' | '\'' | '"'))
+                    && line.ends_with([';', '{', '}']))
+        })
+}
+
+/// Words in the owner's file that read the call stack: a deleted line shifts
+/// every later line number, which such code can print. An async function or a
+/// generator can absorb the overflow of a recursion and so measure its depth,
+/// which one call fewer per frame moves (`try` is an indirect-access word).
+const STACK_WORDS: &[&str] = &[
+    "stack",
+    "trace",
+    "captureStackTrace",
+    "prepareStackTrace",
+    "async",
+    "await",
+    "yield",
+    "Promise",
+];
+
+/// Longest changed line the spied-method rule reads (#18782).
+const SPY_RULE_LINE_LIMIT: usize = 240;
+/// Largest owner or test file the spied-method rule reads (#18782).
+pub(super) const SPY_RULE_FILE_LIMIT: usize = 64 * 1024;
+
+/// `true` when the changed statement may move the call record of a spy made
+/// by `spyOn(receiver, 'method')` (#18782). Such a spy records only calls of
+/// that one method.
+///
+/// `false` only when the changed line is one whole call statement that can
+/// neither call the method, change what later code does, nor throw: a
+/// `console` writer other than the spied `console` method whose arguments
+/// are literals with no `%`, in an owner file where every line is a whole
+/// statement and no word reads a call stack or reaches a global
+/// indirectly. Anything else keeps the reading.
+pub(super) fn changed_statement_may_call_spied_method(
+    spied_receiver: &str,
+    method: &str,
+    changed_line: &str,
+    owner_file_source: Option<&str>,
+) -> bool {
+    let Some(source) = owner_file_source else {
+        return true;
+    };
+    // A very long literal makes the console call slow enough to meet a
+    // runner's time limit.
+    if changed_line.len() > SPY_RULE_LINE_LIMIT || source.len() > SPY_RULE_FILE_LIMIT {
+        return true;
+    }
+    let masked = ts_mask_literals_and_comments(changed_line);
+    let changed = masked.trim().trim_end_matches(';').trim_end();
+    if !only_plain_calls(changed) || identifiers(changed).contains(&method) {
+        return true;
+    }
+    // One call statement: `callee.path(..)` and nothing after its `)`.
+    let chars: Vec<char> = changed.chars().collect();
+    let Some(open) = chars.iter().position(|c| *c == '(') else {
+        return true;
+    };
+    let callee_path: String = chars.get(..open).unwrap_or_default().iter().collect();
+    if callee_path.is_empty()
+        || !callee_path.chars().all(|c| ident_char(c) || c == '.')
+        || KEYWORDS.contains(&callee_path.as_str())
+        || matching_close(&chars, open) != Some(chars.len() - 1)
+    {
+        return true;
+    }
+    let arguments: String = chars
+        .get(open + 1..chars.len() - 1)
+        .unwrap_or_default()
+        .iter()
+        .collect();
+    let masked_source = ts_mask_literals_and_comments(source);
+    // A `%j` in a format string serialises its argument and can throw.
+    // A call without its `;` may run on into the next line (`instanceof
+    // Array;`), a template in the file may hold the changed line as text,
+    // and a `try` can measure how deep the stack was when a call threw.
+    if !arguments_cannot_throw(&arguments)
+        || !changed_line.trim_end().ends_with(';')
+        || source.contains('`')
+        || changed_line.contains('%')
+        || masked_source.len() != source.len()
+        || masked_source.contains('\\')
+        || !every_line_is_a_whole_statement(&masked_source)
+        || identifiers(&masked_source).iter().any(|word| {
+            STACK_WORDS.contains(word)
+                || INDIRECT_ACCESS_WORDS.contains(word)
+                || *word == "toString"
+        })
+    {
+        return true;
+    }
+    !callees(changed)
+        .iter()
+        .all(|call| call_cannot_run_spied(call, &masked_source, spied_receiver.trim(), method))
+}
+
+/// Tails allowed after another in-place spy of the test file: they leave
+/// the wrapped method silent or restore it, and call nothing.
+const SILENT_SPY_TAILS: &[&str] = &[
+    ".mockImplementation(()=>{})",
+    ".mockImplementation(()=>undefined)",
+    ".mockImplementation(function(){})",
+    ".mockReturnValue(undefined)",
+    ".mockRestore()",
+    ".mockClear()",
+    ".mockReset()",
+];
+
+/// Dotted spellings of an in-place method spy in a test file.
+const DOTTED_SPY_FACTORIES: &[&str] = &[
+    "vi.spyOn(",
+    "jest.spyOn(",
+    "sinon.spy(",
+    "sinon.stub(",
+    "mock.method(",
+];
+
+/// Words that can reach a global without naming it, or rebuild code from
+/// text: a test file that spells one is not read.
+const INDIRECT_ACCESS_WORDS: &[&str] = &[
+    "eval",
+    "Function",
+    "Reflect",
+    "globalThis",
+    "window",
+    "global",
+    "self",
+    "stubGlobal",
+    "Proxy",
+    "constructor",
+    "prototype",
+    "__proto__",
+    "this",
+    "require",
+    "module",
+    "defineProperty",
+    "defineProperties",
+    "getPrototypeOf",
+    "setPrototypeOf",
+    "getOwnPropertyDescriptor",
+    "getOwnPropertyDescriptors",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "prepareStackTrace",
+    "createRequire",
+    "importActual",
+    "importMock",
+    "requireActual",
+    "requireMock",
+    "extend",
+    "toSatisfy",
+    "satisfy",
+    "invocationCallOrder",
+    "callId",
+    "callOrder",
+    "stack",
+    "calledBefore",
+    "calledAfter",
+    "calledImmediatelyBefore",
+    "calledImmediatelyAfter",
+    "toHaveBeenCalledBefore",
+    "toHaveBeenCalledAfter",
+    "contexts",
+    "instances",
+    "thisValues",
+    "try",
+    "catch",
+    "finally",
+    "then",
+    "allSettled",
+    "rejects",
+    "throws",
+    "toThrow",
+    "toThrowError",
+    "document",
+    "top",
+    "parent",
+    "frames",
+    "setTimeout",
+    "setInterval",
+];
+
+/// Framework names a test file must not declare for itself.
+const FRAMEWORK_WORDS: &[&str] = &["vi", "jest", "sinon", "mock", "spyOn"];
+
+/// The members of the own spy an assertion may read: its call record. Other
+/// members order it against sibling spies (`invocationCallOrder`, `callId`)
+/// or hand it on (`call`, `bind`).
+const OWN_SPY_RECORD_MEMBERS: &[&str] = &[
+    "mock",
+    "calls",
+    "callCount",
+    "called",
+    "notCalled",
+    "calledOnce",
+    "calledTwice",
+    "calledThrice",
+    "args",
+];
+
+/// `true` when the test file never hands the assertion's own spy to other
+/// code (#18782): each mention of `own_local` is its one declaration, a read
+/// inside an `expect`/`assert` call. A spy stored in
+/// another name or passed along could be called from a hook the mention scan
+/// of the receiver never sees.
+fn own_spy_stays_in_assertions(masked: &str, own_local: &str) -> bool {
+    let mut declared = false;
+    let mut from = 0usize;
+    while let Some(found) = masked.get(from..).and_then(|rest| rest.find(own_local)) {
+        let start = from + found;
+        let end = start + own_local.len();
+        from = end;
+        let head = masked.get(..start).unwrap_or_default();
+        let after = masked.get(end..).unwrap_or_default();
+        if head.ends_with(ident_char) || after.starts_with(ident_char) {
+            continue;
+        }
+        let head = head.trim_end();
+        let after = after.trim_start();
+        if head.ends_with('.') {
+            return false;
+        }
+        if after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>") {
+            if declared || !head.ends_with("const") {
+                return false;
+            }
+            declared = true;
+            continue;
+        }
+        let in_assertion = head.strip_suffix('(').is_some_and(|callee| {
+            let path_start = callee
+                .rfind(|ch: char| !(ident_char(ch) || ch == '.'))
+                .map_or(0, |at| at + 1);
+            let path = callee.get(path_start..).unwrap_or_default();
+            ["expect", "assert"].iter().any(|word| {
+                path.strip_prefix(word)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+        });
+        // A plain read: the spy itself, or one of its record members.
+        let member: String = after
+            .strip_prefix('.')
+            .unwrap_or_default()
+            .chars()
+            .take_while(|ch| ident_char(*ch))
+            .collect();
+        let reads = after.starts_with(')') || OWN_SPY_RECORD_MEMBERS.contains(&member.as_str());
+        if !(in_assertion && reads) {
+            return false;
+        }
+    }
+    declared
+}
+
+/// `true` when the test file can only spy the receiver `root` in place
+/// (#18782), so nothing in it can forward a sibling method to the spied one.
+///
+/// Every code mention of `root` must be the receiver argument of a dotted
+/// spy factory call with one more plain argument. One of them is the
+/// assertion's own spy, `<own_local> = factory(root, ..`; every other one
+/// must be a whole expression statement, bare or with one silent tail, so
+/// its result is neither kept nor given an implementation later. The file
+/// must be ASCII outside identifiers, spell `root` nowhere in literal text
+/// or comments, hold no escape in code, spell no indirect-access word, load
+/// nothing dynamically, declare no framework name, and keep the own spy
+/// inside assertions. Anything else keeps the reading.
+pub(super) fn receiver_is_only_spied_in_test_file(
+    test_file_source: &str,
+    root: &str,
+    own_local: &str,
+) -> bool {
+    let masked = ts_mask_literals_and_comments(test_file_source);
+    if masked.len() != test_file_source.len() || root.is_empty() || own_local.is_empty() {
+        return false;
+    }
+    // Literal text and comments must not spell the receiver (a module
+    // specifier such as `node:console` reaches it under another name), and
+    // code must hold no escape (`cons\u006fle`).
+    if masked.contains('\\')
+        || masked.matches(root).count() != test_file_source.matches(root).count()
+    {
+        return false;
+    }
+    // A dynamic `import(..)` or `import.meta` loads code the scan cannot see.
+    if masked.match_indices("import").any(|(at, word)| {
+        let before = masked.get(..at).unwrap_or_default();
+        let after = masked.get(at + word.len()..).unwrap_or_default();
+        !before.ends_with(ident_char) && after.trim_start().starts_with(['(', '.'])
+    }) {
+        return false;
+    }
+    if !own_spy_stays_in_assertions(&masked, own_local) {
+        return false;
+    }
+    let words = identifiers(&masked);
+    if INDIRECT_ACCESS_WORDS
+        .iter()
+        .any(|word| words.contains(word))
+    {
+        return false;
+    }
+    let declares = |name: &str| {
+        ["function", "const", "let", "var", "class"]
+            .iter()
+            .any(|keyword| {
+                masked.match_indices(keyword).any(|(at, _)| {
+                    masked.get(at + keyword.len()..).is_some_and(|rest| {
+                        rest.starts_with(char::is_whitespace)
+                            && rest
+                                .trim_start()
+                                .strip_prefix(name)
+                                .is_some_and(|tail| !tail.starts_with(ident_char))
+                    })
+                })
+            })
+    };
+    if FRAMEWORK_WORDS.iter().any(|name| declares(name)) {
+        return false;
+    }
+    let mut own_seen = false;
+    let mut from = 0usize;
+    while let Some(found) = masked.get(from..).and_then(|rest| rest.find(root)) {
+        let start = from + found;
+        let end = start + root.len();
+        from = end;
+        let head = masked.get(..start).unwrap_or_default();
+        let after = masked.get(end..).unwrap_or_default();
+        if head.ends_with(ident_char) || after.starts_with(ident_char) {
+            continue;
+        }
+        let head = head.trim_end();
+        let Some(before_factory) = DOTTED_SPY_FACTORIES
+            .iter()
+            .find_map(|factory| head.strip_suffix(factory))
+        else {
+            return false;
+        };
+        if before_factory.ends_with(|ch: char| ident_char(ch) || ch == '.') {
+            return false;
+        }
+        // The rest of the factory call: `, 'method')`.
+        let Some(close) = after.find(')') else {
+            return false;
+        };
+        let arguments = after.get(..close).unwrap_or_default();
+        if arguments.matches(',').count() != 1 || arguments.contains(['(', '[', '{', '.']) {
+            return false;
+        }
+        // The assertion's own spy: `const <own_local> = factory(root, ..`.
+        let before_factory = before_factory.trim_end();
+        let binds_own = before_factory
+            .strip_suffix('=')
+            .map(str::trim_end)
+            .and_then(|rest| rest.strip_suffix(own_local))
+            .is_some_and(|rest| !rest.ends_with(|ch: char| ident_char(ch) || ch == '.'));
+        if binds_own {
+            if own_seen {
+                return false;
+            }
+            own_seen = true;
+            continue;
+        }
+        // Any other spy is a whole expression statement.
+        if !(before_factory.is_empty() || before_factory.ends_with([';', '{', '}'])) {
+            return false;
+        }
+        let tail = after.get(close + 1..).unwrap_or_default();
+        let compact: String = tail
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .take(64)
+            .collect();
+        let silenced = SILENT_SPY_TAILS
+            .iter()
+            .find_map(|allowed| compact.strip_prefix(allowed));
+        let rest = silenced.unwrap_or(compact.as_str());
+        let ends_statement = rest.is_empty() || rest.starts_with([';', '}', ')']);
+        // No semicolon: only a bare spy may end at a line break, and the
+        // next code must start a new statement.
+        let ends_line = silenced.is_none()
+            && tail
+                .chars()
+                .take_while(|ch| ch.is_whitespace())
+                .any(|ch| ch == '\n')
+            && rest.starts_with(ident_char);
+        if !(ends_statement || ends_line) {
+            return false;
+        }
+    }
+    own_seen
+}

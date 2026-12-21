@@ -3347,6 +3347,102 @@
       ]
     },
     {
+      "id": "rust_literal_row_folded_residuals_predicate",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_folded_residuals",
+      "vector": "an_asserted_value_folded_to_a_constant_however_it_is_spelled_observes_no_boundary",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_exit_residuals_predicate",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_exit_residuals",
+      "vector": "a_helper_or_value_that_ends_the_run_before_the_pins_keeps_them_from_running",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_exit_residuals_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_exit_residuals",
+      "vector": "a_helper_or_value_that_ends_the_run_before_the_pins_keeps_them_from_running",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_dead_pin_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_dead_pin",
+      "vector": "a_boundary_literal_pinned_where_the_test_never_runs_is_not_an_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_json_unrelated_equality",
       "language": "rust",
       "tier": "pure",
@@ -6864,6 +6960,26 @@
         {
           "type": "expected_finding_count",
           "count": 2
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_match_arm_bare_input_constant_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/match_arm_bare_input_constant_not_credited",
+      "vector": "test_side_camel_case_constant_input_read_as_another_variant_credits_unreached_arm",
+      "probe_family": "match_arm",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
         },
         {
           "type": "must_not_promote"
@@ -18647,11 +18763,11 @@
         },
         {
           "type": "expected_class",
-          "class": "weakly_exposed"
+          "class": "reachable_unrevealed"
         },
         {
           "type": "maximum_class",
-          "class": "weakly_exposed"
+          "class": "reachable_unrevealed"
         }
       ]
     },
@@ -18675,11 +18791,11 @@
         },
         {
           "type": "expected_class",
-          "class": "weakly_exposed"
+          "class": "reachable_unrevealed"
         },
         {
           "type": "maximum_class",
-          "class": "weakly_exposed"
+          "class": "reachable_unrevealed"
         }
       ]
     },
@@ -25092,6 +25208,54 @@
           "type": "expected_oracle",
           "kind": "exact_value",
           "strength": "strong"
+        }
+      ]
+    },
+    {
+      "id": "typescript_registration_loop_emptied_table",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_registration_loop_emptied_table",
+      "vector": "a_registration_loop_over_an_emptied_literal_table_registers_nothing",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
+    },
+    {
+      "id": "typescript_registration_loop_exit_before_registration",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_registration_loop_exit_before_registration",
+      "vector": "a_loop_that_may_leave_before_the_registering_call_registers_nothing",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
         }
       ]
     },

@@ -354,9 +354,11 @@ rejected alternative. Any can be reversed later without touching the rest.
    - separately, a `return_value` probe on the same owner shape demotes from
      `exposed` to `weakly_exposed` when any struct field initializer or
      non-record array element may exit during array construction (blocks,
-     calls, macros and similar exit-capable shapes). Ordinary arithmetic on
+     calls, macros and similar exit-capable shapes); where that exit always
+     runs, the owner is an exiting helper and the return value reads
+     `reachable_unrevealed` (#19595). Ordinary arithmetic on
      literals and paths does not demote (#8084,
-     `crates/ripr/src/analysis/classifier/evidence.rs::a_sibling_field_that_may_exit_keeps_return_value_weakly`);
+     `crates/ripr/src/analysis/classifier/evidence.rs::a_sibling_field_that_may_exit_keeps_return_value_below_exposed`);
 
    - the owner's name is the name of no other indexed function, because the
      owner call is matched by name and a nested module's `super::rows` or a

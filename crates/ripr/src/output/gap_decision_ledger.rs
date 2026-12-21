@@ -3236,6 +3236,24 @@ pub(crate) fn preview_receipt_write_command(record: &GapRecord) -> String {
         .first()
         .map(|s| s.as_str())
         .unwrap_or("ripr check --root . --json");
+    // #18020: a nested project's verify command is spelled relative to its
+    // `verify_cwd`, so the embedded verify string uses the rooted form a
+    // reader can run from the workspace root; root-level records (no
+    // `verify_cwd`) keep the previous string byte-identically. This is the
+    // receipt design decision: always-rooted, no `--verify-cwd` flag.
+    let rooted_verify;
+    let verify_cmd = match record
+        .verify_cwd
+        .as_deref()
+        .filter(|cwd| !cwd.trim().is_empty())
+    {
+        Some(cwd) => {
+            rooted_verify =
+                crate::output::python_repair_card::rooted_verify_display(Some(cwd), verify_cmd);
+            rooted_verify.as_str()
+        }
+        None => verify_cmd,
+    };
     receipt_write_command(gap_id_for_receipt, verify_cmd, Some(&receipt_path))
 }
 
