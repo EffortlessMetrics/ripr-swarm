@@ -557,6 +557,24 @@ implies but does not spell out:
   `Zero` arm takes `Some(0)`, so that input cannot rule it out (#18857).
   `None` is demoted only by an explicit declaration or import of that
   name. Otherwise the arm is not provable;
+- the same holds on the input side (#19656): a bare CamelCase test input
+  (`reason(Zero)`) is read as a variant only when it names one of the
+  scrutinee's variants (a variant of the enum the owner's file declares for
+  it, or `Some`/`None` and `Ok`/`Err` for an `Option`/`Result` scrutinee)
+  and no `const` or `static` of that name sits in the test's file or the
+  owner's file, which would shadow a glob-imported variant. Otherwise the
+  input is not provable, so with `const Zero: Option<u32> = Some(0);` in the
+  test file `reason(Zero)` neither rules out the `Some(_)` arm nor selects a
+  later one. When the scrutinee's variants are not known (another enum the
+  owner's file does not declare, or an alias such as `type Opt =
+  Option<u32>`), a bare input keeps the earlier reading unless the test's
+  file has a glob import of a module (`use common::*`, `use super::*`),
+  which may bring in a constant of that name from another file. A name of
+  a known variant is read as one only when the test's file imports it as a
+  variant (`use demo::Kind::*`, `use demo::Kind::Beta`) or has no module
+  glob other than `use super::*`: `use demo::consts::*` may bring `pub const
+  Beta: Kind = Kind::Alpha` instead. A CamelCase module name (`mod Consts`)
+  is read as a type, a known limit;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);

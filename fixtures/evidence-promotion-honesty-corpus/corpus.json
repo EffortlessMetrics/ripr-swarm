@@ -6635,6 +6635,26 @@
       ]
     },
     {
+      "id": "rust_match_arm_bare_input_constant_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/match_arm_bare_input_constant_not_credited",
+      "vector": "test_side_camel_case_constant_input_read_as_another_variant_credits_unreached_arm",
+      "probe_family": "match_arm",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_match_arm_proximity_confirmation_not_credited",
       "language": "rust",
       "tier": "pure",
