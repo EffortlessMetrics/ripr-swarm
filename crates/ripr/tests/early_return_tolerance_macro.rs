@@ -794,16 +794,3 @@ fn every_other_shape_keeps_the_reading_it_had() -> Result<(), String> {
     assert!(moved.is_empty(), "moved: {moved:#?}");
     Ok(())
 }
-
-#[test]
-#[ignore = "measurement aid"]
-fn measure_classes() -> Result<(), String> {
-    let mut out = String::new();
-    for (row, _) in positives() {
-        out.push_str(&format!("POS {}: {:?}\n", row.name, class_of(&row)?));
-    }
-    for row in controls() {
-        out.push_str(&format!("CTL {}: {:?}\n", row.name, class_of(&row)?));
-    }
-    std::fs::write("/tmp/tolerance_measure.txt", out).map_err(|e| e.to_string())
-}
