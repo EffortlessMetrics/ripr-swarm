@@ -160,7 +160,7 @@ mod guard_entry;
 mod constant_name;
 mod let_bound_input;
 mod parent_scope;
-use parent_scope::{ParentQuery, TestFileScopes};
+use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
 mod literal_payload;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
@@ -944,7 +944,7 @@ impl ArmSelector {
                 if self.bare_scrutinee_type.is_some() && !self.test_scopes.contains_key(file) {
                     let is_owner_file = file == self.owner_file;
                     let scopes = TestFileScopes::read(&facts.source, is_owner_file, |depth| {
-                        mounted_root_uses(index, file, depth, &mut parent_cache)
+                        mounted_modules(index, file, depth, &mut parent_cache)
                     });
                     self.test_scopes.insert(file.to_path_buf(), scopes);
                 }
@@ -3089,19 +3089,57 @@ fn is_identifier(text: &str) -> bool {
 /// names makes a known variant name ambiguous.
 const PARENT_MODULE_GLOB: bool = true;
 
-/// The root-level `use` items of the file that `depth` file-root `super`
-/// segments name for `file`, when every provenance edge of `file` is a
-/// resolved module edge (`#[path]` included). `None` leaves the reading as it
-/// was.
-fn mounted_root_uses(
+/// The modules a file-root `use super::*` of `file` provably names: the root
+/// module of the file that `depth` file-root `super` segments name, and, while
+/// that module itself globs `super::*`, the modules above it. Requires every
+/// provenance edge of `file` to be a resolved module edge (`#[path]`
+/// included); `None` leaves the reading as it was.
+fn mounted_modules(
     index: &crate::analysis::rust_index::RustIndex,
     file: &std::path::Path,
     depth: usize,
-    cache: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<UsePath>>>,
-) -> Option<Vec<UsePath>> {
+    cache: &mut std::collections::BTreeMap<std::path::PathBuf, Option<ParentModule>>,
+) -> Option<Vec<ParentModule>> {
+    let mut chain = Vec::new();
+    let mut from = file.to_path_buf();
+    let mut depth = depth;
+    // Bounded: a glob chain deeper than this is read no further.
+    for _ in 0..4 {
+        let Some(parent_file) = mounted_parent_file(index, &from, depth) else {
+            return (!chain.is_empty()).then_some(chain);
+        };
+        let module = cache
+            .entry(parent_file.clone())
+            .or_insert_with(|| {
+                index
+                    .files()
+                    .get(&parent_file)
+                    .and_then(|facts| ParentModule::of_file_root(&facts.source))
+            })
+            .clone();
+        let Some(module) = module else {
+            return (!chain.is_empty()).then_some(chain);
+        };
+        let next = module.super_glob_depth();
+        chain.push(module);
+        match next {
+            Some(next_depth) => {
+                from = parent_file;
+                depth = next_depth;
+            }
+            None => break,
+        }
+    }
+    Some(chain)
+}
+
+fn mounted_parent_file(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    depth: usize,
+) -> Option<std::path::PathBuf> {
     use crate::analysis::facts::SourceRoleProvenanceEdgeKind;
-    let files = index.files();
-    let provenance = &files.get(file)?.role_provenance;
+    let provenance = &index.files().get(file)?.role_provenance;
     if provenance.earliest_unresolved_reason.is_some()
         || provenance
             .edges
@@ -3110,27 +3148,8 @@ fn mounted_root_uses(
     {
         return None;
     }
-    let edge = provenance
-        .edges
-        .len()
-        .checked_sub(depth)
-        .and_then(|at| provenance.edges.get(at))?;
-    let parent = edge.parent.clone();
-    cache
-        .entry(parent.clone())
-        .or_insert_with(|| {
-            use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem};
-            let source = &files.get(&parent)?.source;
-            let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
-            let mut out = Vec::new();
-            for item in parse.tree().items() {
-                if let ast::Item::Use(item) = item {
-                    out.extend(flattened_use_paths(&item.syntax().text().to_string()));
-                }
-            }
-            Some(out)
-        })
-        .clone()
+    let at = provenance.edges.len().checked_sub(depth)?;
+    Some(provenance.edges.get(at)?.parent.clone())
 }
 
 fn is_variant_name(name: &str) -> bool {

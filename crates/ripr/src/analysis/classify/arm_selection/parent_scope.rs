@@ -18,7 +18,7 @@
 //! A parent that cannot be proven leaves today's reading unchanged.
 
 use super::{UsePath, flattened_use_paths};
-use ra_ap_syntax::{AstNode, SyntaxNode, ast};
+use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
 
 /// One `use` item: its flattened paths and the 1-based inclusive line range
 /// of the module or block holding it (`None` at the file root).
@@ -33,7 +33,62 @@ pub(super) struct ScopedUse {
 #[derive(Clone, Debug)]
 struct InlineParent {
     range: (usize, usize),
-    parent_uses: Vec<UsePath>,
+    parent: ParentModule,
+}
+
+/// A module's own name-binding items: its `use` items and the names of the
+/// `const`/`static` items it declares.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ParentModule {
+    uses: Vec<UsePath>,
+    consts: Vec<String>,
+}
+
+impl ParentModule {
+    /// The root module of `source`; `None` when it does not parse cleanly.
+    pub(super) fn of_file_root(source: &str) -> Option<Self> {
+        let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+        let root = parse.tree().syntax().clone();
+        Some(Self::of_scope(&root))
+    }
+
+    /// Whether the module has a root-level `use super::*`, and at what depth.
+    pub(super) fn super_glob_depth(&self) -> Option<usize> {
+        super_depth(&self.uses)
+    }
+
+    fn of_scope(scope: &SyntaxNode) -> Self {
+        let mut module = Self::default();
+        for child in scope.children() {
+            if let Some(item) = ast::Use::cast(child.clone()) {
+                module
+                    .uses
+                    .extend(flattened_use_paths(&item.syntax().text().to_string()));
+            } else if let Some(item) = ast::Const::cast(child.clone()) {
+                module
+                    .consts
+                    .extend(item.name().map(|name| name.text().to_string()));
+            } else if let Some(item) = ast::Static::cast(child) {
+                module
+                    .consts
+                    .extend(item.name().map(|name| name.text().to_string()));
+            }
+        }
+        module
+    }
+}
+
+fn super_depth(paths: &[UsePath]) -> Option<usize> {
+    paths
+        .iter()
+        .filter(|import| import.alias.is_none())
+        .filter_map(|import| {
+            let segments = import.path.split("::").collect::<Vec<_>>();
+            let (last, heads) = segments.split_last()?;
+            (*last == "*" && !heads.is_empty() && heads.iter().all(|seg| *seg == "super"))
+                .then_some(heads.len())
+        })
+        .next()
 }
 
 /// What `in_workspace` keeps for one test file.
@@ -44,7 +99,7 @@ pub(super) struct TestFileScopes {
     inline_parents: Vec<InlineParent>,
     /// The `use` items of each module a file-root `use super::*` provably
     /// names (one entry per such glob).
-    mounted_parents: Vec<Vec<UsePath>>,
+    mounted_parents: Vec<Vec<ParentModule>>,
 }
 
 /// How the parent module relates to the input name.
@@ -63,7 +118,7 @@ impl TestFileScopes {
     pub(super) fn read(
         source: &str,
         is_owner_file: bool,
-        mut parent_uses: impl FnMut(usize) -> Option<Vec<UsePath>>,
+        mut parent_modules: impl FnMut(usize) -> Option<Vec<ParentModule>>,
     ) -> Self {
         let mut facts = Self::default();
         if !source.contains("use") {
@@ -93,23 +148,11 @@ impl TestFileScopes {
             }
         }
         let is_root = |holder: &SyntaxNode| ast::SourceFile::can_cast(holder.kind());
-        let super_depth = |paths: &[UsePath]| {
-            paths
-                .iter()
-                .filter(|import| import.alias.is_none())
-                .filter_map(|import| {
-                    let segments = import.path.split("::").collect::<Vec<_>>();
-                    let (last, heads) = segments.split_last()?;
-                    (*last == "*" && !heads.is_empty() && heads.iter().all(|seg| *seg == "super"))
-                        .then_some(heads.len())
-                })
-                .next()
-        };
         for (holder, paths) in &items {
             if is_root(holder)
                 && !is_owner_file
                 && let Some(depth) = super_depth(paths)
-                && let Some(parent) = parent_uses(depth)
+                && let Some(parent) = parent_modules(depth)
             {
                 facts.mounted_parents.push(parent);
             }
@@ -120,14 +163,9 @@ impl TestFileScopes {
                     .filter(|node| ast::Module::can_cast(node.kind()))
                 && let Some(enclosing) = module.parent()
             {
-                let parent_uses = items
-                    .iter()
-                    .filter(|(other, _)| *other == enclosing)
-                    .flat_map(|(_, paths)| paths.iter().cloned())
-                    .collect();
                 facts.inline_parents.push(InlineParent {
                     range: range_of(&module),
-                    parent_uses,
+                    parent: ParentModule::of_scope(&enclosing),
                 });
             }
         }
@@ -178,10 +216,14 @@ impl TestFileScopes {
             .filter(|parent| parent.range.0 <= start && end <= parent.range.1)
             .min_by_key(|parent| parent.range.1 - parent.range.0);
         inline
-            .map(|parent| &parent.parent_uses)
+            .map(|parent| std::slice::from_ref(&parent.parent))
             .into_iter()
-            .chain(&self.mounted_parents)
-            .any(|uses| binds_outside_enum(uses, query))
+            .chain(self.mounted_parents.iter().map(Vec::as_slice))
+            .flatten()
+            .any(|module| {
+                module.consts.iter().any(|name| name == query.name)
+                    || binds_outside_enum(&module.uses, query)
+            })
     }
 }
 
