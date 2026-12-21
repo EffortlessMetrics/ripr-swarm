@@ -24,7 +24,7 @@ use crate::output::python_repair_card::{
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use crate::output::typescript_preview_card::{
     TypeScriptPreviewCard, bun_cross_language_advisory_packet, stable_byte_proof_mode,
-    typescript_preview_card,
+    typescript_preview_card, unactivated_typescript_input,
 };
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
@@ -249,6 +249,13 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
 /// reason in the same words. `None` when no hint applies or the digest's own
 /// `Analyzer limit` line already states the reason.
 pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
+    if crate::output::python_repair_card::python_missing_activation_input(finding).is_some() {
+        return Some(format!(
+            "Why {}: {}",
+            finding.class.plain_label(),
+            trim_field_period(&finding.ripr.infect.summary)
+        ));
+    }
     if finding.class == ExposureClass::StaticUnknown
         && finding.static_limit_kind
             == Some(crate::domain::StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated)
@@ -290,6 +297,10 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
             crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
         })
         .or_else(|| unresolved_fixture_hint(finding))
+        .or_else(|| {
+            unactivated_typescript_input(finding)
+                .map(|reason| trim_field_period(reason).to_string())
+        })
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
             untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
@@ -1132,19 +1143,14 @@ fn render_finding_block(
     // reader understands *why* ripr could not resolve the path. Fail-closed
     // disclosure only — `describe()` asserts no coverage.
     if let Some(static_limit_kind) = &finding.static_limit_kind {
-        let (description, next) = [
-            crate::domain::PYTHON_CALL_ARGUMENT_LIMIT,
-            crate::domain::PYTHON_CASE_ID_LIMIT,
-        ]
-        .into_iter()
-        .find(|(cause, _)| finding.missing.iter().any(|line| line.starts_with(cause)))
-        .map(|(cause, next)| (std::borrow::Cow::Borrowed(cause), next))
-        .unwrap_or_else(|| {
-            (
-                static_limit_kind.describe_for_family(&finding.probe.family),
-                static_limit_kind.next_step_for_language(finding.language),
-            )
-        });
+        let (description, next) = crate::domain::python_static_limit_guidance(&finding.missing)
+            .map(|(cause, next)| (std::borrow::Cow::Borrowed(cause), next))
+            .unwrap_or_else(|| {
+                (
+                    static_limit_kind.describe_for_family(&finding.probe.family),
+                    static_limit_kind.next_step_for_language(finding.language),
+                )
+            });
         out.push_str("\nStatic limitation\n");
         out.push_str(&format!(
             "  {} \u{2014} {}\n",

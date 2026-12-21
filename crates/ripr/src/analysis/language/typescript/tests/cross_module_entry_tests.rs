@@ -13,6 +13,12 @@ use super::*;
 use crate::analysis::language::typescript::related_tests::ReExportIndex;
 use std::collections::HashMap;
 
+#[path = "namespace_function_entries.rs"]
+mod namespace_function_entries;
+
+#[path = "static_class_imported_helpers.rs"]
+mod static_class_imported_helpers;
+
 const A: &str = "export function decodeThing(text: string): string {\n  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));\n}\n";
 const A_LINE: &str = "  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));";
 const B: &str = "import { decodeThing } from \"./a\";\nexport function normalize(p: string): string {\n  return \"/\" + decodeThing(p);\n}\n";
@@ -904,6 +910,12 @@ fn assert_fan_in_limited(label: &str, finding: &Finding) {
     );
     assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
     assert_eq!(finding.ripr.reach.state, StageState::Unknown, "{label}");
+    // #18376: unmodeled reach, not an assertion in an unresolved callback.
+    assert_eq!(
+        finding.stop_reasons,
+        vec![crate::domain::StopReason::TransitiveReachUnresolved],
+        "{label}"
+    );
     assert_eq!(
         finding.ripr.reveal.observe.state,
         StageState::Unknown,

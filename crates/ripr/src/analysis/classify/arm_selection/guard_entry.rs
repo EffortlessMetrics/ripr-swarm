@@ -142,6 +142,15 @@ impl Domain {
     }
 }
 
+/// How [`GuardEntry::read`] reads its guard: where the rebinding prelude
+/// starts, which block the changed line sits in, and whether a float bound
+/// is read.
+struct GuardForm {
+    from_body_brace: bool,
+    branch: Branch,
+    floats: bool,
+}
+
 impl GuardEntry {
     /// The guard of the probe's line, or `None` when the innermost block
     /// around it is not an `if` this module can read (see the module
@@ -152,6 +161,19 @@ impl GuardEntry {
         owner: &FunctionSummary,
         resolve_bound: impl FnOnce(&str) -> Option<i128>,
     ) -> Option<Self> {
+        Self::establish_from(probe, owner, resolve_bound, false)
+    }
+
+    /// [`GuardEntry::establish`], with the rebinding prelude starting after
+    /// the body's opening `{` (`from_body_brace`) instead of after the
+    /// signature's first line, so a multi-line signature is not scanned as
+    /// body statements. Only the exit reading (#18663) asks for it.
+    fn establish_from(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+        from_body_brace: bool,
+    ) -> Option<Self> {
         let (condition, guard_line_offset) = Self::enclosing_condition(probe, owner)?;
         Self::read(
             probe,
@@ -159,8 +181,11 @@ impl GuardEntry {
             condition.as_str(),
             guard_line_offset,
             resolve_bound,
-            Branch::Then,
-            false,
+            GuardForm {
+                from_body_brace,
+                branch: Branch::Then,
+                floats: false,
+            },
         )
     }
 
@@ -183,8 +208,11 @@ impl GuardEntry {
             condition.as_str(),
             guard_line_offset,
             resolve_bound,
-            branch,
-            true,
+            GuardForm {
+                from_body_brace: false,
+                branch,
+                floats: true,
+            },
         )
     }
 
@@ -216,8 +244,11 @@ impl GuardEntry {
             condition.as_str(),
             brace + 1 + keyword,
             resolve_bound,
-            Branch::AfterReturn,
-            true,
+            GuardForm {
+                from_body_brace: false,
+                branch: Branch::AfterReturn,
+                floats: true,
+            },
         )
     }
 
@@ -263,8 +294,11 @@ impl GuardEntry {
             probe.expression.trim(),
             line_offset,
             resolve_bound,
-            Branch::Then,
-            false,
+            GuardForm {
+                from_body_brace: false,
+                branch: Branch::Then,
+                floats: false,
+            },
         )
     }
 
@@ -342,9 +376,13 @@ impl GuardEntry {
         condition: &str,
         guard_line_offset: usize,
         resolve_bound: impl FnOnce(&str) -> Option<i128>,
-        branch: Branch,
-        floats: bool,
+        form: GuardForm,
     ) -> Option<Self> {
+        let GuardForm {
+            from_body_brace,
+            branch,
+            floats,
+        } = form;
         if owner.name.is_empty() {
             return None;
         }
@@ -364,7 +402,11 @@ impl GuardEntry {
             .iter()
             .position(|declared| parameter_name(declared) == parameter)?;
         let declared = parameter_declaration(owner, &parameter)?;
-        let body_start = masked.find('\n')? + 1;
+        let body_start = if from_body_brace {
+            masked.find('{')? + 1
+        } else {
+            masked.find('\n')? + 1
+        };
         let relative = probe.location.line.checked_sub(owner.start_line)?;
         let line_offset = masked
             .split_inclusive('\n')
@@ -482,6 +524,125 @@ impl GuardEntry {
         }
     }
 
+    /// The guard of a changed unconditional exit (#18663): `return Err(..);`
+    /// as the first and only statement of an `if <parameter> <op> <integer>`
+    /// block that is itself the first statement of the owner's body (nothing
+    /// but whitespace and comments precedes it). An input that makes the
+    /// condition true then
+    /// provably runs this exact line and returns its value, so a pin that
+    /// passes on the old line observed the old line's value. Any other shape
+    /// is unread. `old_line` is the whole removed line.
+    pub(in crate::analysis) fn establish_exit(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        old_line: &str,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+    ) -> Option<Self> {
+        let masked = mask_comments_and_strings(&owner.body);
+        // The owner's body opens at the first `{` of its masked text (a brace
+        // in the signature only makes the later checks refuse).
+        let open = masked.find('{')?;
+        let signature = masked.get(..open)?;
+        if !whole_word_offsets(signature, "async").is_empty()
+            || !whole_word_offsets(signature, "unsafe").is_empty()
+        {
+            return None;
+        }
+        let relative = probe.location.line.checked_sub(owner.start_line)?;
+        let line_offset = masked
+            .split_inclusive('\n')
+            .take(relative)
+            .map(str::len)
+            .sum::<usize>();
+        let line_end = masked
+            .get(line_offset..)?
+            .find('\n')
+            .map_or(masked.len(), |newline| line_offset + newline);
+        if !is_plain_err_return(masked.get(line_offset..line_end)?)
+            || !is_plain_err_return(&mask_comments_and_strings(old_line))
+        {
+            return None;
+        }
+        let before = masked.get(..line_offset)?;
+        let brace = innermost_open_brace(before)?;
+        // The exit is the first statement of its block.
+        if !before.get(brace + 1..)?.trim().is_empty() {
+            return None;
+        }
+        let head = before.get(..brace)?;
+        let keyword = *whole_word_offsets(head, "if").last()?;
+        // The `if` is the first statement of the owner's body: between the
+        // body's opening `{` and the `if` there is only whitespace and
+        // (masked) comments, however the lines break. Any earlier statement,
+        // even a harmless one, could rebind the parameter or leave the owner
+        // (panic, abort, `?`, `return`) before the guard, so none is read.
+        if !masked.get(open + 1..keyword)?.trim().is_empty() {
+            return None;
+        }
+        Self::establish_from(probe, owner, resolve_bound, true)
+    }
+
+    /// Whether every owner call in `test` is a readable direct call whose
+    /// integer literal (or once-bound `let`) input makes the guard true. One
+    /// call that misses, wraps or cannot be read refuses.
+    pub(in crate::analysis) fn enters_on_every_call(&self, test: &TestSummary) -> bool {
+        // #18636 added the `else` block and float guards for the seam view;
+        // this reading stays on the integer `if` block it was reviewed for.
+        if self.branch != Branch::Then || !matches!(self.domain, Domain::Integer { .. }) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(&test.body);
+        let mentions = whole_word_offsets(&masked, &self.owner);
+        if mentions.is_empty() {
+            return false;
+        }
+        let mut named_arguments = std::collections::BTreeMap::<&str, usize>::new();
+        let mut calls_read = 0usize;
+        for line_start in line_starts_of(&test.body, &mentions) {
+            let line_end = test.body[line_start..]
+                .find('\n')
+                .map_or(test.body.len(), |offset| line_start + offset);
+            let line = &test.body[line_start..line_end];
+            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots, None);
+            let line_mentions = mentions
+                .iter()
+                .filter(|offset| (line_start..line_end).contains(*offset))
+                .count();
+            if calls.len() != line_mentions {
+                return false;
+            }
+            for call in calls {
+                let Some(input) = call
+                    .arguments
+                    .get(self.index)
+                    .map(|argument| argument.trim())
+                else {
+                    return false;
+                };
+                let enters = match self.domain.enters(self.comparison, input) {
+                    Some(enters) => enters,
+                    None => match let_bound_literal(test, &masked, input)
+                        .and_then(|literal| self.domain.enters(self.comparison, literal))
+                    {
+                        Some(enters) => {
+                            *named_arguments.entry(input).or_default() += 1;
+                            enters
+                        }
+                        None => return false,
+                    },
+                };
+                if !enters {
+                    return false;
+                }
+                calls_read += 1;
+            }
+        }
+        calls_read > 0
+            && named_arguments
+                .into_iter()
+                .all(|(name, arguments)| whole_word_offsets(&masked, name).len() == arguments + 1)
+    }
+
     /// The guard's condition as written, whitespace collapsed.
     pub(in crate::analysis) fn condition(&self) -> &str {
         &self.condition
@@ -581,6 +742,15 @@ impl GuardEntry {
         }
         GuardEntryEvidence::Unentered(inputs)
     }
+}
+
+/// Whether `line` is exactly one `return Err(..);` statement: it opens no
+/// block and holds no other statement, so running the line returns.
+fn is_plain_err_return(line: &str) -> bool {
+    let line = line.trim();
+    line.strip_prefix("return Err(")
+        .and_then(|rest| rest.strip_suffix(");"))
+        .is_some_and(|inner| !inner.contains([';', '{', '}', '?']))
 }
 
 /// What one related test's owner calls prove about entering the guard.

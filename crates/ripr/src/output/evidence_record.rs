@@ -1101,17 +1101,9 @@ fn recommendation_for(
             .or_else(|| {
                 // A test whose only assertion pins a different arm shows the
                 // reader nothing to imitate for this seam (#12734).
-                entry
-                    .evidence
-                    .related_tests
-                    .iter()
-                    .map(AsRef::as_ref)
-                    .find(|test| {
-                        !crate::analysis::test_grip_evidence::pins_other_arm(
-                            &test.oracle_kind,
-                            &test.oracle_strength,
-                        )
-                    })
+                crate::analysis::test_grip_evidence::first_related_test_to_follow(
+                    entry.evidence.related_tests.iter().map(AsRef::as_ref),
+                )
             })
             .map(|test| related_test_record(test, &entry.seam));
 

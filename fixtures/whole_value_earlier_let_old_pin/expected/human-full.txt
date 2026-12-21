@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/whole_value_earlier_let_old_pin/input
 
-Summary: 2 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 2 of 2 finding(s) unsuppressed
+Summary: 2 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 2 of 2 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -60,7 +60,7 @@ Drill in:
   ripr explain --root <cwd>/fixtures/whole_value_earlier_let_old_pin/input --diff <cwd>/fixtures/whole_value_earlier_let_old_pin/diff.patch --mode fast probe:src_lib.rs:static_unknown:ad63e75c
   ripr context --root <cwd>/fixtures/whole_value_earlier_let_old_pin/input --diff <cwd>/fixtures/whole_value_earlier_let_old_pin/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:ad63e75c
 
-WARNING ./src/lib.rs:12
+INFO ./src/lib.rs:12
   id: probe:src_lib.rs:field_construction:a948f67c
 
 Changed
@@ -75,29 +75,22 @@ Change type
   gap id (for scripts): gap:rust:src/lib.rs:version:field_construction:field_construction:minor_k+1
 
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  exposed (info, confidence 1.00)
 
 Evidence
   - reach yes: Related tests appear to reach version: builds_version
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches constructed field: minor: k + 1
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field
+  - discriminator yes: Strong oracle found: whole-object equality assertion
   - local flow reaches constructed field: minor: k + 1 (line 12)
-  - related test src/lib.rs:22 builds_version uses strong whole object equality oracle: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 5, patch: 3 }); misses: no assertion pins `minor: k + 1`
+  - related test src/lib.rs:22 builds_version uses strong whole object equality oracle: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 5, patch: 3 });
   - source assertion argument value 1 at line 23
   - source assertion argument value 3 at line 23
   - source assertion argument value 5 at line 23
   - source function argument value major = 1 at line 23
   - source function argument value minor = 2 at line 23
   - source function argument value patch = 3 at line 23
-
-Weakness
-  - No strong discriminator was detected
-  - missing discriminator minor: k + 1: No field-value assertion observes the constructed field: minor: k + 1
-
-Next step
-  Strengthen the related assertion so it discriminates the changed behavior
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/whole_value_earlier_let_old_pin/input --diff <cwd>/fixtures/whole_value_earlier_let_old_pin/diff.patch --mode fast probe:src_lib.rs:field_construction:a948f67c
