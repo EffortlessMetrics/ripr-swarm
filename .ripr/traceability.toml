@@ -13990,6 +13990,7 @@ spec = "docs/specs/RIPR-SPEC-0159-bounded-helper-transfer.md"
 tests = [
   "crates/ripr/tests/concat_literal_return.rs",
   "crates/ripr/tests/pub_api_method_entry_reach.rs",
+  "crates/ripr/tests/assoc_fn_entry_chain_reach.rs",
   "crates/ripr/src/analysis/classify/helper_transfer/helper_borne_tests.rs::helper_borne_plain_assert_relates_a_deep_owner_through_the_method_entry",
   "crates/ripr/src/analysis/classify/helper_transfer/helper_borne_tests.rs::helper_borne_receiver_forms_relate_by_the_helpers_own_binding",
   "crates/ripr/src/analysis/classify/helper_transfer/helper_borne_tests.rs::assert_eq_helper_parameter_receiver_relates_an_owner_below_the_method",

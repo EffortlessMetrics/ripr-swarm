@@ -6991,6 +6991,26 @@
       ]
     },
     {
+      "id": "rust_match_arm_deref_scrutinee_constant_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/match_arm_deref_scrutinee_constant_not_credited",
+      "vector": "deref_scrutinee_variant_name_token_credits_arm_a_test_side_constant_never_runs",
+      "probe_family": "match_arm",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_match_arm_proximity_confirmation_not_credited",
       "language": "rust",
       "tier": "pure",
