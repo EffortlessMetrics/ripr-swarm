@@ -30786,6 +30786,69 @@ fn network_policy_rejects_python_network_and_accepts_parse_only() -> Result<(), 
 }
 
 #[test]
+fn network_policy_rejects_node_core_transports() -> Result<(), String> {
+    with_temp_cwd("network-policy-node-core", |root| {
+        write(&root.join("policy/network_allowlist.txt"), "");
+        write(
+            &root.join("src/socket.ts"),
+            concat!(
+                "import * as tls from \"node:tls\";\n",
+                "export const open = () => tls.",
+                "connect(443, \"example.invalid\");\n"
+            ),
+        );
+        write(
+            &root.join("src/request.cjs"),
+            concat!(
+                "const http = require(\"node:http\");\n",
+                "http.",
+                "request(\"http://127.0.0.1\");\n",
+                "const net = require(\"node:net\");\n",
+                "net.",
+                "connect(80, \"127.0.0.1\");\n"
+            ),
+        );
+        write(&root.join("src/clean.ts"), "export const value = 1;\n");
+
+        let init = run("git", &["init", "--quiet"])?;
+        if !init.success() {
+            return Err(format!("temporary git init failed with {init}"));
+        }
+        let add = run(
+            "git",
+            &[
+                "add",
+                "policy/network_allowlist.txt",
+                "src/socket.ts",
+                "src/request.cjs",
+                "src/clean.ts",
+            ],
+        )?;
+        if !add.success() {
+            return Err(format!("temporary git add failed with {add}"));
+        }
+
+        let failure = check_network_policy()
+            .expect_err("unallowlisted Node core transports must fail network policy");
+        for (path, pattern) in [
+            ("src/socket.ts", concat!("tls.", "connect(")),
+            ("src/request.cjs", concat!("http.", "request(")),
+            ("src/request.cjs", concat!("net.", "connect(")),
+        ] {
+            assert!(
+                failure.contains(&format!("{path} contains `{pattern}` 1 time(s), allowed 0")),
+                "unexpected network-policy failure: {failure}"
+            );
+        }
+        assert!(
+            !failure.contains("src/clean.ts"),
+            "clean control must not be reported: {failure}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn file_policy_allowlist_toml_parser_requires_governed_fields() -> Result<(), String> {
     with_temp_cwd("file-policy-allowlist", |root| {
         let path = root.join("allowlist.toml");
