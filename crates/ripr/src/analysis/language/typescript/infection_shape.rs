@@ -285,6 +285,13 @@ fn literal_respelled(old: &str, new: &str) -> bool {
     if old == new {
         return false;
     }
+    // A thrown error's message is the observable behavior its tests
+    // discriminate (the verdict corpus kills empty-message mutants on
+    // exactly these lines), so a throw line keeps the ladder verdict
+    // instead of retiring the seam's credit as neutral.
+    if old.contains("throw ") || new.contains("throw ") {
+        return false;
+    }
     match (normalize_literals(old), normalize_literals(new)) {
         (Some((old_norm, old_respelled)), Some((new_norm, new_respelled))) => {
             old_norm == new_norm && (old_respelled || new_respelled)
