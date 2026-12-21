@@ -20,6 +20,18 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    /// A complete repo-exposure snapshot with no classified seams, for example
+    /// when a workspace subtree did not exist at the base revision (#18668).
+    pub(super) fn empty_complete() -> Self {
+        Self {
+            available: true,
+            status: "complete".to_string(),
+            limitations: Vec::new(),
+            items: Vec::new(),
+            unknown_items: 0,
+        }
+    }
+
     /// Preserve the cause when a snapshot could not be obtained.
     pub(super) fn unavailable(reason: String) -> Self {
         Self {
@@ -82,7 +94,8 @@ pub(super) fn parse_snapshot(text: &str, label: &str) -> Result<Snapshot, String
     {
         match snapshot_item(seam) {
             Some(item) => items.push(item),
-            None => unknown_items += 1,
+            None if seam_parse_failure_counts_as_unknown(seam) => unknown_items += 1,
+            None => {}
         }
     }
     // A repeated gap identity makes matching order-dependent: the later base
@@ -121,6 +134,31 @@ fn duplicate_gap_reason(items: &[SnapshotItem], label: &str) -> Option<String> {
     Some(format!(
         "{label} snapshot repeats canonical gap id(s) {ids}; withheld because attribution would depend on row order"
     ))
+}
+
+/// Rows that are not canonical-gap participants are omitted from the delta
+/// inventory; only genuine parse failures become `unknown_items`.
+fn seam_parse_failure_counts_as_unknown(value: &Value) -> bool {
+    let record = match value.get("evidence_record") {
+        Some(record) => record,
+        None => return true,
+    };
+    let canonical = match record.get("canonical_item") {
+        Some(item) => item,
+        None => return true,
+    };
+    let has_gap_id = canonical
+        .get("canonical_gap_id")
+        .or_else(|| record.get("canonical_gap_id"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty());
+    if has_gap_id {
+        return true;
+    }
+    !canonical
+        .get("gap_state")
+        .and_then(Value::as_str)
+        .is_some_and(|state| GapState::from(state) == GapState::AlreadyObserved)
 }
 
 fn snapshot_item(value: &Value) -> Option<SnapshotItem> {

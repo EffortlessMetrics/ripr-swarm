@@ -387,6 +387,7 @@ fn pilot_parses_root_out_mode_max_seams_quiet_and_timeout() {
             timeout_explicit: true,
             quiet: true,
             format: PilotStdoutFormat::Human,
+            unbounded_seam_limits: false,
         })
     );
 }
@@ -1336,4 +1337,47 @@ fn pilot_cli_gap_timings_path_sits_beside_the_summary() {
             .unwrap_or_default()
     );
     assert!(pilot_timings_path(&artifacts).ends_with("pilot-timings.json"));
+}
+
+#[test]
+fn write_canonical_snapshot_is_unbounded_under_low_pilot_budget_env() -> Result<(), String> {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/boundary_gap/input");
+    let root = std::env::temp_dir().join(format!(
+        "ripr-canonical-snapshot-{}-{}",
+        std::process::id(),
+        "budget"
+    ));
+    let io = |err: std::io::Error| err.to_string();
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).map_err(io)?;
+    std::fs::create_dir_all(root.join("tests")).map_err(io)?;
+    for relative in ["Cargo.toml", "src/lib.rs", "tests/pricing.rs"] {
+        std::fs::copy(fixture.join(relative), root.join(relative)).map_err(io)?;
+    }
+    // Rust 2024: `set_var` is `unsafe` when other threads may read the environment.
+    unsafe {
+        std::env::set_var("RIPR_PILOT_SEAM_BUDGET", "1");
+        std::env::set_var("RIPR_REPO_EXPOSURE_SEAM_LIMIT", "0");
+    }
+    let out = root.join("snap-out");
+    let snapshot_result = super::write_canonical_snapshot(&root, &out);
+    unsafe {
+        std::env::remove_var("RIPR_PILOT_SEAM_BUDGET");
+        std::env::remove_var("RIPR_REPO_EXPOSURE_SEAM_LIMIT");
+    }
+    snapshot_result?;
+    let text = std::fs::read_to_string(out.join("repo-exposure.json")).map_err(io)?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    let seams = value
+        .get("seams")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
+    if seams <= 1 {
+        return Err(format!(
+            "canonical snapshot should bypass the pilot seam budget, got {seams} seam(s) in {text}"
+        ));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
 }
