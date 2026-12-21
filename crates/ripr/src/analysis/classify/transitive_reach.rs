@@ -21,6 +21,7 @@
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
 mod isolated_calls;
+mod reach_kind;
 
 use crate::analysis::classify::call_identity::{
     path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
@@ -1264,15 +1265,17 @@ impl OwnerCallers<'_> {
     /// orders related tests so the one nearest the owner is named first, and
     /// an unknown call must not move a row.
     pub(in crate::analysis) fn test_calls_owner_or_caller(&self, test: &TestFact) -> bool {
+        let owner_name = self.owner_name.as_str();
         test.calls.iter().any(|call| {
-            let name = call.name.as_str();
-            // Name checks first: the declaration check formats only for a
-            // call that already names the owner or a caller.
-            (name == self.owner_name || self.reaching.contains(name))
-                && !is_macro_call(name)
-                && !(name == test.name
-                    && contains_identifier(&call.text, "fn")
-                    && call.text.contains(&format!("fn {name}")))
+            reach_kind::reach_kind_counts_for_named_caller_ranking(
+                reach_kind::reach_kind_for_test_call(
+                    owner_name,
+                    &self.reaching,
+                    call,
+                    test,
+                    |_| true,
+                ),
+            )
         })
     }
 }
@@ -1811,19 +1814,21 @@ impl OwnerReach<'_, '_> {
         if self.implicit_dispatch || self.path_untraced {
             return true;
         }
+        let owner_name = self.owner_name.as_str();
         test.calls.iter().any(|call| {
             let name = call.name.as_str();
-            // The test's own `fn` line is recorded under its name.
-            let own_declaration = name == test.name
-                && contains_identifier(&call.text, "fn")
-                && call.text.contains(&format!("fn {name}"));
-            !is_macro_call(name)
-                && !own_declaration
-                && (name == self.owner_name
-                    || self.reaching.contains(name)
-                    || (!self.graph.by_name.contains_key(name)
-                        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                        && (self.trait_dispatch_reachable || self.graph.is_test_name(name))))
+            let kind = reach_kind::reach_kind_for_test_call(
+                owner_name,
+                &self.reaching,
+                call,
+                test,
+                |callee| self.graph.by_name.contains_key(callee),
+            );
+            reach_kind::reach_kind_counts_for_may_reach(
+                kind,
+                self.trait_dispatch_reachable,
+                self.graph.is_test_name(name),
+            )
         })
     }
 
@@ -1834,14 +1839,17 @@ impl OwnerReach<'_, '_> {
     /// blind name walk (implicit dispatch, an untraced path), which would
     /// admit every test of a `Default::default` or `Clone::clone` owner.
     pub(in crate::analysis) fn test_calls_owner_reaching(&self, test: &TestFact) -> bool {
+        let owner_name = self.owner_name.as_str();
         test.calls.iter().any(|call| {
-            let name = call.name.as_str();
-            let own_declaration = name == test.name
-                && contains_identifier(&call.text, "fn")
-                && call.text.contains(&format!("fn {name}"));
-            !is_macro_call(name)
-                && !own_declaration
-                && (name == self.owner_name || self.reaching.contains(name))
+            reach_kind::reach_kind_counts_for_named_owner_path(
+                reach_kind::reach_kind_for_test_call(
+                    owner_name,
+                    &self.reaching,
+                    call,
+                    test,
+                    |callee| self.graph.by_name.contains_key(callee),
+                ),
+            )
         })
     }
 
@@ -5168,8 +5176,16 @@ fn only_declares(line: &str, name: &str) -> bool {
 /// Returns true when the callee name looks like a macro invocation - i.e. it
 /// contains `!`. Lexical call extraction in ripr may or may not retain the
 /// bang; we check containment to fail closed.
-fn is_macro_call(name: &str) -> bool {
+pub(super) fn is_macro_call(name: &str) -> bool {
     name.contains('!')
+}
+
+/// Whether `call` is the test function's own `fn` line indexed as a call.
+pub(super) fn test_call_is_own_fn_declaration(test: &TestFact, call: &CallFact) -> bool {
+    let name = call.name.as_str();
+    name == test.name
+        && contains_identifier(&call.text, "fn")
+        && call.text.contains(&format!("fn {name}"))
 }
 
 /// The `static_limit_kind` a transitive witness names (RIPR-SPEC-0118): an
