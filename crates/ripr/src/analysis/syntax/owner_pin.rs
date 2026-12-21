@@ -9389,9 +9389,13 @@ fn eager_path(
                 // `futures::executor::block_on(async { .. })` polls the block
                 // to completion on the test thread, so its panic is the
                 // test's own (#14106).
-                let Some(driven) = spawned_task_reaching_test(&block, function)
-                    .or_else(|| blocked_on_async_block(&block, function))
-                else {
+                let Some(driven) = spawned_task_reaching_test(&block, function).or_else(|| {
+                    function
+                        .syntax()
+                        .ancestors()
+                        .last()
+                        .and_then(|file| blocked_on_async_block(&block, function, &file))
+                }) else {
                     return Err("an `async` block");
                 };
                 return eager_path(driven, function, true, first_return);
@@ -11477,7 +11481,11 @@ const BLOCK_ON_PATHS: &[(&str, &str)] = &[
 /// runtime value, a block that owns a `return` or `?`, and a call inside an
 /// `async fn` test (where a nested executor may refuse to start) stay
 /// refused. Returns the call, from which the test thread continues.
-fn blocked_on_async_block(block: &ast::BlockExpr, function: &ast::Fn) -> Option<SyntaxNode> {
+fn blocked_on_async_block(
+    block: &ast::BlockExpr,
+    function: &ast::Fn,
+    file: &SyntaxNode,
+) -> Option<SyntaxNode> {
     if block.const_token().is_some()
         || block.gen_token().is_some()
         || block.try_block_modifier().is_some()
@@ -11513,8 +11521,20 @@ fn blocked_on_async_block(block: &ast::BlockExpr, function: &ast::Fn) -> Option<
     let (krate, _) = BLOCK_ON_PATHS
         .iter()
         .find(|(_, block_on)| *block_on == unrooted)?;
-    let file = function.syntax().ancestors().last()?;
-    file_keeps_crate_path(&file, krate, None).then(|| call.syntax().clone())
+    file_keeps_crate_path(file, krate, None).then(|| call.syntax().clone())
+}
+
+/// Whether syntax inside an `async` block may be treated as executed by the
+/// enclosing synchronous test: only the one block admitted by
+/// [`blocked_on_async_block`] against `file` (the whole test module when
+/// reach parses a body fragment); every other `async` block stays unexecuted
+/// (#17398).
+pub(crate) fn block_expr_scope_executes(
+    block: &ast::BlockExpr,
+    function: &ast::Fn,
+    file: &SyntaxNode,
+) -> bool {
+    block.async_token().is_none() || blocked_on_async_block(block, function, file).is_some()
 }
 
 /// `<spawned>.join().unwrap()` or `<spawned>.join().expect(..)`: the outer

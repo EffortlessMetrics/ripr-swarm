@@ -63,8 +63,8 @@ pub(crate) use owner_pin::{
     trusted_macro_binding_sites_in_context, use_rebinds_crate_name,
 };
 pub(crate) use owner_pin::{
-    ClaimsMacroKind, claims_macro_names, claims_payload_variant, decimal_u8,
-    is_test_scoped_trusted_macro, literal_check_syntax, literal_owner_syntax,
+    ClaimsMacroKind, block_expr_scope_executes, claims_macro_names, claims_payload_variant,
+    decimal_u8, is_test_scoped_trusted_macro, literal_check_syntax, literal_owner_syntax,
 };
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
