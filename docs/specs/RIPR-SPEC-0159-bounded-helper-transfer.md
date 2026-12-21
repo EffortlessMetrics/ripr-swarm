@@ -779,8 +779,10 @@ close that gap, both reach-only and both fail-closed:
 - **Module-qualified hop.** A hop whose caller spells the call
   `<qualifier>::<callee>(..)` binds when the callee is the one function of its
   name, a module-level `fn` with a body, caller and callee both items of the
-  root package's library (composing under `src/lib.rs`, no `#[path]` remap,
-  every module segment declared once), the caller mentions the name exactly
+  same package's library (composing under that package's `src/lib.rs` — the
+  root package's or a workspace member's, #20001 — no `#[path]` remap,
+  every module segment declared exactly once in that package; a same-named
+  module in another member neither satisfies nor ambiguates the path), the caller mentions the name exactly
   once, and the qualifier (`crate::`, `self::`, `super::` or a child module of
   the caller's module; no import, crate alias, type alias, generic parameter,
   local declaration or item expansion can rebind a bare first segment) resolves to the callee's module path. Anything else keeps the
@@ -819,7 +821,7 @@ close that gap, both reach-only and both fail-closed:
 
 The receiver name must resolve through the shared call-identity authority to
 one nongeneric declared struct, enum or union in the method impl's own module. The
-root-package library declaration path and the test's import must be established;
+own-package library declaration path and the test's import must be established;
 foreign unrenamed imports, sibling namesakes, aliases, generic self types and
 unreadable or generated bindings decline. Qualified type references and
 constructor calls in the test decline even beside a genuine unused import.
@@ -1001,11 +1003,14 @@ type still counts and the route declines.
 
 The view is per package: a workspace member's test sources are rewritten on
 the same terms, with the authority files read from the member's directory up
-to the analysis root. The inherent method entry it serves does not reach a
-member, because the module-qualified hop binds only between items of the root
-package's library; a member's test that reaches a helper through
-`Type::method` and `module::helper(..)` stays unrelated with or without the
-view (#19992).
+to the analysis root. The inherent method entry it serves reaches a member
+on the same terms as the root package, because the module-qualified hop
+binds between items of the caller's own package library; a member's test
+that reaches a helper through `Type::method` and `module::helper(..)`
+relates as `helper_owner_call` with or without the view (#19992, #20001).
+A module path that names a same-named module of a different member stays
+unrelated: the hop, the module-path readers and the entry-type binding all
+read the caller's own package and its own library root and `[lib]` name.
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop

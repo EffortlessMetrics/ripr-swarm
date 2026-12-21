@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a workspace member's test that reaches a private helper through a public method (`Type::method` -> `module::helper(..)`) now relates as `helper_owner_call` when analysed from the workspace root, instead of stopping at the method with only a name-token relation. The module-qualified hop, its module-path readers and the entry-type binding read the caller's own package, library root and `[lib]` name; a same-named module in a different member stays unrelated, and the reach never raises a finding to `exposed` by itself (#20001).
