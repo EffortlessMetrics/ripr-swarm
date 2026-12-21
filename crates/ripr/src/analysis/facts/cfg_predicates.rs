@@ -348,6 +348,64 @@ pub(crate) fn attribute_availability_with_features_off(
     }
 }
 
+/// Whether one `#[cfg(<predicate>)]` / `#![cfg(<predicate>)]` attribute is
+/// decided once every bare atom named in `off` is false (#19134): `Some(false)`
+/// compiled out, `Some(true)` compiled in, `None` when the attribute is not a
+/// plain `cfg`, is malformed, or still depends on another atom (`test`, a
+/// feature, a target, a custom name outside `off`). The caller owns the proof
+/// that the names in `off` are off.
+pub(crate) fn cfg_attribute_decided_with_atoms_off(
+    attr_text: &str,
+    off: &std::collections::BTreeSet<String>,
+) -> Option<bool> {
+    let positioned = positioned_tokens(attr_text)?;
+    let mut tokens: Vec<Token> = Vec::with_capacity(positioned.len());
+    for (index, current) in positioned.iter().enumerate() {
+        let bare_atom = !matches!(
+            positioned.get(index + 1).map(|next| &next.token),
+            Some(Token::Punct('=' | '('))
+        );
+        match &current.token {
+            Token::Word(word) if bare_atom && off.contains(word) => tokens.extend([
+                Token::Word("any".to_string()),
+                Token::Punct('('),
+                Token::Punct(')'),
+            ]),
+            token => tokens.push(token.clone()),
+        }
+    }
+    let body = match tokens.as_slice() {
+        [
+            Token::Punct('#'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ]
+        | [
+            Token::Punct('#'),
+            Token::Punct('!'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ] => body,
+        _ => return None,
+    };
+    match body {
+        [
+            Token::Word(cfg),
+            Token::Punct('('),
+            inner @ ..,
+            Token::Punct(')'),
+        ] if cfg == "cfg" && body_is_balanced(inner) => match availability_arguments(inner) {
+            Ok(parts) if parts.len() == 1 => availability_predicate_with(parts[0], 1, None)
+                .ok()
+                .flatten(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether `#[cfg_attr(<predicate>, test)]` makes the function a plain
 /// `#[test]` in a test build: the predicate is known true there (`all()`,
 /// `test`, `not(any())`) and `test` is the only attribute introduced. A

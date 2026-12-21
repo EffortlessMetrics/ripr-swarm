@@ -976,7 +976,7 @@ impl ReExportIndex {
         if test
             .mocks_in_file
             .iter()
-            .any(|source| source == UNRESOLVED_MOCK_SPECIFIER)
+            .any(|mock| mock.specifier() == UNRESOLVED_MOCK_SPECIFIER)
         {
             return None;
         }
@@ -1028,9 +1028,14 @@ impl ReExportIndex {
         let mocked_modules: Vec<_> = test
             .mocks_in_file
             .iter()
-            .filter_map(|source| {
-                normalized_relative_import_module(&test.file, source, alias_map, workspace_root)
-                    .map(|module| self.canonical_module(&module))
+            .filter_map(|mock| {
+                normalized_relative_import_module(
+                    &test.file,
+                    mock.specifier(),
+                    alias_map,
+                    workspace_root,
+                )
+                .map(|module| self.canonical_module(&module))
             })
             .collect();
         let mocked = |module: &str| {
@@ -1038,7 +1043,7 @@ impl ReExportIndex {
                 || test
                     .mocks_in_file
                     .iter()
-                    .any(|source| root_relative_mock_names_module(source, module))
+                    .any(|mock| root_relative_mock_names_module(mock.specifier(), module))
         };
         let mut stack = Vec::new();
         let context = EnumBindingContext {
@@ -1720,15 +1725,20 @@ impl ReExportIndex {
         if test
             .mocks_in_file
             .iter()
-            .any(|source| source == UNRESOLVED_MOCK_SPECIFIER)
+            .any(|mock| mock.specifier() == UNRESOLVED_MOCK_SPECIFIER)
         {
             return None;
         }
         Some(
             test.mocks_in_file
                 .iter()
-                .filter_map(|source| {
-                    normalized_relative_import_module(&test.file, source, alias_map, workspace_root)
+                .filter_map(|mock| {
+                    normalized_relative_import_module(
+                        &test.file,
+                        mock.specifier(),
+                        alias_map,
+                        workspace_root,
+                    )
                 })
                 .map(|module| self.canonical_module(&module))
                 .collect(),
@@ -2638,7 +2648,7 @@ fn mock_names_module(test: &TypeScriptTest, mocked_modules: &[String], module: &
         || test
             .mocks_in_file
             .iter()
-            .any(|source| root_relative_mock_names_module(source, module))
+            .any(|mock| root_relative_mock_names_module(mock.specifier(), module))
 }
 
 /// Export facts of one parsed module, collected on the parse worker.
@@ -6119,13 +6129,13 @@ fn test_mocks_module(
 ) -> bool {
     // A mock of a directory (`../src/cart`) replaces its `index` module.
     let owner_modules = [Some(module), module.strip_suffix("/index")];
-    test.mocks_in_file.iter().any(|source| {
-        source == UNRESOLVED_MOCK_SPECIFIER
+    test.mocks_in_file.iter().any(|mock| {
+        mock.specifier() == UNRESOLVED_MOCK_SPECIFIER
             || owner_modules.iter().flatten().any(|module| {
-                root_relative_mock_names_module(source, module)
+                root_relative_mock_names_module(mock.specifier(), module)
                     || normalized_relative_import_module(
                         &test.file,
-                        source,
+                        mock.specifier(),
                         alias_map,
                         workspace_root,
                     )

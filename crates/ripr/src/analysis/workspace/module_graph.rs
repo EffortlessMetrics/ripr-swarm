@@ -168,6 +168,12 @@ struct PackageWalk {
     /// could be a file's route does this; a package walk never does, so its
     /// verdicts rest on resolved edges alone.
     follow_unresolved_paths: bool,
+    /// Whether the walk stays inside the workspace: a file outside it is not
+    /// read (not even probed) and leaves the walk incomplete. The walk of a
+    /// shadowed integration-test root sets this (#19642): Cargo builds none
+    /// of that tree, so looking at a file it names outside the workspace
+    /// would be an input no build has.
+    workspace_only: bool,
     /// For a route walk: which entry of the owning walk's
     /// `unresolved_paths` each queued entry descends from. Visits are shared
     /// across declarations, so the walk stays linear in the tree it reads.
@@ -210,6 +216,40 @@ pub(crate) fn apply_module_graph_evidence<'a, I>(
 where
     I: IntoIterator<Item = &'a Path>,
 {
+    module_graph_evidence(workspace_root, context, candidates, false)
+}
+
+/// [`apply_module_graph_evidence`] with every walk kept inside the
+/// workspace: a file above the root that a target or another file names is
+/// not read, and the walk that met it proves nothing unreached. For
+/// questions a run asks only because an unbuilt shadowed test root exists
+/// (#19642), so that root's presence adds no input from outside the root.
+pub(crate) fn apply_module_graph_evidence_inside_workspace<'a, I>(
+    workspace_root: &Path,
+    context: &mut SourceRoleContext,
+    candidates: I,
+) -> BTreeMap<PathBuf, BTreeSet<String>>
+where
+    I: IntoIterator<Item = &'a Path>,
+{
+    module_graph_evidence(workspace_root, context, candidates, true)
+}
+
+fn module_graph_evidence<'a, I>(
+    workspace_root: &Path,
+    context: &mut SourceRoleContext,
+    candidates: I,
+    workspace_only: bool,
+) -> BTreeMap<PathBuf, BTreeSet<String>>
+where
+    I: IntoIterator<Item = &'a Path>,
+{
+    let package_walk = |dir: &Path| {
+        PackageWalk::new(workspace_root, dir).map(|mut walk| {
+            walk.workspace_only = workspace_only;
+            walk
+        })
+    };
     let mut external_packages = BTreeMap::new();
     let mut walks = BTreeMap::new();
     let mut listing: Option<Option<WorkspaceListing>> = None;
@@ -254,7 +294,7 @@ where
         for dir in &owners {
             let walk = match walks
                 .entry(dir.clone())
-                .or_insert_with(|| PackageWalk::new(workspace_root, dir))
+                .or_insert_with(|| package_walk(dir))
             {
                 Ok(walk) => walk,
                 Err(reason) => {
@@ -303,7 +343,7 @@ where
         for package_dir in &declarers {
             let Ok(walk) = walks
                 .entry(package_dir.clone())
-                .or_insert_with(|| PackageWalk::new(workspace_root, package_dir))
+                .or_insert_with(|| package_walk(package_dir))
             else {
                 declarers_prove_unreached = false;
                 continue;
@@ -345,9 +385,9 @@ where
             && declarers_prove_unreached
             && escaping
                 .get_or_insert_with(|| {
-                    listing
-                        .as_ref()
-                        .and_then(|listing| EscapingReach::scan(workspace_root, listing))
+                    listing.as_ref().and_then(|listing| {
+                        EscapingReach::scan(workspace_root, listing, workspace_only)
+                    })
                 })
                 .as_mut()
                 .is_some_and(|reach| reach.proves_unreached(workspace_root, &targets))
@@ -370,7 +410,7 @@ where
                 && resolved_escaping
                     .get_or_insert_with(|| {
                         listing.as_ref().and_then(|listing| {
-                            EscapingReach::scan_resolved(workspace_root, listing)
+                            EscapingReach::scan_resolved(workspace_root, listing, workspace_only)
                         })
                     })
                     .as_mut()
@@ -779,23 +819,41 @@ impl EscapingReach {
     /// Scans every listed Rust file, or `None` when any of them cannot be
     /// scanned completely. Files a symlinked directory reaches are not
     /// listed; the symlink alias covers them.
-    fn scan(workspace_root: &Path, listing: &WorkspaceListing) -> Option<Self> {
-        Self::scan_edges(workspace_root, listing, true)
+    fn scan(
+        workspace_root: &Path,
+        listing: &WorkspaceListing,
+        workspace_only: bool,
+    ) -> Option<Self> {
+        Self::scan_edges(workspace_root, listing, true, workspace_only)
     }
 
     /// Like [`Self::scan`], but walks the resolved edges even when some
     /// file scans incompletely. It can show a file reached from outside the
     /// asked walks, never that one is unreached.
-    fn scan_resolved(workspace_root: &Path, listing: &WorkspaceListing) -> Option<Self> {
-        Self::scan_edges(workspace_root, listing, false)
+    fn scan_resolved(
+        workspace_root: &Path,
+        listing: &WorkspaceListing,
+        workspace_only: bool,
+    ) -> Option<Self> {
+        Self::scan_edges(workspace_root, listing, false, workspace_only)
     }
 
     fn scan_edges(
         workspace_root: &Path,
         listing: &WorkspaceListing,
         require_complete: bool,
+        workspace_only: bool,
     ) -> Option<Self> {
         let mut roots = Vec::new();
+        let shadowed_trees = shadowed_test_root_trees(
+            workspace_root,
+            listing.rust_files.iter().map(PathBuf::as_path),
+        )
+        .into_iter()
+        .flatten()
+        .collect::<BTreeSet<_>>();
+        let mut package_walks = BTreeMap::new();
+        let mut external_declarers = None;
         for file in &listing.rust_files {
             let source = match read_source(workspace_root, file) {
                 SourceRead::Text(source) => source,
@@ -805,6 +863,25 @@ impl EscapingReach {
             // Without a macro call, a `path` or an `include`, a file can
             // neither declare an escaping edge nor hide one.
             if !source.contains('!') && !source.contains("path") && !source.contains("include") {
+                continue;
+            }
+            // A shadowed integration-test root is never built as a target,
+            // so the edges it and the files only it loads declare load
+            // nothing (#19642). A tree file a package's own targets also
+            // load (`mod bridge;` in `src/lib.rs`) is compiled there, and
+            // its edges stay; so do those of a file no package walk can
+            // rule out. A file another package loads through an escaping
+            // edge is reached by this scan's walk, which follows its edges
+            // from there.
+            if shadowed_trees.contains(file)
+                && !package_target_may_load(
+                    workspace_root,
+                    listing,
+                    file,
+                    &mut package_walks,
+                    &mut external_declarers,
+                )
+            {
                 continue;
             }
             let scan = scan_store(workspace_root).scan(&source);
@@ -828,8 +905,10 @@ impl EscapingReach {
                 }
             }
         }
+        let mut walk = PackageWalk::from_loaded_files(roots);
+        walk.workspace_only = workspace_only;
         Some(Self {
-            walk: PackageWalk::from_loaded_files(roots),
+            walk,
             symlink_targets: listing.symlink_targets.clone(),
         })
     }
@@ -844,6 +923,51 @@ impl EscapingReach {
         });
         !aliased && self.walk.find(workspace_root, targets).is_none() && self.walk.complete
     }
+}
+
+/// Whether a target of a package that could own `file` (an ancestor
+/// manifest, or a package whose crate root sits outside its own directory)
+/// loads it, or may: a manifest that cannot be read and a walk that cannot
+/// prove the file unreached both count as a load. A shadowed
+/// integration-test root is no target, so a file only it names is not
+/// loaded. `file` is anchored at the workspace root.
+fn package_target_may_load(
+    workspace_root: &Path,
+    listing: &WorkspaceListing,
+    file: &Path,
+    walks: &mut BTreeMap<PathBuf, Result<PackageWalk, UnwalkedManifest>>,
+    external_declarers: &mut Option<(BTreeSet<PathBuf>, bool)>,
+) -> bool {
+    let (declarers, declarers_listed) = external_declarers
+        .get_or_insert_with(|| external_root_declarers(workspace_root, Some(listing)))
+        .clone();
+    if !declarers_listed {
+        return true;
+    }
+    let target = [file.to_path_buf()];
+    ancestor_manifest_dirs(workspace_root, file)
+        .into_iter()
+        .map(|dir| lexical(&normalize(&dir)))
+        .chain(declarers)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .any(|dir| {
+            // Asked only because a shadowed tree exists, so the walk stays
+            // inside the workspace; a load it cannot follow there leaves it
+            // incomplete, which counts as a load.
+            match walks.entry(dir.clone()).or_insert_with(|| {
+                PackageWalk::new(workspace_root, &dir).map(|mut walk| {
+                    walk.workspace_only = true;
+                    walk
+                })
+            }) {
+                Ok(walk) => {
+                    walk.find(workspace_root, &target).is_some() || !walk.proves_unreached()
+                }
+                Err(UnwalkedManifest::VirtualWorkspace) => false,
+                Err(UnwalkedManifest::Unknown) => true,
+            }
+        })
 }
 
 /// Workspace-relative package root prefix of an anchored package directory.
@@ -1267,6 +1391,272 @@ fn evidence_roots(
         .collect()
 }
 
+/// The package directory of a file that sits where Cargo autodiscovers an
+/// integration-test root: `<package>/tests/<name>.rs` or
+/// `<package>/tests/<name>/main.rs`.
+fn autodiscovered_test_root_package_dir(file: &Path) -> Option<&Path> {
+    let parent = file.parent()?;
+    let is_tests = |dir: &Path| dir.file_name().and_then(|name| name.to_str()) == Some("tests");
+    if is_tests(parent) {
+        parent.parent()
+    } else if file.file_name().and_then(|name| name.to_str()) == Some("main.rs")
+        && parent.parent().is_some_and(is_tests)
+    {
+        parent.parent().and_then(Path::parent)
+    } else {
+        None
+    }
+}
+
+/// For each shadowed integration-test root among the root-relative `files`
+/// whose module tree resolves completely ([`shadowed_test_root_trees`]): the
+/// `files` that are the root or sit in its tree, in the spelling they were
+/// given in.
+pub(crate) fn loaded_files_in_shadowed_test_root_trees<'a>(
+    workspace_root: &Path,
+    files: impl Iterator<Item = &'a Path>,
+) -> Vec<BTreeSet<&'a Path>> {
+    let anchored = files
+        .map(|file| (lexical(&normalize(&workspace_root.join(file))), file))
+        .collect::<Vec<_>>();
+    shadowed_test_root_trees(workspace_root, anchored.iter().map(|(path, _)| &**path))
+        .into_iter()
+        .map(|tree| {
+            anchored
+                .iter()
+                .filter(|(path, _)| tree.contains(path))
+                .map(|(_, file)| *file)
+                .collect()
+        })
+        .collect()
+}
+
+/// One entry per shadowed integration-test root among `files`
+/// ([`autodiscovered_test_is_shadowed`]): the root with the files its module
+/// tree loads through `mod`, `#[path]` and `include!` edges. Cargo builds
+/// none of these as part of that root, so whether one is compiled depends
+/// only on what else reaches it. A root whose tree does not resolve
+/// completely (a `cfg_attr` or otherwise unresolved `#[path]`, a macro that
+/// may declare modules, a non-literal `include!`, an unreadable file) has no
+/// entry: the tree may load a file the walk cannot name, so nothing is
+/// concluded from it. `files` are anchored at the workspace root, as the
+/// walks spell them, and come back lexically normalised. A missing or
+/// unparsed manifest shadows nothing.
+fn shadowed_test_root_trees<'a>(
+    workspace_root: &Path,
+    files: impl Iterator<Item = &'a Path>,
+) -> Vec<BTreeSet<PathBuf>> {
+    let mut manifests: BTreeMap<PathBuf, Option<toml::Value>> = BTreeMap::new();
+    let roots = files
+        .filter(|file| {
+            let Some(package_dir) = autodiscovered_test_root_package_dir(file) else {
+                return false;
+            };
+            manifests
+                .entry(package_dir.to_path_buf())
+                .or_insert_with(|| {
+                    read_manifest(workspace_root, package_dir)
+                        .ok()
+                        .map(|(_, manifest)| manifest)
+                })
+                .as_ref()
+                .is_some_and(|manifest| {
+                    autodiscovered_test_is_shadowed(manifest, package_dir, file)
+                })
+        })
+        .map(|file| lexical(&normalize(file)))
+        .collect::<BTreeSet<_>>();
+    // No file has this name, so the search runs until the walk is exhausted.
+    let exhaust = [PathBuf::from("\0")];
+    let lexical_root = lexical(&normalize(workspace_root));
+    let canonical_root = std::fs::canonicalize(workspace_root).ok();
+    roots
+        .into_iter()
+        .filter_map(|root| {
+            let mut walk =
+                PackageWalk::from_loaded_files(vec![(root.clone(), ChildAnchor::Directory)]);
+            walk.workspace_only = true;
+            walk.find(workspace_root, &exhaust);
+            if !walk.complete || !walk.unresolved_paths.is_empty() {
+                return None;
+            }
+            // The files as the walk spelled them. `reached` also holds the
+            // canonical spelling of each, which is another path whenever the
+            // root is relative or a symlink sits on the way. A file that a
+            // symlink below the root reaches has a second name the tree
+            // would not hold, so such a tree is not judged.
+            let mut tree = BTreeSet::from([root]);
+            for (file, scan) in &walk.scans {
+                if scan.is_none() {
+                    continue;
+                }
+                let relative = file.strip_prefix(&lexical_root).ok()?;
+                if let (Ok(canonical), Some(canonical_root)) =
+                    (std::fs::canonicalize(file), canonical_root.as_ref())
+                    && canonical != canonical_root.join(relative)
+                {
+                    return None;
+                }
+                tree.insert(file.clone());
+            }
+            // A file that is a target root of its own (a bench, an example,
+            // another test, a build script) has a reading as that target,
+            // which the unbuilt root's `mod` item only overlays. The root
+            // itself is one when another explicit target names its path:
+            // Cargo then builds it under that name.
+            if tree.iter().any(|file| is_target_root(workspace_root, file)) {
+                return None;
+            }
+            Some(tree)
+        })
+        .collect()
+}
+
+/// The files of one shadowed tree ([`loaded_files_in_shadowed_test_root_trees`],
+/// root-relative) that an integration-test target `cargo test` runs loads
+/// through resolved `mod`, `#[path]` and `include!` edges, in the spelling
+/// they were given in. Only the test targets of the shadowed root's own
+/// package are asked ([`running_test_roots`]): that manifest is the one that
+/// leaves the root unbuilt, so its targets are the ones the root's absence
+/// is weighed against. A positive answer, never a proof of absence.
+pub(crate) fn shadowed_tree_files_running_tests_load<'a>(
+    workspace_root: &Path,
+    tree: &BTreeSet<&'a Path>,
+) -> BTreeSet<&'a Path> {
+    let anchored = tree
+        .iter()
+        .map(|file| (lexical(&normalize(&workspace_root.join(file))), *file))
+        .collect::<Vec<_>>();
+    let mut walks = anchored
+        .iter()
+        .filter_map(|(file, _)| {
+            let package_dir = autodiscovered_test_root_package_dir(file)?;
+            let (manifest_text, manifest) = read_manifest(workspace_root, package_dir).ok()?;
+            autodiscovered_test_is_shadowed(&manifest, package_dir, file).then(|| {
+                let mut walk = PackageWalk::from_loaded_files(
+                    running_test_roots(workspace_root, &manifest, &manifest_text, package_dir)
+                        .into_iter()
+                        .map(|root| (root, ChildAnchor::Directory))
+                        .collect(),
+                );
+                // This walk is made only because a shadowed root exists, so
+                // it reads nothing a run without that root would not read:
+                // a file above the workspace stays unread, and what lies
+                // behind it is not found.
+                walk.workspace_only = true;
+                walk
+            })
+        })
+        .collect::<Vec<_>>();
+    anchored
+        .into_iter()
+        .filter(|(file, _)| {
+            let target = [file.clone()];
+            walks
+                .iter_mut()
+                .any(|walk| walk.find(workspace_root, &target).is_some())
+        })
+        .map(|(_, file)| file)
+        .collect()
+}
+
+/// The integration-test roots of one package that `cargo test` builds and
+/// runs with libtest: the declared and discovered `[[test]]` roots
+/// [`evidence_roots`] reads, without the bench, example and build-script
+/// roots. A package with any `[[test]]` entry that spells `test`, `harness`
+/// or `required-features` names none, so a target those keys may switch off
+/// is never taken for a running one.
+fn running_test_roots(
+    workspace_root: &Path,
+    manifest: &toml::Value,
+    manifest_text: &str,
+    package_dir: &Path,
+) -> BTreeSet<PathBuf> {
+    let switched = match manifest.get("test") {
+        None => false,
+        Some(toml::Value::Array(entries)) => entries.iter().any(|entry| {
+            ["test", "harness", "required-features"]
+                .iter()
+                .any(|key| entry.get(key).is_some())
+        }),
+        Some(_) => true,
+    };
+    if switched {
+        return BTreeSet::new();
+    }
+    // An inherited edition decides whether discovery is on, and its lookup
+    // reads root-relative directories only. One that cannot be read names
+    // no running target, rather than passing for a current edition.
+    let inherits_edition = manifest
+        .get("package")
+        .and_then(|package| package.get("edition"))
+        .is_some_and(|edition| !edition.is_str());
+    let anchored_root = lexical(&normalize(workspace_root));
+    let inherited_edition = manifest
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .zip(package_dir.strip_prefix(&anchored_root).ok())
+        .and_then(|(package, relative)| {
+            inherited_workspace_edition(relative, package, |dir| {
+                match read_source(workspace_root, &anchored_root.join(dir).join("Cargo.toml")) {
+                    SourceRead::Text(text) => text.parse::<toml::Table>().ok(),
+                    _ => None,
+                }
+            })
+        });
+    if inherits_edition && inherited_edition.is_none() {
+        return BTreeSet::new();
+    }
+    let mut roots = BTreeSet::new();
+    roots.extend(declared_targets_from_manifest(manifest_text, package_dir).tests);
+    let dir = package_dir.join("tests");
+    if discovers_targets(manifest, || inherited_edition, "autotests", "test") {
+        roots.extend(
+            autodiscovered(&dir)
+                .into_iter()
+                .filter(|root| !autodiscovered_test_is_shadowed(manifest, package_dir, root)),
+        );
+    } else {
+        roots.extend(named_default_roots(
+            workspace_root,
+            manifest.get("test"),
+            &dir,
+        ));
+    }
+    roots
+        .into_iter()
+        .map(|root| lexical(&normalize(&root)))
+        .collect()
+}
+
+/// Whether a manifest above `file` makes it a crate root: a production or
+/// evidence root of the package walk, or the build script. A manifest that
+/// cannot be read as a package counts as one that does, so nothing is
+/// concluded from it.
+fn is_target_root(workspace_root: &Path, file: &Path) -> bool {
+    ancestor_manifest_dirs(workspace_root, file)
+        .into_iter()
+        .any(|package_dir| {
+            let (manifest_text, manifest) = match read_manifest(workspace_root, &package_dir) {
+                Ok(read) => read,
+                // A virtual workspace manifest declares no target.
+                Err(UnwalkedManifest::VirtualWorkspace) => return false,
+                Err(UnwalkedManifest::Unknown) => return true,
+            };
+            let build = manifest
+                .get("package")
+                .and_then(|package| package.get("build"))
+                .and_then(toml::Value::as_str)
+                .unwrap_or("build.rs");
+            lexical(&normalize(&package_dir.join(build))) == *file
+                || production_roots(workspace_root, &manifest, &package_dir)
+                    .iter()
+                    .any(|root| lexical(&normalize(root)) == *file)
+                || evidence_roots(workspace_root, &manifest, &manifest_text, &package_dir)
+                    .contains(file)
+        })
+}
+
 /// Whether an autodiscovered integration-test root (`tests/<name>.rs` or
 /// `tests/<name>/main.rs`) is shadowed: Cargo gives each discovered file the
 /// target name `<name>` and skips it when an explicit `[[test]]` already has
@@ -1432,6 +1822,7 @@ impl PackageWalk {
             complete: true,
             unresolved_paths: Vec::new(),
             follow_unresolved_paths: false,
+            workspace_only: false,
             route_tags: BTreeMap::new(),
             reached_tags: BTreeMap::new(),
             route_walk: None,
@@ -1457,6 +1848,7 @@ impl PackageWalk {
             complete: true,
             unresolved_paths: Vec::new(),
             follow_unresolved_paths: false,
+            workspace_only: false,
             route_tags: BTreeMap::new(),
             reached_tags: BTreeMap::new(),
             route_walk: None,
@@ -1487,6 +1879,7 @@ impl PackageWalk {
             }
             let mut route = Self::from_loaded_files(entries);
             route.follow_unresolved_paths = true;
+            route.workspace_only = self.workspace_only;
             route.route_tags = route_tags;
             Box::new(route)
         });
@@ -1603,10 +1996,12 @@ impl PackageWalk {
             .pending_read_ahead_limit
             .saturating_sub(self.read_ahead.len());
         let others = (READ_AHEAD_FILES - 1).min(room);
+        let workspace_only = self.workspace_only;
         let unscanned = |queued: &&PathBuf| {
             queued.as_path() != file
                 && !self.scans.contains_key(*queued)
                 && !self.read_ahead.contains_key(*queued)
+                && !(workspace_only && outside_workspace(workspace_root, queued))
         };
         // The same order `step` picks in: nearest the target first, or the
         // stack top past the directed bound. Past the bound the queue can be
@@ -1705,13 +2100,18 @@ impl PackageWalk {
                 self.other_phase_roots = None;
                 return false;
             }
-            if !self.read_ahead.contains_key(&file) {
+            let outside = self.workspace_only && outside_workspace(workspace_root, &file);
+            if !outside && !self.read_ahead.contains_key(&file) {
                 self.scan_ahead(workspace_root, target, &file);
             }
-            let read = self
-                .read_ahead
-                .remove(&file)
-                .unwrap_or_else(|| read_module(workspace_root, &file));
+            let read = if outside {
+                // Not read, so what the file holds or loads stays unknown.
+                ModuleRead::Unreadable
+            } else {
+                self.read_ahead
+                    .remove(&file)
+                    .unwrap_or_else(|| read_module(workspace_root, &file))
+            };
             let scan = match read {
                 ModuleRead::Scanned(scan) => Some(scan),
                 ModuleRead::Absent => None,
@@ -2106,6 +2506,18 @@ enum SourceRead {
     Text(String),
     Absent,
     Unreadable,
+}
+
+/// Whether `file`, anchored at the workspace root as the walks spell their
+/// files, lies outside the workspace: not below the root, or below it only
+/// through a leading `..` (a relative root).
+fn outside_workspace(workspace_root: &Path, file: &Path) -> bool {
+    match file.strip_prefix(lexical(&normalize(workspace_root))) {
+        Ok(relative) => relative
+            .components()
+            .any(|component| component == std::path::Component::ParentDir),
+        Err(_) => true,
+    }
 }
 
 /// One module file's read, scanned when it held text.

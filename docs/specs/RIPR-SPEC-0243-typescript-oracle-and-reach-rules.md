@@ -43,6 +43,8 @@ Linked issues:
 - #16353 (getter read straight off `new Class(...)`)
 - #16306 (class method shadowed by a same-key field; rule 28)
 - #16314 (class method replaced by an assignment; rule 29)
+- #18939 (registration loops over literal tables read through their rows;
+  rule 21b)
 - #18873 (prototype method replaced by a module the test loads; rule 29)
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #19460 (class prototype written by its own source file; rule 29. Static
@@ -388,6 +390,119 @@ oracle-eligible related test is guarded, otherwise decided by the unguarded
 tests. A loop over a known non-empty literal keeps its expansion (Rule 13). A
 loop variable or callback parameter named `test`, `it` or `describe` is not
 descended. The dropped-registration disclosure no longer fires for these shapes.
+
+**Rule 21b. A registration loop reads a literal table through its rows (#18939).**
+A `const` bound to an array or object literal carries the literal's shape:
+arrays element by element, objects property by property, constants as truthy or
+falsy, and everything else (a call, a name, a spread, a hole, a computed,
+repeated or `__proto__` key, an accessor, an object with an own `length`,
+`toString`, `toLocaleString` or `valueOf` key, since a `.length` read or a
+`join` would reach it) as unknown. A `for...of` over that
+name, over `Object.entries`/`keys`/`values` of it or over an inline literal, or
+a `.forEach` over that name or an inline literal, binds each name of its header
+pattern to the values it takes across the rows; a name with a default, a rest
+element, or a key the pattern reads twice (`{ cases, cases: alias }`) stays
+unknown, as does every name of an object pattern holding a computed or
+numeric key (`{ cases, [k]: other }`, `{ '1': cases, 1: other }`), and a `.forEach` callback that
+declares more than the row and its index, or a rest, binds nothing, since
+the further parameter is the array itself. A loop over such a binding is
+read only when every row fits its header pattern (an array for an array
+pattern, anything but a falsy or unknown value for an object pattern), since
+a row that does not throws while the file is collected, so a loop whose
+known rows do not fit its header is not walked as running and binds no name; a table is read only by statements after its
+declaration; and an
+`import r = t.x` alias anywhere in the file withholds every table. Two
+readings follow, and both
+need the values to be known:
+
+- a loop over such a binding (`for (const [a, b, todo] of cases)`, where
+  `cases` came from `for (const [platform, cases] of Object.entries(globs))`)
+  is known to run when one of the arrays it can hold has a row, so it is walked
+  as a loop over a known non-empty literal instead of guarded under Rule 21;
+- an `if (flag)` or `if (!flag)` around a registration is decided per arm: the
+  arm some row takes is walked without a guard, and the other arm stays guarded
+  under Rule 20. Inside a decided arm only bindings with one value are still
+  read, because which rows reached the arm is not tracked, so a second flag
+  test or a loop over a per-row binding inside it is guarded again.
+
+Both readings take the values from the rows that reach the registration
+(review of #19085). A loop over a per-row binding runs only on the enclosing
+rows whose value has items, so inside it the other names of those rows keep
+only those rows' values, and a name with several values bound by any other
+loop is no longer read: `for (const [run, cases] of [[false, [row]], [true,
+[]]])` around `for (... of cases) { if (run) it(...) }` stays guarded, since no
+one row both sets `run` and has a case. A `for (var ...)` header binds no known
+values: a `var` is one variable for every pass, and a deferred `describe`
+callback reads it after the last pass. A `.forEach` whose callback is a
+generator is not walked, since `forEach` discards the generator without running
+its body.
+
+The literal says what runs only while the file leaves it as written. One pass
+over the file records how each name is used, and every use is unsafe unless
+listed (an allowlist). For the first-level reading of Rule 13 (the table is not
+empty) the container must be untouched: no member write, `delete`, mutating or
+unrecognized method call, rebinding, alias, or use as an argument; reads of
+`.length`, index reads, `includes`/`indexOf`/`join`, `slice`/`concat`/`flat`/
+`at`, `push`/`unshift` (which only add), a spread (`[...rows]`), and
+`JSON.stringify(rows)`, `Array.from(rows)`, `Object.freeze(rows)` and
+`console.log(rows)` with that one argument are allowed. The method rules name
+the array built-ins, so a table bound to an object, or a binding with an object
+among its values, is withheld once the file calls any method by name on it:
+an object literal can define its own `includes` (review of #19085). A file
+with a backslash anywhere runs the pass whatever its loops look like, since
+`rows.forE\u0061ch(...)` is `forEach`. A callback method (`forEach`, `map`, `filter`,
+`find`, `some`, `every`, `flatMap`, `reduce`, ...) is allowed only with a
+callback written in place that declares no parameter for the array the runtime
+passes last (at most element and index; accumulator, element and index for
+`reduce`; no rest). A computed method call (`rows["pop"]()`), a member used as
+a template tag, `expect(rows)` and `it.each(rows)` are unrecognized uses. The
+built-ins are trusted by name, so a file that declares or imports `Object`,
+`JSON`, `Array` or `console`, writes a member of one (`Object.entries = ...`),
+uses one as a value (`Object = ...`, `const O = Object`,
+`vi.spyOn(Object, "entries")`; naming the constructor in `expect.any(Array)`,
+`expect(x).toBeInstanceOf(Array)`, `new Array(2)`, `Array(2)`,
+`x instanceof Object`, `typeof Object` or a type position is not such a use),
+reads its `prototype` other than as `X.prototype.method.call(...)` /
+`.apply(...)` or reads a computed member of one, uses `globalThis`, `global`,
+`window` or `self` as a value, or roots a member chain at one that names a
+built-in, `eval`, `Function` or `Reflect` in any link, has a computed link, or
+starts with another name of the global object (`frames`, `top`, `parent`,
+`opener`, `document`; `globalThis.fetch = ...` and `window.location.href` are
+ordinary), reads a `constructor`, `__proto__`,
+`getPrototypeOf` or `setPrototypeOf` member of anything other than
+`expect(name.member...)` over a plain member chain or
+`expect(Object.getPrototypeOf(x))`, uses `stubGlobal`
+other than as `x.stubGlobal("name", ...)` with an ordinary literal name, or
+reads `arguments`, withholds every table. `console` is the exception:
+declaring, spying on, aliasing or writing it (`vi.spyOn(console, "warn")`)
+withholds only the tables handed to a `console.*` call. This is a screen,
+not a proof: a built-in replaced from another module or a setup file, or
+through a spelling built to hide it (`vm.runInThisContext`, a string
+assembled at run time), is outside the static model. For the row readings above the
+contents must also be untouched: the name is declared once in the file,
+iterated at most once, and its elements are reached no other way. `eval`,
+`Function` or a `with` statement anywhere in the file withholds every table.
+The pass is scope-blind on purpose: a same-named local counts against the
+table.
+
+A statement that can leave its statement list early (a `return`, or a
+`continue`/`break` that targets an enclosing loop or a label outside the
+statement; nested function bodies are not entered, and `done: { break done; }`
+ends only its own block) guards every later registration in that list with
+`no earlier exit at <statement>`: `if (row.skip) continue;` may skip the
+registration on every pass. A registration written before the exit keeps the
+first-level credit of Rule 13, since the first pass reaches it. The row
+readings above need every row, so a `for...of` whose body can end the loop
+early (a `break` that targets it, a labeled jump, a `return`) binds no known
+values: `if (run) { it(...) } break;` and `if (stop) { break; } else { it(...) }`
+stay guarded. A `throw` is not an exit here: it fails the file's collection,
+which the run reports.
+
+Before this rule a table emptied by `rows.length = 0`, `rows.splice(0)` or a
+`delete`, and a registration behind `continue`, `break` or an early `return`,
+were credited and could read `exposed` with no test registered. They now read
+as Rule 21 loops do: reach yes, `static_unknown`, with the
+`typescript_conditional_registration` limitation naming the guard.
 
 **Rule 21a. A `#private` class method is an owner whose reach is unknown (#10440).**
 A direct ordinary method of a top-level class declared with a `#name` key is extracted as an owner named with its
@@ -2218,6 +2333,136 @@ StaticUnknown families always pass it.
   or string names the changed call. Either operand can read a side channel,
   so `expect(1).toBe(log.length)` keeps its existing reading. A separate
   assertion in the same test can still establish observation.
+
+  **Spied method (#18782).** A spy made in place on one method records only
+  calls of that method. The rule applies when the observed expression is a
+  plain state read rooted at a test local that the test body declares once
+  with `const` and initializes by `spyOn(receiver, 'method')`,
+  `mock.method(receiver, 'method')`, `sinon.spy(receiver, 'method')` or
+  `sinon.stub(receiver, 'method')` (a plain receiver path, a literal method
+  name, exactly two arguments, the factory call first in the initializer),
+  and the test body names the receiver's root identifier nowhere else. The
+  rest of the test file (hooks, helpers, module statements, other tests) is
+  read as an allow-list: outside comments and literal text, every mention of
+  that root is the receiver of a dotted in-place spy call (`vi.spyOn(`,
+  `jest.spyOn(`, `sinon.spy(`, `sinon.stub(`, `mock.method(`) with one more
+  plain argument; exactly one of them is the observed local's own initializer,
+  and every other one is a whole expression statement left bare, silenced
+  (`.mockImplementation(() => {})`, `.mockReturnValue(undefined)`) or
+  restored, cleared or reset. A sibling spy bound to a name or wrapped in
+  another expression, a spy given any other implementation, an assignment to
+  one of the root's methods, the root handed to other code, the root's name
+  anywhere in literal text or a comment (a module specifier such as
+  `node:console` reaches it under another name), a backslash escape in code,
+  a word of indirect access (`eval`, `Function`, `constructor`, `prototype`,
+  `__proto__`, `this`, `Reflect`, `Proxy`, `globalThis`, `window`, `global`,
+  `self`, `document`, `top`, `parent`, `frames`, `require`, `module`,
+  `setTimeout`, `setInterval`, `stubGlobal`, `defineProperty`,
+  `getPrototypeOf` and their siblings, `importActual`, `requireActual`,
+  `createRequire`, `extend`, `toSatisfy`), a dynamic `import(..)` or
+  `import.meta`, a local declaration named like a spy framework (`vi`,
+  `jest`, `sinon`, `mock`, `spyOn`), or non-ASCII literal text keeps the
+  reading. The parsed file must also pass a name allow-list: every identifier
+  it reads is bound in an enclosing scope of the file (an import that is not
+  type-only, a declaration, a parameter) or is a test-runner or value global
+  (`describe`, `it`, `test`, `expect`, `assert`, `vi`, `jest`, `sinon`,
+  `mock`, the hook names, `console`, `undefined`, `NaN`, `Infinity`, `Math`,
+  `JSON`, `Number`, `String`, `Boolean`, `Array`, `Error`); every
+  module it loads is a relative path or `vitest`, `@jest/globals`, `sinon`,
+  `chai`, `node:test` or an assert module; and it holds no `this`, `super`,
+  `with`, ambient `declare`, overload signature, namespace, re-export,
+  `import =`, computed property key, parameter default that reads a name or
+  holds a function, or member access whose key is not a number literal. A name
+  the file does not bind could be the global object under another name. Both
+  files are read through one more check: the text mask the textual scans use
+  must agree with the parser, byte for byte, about what is code (every
+  comment and string body blanked, everything outside comments, strings,
+  regexes and templates unchanged), so a `/` or a quote the mask misjudges
+  cannot hide a statement from them. The test file also spells no `try`,
+  `catch`, `finally`, `then`, `allSettled`, `rejects`, `throws` or
+  `toThrow`, and `Promise` is not a known global. A
+  framework object (`vi`, `jest`, `sinon`, `mock`, `chai`) appears only as
+  `name.member` with a member that makes, restores or resets spies (`spyOn`,
+  `fn`, `spy`, `stub`, `method`, `restore`, `restoreAll`, `reset`,
+  `restoreAllMocks`, `clearAllMocks`, `resetAllMocks`) or `expect`/`assert`,
+  and a package import keeps a known name: a spy registry or a fake clock
+  can observe a sibling call. A value imported from a relative module is only
+  called (`run(2)`, `new Cart()`), never stored, passed or turned into text,
+  and no relative module is imported as a namespace. A callback handed to a
+  runner function (`test`, `it`, `describe`, `suite`, a hook, or a chain from
+  one such as `test.each(rows)`) takes no parameter: a runner context can
+  carry the captured console output. Neither file holds a class, a named
+  function expression, or a function expression or arrow anywhere but as the
+  whole initializer of a variable or (test file only) written directly as an
+  argument of a runner function, or as an empty parameterless argument of
+  any call (a library may run a callback from deep inside its own recursion,
+  as `JSON.stringify(nested, replacer)` does); no call goes through a parameter or a plain variable; and
+  the functions a file names do not call one another in a cycle. The owner's
+  functions call no function of the file or of a relative module at all. A
+  recursion can sit one call away from a stack overflow, and the deleted call
+  would be that call. Neither file holds a loop (`for`, `for..in`,
+  `for..of`, `while`, `do`), and a runner function takes a string title and
+  callbacks only: a loop sets how long a test runs, and a time limit
+  (`test('t', fn, 400)`, `{ timeout: 400 }`) can turn the cost of the deleted
+  console call into a different result. For the same reason the
+  changed line is at most 240 bytes and each file at most 64 KiB. So
+  does an observed local that leaves the assertions: each of its mentions in
+  the file must be its one `const` declaration or a read inside an `expect`
+  or `assert` call. The same holds for a test file
+  that cannot be read. Files other than the owner's and the test's are not
+  read; a setup file that forwards one receiver method to another is a
+  declared limit. The
+  call record then confirms the changed side effect only when the changed
+  statement may move it. It cannot when the changed line is one whole call
+  statement (`callee.path(..)` and nothing else) that does not spell the
+  method name, is ASCII, holds no flow or loop word (`throw`, `await`,
+  `yield`, `delete`, `break`, `continue`, `for`, `while`, `do`, `of`, `in`,
+  `with`), assignment, update, template or generic, non-null or tagged call,
+  keeps the callee and its `(` on one line, and is a `console.log`, `info`,
+  `debug`, `warn` or `error` call while the spy is on another `console`
+  method, with arguments that are only string, number, `true`, `false` or
+  `null` literals and no `%` (a `%j` format can throw), in an owner file that
+  uses `console` only as the receiver of direct calls. That file must also
+  pass the name allow-list above, spell no word of indirect access, no
+  `toString` and no stack word (`stack`, `trace`, `captureStackTrace`,
+  `prepareStackTrace`: a deleted line shifts later line numbers), hold no
+  backslash in code or non-ASCII literal text, and keep every code line a
+  whole statement: a lone `;`, or a line that begins with a name, a quote or
+  `}` and ends with `;`, `{` or `}`. A brace-less `if`, `else` or loop head
+  would take the next statement once the call is deleted, and a line without
+  its semicolon could join the next one, so the changed line itself ends
+  with `;`. The file holds no template literal (the changed line could be
+  text inside one), no `try`, `catch`, `finally`, `then`, `async`, `await`,
+  `yield` or `Promise` (a handler or a rejection can absorb a stack overflow
+  and so measure how deep a recursion got, which one call fewer per frame
+  moves) and no class. A name declared as a function, or bound to one, is only called
+  there too (`String(run)` is its source text), and every function
+  expression or arrow in the owner's file is the whole initializer of a
+  variable: one held by an array, an object or an argument list is readable
+  through its holder, and the inner name of a function expression reads it
+  as well. An argument that is a name, a member read, an operator, a
+  spread or a nested call can throw on the test's input, and so can a helper
+  or a global conversion (`BigInt('x')`), so each keeps the
+  reading. A computed or call-result callee, a `new`, a method on any other
+  receiver (including `this` and `super`), any other `console` method
+  (`trace`, `assert`, `table` and the timers write through `error`, `warn` or
+  `log`), any bare callee, an unreadable file,
+  an assertion that combines two records, a spy declared outside the test
+  body (a hook or module scope), and a spy whose target is not one literal
+  method keep the reading above. A
+  chain after the factory call (`.mockImplementation(..)`) does not change
+  the target. The assertion reads the spy itself or its call record
+  (`mock`, `calls`, `callCount`, `called`, `notCalled`, `calledOnce`,
+  `calledTwice`, `calledThrice`, `args`); a test file that spells an order
+  or stack member (`invocationCallOrder`, `callId`, `calledBefore`, `stack`
+  and the like) keeps the reading, because a silenced sibling spy shares
+  that counter. Outside the static model is a file other than the
+  owner's and the test's (a
+  setup file, a module either one imports) that forwards one method of the
+  receiver to another. Only
+  credit is withdrawn: `expect(warn.mock.calls.length)` after
+  `vi.spyOn(console, 'warn')` cannot notice deleting `console.log(..)`, so
+  the finding reads `weakly_exposed`.
 
 **Rule 6. Value-family references match whole identifiers.** In the value
 branch, "references the owner" and "contains a changed token" mean a whole

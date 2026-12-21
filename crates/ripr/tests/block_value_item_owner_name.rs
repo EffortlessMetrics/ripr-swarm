@@ -125,7 +125,14 @@ fn a_call_outside_the_items_block_still_reaches_the_owner() -> Result<(), String
             "{{ {ITEM} assert_eq!(super::render(100), 10); assert_eq!(super::render(99), 0); }}"
         ),
     ] {
-        assert_eq!(class_of(&body)?, ExposureClass::Exposed, "{body}");
+        // #19523: a pin in the item's block may run the block's `render`, so
+        // only the qualified calls keep the pair (#19595 tracks the re-import).
+        let exposed = body.contains("super::render(");
+        assert_eq!(
+            class_of(&body)? == ExposureClass::Exposed,
+            exposed,
+            "{body}"
+        );
     }
     Ok(())
 }
