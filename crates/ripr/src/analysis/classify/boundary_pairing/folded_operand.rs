@@ -396,8 +396,15 @@ fn method_discards(method: &ast::MethodCallExpr, child: &ra_ap_syntax::SyntaxNod
         ("clamp", [low, high]) => {
             // One literal spelled twice: a sign or suffix difference is not read.
             let spelled = |expr: &ast::Expr| {
-                matches!(expr, ast::Expr::Literal(_))
-                    .then(|| expr.syntax().text().to_string().replace('_', ""))
+                let literal = match expr {
+                    ast::Expr::PrefixExpr(prefix)
+                        if prefix.op_kind() == Some(ast::UnaryOp::Neg) =>
+                    {
+                        matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+                    }
+                    other => matches!(other, ast::Expr::Literal(_)),
+                };
+                literal.then(|| expr.syntax().text().to_string().replace(['_', ' '], ""))
             };
             spelled(low).is_some() && spelled(low) == spelled(high)
         }
