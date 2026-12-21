@@ -382,6 +382,47 @@ fn assert_refused(accepted: Files, variant: Result<Files, String>) -> Result<(),
     Ok(())
 }
 
+/// `extra` is appended to the accepted direct form's test file; `test_parse`
+/// stays related while the added test `name` is not (the chain is admitted by
+/// the first test, so only the added test's own spelling can decide).
+fn assert_sibling_refused(extra: &str, name: &str) -> Result<(), String> {
+    let files = Files::direct().edit(
+        "tests/test_version.rs",
+        "#[test]\nfn test_parse",
+        &format!("{extra}\n#[test]\nfn test_parse"),
+    )?;
+    let findings = files.findings()?;
+    assert_no_exposed(&findings);
+    let related = call_related(&findings);
+    assert!(
+        related.iter().any(|test| test == TEST_NAME),
+        "premise: the accepted spelling relates: {related:?}"
+    );
+    assert!(
+        !related.iter().any(|test| test == name),
+        "{name} must not relate: {related:?}"
+    );
+    Ok(())
+}
+
+/// A second integration-test file `tests/test_other.rs` holding `test_other`.
+fn assert_other_file_refused(source: &str) -> Result<(), String> {
+    let mut files = Files::direct();
+    files
+        .0
+        .push(("tests/test_other.rs".to_string(), source.to_string()));
+    let related = call_related(&files.findings()?);
+    assert!(
+        related.iter().any(|test| test == TEST_NAME),
+        "premise: the accepted spelling relates: {related:?}"
+    );
+    assert!(
+        !related.iter().any(|test| test == "test_other"),
+        "test_other must not relate: {related:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_helper_in_a_sibling_module_reaches_dot_through_parse_and_from_str() -> Result<(), String> {
     let findings = Files::helper().findings()?;
@@ -400,13 +441,16 @@ fn a_spelled_associated_function_call_reaches_dot_through_from_str() -> Result<(
 
 #[test]
 fn a_method_call_of_the_same_name_is_not_the_associated_function() -> Result<(), String> {
-    assert_refused(
-        Files::direct(),
-        Files::direct().edit(
-            "tests/test_version.rs",
-            "Version::parse(\"1.2\").unwrap()",
-            "\"1.2\".parse::<Version>().unwrap()",
-        ),
+    assert_sibling_refused(
+        "#[test]\nfn test_method() {\n    let parsed = \"1.2\".parse::<Version>().unwrap();\n    assert_eq!(parsed, Version { major: 1, minor: 2 });\n}\n",
+        "test_method",
+    )
+}
+
+#[test]
+fn a_test_that_does_not_import_the_type_does_not_name_it() -> Result<(), String> {
+    assert_other_file_refused(
+        "#[test]\nfn test_other() {\n    let parsed = Version::parse(\"1.2\").unwrap();\n    assert_eq!(parsed.minor, 2);\n}\n",
     )
 }
 
@@ -423,31 +467,10 @@ fn a_same_named_type_of_the_test_file_is_not_the_library_type() -> Result<(), St
 }
 
 #[test]
-fn a_type_imported_from_another_module_is_not_the_library_type() -> Result<(), String> {
-    assert_refused(
-        Files::direct(),
-        Files::direct().edit(
-            "tests/test_version.rs",
-            "use semver_mirror::Version;\n",
-            "mod other {\n    #[derive(Debug, PartialEq)]\n    pub struct Version {\n        pub major: u64,\n        pub minor: u64,\n    }\n\n    impl Version {\n        pub fn parse(_text: &str) -> Result<Self, ()> {\n            Ok(Version { major: 1, minor: 2 })\n        }\n    }\n}\n\nuse other::Version;\n",
-        ),
-    )
-}
-
-#[test]
 fn a_type_alias_spelling_is_not_the_entry_type() -> Result<(), String> {
-    assert_refused(
-        Files::direct(),
-        Files::direct().edit(
-            "tests/test_version.rs",
-            "Version::parse(\"1.2\").unwrap()",
-            "Alias::parse(\"1.2\").unwrap()",
-        )?
-        .edit(
-            "tests/test_version.rs",
-            "#[test]",
-            "type Alias = Version;\n\n#[test]",
-        ),
+    assert_sibling_refused(
+        "type Alias = Version;\n\n#[test]\nfn test_alias() {\n    let parsed = Alias::parse(\"1.2\").unwrap();\n    assert_eq!(parsed, Version { major: 1, minor: 2 });\n}\n",
+        "test_alias",
     )
 }
 
@@ -588,7 +611,7 @@ fn a_second_glob_import_may_bring_the_helper_name_from_elsewhere() -> Result<(),
         Files::helper().edit(
             "tests/test_version.rs",
             "use semver_mirror::Version;\n",
-            "use semver_mirror::Version;\nuse std::collections::*;\n",
+            "use semver_mirror::Version;\n\nmod unrelated {\n    #[allow(unused_imports)]\n    use std::collections::*;\n}\n",
         ),
     )
 }

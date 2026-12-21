@@ -1594,9 +1594,6 @@ fn resolve_multi_caller(
         // A test that calls the callee itself reaches it by a path of its
         // own, so it counts as reached (a test is never a hop).
         let is_test = caller.source_role.registers_executable_test();
-        if std::env::var("RIPR_DBG_CHAIN").is_ok() {
-            eprintln!("DBGMULTI callee={callee_name} caller={} file={:?} hops={} is_test={is_test} entries={:?} reached_by_tests={}", caller.name, caller.file, chain.hops.len(), entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>(), tests_call_any(index, &entries));
-        }
         if is_test || tests_call_any(index, &entries) {
             reached.push((chain, is_test));
         }
