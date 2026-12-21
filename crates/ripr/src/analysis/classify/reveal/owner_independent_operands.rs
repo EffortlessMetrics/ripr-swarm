@@ -31,19 +31,26 @@ pub(super) fn compares_only_owner_independent_values(text: &str, body: &str) -> 
     let Some([left, right]) = assertion_comparison_operands(text) else {
         return false;
     };
-    let body = Body(mask_comments_and_strings(body));
+    let body = Body {
+        raw: body,
+        masked: mask_comments_and_strings(body),
+    };
     let assertion = mask_comments_and_strings(text);
     [left, right]
         .into_iter()
         .all(|operand| body.independent(operand, &assertion, 0))
 }
 
-/// The masked test body.
-struct Body(String);
+/// The test body and its masked text, which keeps the raw byte offsets.
+struct Body<'a> {
+    raw: &'a str,
+    masked: String,
+}
 
-impl Body {
-    /// Whether `operand`, read inside `reading` (the assertion, or the
-    /// initializer that names it), holds no value an owner call can write.
+impl Body<'_> {
+    /// Whether the raw `operand`, read inside the masked `reading` (the
+    /// assertion, or the initializer that names it), holds no value an owner
+    /// call can write.
     fn independent(&self, operand: &str, reading: &str, depth: usize) -> bool {
         let masked = mask_comments_and_strings(operand);
         if masked.len() != operand.len()
@@ -115,18 +122,25 @@ impl Body {
         if depth >= MAX_BINDING_DEPTH || matches!(name, "self" | "mut" | "ref" | "as" | "move") {
             return false;
         }
-        if word_count(&self.0, name) != 1 + word_count(reading, name) {
+        if word_count(&self.masked, name) != 1 + word_count(reading, name) {
             return false;
         }
-        let Some(initializer) = single_let_initializer(&self.0, name) else {
+        // The raw initializer keeps its strings, so an inline capture
+        // (`let shown = format!("{c:?}");`) is still seen.
+        let Some(range) = single_let_initializer(&self.masked, name) else {
             return false;
         };
-        self.independent(initializer, initializer, depth + 1)
+        let (Some(raw), Some(masked)) = (self.raw.get(range.clone()), self.masked.get(range))
+        else {
+            return false;
+        };
+        self.independent(raw, masked, depth + 1)
     }
 }
 
-/// The initializer of the one `let name = ..;` in the masked `body`.
-fn single_let_initializer<'a>(body: &'a str, name: &str) -> Option<&'a str> {
+/// The byte range of the initializer of the one `let name = ..;` in the
+/// masked `body`.
+fn single_let_initializer(body: &str, name: &str) -> Option<std::ops::Range<usize>> {
     let mut found = None;
     let mut at = 0usize;
     while let Some((start, word)) = next_word(body, at) {
@@ -149,7 +163,7 @@ fn single_let_initializer<'a>(body: &'a str, name: &str) -> Option<&'a str> {
             return None;
         }
         let value_start = body.len() - value.len();
-        found = Some(&body[value_start..value_start + statement_end(value)?]);
+        found = Some(value_start..value_start + statement_end(value)?);
     }
     found
 }
@@ -172,15 +186,18 @@ fn statement_end(text: &str) -> Option<usize> {
 }
 
 /// A `{name}` / `{name:?}` capture inside a string of `operand`, which the
-/// masked text hides.
+/// masked text hides. Masking keeps byte offsets and `{` is one byte, so the
+/// two texts align at each `{`; the capture's name may be any identifier
+/// start, ASCII or not (`{σ:?}`).
 fn inline_capture(operand: &str, masked: &str) -> bool {
-    let (raw, shown) = (operand.as_bytes(), masked.as_bytes());
-    raw.iter().enumerate().any(|(at, byte)| {
-        *byte == b'{'
+    let shown = masked.as_bytes();
+    operand.char_indices().any(|(at, ch)| {
+        ch == '{'
             && shown.get(at) != Some(&b'{')
-            && raw
-                .get(at + 1)
-                .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'_')
+            && operand[at + 1..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_alphabetic() || next == '_')
     })
 }
 

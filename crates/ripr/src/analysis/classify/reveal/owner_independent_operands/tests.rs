@@ -36,6 +36,11 @@ fn literal_values_and_fresh_literal_locals_are_owner_independent() {
             "let other = Bag { items: vec![20] };\n    let moved = other;",
             "assert_eq!(moved.items, vec![20]);",
         ),
+        // An initializer string without a capture.
+        (
+            r#"let shown = format!("{:?}", vec![20]);"#,
+            r#"assert_eq!(shown, "[20]");"#,
+        ),
         ("", "assert_eq!(vec![20], vec![20]);"),
         ("", "assert_eq!(Some(String::new()), None);"),
     ] {
@@ -75,6 +80,16 @@ fn any_value_that_may_hold_the_owner_state_keeps_the_plain_verdict() {
         (
             fresh,
             r#"assert_eq!(format!("{other:?}"), format!("{:?}", c));"#,
+        ),
+        // An inline capture in a local's initializer, and one naming a
+        // non-ASCII receiver.
+        (
+            r#"let shown = format!("{c:?}");"#,
+            "assert_eq!(shown, String::new());",
+        ),
+        (
+            "let mut σ = Bag::new();\n    σ.add(20);",
+            r#"assert_eq!(format!("{σ:?}"), String::new());"#,
         ),
         // A local the test also hands to a call, declares twice, binds `mut`,
         // annotates or never binds.
