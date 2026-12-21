@@ -1376,6 +1376,38 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
             "job {job} must be guarded against nonrequest labels: {violations:?}"
         );
     }
+    // #19868: dropping the refusal hygiene, or widening it beyond an admission
+    // failure, must fail the contract so a refused request keeps its label
+    // only by an explicit contract change.
+    let hygiene_dropped =
+        workflow.replace("admission-refusal-hygiene:", "admission-refusal-removed:");
+    assert_ne!(
+        hygiene_dropped, workflow,
+        "fixture must rename the hygiene job"
+    );
+    assert!(
+        routed_rust_ready_event_contract_violations(&hygiene_dropped)
+            .iter()
+            .any(|violation| violation.contains("admission-refusal-hygiene job must")),
+        "removing refusal hygiene must fail the contract: {:?}",
+        routed_rust_ready_event_contract_violations(&hygiene_dropped)
+    );
+    let hygiene_widened = workflow.replacen(
+        "needs.admission.result == 'failure'",
+        "needs.admission.result == 'success'",
+        1,
+    );
+    assert_ne!(
+        hygiene_widened, workflow,
+        "fixture must widen the hygiene guard"
+    );
+    assert!(
+        routed_rust_ready_event_contract_violations(&hygiene_widened)
+            .iter()
+            .any(|violation| violation.contains("only on an admission failure")),
+        "running hygiene on admission success must fail the contract: {:?}",
+        routed_rust_ready_event_contract_violations(&hygiene_widened)
+    );
 }
 
 #[test]

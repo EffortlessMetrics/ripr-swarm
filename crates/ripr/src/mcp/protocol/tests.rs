@@ -1109,7 +1109,7 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // description's contradicting "Call this first". #18022: the refresh
     // description's cancellation sentence (was "A cancelled attempt still
     // commits ...") grew by 14 bytes, inside its 1185 ceiling.
-    assert_eq!(total, 10861);
+    assert_eq!(total, 10727);
     Ok(())
 }
 

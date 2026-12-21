@@ -10192,6 +10192,21 @@ tests = [
   "crates/ripr/src/analysis/classify/text/error_variant/tests.rs::changed_error_variant_is_opaque_when_the_two_readers_disagree",
   "crates/ripr/src/analysis/classify/text/error_variant/tests.rs::err_constructor_must_be_a_whole_code_segment",
   "crates/ripr/src/analysis/extract/mask/tests.rs::string_delimiter_quotes_count_only_delimiters",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_pin_of_a_third_variant_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_negative_assertion_on_the_removed_variant_keeps_its_reading",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_removed_variant_still_returned_by_another_exit_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_removed_variant_still_produced_by_a_called_helper_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_removed_line_of_another_enum_is_not_the_old_variant",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_removed_variant_reaching_the_pin_through_another_route_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_pin_where_an_opaque_guard_leaves_the_exit_untaken_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_pin_is_credited_only_when_the_exit_is_first_and_the_input_enters_it",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_a_statement_before_the_guard_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_a_guard_that_is_the_first_statement_of_a_multi_line_owner_is_credited",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_a_different_variant_that_is_only_a_name_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_an_inequality_on_the_removed_variant_in_the_same_test_stays_below_exposed",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -10215,6 +10230,7 @@ code = [
   "crates/ripr/src/analysis/classify/flow.rs",
   "crates/ripr/src/analysis/classify/propagation_witness.rs",
   "crates/ripr/src/analysis/seam_inventory.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0106-error-seam-unwrap-err-variant-binding.md",
@@ -18237,6 +18253,9 @@ spec = "docs/specs/RIPR-SPEC-0224-examined-test-miss-evidence.md"
 tests = [
   "fixtures/rust_slice_table_boundary",
   "crates/ripr/src/output/related_test_role_tests.rs::miss_mutation_never_changes_a_contributing_rows_eligibility",
+  "crates/ripr/src/analysis/language/python/local_helper_reach_tests.rs::a_helper_reaches_only_the_tests_that_can_name_it",
+  "crates/ripr/src/analysis/language/python/local_helper_reach_tests.rs::any_route_to_a_local_definition_keeps_the_helper_reach",
+  "crates/ripr/src/analysis/language/python/local_helper_reach_tests.rs::setup_the_runner_calls_reaches_every_test",
   "crates/ripr/src/output/related_test_role_tests.rs::examined_only_rows_are_excluded_whatever_miss_they_carry",
   "crates/ripr-contract/src/domain/typescript_preview_related_test/preview_row_selection_tests.rs::an_exposed_headline_abstains_only_when_distinct_rows_tie_on_rank",
   "crates/ripr/src/output/related_test_role_tests.rs::a_pre_field_artifact_keeps_every_row_eligible",

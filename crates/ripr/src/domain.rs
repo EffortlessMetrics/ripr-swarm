@@ -305,6 +305,18 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
     "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
 );
 
+/// Route-specific Python static-limit `(cause, next step)` pairs the producer
+/// records on a finding's `missing` lines. Surfaces that show a limitation's
+/// reason and recovery read this before the limit kind's generic vocabulary
+/// (#19934).
+pub(crate) fn python_static_limit_guidance(
+    missing: &[String],
+) -> Option<(&'static str, &'static str)> {
+    [PYTHON_CALL_ARGUMENT_LIMIT, PYTHON_CASE_ID_LIMIT]
+        .into_iter()
+        .find(|(cause, _)| missing.iter().any(|line| line.starts_with(cause)))
+}
+
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
