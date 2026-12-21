@@ -31,6 +31,7 @@ use crate::domain::{
 use crate::output::gap_decision_ledger::{GapAnchor, GapRecord};
 #[cfg(feature = "lang-typescript")]
 use crate::output::typescript_packet_projection::typescript_canonical_gap_id;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -1936,6 +1937,7 @@ fn error_variant_entry() -> ClassifiedSeam {
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     let class = classify_seam(&seam, &evidence);

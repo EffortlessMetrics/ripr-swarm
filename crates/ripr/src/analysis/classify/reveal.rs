@@ -231,6 +231,15 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// `log::` sink the test installs before calling the owner.
     pub(in crate::analysis) captured_log_exact_membership_confirms:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #18663: whether the test's every owner call provably runs the changed
+    /// unconditional `return Err(..)` line: the line is the first statement
+    /// of a readable integer-comparison `if` that is a top-level statement of
+    /// the owner, nothing before it can leave the owner, and each owner call's
+    /// literal input makes the condition true. Such an input returns the old
+    /// line's variant on the old code and the new line's on the new code, so
+    /// a pin of the old variant passes before and fails after. Unknown or
+    /// undecidable is false.
+    pub(in crate::analysis) removed_exit_entered: &'a dyn Fn(&TestSummary) -> bool,
     /// #16227: an owner-established non-reflexive or hand-written-equality
     /// authority admits this copy self-comparison for the current probe.
     pub(in crate::analysis) self_copy_comparison_admitted:
@@ -298,6 +307,7 @@ fn reveal_evidence_closed_constant(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -358,6 +368,7 @@ fn reveal_evidence_with_exit(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
         },
         None,
@@ -437,6 +448,7 @@ fn reveal_evidence_proximity_reach_pinning(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
             self_copy_comparison_admitted: &|_, _| false,
             out_parameter_read: &|_, _| None,
         },
@@ -838,23 +850,6 @@ fn collection_observer_confirms(
     ) && binding_reaches(test, assertion, receiver)
 }
 
-/// #19658 / #19093: whether `assertion` is the test's last oracle row.
-/// Matched by `(line, text)` so callers may pass a clone not borrowed from
-/// `test.assertions`. On the maximum line, only the last vector entry counts;
-/// earlier same-line rows are not last.
-fn oracle_fact_is_test_last_assertion(test: &TestSummary, assertion: &OracleFact) -> bool {
-    let Some(max_line) = test.assertions.iter().map(|row| row.line).max() else {
-        return false;
-    };
-    if assertion.line < max_line {
-        return false;
-    }
-    test.assertions
-        .iter()
-        .rfind(|row| row.line == max_line)
-        .is_some_and(|tail| tail.line == assertion.line && tail.text == assertion.text)
-}
-
 /// #19097: whether a side of a whole-collection comparison may have been
 /// written by the owner out of sight, so the comparison cannot tell the
 /// changed write apart: two equivalent owner-fed histories, a side built by
@@ -976,19 +971,14 @@ fn field_collection_compared_side_owner_dependent(
                 _ => None,
             }
             .filter(|(_, other)| !binding_read(other));
-            let is_last_assertion = oracle_fact_is_test_last_assertion(test, assertion);
-            if let Some((owner_operand, other)) = owner_other
-                && !independence.compared_operand_independent(other)
+            // #19093 / #19658: a `.len()` compare whose expected side reaches
+            // the owner through a helper, block or `if` is refused wherever it
+            // sits; the count read is not a rewrite, so a later pin that tells
+            // the versions apart keeps its own credit.
+            if owner_other
+                .is_some_and(|(_, other)| !independence.compared_operand_independent(other))
             {
-                // #19093 / #19658: a `.len()` compare whose expected side
-                // reaches the owner through a helper, block or `if` is refused
-                // only on the test's last assertion; a later pin may still earn
-                // credit when it tells the versions apart.
-                let count_owner =
-                    super::propagation_witness::reads_only_count(owner_operand.trim());
-                if !count_owner || is_last_assertion {
-                    return true;
-                }
+                return true;
             }
         }
         if reads
@@ -1047,20 +1037,35 @@ fn field_collection_wrapped_side_owner_dependent(
     }) else {
         return false;
     };
-    // The wrapped operands sit between the owner call and any later
-    // assertion, where `owner_call_reaches_read_unrewritten` reads them as a
-    // possible rewrite of the binding. A later pin that does tell the
-    // versions apart then earns nothing on its own, so withholding this
-    // assertion would lower a test that notices the change. Only the test's
-    // last assertion is withheld.
-    if !oracle_fact_is_test_last_assertion(test, assertion) {
-        return false;
-    }
+    // #19658: the wrapped operands may sit between the owner call and a later
+    // assertion. `owner_call_reaches_read_unrewritten` reads them as reads
+    // (a formatting-macro argument, `.as_slice()`, a literal index), so a
+    // later pin that tells the versions apart keeps its own credit, and this
+    // assertion is withheld wherever it sits in the test.
     // A module-qualified call (`other::make_bag(20)`) may name another
     // function than the same-named helper that runs the owner; ripr cannot
     // show which, so the plain verdict stands.
     if has_module_qualified_call(&text) {
         return false;
+    }
+    // #19658: a same-file helper's assertion (`check(&c)` with
+    // `fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names
+    // the helper's parameter, which no owner call in the test binds, so the
+    // checks below cannot see that the operand is the receiver the test ran
+    // the owner on. Only a field compared against literals stays credited.
+    // #20007: a helper parameter (`want`) whose every call in the test passes
+    // literals (`check(&c, &[21])`) counts as literals there.
+    if assertion_outside_test(test, assertion)
+        && field_compared_against_non_literal(&text, path, &|operand| {
+            helper_literal_argument::helper_parameter_bound_to_literals(
+                operand,
+                &assertion.text,
+                test.body.as_str(),
+                callee_bodies,
+            )
+        })
+    {
+        return true;
     }
     let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
     let unwrapped = OracleFact {
@@ -1076,6 +1081,58 @@ fn field_collection_wrapped_side_owner_dependent(
         getter_reads_field,
         callee_bodies,
     )
+}
+
+/// Whether `assertion` is a same-file helper's assertion credited to the
+/// test (`facts::test_helpers`): it sits outside the test's own lines and its
+/// text is not in the test body. A macro-generated test is pinned to its
+/// invocation line, so its lines say nothing here.
+fn assertion_outside_test(test: &TestSummary, assertion: &OracleFact) -> bool {
+    test.generated.is_none()
+        && !(test.start_line..=test.end_line).contains(&assertion.line)
+        && !test.body.as_str().contains(assertion.text.trim())
+}
+
+/// Whether one operand of the equality `text` reads the field collection
+/// `path` and the other is not built from literals alone (`vec![21]`, `21`)
+/// nor a helper parameter that `bound_to_literals` reads as literals.
+fn field_compared_against_non_literal(
+    text: &str,
+    path: &str,
+    bound_to_literals: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some([left, right]) = assertion_comparison_operands(text) else {
+        return false;
+    };
+    let reads_field = |side: &str| {
+        super::propagation_witness::whole_collection_read(side, path).is_some()
+            || super::propagation_witness::subject_field_collection_read(side, path).is_some()
+    };
+    let literal = |side: &str| literal_only_operand(side) || bound_to_literals(side);
+    (reads_field(left) && !literal(right)) || (reads_field(right) && !literal(left))
+}
+
+/// Whether `operand` holds only literals: numbers, strings, `true`/`false`
+/// and `vec!` around them. Any other name may be a call or local that ran
+/// the owner.
+fn literal_only_operand(operand: &str) -> bool {
+    let masked = mask_comments_and_strings(operand);
+    let mut rest = masked.as_str();
+    while let Some(start) = rest.find(|ch: char| ch.is_alphanumeric() || ch == '_') {
+        let word_len = rest[start..]
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(rest.len() - start);
+        let word = &rest[start..start + word_len];
+        let after = &rest[start + word_len..];
+        let literal = word.starts_with(|ch: char| ch.is_ascii_digit())
+            || matches!(word, "true" | "false")
+            || (word == "vec" && after.starts_with('!'));
+        if !literal {
+            return false;
+        }
+        rest = after;
+    }
+    true
 }
 
 /// Whether `text` calls a function through a lowercase module path
@@ -3106,12 +3163,27 @@ fn only_field_reads_between(
         {
             return true;
         }
+        // #19658: the whole binding as a later argument of a formatting or
+        // assertion macro (`format!("{:?}", c)`) is taken by reference.
+        let before = window[..at].trim_end();
+        if before.ends_with(',')
+            && read_only_macro_argument(before)
+            && [",", ")", "}", "]"]
+                .iter()
+                .any(|ok| after.trim_start().starts_with(ok))
+        {
+            return true;
+        }
         let Some(rest) = after.strip_prefix(field.as_str()) else {
             return false;
         };
         if rest.starts_with(ident) {
             return false;
         }
+        // #19658: a literal index (`binding.path[0]`) is judged like the
+        // bare field: what follows it decides whether it is a read.
+        let indexed = literal_index_rest(rest);
+        let rest = indexed.unwrap_or(rest);
         match rest.strip_prefix('.') {
             Some(method) => [
                 "len(",
@@ -3121,6 +3193,7 @@ fn only_field_reads_between(
                 "last(",
                 "get(",
                 "contains(",
+                "as_slice(",
             ]
             .iter()
             .any(|read| method.starts_with(read)),
@@ -3130,7 +3203,10 @@ fn only_field_reads_between(
                 // `&mut` / `ref mut` borrows (possibly parenthesized) and
                 // place-taking macros (`write!(o.log, ..)`) may rewrite it;
                 // only a statement end, a comparison, a shared borrow or an
-                // assertion argument is a read.
+                // assertion argument is a read. A literal-indexed element
+                // on the right of `=` (`let f = o.log[0];`) is a copy: a
+                // non-`Copy` element cannot be moved out of an index. A
+                // `ref` pattern (`let ref mut f = o.log[0];`) aliases it.
                 let pre = window[..at].trim_end();
                 let next = rest.trim_start();
                 let shared_borrow = pre.ends_with('&') && !pre.ends_with("&&");
@@ -3140,6 +3216,9 @@ fn only_field_reads_between(
                         name.starts_with("assert") || name.starts_with("debug_assert")
                     })
                 });
+                // #19658: a later argument of a formatting or assertion
+                // macro (`format!("{:?}", o.log)`) is taken by reference.
+                let macro_argument = pre.ends_with(',') && read_only_macro_argument(pre);
                 let compared = next.starts_with("==")
                     || next.starts_with("!=")
                     || ((next.starts_with('<') || next.starts_with('>'))
@@ -3149,13 +3228,87 @@ fn only_field_reads_between(
                         && !next.starts_with(">="));
                 !pre.ends_with("ref mut")
                     && !pre.ends_with("&mut")
-                    && ((next.starts_with(';') && !pre.ends_with('='))
+                    && ((next.starts_with(';')
+                        && (!pre.ends_with('=')
+                            || (indexed.is_some() && !binds_by_reference(pre))))
                         || compared
-                        || ((shared_borrow || assert_argument)
-                            && [",", ")", "}"].iter().any(|ok| next.starts_with(ok))))
+                        || ((shared_borrow || assert_argument || macro_argument)
+                            && [",", ")", "}", "]"].iter().any(|ok| next.starts_with(ok))))
             }
         }
     })
+}
+
+/// Whether the statement that `pre` ends binds its right-hand side through a
+/// `ref` pattern (`let ref mut first = `), which aliases instead of copying.
+fn binds_by_reference(pre: &str) -> bool {
+    let statement = pre
+        .rfind([';', '{', '}'])
+        .map_or(pre, |end| &pre[end + 1..]);
+    statement
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|word| word == "ref")
+}
+
+/// What follows a literal index `[N]` at the start of `rest`, if `rest`
+/// starts with one (`[0]`, `[ 12 ]`).
+fn literal_index_rest(rest: &str) -> Option<&str> {
+    let inner = rest.strip_prefix('[')?;
+    let close = inner.find(']')?;
+    let index = inner[..close].trim();
+    (!index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| &inner[close + 1..])
+}
+
+/// The macros whose later arguments (after the first comma) are only read:
+/// formatting macros take their arguments by reference, and so do the
+/// assertion macros. `write!`/`writeln!` take a place first, which is not a
+/// later argument.
+const READ_ONLY_ARGUMENT_MACROS: &[&str] = &[
+    "format",
+    "format_args",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "write",
+    "writeln",
+    "panic",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+];
+
+/// Whether the masked code `before`, which ends with the comma before an
+/// operand, leaves that operand as a top-level argument of a macro in
+/// [`READ_ONLY_ARGUMENT_MACROS`] (`format!("{:?}", ` before `o.log`).
+fn read_only_macro_argument(before: &str) -> bool {
+    let mut depth = 0usize;
+    for (at, ch) in before.char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' => {
+                if depth > 0 {
+                    depth -= 1;
+                    continue;
+                }
+                let Some(name) = before[..at].trim_end().strip_suffix('!') else {
+                    return false;
+                };
+                let name = name
+                    .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .next()
+                    .unwrap_or("");
+                return READ_ONLY_ARGUMENT_MACROS.contains(&name);
+            }
+            ';' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// RIPR-SPEC-0228 keyed reads: whether `assertion` reads back the entry the
@@ -4375,6 +4528,29 @@ fn analyze_related_assertions(
             (error_construction_variant.as_deref() != Some(removed)).then(|| removed.to_string())
         })
         .flatten();
+    // #18663: the variant a one-line swap at an `error_path` exit removed.
+    // The paired old line must itself be an exact construction of the SAME
+    // enum with a DIFFERENT variant. Whether a test's input reaches the
+    // changed line is decided per test (`removed_exit_entered`).
+    let removed_variant_exit = matches!(probe.family, ProbeFamily::ErrorPath)
+        .then(|| {
+            let qualifier = error_construction_qualifier.as_deref()?;
+            let variant = error_construction_variant.as_deref()?;
+            let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
+            let mut segments = removed.rsplit("::");
+            let removed_variant = segments.next()?;
+            (segments.next()? == qualifier && removed_variant != variant)
+                .then(|| (qualifier.to_string(), removed_variant.to_string()))
+        })
+        .flatten();
+    let removed_variant_exit_payload = removed_variant_exit
+        .as_ref()
+        .zip(probe.before.as_deref())
+        .and_then(|((qualifier, variant), before)| {
+            // An unreadable payload (a string, a char, a comment inside it) is
+            // kept as text no pin can equal, so only a wildcard pin reads it.
+            variant_payload(before, qualifier, variant).unwrap_or_else(|| Some("?".to_string()))
+        });
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
         effect_literals: &effect_literals,
@@ -4407,6 +4583,10 @@ fn analyze_related_assertions(
         removed_variant_arm: removed_variant
             .as_deref()
             .zip(arm_selector.filter(|_| matches!(probe.family, ProbeFamily::ErrorPath))),
+        removed_variant_exit: removed_variant_exit
+            .as_ref()
+            .map(|(qualifier, variant)| (qualifier.as_str(), variant.as_str())),
+        removed_variant_exit_payload: removed_variant_exit_payload.as_deref(),
         removed_variant_selected: false,
     };
     let confirm_required = needs_token_confirmation(&probe.family);
@@ -4927,26 +5107,38 @@ fn analyze_related_assertions(
                 arm_lent_selected: unfiltered_arm_selector
                     .is_some_and(|selector| selector.lent_selects(test, assertion)),
                 sibling_excluded,
-                removed_variant_selected: match_context.removed_variant_arm.is_some_and(
-                    |(variant, selector)| {
-                        // The variant must sit in the compared operands, not in
-                        // a diagnostic message argument.
-                        let operands =
-                            crate::analysis::extract::assertion_oracle_text(&assertion.text);
-                        matches!(assertion.kind, OracleKind::ExactErrorVariant)
-                            && !match_context.owner_shadowed
-                            && operands
-                                .as_deref()
-                                .is_some_and(|text| contains_as_whole_word(text, variant))
-                            && selector.mentioned_by(test)
-                            && selector.observed_inputs(test).is_some()
-                            && !selector.binds_owner_result(test)
-                            && !import_defeats_owner
-                            && !cross_package_defeats_owner
-                            && (selector.assertion_selects(&assertion.text)
-                                || selector.pattern_pin_selects(test, assertion))
-                    },
-                ),
+                removed_variant_selected: removed_variant_exit_pinned(
+                    &match_context,
+                    assertion,
+                    import_defeats_owner,
+                    cross_package_defeats_owner,
+                ) && (return_admission.removed_exit_entered)(test)
+                    && !match_context
+                        .removed_variant_exit
+                        .is_some_and(|(qualifier, variant)| {
+                            test_negates_variant(test, qualifier, variant)
+                                || !test_holds_one_assertion(test)
+                        })
+                    || match_context
+                        .removed_variant_arm
+                        .is_some_and(|(variant, selector)| {
+                            // The variant must sit in the compared operands, not in
+                            // a diagnostic message argument.
+                            let operands =
+                                crate::analysis::extract::assertion_oracle_text(&assertion.text);
+                            matches!(assertion.kind, OracleKind::ExactErrorVariant)
+                                && !match_context.owner_shadowed
+                                && operands
+                                    .as_deref()
+                                    .is_some_and(|text| contains_as_whole_word(text, variant))
+                                && selector.mentioned_by(test)
+                                && selector.observed_inputs(test).is_some()
+                                && !selector.binds_owner_result(test)
+                                && !import_defeats_owner
+                                && !cross_package_defeats_owner
+                                && (selector.assertion_selects(&assertion.text)
+                                    || selector.pattern_pin_selects(test, assertion))
+                        }),
                 ..match_context
             };
             let (matched, mut has_token_match) = assertion_matches_probe_detail_with_literals(
@@ -5748,6 +5940,18 @@ fn error_path_variant_path(expression: &str) -> Option<String> {
 /// not an assertion of it. A text that never spells the qualifier as a
 /// path is not decided here.
 fn names_only_sibling_variants(text: &str, qualifier: &str, variant: &str) -> bool {
+    let (spelled, named_any) = scan_variant_paths(text, qualifier, variant);
+    named_any && !spelled
+}
+
+/// Whether `text` spells the path `<qualifier>::<variant>` outside strings
+/// and comments (#18663).
+fn spells_variant_path(text: &str, qualifier: &str, variant: &str) -> bool {
+    scan_variant_paths(text, qualifier, variant).0
+}
+
+/// `(spells <qualifier>::<variant>, spells any <qualifier>::<segment>)`.
+fn scan_variant_paths(text: &str, qualifier: &str, variant: &str) -> (bool, bool) {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -5768,11 +5972,328 @@ fn names_only_sibling_variants(text: &str, qualifier: &str, variant: &str) -> bo
             continue;
         }
         if &rest[..segment_len] == variant {
-            return false;
+            return (true, true);
         }
         named_any = true;
     }
-    named_any
+    (false, named_any)
+}
+
+/// #18663: an exact error-variant assertion whose compared operands spell
+/// the removed variant as `<qualifier>::<variant>` and call the owner by its
+/// bare name. The pin passes on the old owner and, because the owner's input
+/// reaches the changed line (`removed_exit_entered`, checked by the caller),
+/// fails on the new one. A negative assertion
+/// is not an `exact_error_variant` oracle (it reads as an inequality), and a
+/// variant spelled without its enum path names no established enum.
+fn removed_variant_exit_pinned(
+    context: &RevealMatchContext,
+    assertion: &OracleFact,
+    import_defeats_owner: bool,
+    cross_package_defeats_owner: bool,
+) -> bool {
+    let (Some((qualifier, variant)), Some(owner)) =
+        (context.removed_variant_exit, context.owner_callee)
+    else {
+        return false;
+    };
+    if !matches!(assertion.kind, OracleKind::ExactErrorVariant)
+        || import_defeats_owner
+        || cross_package_defeats_owner
+        || context.owner_shadowed
+    {
+        return false;
+    }
+    // The variant must sit in the compared operands, not in a diagnostic
+    // message argument.
+    let Some(operands) = crate::analysis::extract::assertion_oracle_text(&assertion.text) else {
+        return false;
+    };
+    let masked = crate::analysis::extract::mask_comments_and_strings(&operands);
+    let Some((_, expected)) = owner_result_operands(&masked, owner) else {
+        return false;
+    };
+    // An or-pattern or guard (`Err(E::Other | E::Code(_))`) also accepts the
+    // new variant, so it does not pin the removed one.
+    // The payload is read from the unmasked operand: masking blanks a string
+    // or char payload, which would then read as an empty one.
+    let raw_expected = (expected.as_ptr() as usize)
+        .checked_sub(masked.as_ptr() as usize)
+        .and_then(|from| operands.get(from..from + expected.len()));
+    let Some(raw_expected) = raw_expected else {
+        return false;
+    };
+    let pinned = variant_payload(raw_expected, qualifier, variant);
+    !expected.contains('|')
+        && !contains_as_whole_word(expected, "if")
+        && spells_variant_path(expected, qualifier, variant)
+        && expected_is_the_bare_variant(expected, qualifier, variant, pinned.as_ref())
+        && pinned_payload_matches(pinned, context.removed_variant_exit_payload)
+}
+
+/// #18663: whether the expected operand is the variant and nothing else:
+/// `Err(<path>::Enum::Variant<payload>)` or `<path>::Enum::Variant<payload>`.
+/// An adapter on it (`Err(E::Code(8)).or(Ok(1))`) evaluates to another value,
+/// so the variant's text alone does not show what the assertion compares.
+fn expected_is_the_bare_variant(
+    expected: &str,
+    qualifier: &str,
+    variant: &str,
+    pinned: Option<&Option<String>>,
+) -> bool {
+    let Some(payload) = pinned else {
+        return false;
+    };
+    let text: String = expected.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let inner = text
+        .strip_prefix("Err(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(text.as_str());
+    let tail = format!("{qualifier}::{variant}{}", payload.as_deref().unwrap_or(""));
+    inner.strip_suffix(tail.as_str()).is_some_and(|path| {
+        path.is_empty()
+            || (path.ends_with("::")
+                && path
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':')))
+    })
+}
+
+/// The payload text that follows the first `<qualifier>::<variant>` in
+/// `text`, with whitespace removed: `Some(Some("(8)"))` for `E::Code(8)`,
+/// `Some(None)` for a unit spelling, `None` when the path is not spelled or
+/// its payload does not close.
+fn variant_payload(text: &str, qualifier: &str, variant: &str) -> Option<Option<String>> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let mut start = 0;
+    while let Some(found) = masked.get(start..)?.find(qualifier) {
+        let at = start + found;
+        start = at + qualifier.len();
+        if masked.get(..at)?.chars().next_back().is_some_and(is_ident) {
+            continue;
+        }
+        let Some(rest) = masked.get(start..)?.trim_start().strip_prefix("::") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix(variant) else {
+            continue;
+        };
+        if rest.chars().next().is_some_and(is_ident) {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let Some(open) = rest.chars().next().filter(|ch| matches!(ch, '(' | '{')) else {
+            return Some(None);
+        };
+        let close = if open == '(' { ')' } else { '}' };
+        let mut depth = 0usize;
+        for (index, ch) in rest.char_indices() {
+            if ch == open {
+                depth += 1;
+            } else if ch == close {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    // Masking blanks a string, a char or a comment to spaces,
+                    // so a payload that held one would read as empty. Such a
+                    // payload is not read at all.
+                    let from = masked.len().checked_sub(rest.len())?;
+                    let span = rest.get(..=index)?;
+                    if text.get(from..from + span.len()) != Some(span) {
+                        return None;
+                    }
+                    let payload: String = span.chars().filter(|ch| !ch.is_whitespace()).collect();
+                    return Some(Some(payload));
+                }
+            }
+        }
+        return None;
+    }
+    None
+}
+
+/// #18663: whether a pin's payload cannot disagree with the payload the
+/// removed exit built. A unit pin of a unit exit, a wildcard-only payload
+/// (`Code(_)`, `Code(..)`), or the same payload spelled from integer literals
+/// only. Any other payload (a different value, a name, an expression) may
+/// fail on the old exit too, so it is not read.
+fn pinned_payload_matches(pinned: Option<Option<String>>, removed: Option<&str>) -> bool {
+    match (pinned, removed) {
+        (Some(None), None) => true,
+        (Some(Some(pinned)), Some(removed)) => {
+            let wildcard = pinned.contains(['_', '.'])
+                && pinned
+                    .chars()
+                    .all(|ch| matches!(ch, '(' | ')' | '_' | '.' | ','));
+            let literal = |text: &str| {
+                text.split(['(', ')', ',']).all(|part| {
+                    part.is_empty()
+                        || (part.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+                            && part.chars().all(|ch| ch.is_ascii_digit() || ch == '_'))
+                })
+            };
+            // The removed payload must be integer literals in either case:
+            // an expression there (`Code(8 / amount)`) may panic before the
+            // old exit returns, and then even a wildcard pin fails on both.
+            literal(removed) && (wildcard || pinned == removed)
+        }
+        _ => false,
+    }
+}
+
+/// #18663: whether the test's body is exactly one assertion statement and
+/// nothing else. Any other statement may fail on the old owner too (a second
+/// assertion, a `panic!`, an `unwrap()`, a helper call, an overflow), and
+/// then the pin beside it does not discriminate. Only an optional plain `fn`
+/// header may precede the assertion and only `;` and the closing brace may
+/// follow it; everything else is no credit.
+fn test_holds_one_assertion(test: &TestSummary) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    // The body text may start at the `fn` token; a test named
+    // `assert_zero_is_rejected` is not a second assertion.
+    let body_start = masked
+        .find('{')
+        .filter(|at| {
+            masked
+                .get(..*at)
+                .is_some_and(|header| header.contains("fn "))
+        })
+        .map_or(0, |at| at + 1);
+    let Some(body) = masked.get(body_start..) else {
+        return false;
+    };
+    if body.matches("assert").count() != 1 {
+        return false;
+    }
+    let Some(at) = body.find("assert").map(|at| at + body_start) else {
+        return false;
+    };
+    let (Some(head), Some(rest)) = (masked.get(..at), masked.get(at + "assert".len()..)) else {
+        return false;
+    };
+    let head = head.trim();
+    let plain_header = head.is_empty()
+        || (head.ends_with('{')
+            && head.matches('{').count() == 1
+            && !head.contains([';', '}'])
+            && !head.contains("should_panic")
+            && (head == "{" || head.contains("fn ")));
+    if !plain_header {
+        return false;
+    }
+    let Some(open) = rest.find('(') else {
+        return false;
+    };
+    // Only the two std macros: any other `assert..!` name (`assert_matches!`,
+    // a helper macro) may be defined by the test file or the crate.
+    let name_is_macro = rest
+        .get(..open)
+        .is_some_and(|name| matches!(name, "!" | "_eq!"));
+    if !name_is_macro {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (index, ch) in rest.char_indices().skip_while(|(index, _)| *index < open) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                let Some(left) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = left;
+                if depth == 0 {
+                    let tail = rest.get(index + 1..).unwrap_or("x");
+                    return tail.matches('}').count() <= 1
+                        && tail
+                            .chars()
+                            .all(|ch| ch.is_whitespace() || matches!(ch, ';' | '}'));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// #18663: whether a test also holds an inequality or negation naming the
+/// removed variant (`assert_ne!(.., Err(E::Other))`, `!matches!(.., E::Other)`).
+/// Such a test contradicts or muddies the pin, so it earns no credit.
+fn test_negates_variant(test: &TestSummary, qualifier: &str, variant: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    masked.split(';').any(|statement| {
+        (statement.contains("assert_ne!")
+            || statement.contains("!matches!")
+            || statement.contains("assert!(!")
+            || statement.contains("assert!( !"))
+            && spells_variant_path(statement, qualifier, variant)
+    })
+}
+
+/// The whole-assertion operands of an exact error-variant pin: the one that
+/// is exactly a bare `owner(..)` call, optionally followed by `.unwrap_err()`,
+/// and the one it is compared with. `assert_eq!(owner(..), expected)`, either
+/// order, or `assert!(matches!(owner(..), expected))`. A call that is only a
+/// piece of a larger expression (`owner(..).or(other)`, `wrap(owner(..))`)
+/// can hide a value the owner did not produce, so it is not read (#18663).
+fn owner_result_operands<'t>(masked: &'t str, owner: &str) -> Option<(&'t str, &'t str)> {
+    let open = masked.find('(')?;
+    let name = masked.get(..open)?.trim();
+    let inner = masked.get(open + 1..)?.trim_end().strip_suffix(')')?;
+    // `matches!(value, pattern)` has the value first only.
+    let (operands, value_first) = match name {
+        "assert_eq!" | "debug_assert_eq!" => (split_top_level_commas(inner), false),
+        "assert!" | "debug_assert!" => {
+            let matches = inner.trim().strip_prefix("matches!(")?;
+            (
+                split_top_level_commas(matches.trim_end().strip_suffix(')')?),
+                true,
+            )
+        }
+        "assert_matches!" | "debug_assert_matches!" => (split_top_level_commas(inner), true),
+        _ => return None,
+    };
+    let [first, second] = operands.as_slice() else {
+        return None;
+    };
+    let is_value = |operand: &str| {
+        let operand = operand.trim();
+        let operand = operand.strip_suffix(".unwrap_err()").unwrap_or(operand);
+        let Some(rest) = operand.strip_prefix(owner) else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        rest.starts_with('(')
+            && rest.ends_with(')')
+            && matching_close(rest, 0) == Some(rest.len() - 1)
+    };
+    if value_first {
+        return (is_value(first) && !is_value(second)).then_some((first.trim(), second.trim()));
+    }
+    if is_value(first) && !is_value(second) {
+        Some((first.trim(), second.trim()))
+    } else if is_value(second) && !is_value(first) {
+        Some((second.trim(), first.trim()))
+    } else {
+        None
+    }
+}
+
+/// The offset of the `)` matching the `(` at `open`.
+fn matching_close(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, byte) in text.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// RIPR-SPEC-0231 examples 19 and 20: `assert_ne!(owner(..), Err(E::Bad))`
@@ -6022,6 +6543,12 @@ struct RevealMatchContext<'a> {
     /// removed variant on an owner call whose input selects this arm fails
     /// once the arm yields the new variant, so it discriminates the change.
     removed_variant_arm: Option<(&'a str, &'a ArmSelector)>,
+    /// #18663: `(qualifier, variant)` of the error variant a one-line swap at
+    /// this exit removed, when the owner can no longer produce it.
+    removed_variant_exit: Option<(&'a str, &'a str)>,
+    /// #18663: the payload the removed exit built for that variant
+    /// (`(8)` of `Code(8)`, whitespace removed), `None` for a unit variant.
+    removed_variant_exit_payload: Option<&'a str>,
     /// #12110: the current assertion is an exact pin of the removed variant
     /// on an owner call whose input selects the changed arm.
     removed_variant_selected: bool,
@@ -6206,6 +6733,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 mod cap_contract;
 
 mod bound_wrapped_operand;
+mod helper_literal_argument;
 
 mod owner_selected_expected;
 
@@ -7230,6 +7758,8 @@ fn assertion_matches_probe_detail_with_literals(
         sibling_excluded,
         owner_pin_required,
         removed_variant_arm: _,
+        removed_variant_exit: _,
+        removed_variant_exit_payload: _,
         removed_variant_selected,
     } = *context;
     // #4748: use the same operand boundary as extraction, including token and
@@ -7462,6 +7992,8 @@ fn assertion_matches_probe_detail_with_literals(
         // call selecting the changed arm, fails once the arm yields the new
         // variant. It confirms only where a payload-free change needs no
         // owner-return pin (`required_pin_observed`).
+        // #18663: the same holds for the variant a one-line swap at this
+        // exit removed.
         let variant_matches =
             contains_as_whole_word(&assertion.text, variant) || removed_variant_selected;
         let variant_confirms = variant_matches && required_pin_observed;
@@ -7539,6 +8071,8 @@ fn assertion_matches_probe_detail(
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
+            removed_variant_exit: None,
+            removed_variant_exit_payload: None,
             removed_variant_selected: false,
         },
         assertion,

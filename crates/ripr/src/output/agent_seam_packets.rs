@@ -70,7 +70,7 @@ use crate::repair_guidance::{
     GuidanceRecovery, ObserverKind, SeamAssertionFacts,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[path = "agent_seam_packets/unreadable.rs"]
@@ -3305,20 +3305,39 @@ pub(crate) fn recommended_test_for(entry: &ClassifiedSeam) -> RecommendedTest {
 /// Avoid suggesting a new test name that already exists in the target file
 /// (#4217 F15-9). Pilot and packet surfaces reuse this recommendation.
 fn uniquify_recommended_test_name(base: &str, entry: &ClassifiedSeam, target_file: &str) -> String {
-    let taken: Vec<&str> = entry
-        .evidence
-        .related_tests
-        .iter()
-        .filter(|test| display_path(&test.file) == target_file)
-        .map(|test| test.test_name.as_str())
-        .collect();
-    if !taken.contains(&base) {
+    let taken = recommended_test_taken_names(entry, target_file);
+    if !taken.contains(base) {
         return base.to_string();
     }
     (2..)
         .map(|suffix| format!("{base}_{suffix}"))
-        .find(|candidate| !taken.contains(&candidate.as_str()))
+        .find(|candidate| !taken.contains(candidate.as_str()))
         .unwrap_or_else(|| format!("{base}_2"))
+}
+
+fn recommended_test_taken_names(
+    entry: &ClassifiedSeam,
+    target_file: &str,
+) -> std::collections::BTreeSet<String> {
+    let mut taken = BTreeSet::new();
+    if let Some(names) = entry
+        .evidence
+        .repair_target_spelled_function_names
+        .iter()
+        .find(|(path, _)| display_path(path) == target_file)
+        .map(|(_, names)| names)
+    {
+        taken.extend(names.iter().cloned());
+    }
+    for test in entry
+        .evidence
+        .related_tests
+        .iter()
+        .filter(|test| display_path(&test.file) == target_file)
+    {
+        taken.insert(test.test_name.clone());
+    }
+    taken
 }
 
 /// Whether `ripr agent repair` can route its edit to the target that

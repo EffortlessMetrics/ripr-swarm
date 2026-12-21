@@ -791,7 +791,7 @@ Updated:
 ## Pending — python_adversarial_same_method_other_class (48)
 
 Reason:
-RIPR-SPEC-0238: repair card only on a receiver bound to the owner class (#19942); same method on another class loses its card
+RIPR-SPEC-0238: a syntactic method call on a receiver not bound to the changed owner's class keeps its relation row but no longer yields a repair card (#18549)
 
 Command:
 `cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
@@ -800,3 +800,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_adversarial_same_method_other_class (49)
+
+Reason:
+RIPR-SPEC-0238: method repair card only on a bound unrewritten receiver (#19942) on #19006 declared/derived receivers
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/human.txt`

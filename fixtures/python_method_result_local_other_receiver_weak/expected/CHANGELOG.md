@@ -27,7 +27,7 @@ Updated:
 ## Pending — python_method_result_local_other_receiver_weak (3)
 
 Reason:
-RIPR-SPEC-0238: repair placement only on a receiver bound to the owner class (#19942); Other receiver loses placement, class unchanged
+RIPR-SPEC-0238: the only related test calls the method on another class's receiver, so no runnable repair target is offered (#11058, #18806)
 
 Command:
 `cargo xtask goldens bless python_method_result_local_other_receiver_weak --reason "..."`

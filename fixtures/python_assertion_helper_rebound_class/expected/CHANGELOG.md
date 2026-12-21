@@ -210,7 +210,7 @@ Updated:
 ## Pending — python_assertion_helper_rebound_class (18)
 
 Reason:
-RIPR-SPEC-0238: repair placement only on a receiver bound to the owner class (#19942); rebound class loses placement, class unchanged
+RIPR-SPEC-0238: a class name the test module rebinds (Stats = Other, mod = SimpleNamespace(...)) no longer supplies a bound receiver, so no repair placement names the foreign test (#18806 review)
 
 Command:
 `cargo xtask goldens bless python_assertion_helper_rebound_class --reason "..."`

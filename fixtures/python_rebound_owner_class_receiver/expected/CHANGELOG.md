@@ -26,7 +26,7 @@ Updated:
 ## Pending — python_rebound_owner_class_receiver (3)
 
 Reason:
-RIPR-SPEC-0238: repair placement only on a receiver bound to the owner class (#19942); rebound class loses placement, class unchanged
+RIPR-SPEC-0238: a method repair target needs a receiver bound to the owner's class (#11058); also refreshes the output to main's current render
 
 Command:
 `cargo xtask goldens bless python_rebound_owner_class_receiver --reason "..."`

@@ -4,7 +4,7 @@ use super::super::bool_oracle::mark_repair_blocked_by_class_rewrite;
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::{
     PythonRelatedCandidate, PythonRelationKind, python_repair_placement,
-    python_repair_placement_for_owner, python_repair_placement_on, verify_command_for_test_on,
+    python_repair_placement_on, verify_command_for_test_on,
 };
 use crate::domain::{ExposureClass, ProbeFamily};
 use std::path::Path;
@@ -36,6 +36,7 @@ fn unittest_literal_path_dots_cannot_name_another_module() {
                     relation: PythonRelationKind::SyntacticCall,
                     forwarder: None,
                 }],
+                None,
                 false,
             ),
             None,
@@ -170,8 +171,9 @@ fn repair_placement_uses_first_runnable_oracle_relation() -> Result<(), String> 
             forwarder: None,
         },
     ];
-    let placement = python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, false)
-        .ok_or("later runnable oracle relation must retain a repair route")?;
+    let placement =
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, false)
+            .ok_or("later runnable oracle relation must retain a repair route")?;
     assert_eq!(placement.suggested_test_file, "tests/test_plain.py");
     assert_eq!(placement.suggested_test_name, "test_same");
     assert_eq!(placement.suggested_test_line, None);
@@ -180,7 +182,7 @@ fn repair_placement_uses_first_runnable_oracle_relation() -> Result<(), String> 
         "python -m unittest tests.test_plain.CheckoutTests.test_same"
     );
     assert_eq!(
-        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates[..2], false),
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates[..2], None, false),
         None,
         "an advisory relation cannot replace a refused oracle relation"
     );
@@ -201,8 +203,9 @@ fn repair_placement_quotes_the_verify_command_for_windows_hosts() -> Result<(), 
         relation: PythonRelationKind::SyntacticCall,
         forwarder: None,
     }];
-    let placement = python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, true)
-        .ok_or("spaced pytest relation must retain a repair route")?;
+    let placement =
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, true)
+            .ok_or("spaced pytest relation must retain a repair route")?;
     assert_eq!(placement.suggested_test_file, "tests/my file.py");
     assert_eq!(
         placement.suggested_test_node_id.as_deref(),
@@ -231,12 +234,13 @@ fn repair_placement_withholds_windows_expandable_paths() {
         forwarder: None,
     }];
     assert_eq!(
-        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, true),
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, true),
         None,
         "an expandable path must not become a paste-ready command"
     );
     assert!(
-        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, false).is_some(),
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, false)
+            .is_some(),
         "the POSIX grammar keeps the verify route"
     );
 }
@@ -256,8 +260,9 @@ fn repair_placement_distinguishes_same_file_method_names() -> Result<(), String>
             forwarder: None,
         })
         .collect();
-    let placement = python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, false)
-        .ok_or("pytest fallback must keep its source identity")?;
+    let placement =
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, false)
+            .ok_or("pytest fallback must keep its source identity")?;
     assert_eq!(placement.suggested_test_file, "tests/test_mixed.v2.py");
     assert_eq!(placement.suggested_test_name, "test_same");
     assert_eq!(placement.suggested_test_line, Some(7));
@@ -317,6 +322,7 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
     ];
     let error = python_repair_placement(
         &ExposureClass::WeaklyExposed,
+        None,
         &candidates,
         &ProbeFamily::ErrorPath,
         None,
@@ -325,6 +331,7 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
     assert_eq!(error.suggested_test_name, "test_incorrect_load");
     let value = python_repair_placement(
         &ExposureClass::WeaklyExposed,
+        None,
         &candidates,
         &ProbeFamily::ReturnValue,
         None,
@@ -334,6 +341,7 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
     // With no exception-asserting relation the first runnable one stays.
     let lone = python_repair_placement(
         &ExposureClass::WeaklyExposed,
+        None,
         &candidates[..1],
         &ProbeFamily::ErrorPath,
         None,
@@ -363,6 +371,7 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
     ];
     let broad_first = python_repair_placement(
         &ExposureClass::WeaklyExposed,
+        None,
         &ordered,
         &ProbeFamily::ErrorPath,
         None,
@@ -371,6 +380,7 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
     assert_eq!(broad_first.suggested_test_name, "test_too_short");
     let pinned_only = python_repair_placement(
         &ExposureClass::WeaklyExposed,
+        None,
         &ordered[..2],
         &ProbeFamily::ErrorPath,
         None,
@@ -397,6 +407,7 @@ fn first_placement(source: &str, raised: &[String]) -> Result<Option<String>, St
         .collect();
     Ok(python_repair_placement(
         &ExposureClass::WeaklyExposed,
+        None,
         &candidates,
         &ProbeFamily::ErrorPath,
         Some(raised),
@@ -466,6 +477,7 @@ fn error_path_repair_has_no_placement_when_no_exception_test_can_catch() -> Resu
         .collect();
     let unknown = python_repair_placement(
         &ExposureClass::WeaklyExposed,
+        None,
         &candidates,
         &ProbeFamily::ErrorPath,
         None,
@@ -504,12 +516,12 @@ fn target_placement(owner_source: &str, test_source: &str) -> Result<Option<Stri
             forwarder: None,
         })
         .collect();
-    Ok(python_repair_placement_for_owner(
+    Ok(python_repair_placement(
         &ExposureClass::WeaklyExposed,
+        Some(owner),
         &candidates,
         &ProbeFamily::ReturnValue,
         None,
-        owner,
     )
     .map(|placement| placement.suggested_test_name))
 }
@@ -595,12 +607,12 @@ fn method_repair_card_withheld_when_the_class_is_rewritten() -> Result<(), Strin
         forwarder: None,
     }];
     assert_eq!(
-        python_repair_placement_for_owner(
+        python_repair_placement(
             &ExposureClass::WeaklyExposed,
+            Some(owner),
             &candidates,
             &ProbeFamily::ReturnValue,
             None,
-            owner,
         ),
         None
     );
@@ -650,5 +662,138 @@ fn a_rebound_expected_class_name_may_still_catch_the_raise() -> Result<(), Strin
             "{prefix}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn method_placement_requires_a_call_on_the_changed_owner() -> Result<(), String> {
+    use super::super::owners_tests::extract_owners;
+    let owners = extract_owners(
+        Path::new("rules.py"),
+        "class Target:\n    def total(self, n):\n        return n + 1\n",
+    );
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Target.total")
+        .ok_or("missing Target.total")?;
+    let tests = extract_tests(
+        Path::new("tests/test_rules.py"),
+        "from rival import Target as Other\nfrom rules import Target as Local\n\n\ndef test_other():\n    assert Other().total(8)\n\n\ndef test_bound():\n    subject = Local()\n    assert subject.total(8)\n",
+    );
+    let rows: Vec<_> = tests
+        .iter()
+        .map(|test| PythonRelatedCandidate {
+            test,
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        })
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        python_repair_placement_on(
+            &ExposureClass::WeaklyExposed,
+            &rows[..1],
+            Some(owner),
+            false
+        )
+        .is_none()
+    );
+    let placement =
+        python_repair_placement_on(&ExposureClass::WeaklyExposed, &rows, Some(owner), false)
+            .ok_or("the later bound test should retain the route")?;
+    assert_eq!(
+        placement.suggested_test_node_id.as_deref(),
+        Some("tests/test_rules.py::test_bound")
+    );
+    Ok(())
+}
+
+const BOUND_AND_UNBOUND_ERROR_TESTS: &str = "import pytest\nfrom rival import Target as Other\nfrom rules import Target as Local\n\n\ndef test_unbound_value_error():\n    with pytest.raises(ValueError):\n        Other().total(8)\n\n\ndef test_unbound_index_error():\n    with pytest.raises(IndexError):\n        Other().total(8)\n\n\ndef test_bound_plain():\n    subject = Local()\n    assert subject.total(8)\n\n\ndef test_bound_index_error():\n    subject = Local()\n    with pytest.raises(IndexError):\n        subject.total(8)\n";
+
+fn method_error_placement(
+    names: &[&str],
+    raised: Option<&[String]>,
+) -> Result<Option<String>, String> {
+    use super::super::owners_tests::extract_owners;
+    let owners = extract_owners(
+        Path::new("rules.py"),
+        "class Target:\n    def total(self, n):\n        raise ValueError(n)\n",
+    );
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Target.total")
+        .ok_or("missing Target.total")?;
+    let tests = extract_tests(
+        Path::new("tests/test_rules.py"),
+        BOUND_AND_UNBOUND_ERROR_TESTS,
+    );
+    let mut candidates = Vec::new();
+    for name in names {
+        let test = tests
+            .iter()
+            .find(|test| test.name == *name)
+            .ok_or_else(|| format!("missing test {name}"))?;
+        candidates.push(PythonRelatedCandidate {
+            test,
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        });
+    }
+    Ok(python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        Some(owner),
+        &candidates,
+        &ProbeFamily::ErrorPath,
+        raised,
+    )
+    .map(|placement| placement.suggested_test_name))
+}
+
+#[test]
+fn error_path_selection_composes_with_the_bound_receiver_filter() -> Result<(), String> {
+    // #11058, #18811, #19813. The receiver filter runs before error-path
+    // selection: a test that does not call the owner's method on the owner's
+    // class is not evidence either way, so it neither wins nor vetoes.
+    let value_error: Vec<String> = ["ValueError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    // (a) An exception test on an unbound receiver (`Other` is another
+    // class) does not pre-empt the bound test, although error-path selection
+    // alone prefers exception tests.
+    assert_eq!(
+        method_error_placement(&["test_unbound_value_error", "test_bound_plain"], None)?,
+        Some("test_bound_plain".to_string())
+    );
+    assert_eq!(
+        method_error_placement(
+            &["test_unbound_value_error", "test_bound_plain"],
+            Some(&value_error)
+        )?,
+        Some("test_bound_plain".to_string())
+    );
+    // Control: the unbound exception test alone has no route at all.
+    assert_eq!(
+        method_error_placement(&["test_unbound_value_error"], Some(&value_error))?,
+        None
+    );
+    // (b) The #19813 rule still holds for a bound test: its `IndexError`
+    // cannot catch the `ValueError` raise, and the unbound test is no
+    // substitute, so there is no placement.
+    assert_eq!(
+        method_error_placement(
+            &["test_bound_index_error", "test_unbound_value_error"],
+            Some(&value_error)
+        )?,
+        None
+    );
+    // (c) An unbound exception test is dropped by the receiver filter before
+    // selection, so its exception assertion does not veto the bound plain test.
+    assert_eq!(
+        method_error_placement(
+            &["test_unbound_index_error", "test_bound_plain"],
+            Some(&value_error)
+        )?,
+        Some("test_bound_plain".to_string())
+    );
     Ok(())
 }

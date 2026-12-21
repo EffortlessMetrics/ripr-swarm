@@ -27,7 +27,7 @@ Updated:
 ## Pending — python_local_receiver_other_class_instance_weak (3)
 
 Reason:
-RIPR-SPEC-0238: repair placement only on a receiver bound to the owner class (#19942); Legacy receiver loses placement, class unchanged
+RIPR-SPEC-0238: a syntactic method call on a receiver not bound to the changed owner's class keeps its relation row but no longer yields a repair card (#18549)
 
 Command:
 `cargo xtask goldens bless python_local_receiver_other_class_instance_weak --reason "..."`
