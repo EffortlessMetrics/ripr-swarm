@@ -924,7 +924,15 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                     }
                     _ => false,
                 })));
-    with_module_rebinding(source, &module.body, &module_constants, &mut snapshot.tests);
+    let module_approx_bands =
+        super::approx_behind_name::module_approx_band_constants(source, &module.body, &imports);
+    with_module_rebinding(
+        source,
+        &module.body,
+        &module_constants,
+        &module_approx_bands,
+        &mut snapshot.tests,
+    );
     super::test_activation::apply_module_controls(
         source,
         &module.body,
@@ -967,17 +975,17 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             test.constant_rebinding.header_reach |= header_reach;
             test.constant_rebinding.outside_test_names = outside_test_names.clone();
         }
+        super::value_helpers::attach_value_helpers(
+            file,
+            written,
+            &module.body,
+            &imports,
+            &mut snapshot.tests,
+        );
         // The helper half of `implicit_reach` is per test (#19567).
         super::admission::mark_helper_reach(source, &module.body, &mut snapshot.tests);
     }
     super::oracles::unittest_list::withhold_modified_oracles(&mut snapshot.tests);
-    super::value_helpers::attach_value_helpers(
-        file,
-        written,
-        &module.body,
-        &imports,
-        &mut snapshot.tests,
-    );
     collect_source_facts_from_statements(
         file,
         source,

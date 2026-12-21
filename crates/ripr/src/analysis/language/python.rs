@@ -304,6 +304,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 // merge queue ejects one of them (#19099). Add a line here only for a module
 // several siblings import through this file.
 mod approx_band;
+mod approx_behind_name;
 mod arm_activation;
 mod bool_oracle;
 mod boundary;
@@ -3113,6 +3114,8 @@ mod capability_disposition_tests;
 
 #[cfg(test)]
 mod approx_band_tests;
+#[cfg(test)]
+mod approx_behind_name_tests;
 #[cfg(test)]
 mod callee_patch_tests;
 #[cfg(test)]

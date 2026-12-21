@@ -2176,6 +2176,15 @@ fn test_may_use_local_name(
     text.split(|c: char| !is_word(c))
         .filter(|word| !word.is_empty() && *word != test.name)
         .any(|word| {
+            if test
+                .constant_rebinding
+                .module_approx_bands
+                .iter()
+                .any(|constant| constant.name == word)
+                || test.value_helpers.iter().any(|helper| helper.name == word)
+            {
+                return false;
+            }
             local.contains(word) || DYNAMIC_LOOKUPS.contains(&word) || mangled_local(word, local)
         })
 }
