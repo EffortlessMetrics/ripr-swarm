@@ -145,12 +145,14 @@ pub(super) fn changed_result_selectors(
                 }
             })
             .collect();
+        // One `(text, nesting)` row per owner line; slice suffixes without
+        // re-cloning nesting on every inner-loop iteration (#18735).
+        let later_lines: Vec<(&str, Nesting)> = later
+            .iter()
+            .map(|line| (line.text, line.at_start.clone()))
+            .collect();
         if is_condition_line(line_text) {
-            let branch_lines: Vec<(&str, Nesting)> = later
-                .iter()
-                .map(|line| (line.text, line.at_start.clone()))
-                .collect();
-            push_unique(&mut selectors, branch_selectors(line_text, &branch_lines));
+            push_unique(&mut selectors, branch_selectors(line_text, &later_lines));
         } else if let Some(name) = assigned_name(line_text) {
             let depth = indentation(line_text);
             for (offset, later_line) in later.iter().enumerate() {
@@ -174,20 +176,15 @@ pub(super) fn changed_result_selectors(
                 if is_condition_line(text)
                     && super::module_constants::mentions_identifier(text, name)
                 {
-                    let branch_lines: Vec<(&str, Nesting)> = later[offset + 1..]
-                        .iter()
-                        .map(|line| (line.text, line.at_start.clone()))
-                        .collect();
-                    push_unique(&mut selectors, branch_selectors(text, &branch_lines));
+                    push_unique(
+                        &mut selectors,
+                        branch_selectors(text, &later_lines[offset + 1..]),
+                    );
                 }
-                let following: Vec<(&str, Nesting)> = later[offset + 1..]
-                    .iter()
-                    .map(|later_line| (later_line.text, later_line.at_start.clone()))
-                    .collect();
                 for (selector, wrapped) in selectors_whose_value_reads_name_from_writes(
                     text,
                     &later_line.writes,
-                    &following,
+                    &later_lines[offset + 1..],
                     name,
                 ) {
                     // A wrapped store that a later plain store into the same
