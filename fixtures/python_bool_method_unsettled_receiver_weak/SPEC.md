@@ -39,5 +39,9 @@ promotion after an incorrect re-bless.
 ## Repair cards
 
 Each of the five refused bare asserts leaves its finding `weakly_exposed` with a
-smoke oracle, so the fixture carries five `no_strong_oracle` Python repair cards
-(pinned in this fixture's `repair_cards.toml`).
+smoke oracle. The `Workspace` test calls `is_dir` on a pytest fixture receiver
+(`tmp_path`), which is not an instance of the changed class, so that finding has
+no runnable repair target (RIPR-SPEC-0238, #11058). The other four findings keep
+their `no_strong_oracle` Python repair card, each pointing at the test that calls
+its own class: the fixture carries four cards (pinned in this fixture's
+`repair_cards.toml`).

@@ -108,8 +108,8 @@ pub(in crate::analysis) use activation::{
     guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
     moved_threshold_boundary_probe, owner_plain_written_value, owner_receiver_borrow,
     owner_writes_field_only_at_probe, predicate_line_bool_guards, pushed_collection_compared_whole,
-    pushed_literal_path, repo_seam_arm_direct_selections, repo_seam_arm_selected,
-    repo_seam_enclosing_arms_selected, repo_seam_enclosing_if_unentered,
+    pushed_literal_path, reached_test_views, reached_view_of, repo_seam_arm_direct_selections,
+    repo_seam_arm_selected, repo_seam_enclosing_arms_selected, repo_seam_enclosing_if_unentered,
     repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, returned_comparison_view,
     signature_parameters, test_binds_owner_type,
 };
@@ -191,14 +191,17 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
+#[cfg(test)]
+pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
     ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_return_to_observed_hops, chain_forwards_to_observed_hops,
     chain_passes_effect_target_to_observed_hops, helper_only_reach,
-    hop_reach_keeps_weak_oracle_gap, resolve_chain, returned_ledger,
-    returned_ledger_caller_is_observed, selected_inherent_calls, single_tuple_field_type,
+    hop_reach_keeps_weak_oracle_gap, resolve_chain_noting_private_rule,
+    resolve_chain_without_private_rule, returned_ledger, returned_ledger_caller_is_observed,
+    selected_inherent_calls, single_tuple_field_type,
 };
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{

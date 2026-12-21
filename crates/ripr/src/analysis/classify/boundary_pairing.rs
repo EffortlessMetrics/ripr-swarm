@@ -472,7 +472,19 @@ fn test_pairs_boundary_input_with_oracle(
             .unwrap_or_else(|| assertion.text.clone());
         // #19523: an asserted operand that folds the call's value to a
         // constant (`over(q) as u32 * 0`) observes no boundary.
-        let bound = folded_operand::result_bindings(&test.body, &owner.name);
+        // A call spelled through a path (`crate::over(q)`) is the owner when
+        // the shared call identity settles every owner-named call of the
+        // assertion and of the test on it.
+        let qualified = test.body.contains(&format!("::{}", owner.name))
+            && calls_resolve(&operands, assertion.line)
+            && calls_resolve(&test.body, test.start_line);
+        // Every discarding step is spelled with one of these, so a body
+        // without them binds nothing an operand could fold (parse budget).
+        let bound = if test.body.contains(['*', '&', '%', '|']) {
+            folded_operand::result_bindings(&test.body, &owner.name, qualified, scope)
+        } else {
+            folded_operand::Bindings::default()
+        };
         if compared_assertion_operands(&assertion.text)
             .iter()
             .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
@@ -1958,17 +1970,39 @@ pub(in crate::analysis) fn every_owner_call_casts_an_argument(
         if sites.is_empty() {
             return None;
         }
+        // #19606 review: the call-site and argument splits are string-aware
+        // but not comment-aware, so a quote inside a comment can make a real
+        // cast look like string text. A test body holding any comment keeps
+        // the raw reading. So does one holding a quote character literal
+        // (`'"'`, `b'"'`, `'\"'`): the splits read its quote as opening a
+        // string and can cut an argument mid-string, and the cut fragments'
+        // quotes can pair up around a real cast.
+        let commented = ["//", "/*", "'\"", "'\\\""]
+            .iter()
+            .any(|marker| test.body.contains(marker));
         for arguments in sites {
             // A literal the target type keeps (`10u8 as u32`) is as resolved
             // as the literal itself.
             let cast = arguments.iter().find(|argument| {
-                super::reveal::contains_as_whole_word(argument, "as")
+                argument_has_cast_keyword(argument, commented)
                     && !literal_cast::is_exact_literal_cast(argument)
             })?;
             example.get_or_insert_with(|| format!("{}({cast})", owner.name));
         }
     }
     example
+}
+
+/// Whether `argument` spells `as` in code: a word inside a string, byte
+/// string, raw string or character literal (`over("sold as is")`) is not a
+/// cast (#19606). When the test body holds a comment (`raw_only`), or the
+/// fragment leaves a string open, the raw text is read: a hidden cast would
+/// lift the refusal.
+fn argument_has_cast_keyword(argument: &str, raw_only: bool) -> bool {
+    let code = (!raw_only)
+        .then(|| crate::analysis::extract::mask_closed_fragment(argument))
+        .flatten();
+    super::reveal::contains_as_whole_word(code.as_deref().unwrap_or(argument), "as")
 }
 
 fn assertion_subject(text: &str) -> String {

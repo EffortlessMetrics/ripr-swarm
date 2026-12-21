@@ -1055,6 +1055,25 @@ fn field_collection_wrapped_side_owner_dependent(
     if has_module_qualified_call(&text) {
         return false;
     }
+    // #19658: a same-file helper's assertion (`check(&c)` with
+    // `fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names
+    // the helper's parameter, which no owner call in the test binds, so the
+    // checks below cannot see that the operand is the receiver the test ran
+    // the owner on. Only a field compared against literals stays credited.
+    // #20007: a helper parameter (`want`) whose every call in the test passes
+    // literals (`check(&c, &[21])`) counts as literals there.
+    if assertion_outside_test(test, assertion)
+        && field_compared_against_non_literal(&text, path, &|operand| {
+            helper_literal_argument::helper_parameter_bound_to_literals(
+                operand,
+                &assertion.text,
+                test.body.as_str(),
+                callee_bodies,
+            )
+        })
+    {
+        return true;
+    }
     let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
     let unwrapped = OracleFact {
         text,
@@ -1069,6 +1088,58 @@ fn field_collection_wrapped_side_owner_dependent(
         getter_reads_field,
         callee_bodies,
     )
+}
+
+/// Whether `assertion` is a same-file helper's assertion credited to the
+/// test (`facts::test_helpers`): it sits outside the test's own lines and its
+/// text is not in the test body. A macro-generated test is pinned to its
+/// invocation line, so its lines say nothing here.
+fn assertion_outside_test(test: &TestSummary, assertion: &OracleFact) -> bool {
+    test.generated.is_none()
+        && !(test.start_line..=test.end_line).contains(&assertion.line)
+        && !test.body.as_str().contains(assertion.text.trim())
+}
+
+/// Whether one operand of the equality `text` reads the field collection
+/// `path` and the other is not built from literals alone (`vec![21]`, `21`)
+/// nor a helper parameter that `bound_to_literals` reads as literals.
+fn field_compared_against_non_literal(
+    text: &str,
+    path: &str,
+    bound_to_literals: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some([left, right]) = assertion_comparison_operands(text) else {
+        return false;
+    };
+    let reads_field = |side: &str| {
+        super::propagation_witness::whole_collection_read(side, path).is_some()
+            || super::propagation_witness::subject_field_collection_read(side, path).is_some()
+    };
+    let literal = |side: &str| literal_only_operand(side) || bound_to_literals(side);
+    (reads_field(left) && !literal(right)) || (reads_field(right) && !literal(left))
+}
+
+/// Whether `operand` holds only literals: numbers, strings, `true`/`false`
+/// and `vec!` around them. Any other name may be a call or local that ran
+/// the owner.
+fn literal_only_operand(operand: &str) -> bool {
+    let masked = mask_comments_and_strings(operand);
+    let mut rest = masked.as_str();
+    while let Some(start) = rest.find(|ch: char| ch.is_alphanumeric() || ch == '_') {
+        let word_len = rest[start..]
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(rest.len() - start);
+        let word = &rest[start..start + word_len];
+        let after = &rest[start + word_len..];
+        let literal = word.starts_with(|ch: char| ch.is_ascii_digit())
+            || matches!(word, "true" | "false")
+            || (word == "vec" && after.starts_with('!'));
+        if !literal {
+            return false;
+        }
+        rest = after;
+    }
+    true
 }
 
 /// Whether `text` calls a function through a lowercase module path
@@ -6675,6 +6746,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 mod cap_contract;
 
 mod bound_wrapped_operand;
+mod helper_literal_argument;
 
 mod owner_selected_expected;
 

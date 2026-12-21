@@ -1107,6 +1107,38 @@ fn fallback_gap_id_returns_unknown_for_blank_gap_id() {
     assert_eq!(fallback_gap_id(&with_id), "gap:real");
 }
 
+#[test]
+fn preview_receipt_write_command_roots_nested_verify_and_keeps_root_level() {
+    let nested = GapRecord {
+        canonical_gap_id: "gap:python:price:1".to_string(),
+        language: "python".to_string(),
+        verification_commands: vec![
+            "python -m pytest tests/test_price.py::test_discount".to_string(),
+        ],
+        verify_cwd: Some("py".to_string()),
+        ..GapRecord::default()
+    };
+    let nested_command = preview_receipt_write_command(&nested);
+    assert!(
+        nested_command.contains(
+            "--verify-command '(cd -- py && python -m pytest tests/test_price.py::test_discount)'"
+        ),
+        "nested receipt must embed the rooted verify form, got: {nested_command}"
+    );
+
+    let root_level = GapRecord {
+        verify_cwd: None,
+        ..nested.clone()
+    };
+    let root_command = preview_receipt_write_command(&root_level);
+    assert!(
+        root_command
+            .contains("--verify-command 'python -m pytest tests/test_price.py::test_discount'")
+            && !root_command.contains("cd --"),
+        "root-level receipt must stay byte-identical, got: {root_command}"
+    );
+}
+
 // ── GapDecisionLedgerSourceKind::as_str ─────────────────────────────────
 
 #[test]

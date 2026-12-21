@@ -632,7 +632,8 @@ impl Summary {
             artifact_path(path)
         ));
         self.blank();
-        let bytes = fs::read(self.root.join(path)).unwrap_or_default();
+        let bytes = crate::bounded_input::read_repository_file_bytes(self.root.join(path))
+            .unwrap_or_default();
         self.out.extend(bytes);
         self.blank();
         self.line("</details>");
@@ -723,10 +724,11 @@ impl Summary {
         self.line("RIPR is advisory static evidence. It does not edit source, generate tests, or run mutation testing.");
         self.blank();
         self.gate_verdict(gate_mode);
-        let report = fs::read(self.root.join(COMMENTS_JSON))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        let check = fs::read(self.root.join(CHECK_JSON))
+        let report =
+            crate::bounded_input::read_repository_file_bytes(self.root.join(COMMENTS_JSON))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let check = crate::bounded_input::read_repository_file_bytes(self.root.join(CHECK_JSON))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let lines = report
@@ -2402,10 +2404,11 @@ impl Summary {
     /// absent, or malformed check document — or for a consumable envelope
     /// without an outcome — so those keep their downstream handling.
     fn analysis_refusal_status(&mut self) {
-        let bytes = match fs::read(self.root.join(CHECK_JSON)) {
-            Ok(bytes) => bytes,
-            Err(_) => return,
-        };
+        let bytes =
+            match crate::bounded_input::read_repository_file_bytes(self.root.join(CHECK_JSON)) {
+                Ok(bytes) => bytes,
+                Err(_) => return,
+            };
         let value: Value = match serde_json::from_slice(&bytes) {
             Ok(value) => value,
             Err(_) => return,

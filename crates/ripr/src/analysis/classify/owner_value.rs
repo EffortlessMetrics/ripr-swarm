@@ -244,7 +244,7 @@ fn range_of(ty: &str) -> Option<(i128, i128)> {
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Expr {
     Literal(i128),
     Param(usize),
@@ -264,7 +264,7 @@ impl Expr {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Cond {
     Compare(Expr, &'static str, Expr),
     /// `<&str parameter>.is_empty()`: the parameter's position.
@@ -274,7 +274,7 @@ enum Cond {
     Or(Box<Cond>, Box<Cond>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Ret {
     /// A float, bool or string literal (the `&str` reading only).
     Lit(Lit),
@@ -305,6 +305,10 @@ pub(super) struct ClosedOwner {
     /// `p.is_empty()`, and an argument is the byte length of a plain string
     /// literal (only whether it is zero is read). The tail is opaque.
     strings: bool,
+    /// RIPR-SPEC-0197 integer guards: every parameter is one built-in integer
+    /// type, the guards are comparisons of those parameters and integer
+    /// literals, and the tail is opaque. Only owners the integer rule refuses.
+    int_guards: bool,
 }
 
 struct Parser<'a> {
@@ -503,6 +507,69 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `if COND { return LIT; }` over integer comparisons (the integer
+    /// guards reading); `LIT` is whatever [`Self::str_literal`] reads, and the
+    /// reading checks it against the declared return type.
+    fn int_guard(&mut self) -> Option<(Cond, Ret)> {
+        if !self.eat_ident("if") {
+            return None;
+        }
+        let cond = self.int_or()?;
+        if !(self.eat_sym("{") && self.eat_ident("return")) {
+            return None;
+        }
+        let ret = self.str_literal()?;
+        (self.eat_sym(";") && self.eat_sym("}")).then_some((cond, ret))
+    }
+
+    fn int_or(&mut self) -> Option<Cond> {
+        let mut left = self.int_and()?;
+        while self.eat_sym("||") {
+            left = Cond::Or(Box::new(left), Box::new(self.int_and()?));
+        }
+        Some(left)
+    }
+
+    fn int_and(&mut self) -> Option<Cond> {
+        let mut left = self.int_unary()?;
+        while self.eat_sym("&&") {
+            left = Cond::And(Box::new(left), Box::new(self.int_unary()?));
+        }
+        Some(left)
+    }
+
+    fn int_unary(&mut self) -> Option<Cond> {
+        if self.eat_sym("!") {
+            return Some(Cond::Not(Box::new(self.int_negated()?)));
+        }
+        // `( .. )` is a grouped condition, or the start of an arithmetic
+        // operand (`(n + 1) > 5`) when it is not one.
+        if self.peek() == Some(&Token::Sym("(")) {
+            let start = self.at;
+            self.at += 1;
+            if let Some(inner) = self.int_or()
+                && self.eat_sym(")")
+            {
+                return Some(inner);
+            }
+            self.at = start;
+        }
+        self.compare()
+    }
+
+    /// The operand of `!`: a parenthesised condition or another negation.
+    /// `!n < 5` negates the integer `n` bitwise, so a bare operand refuses.
+    fn int_negated(&mut self) -> Option<Cond> {
+        if self.eat_sym("!") {
+            return Some(Cond::Not(Box::new(self.int_negated()?)));
+        }
+        if !self.eat_sym("(") {
+            return None;
+        }
+        let inner = self.int_or()?;
+        self.eat_sym(")").then_some(inner)
+    }
+
     fn ret(&mut self) -> Option<Ret> {
         if self.eat_ident("Err") {
             self.skip_group()?;
@@ -554,7 +621,9 @@ impl ClosedOwner {
     /// Read `definition` (the owner's `fn` text) as the closed subset, or
     /// `None` when any part of it is outside it.
     pub(super) fn read(definition: &str, name: &str) -> Option<Self> {
-        Self::read_ints(definition, name).or_else(|| Self::read_strs(definition, name))
+        Self::read_ints(definition, name)
+            .or_else(|| Self::read_strs(definition, name))
+            .or_else(|| Self::read_int_guards(definition, name))
     }
 
     /// [`Self::read`] without the `&str` reading: the integer subset only.
@@ -669,6 +738,7 @@ impl ClosedOwner {
             tail,
             returns,
             strings: false,
+            int_guards: false,
         })
     }
 
@@ -681,24 +751,7 @@ impl ClosedOwner {
     /// evaluated, so a call that reaches it is "no evidence". Qualifiers,
     /// attributes and where the `fn` sits are the caller's (syntax) check.
     fn read_strs(definition: &str, name: &str) -> Option<Self> {
-        let (masked, spans) = crate::analysis::extract::mask::mask_with_string_spans(definition);
-        let item = masked.find(&format!("fn {name}"))?;
-        let open = item + masked[item..].find('{')?;
-        let close = masked.rfind('}')?;
-        if close <= open {
-            return None;
-        }
-        let source = StringSource {
-            original: definition,
-            spans: &spans,
-        };
-        let signature = lex_range(&masked, Some(&source), item..open)?;
-        if signature.first() != Some(&Token::Ident("fn".to_string()))
-            || signature.get(1) != Some(&Token::Ident(name.to_string()))
-            || signature.get(2) != Some(&Token::Sym("("))
-        {
-            return None;
-        }
+        let (signature, body) = Self::opaque_front(definition, name)?;
         let mut at = 3;
         let mut parameters: Vec<String> = Vec::new();
         while signature.get(at) != Some(&Token::Sym(")")) {
@@ -739,27 +792,12 @@ impl ClosedOwner {
             [Token::Sym("&"), Token::Ident(returned)] if returned == "str" => None,
             _ => return None,
         };
-        let body = lex_range(&masked, Some(&source), open + 1..close)?;
         let mut parser = Parser {
             tokens: &body,
             at: 0,
             parameters: &parameters,
         };
-        let mut guards = Vec::new();
-        while parser.at < body.len() {
-            let start = parser.at;
-            match parser.str_guard() {
-                Some(guard) => guards.push(guard),
-                None => {
-                    parser.at = start;
-                    break;
-                }
-            }
-        }
-        // An owner that ends on its last guard has no tail to return.
-        if parser.at >= body.len() {
-            return None;
-        }
+        let guards = Self::leading_guards(&mut parser, body.len(), Parser::str_guard)?;
         let floats = guards
             .iter()
             .any(|(_, ret)| matches!(ret, Ret::Lit(Lit::Float(_))));
@@ -777,7 +815,147 @@ impl ClosedOwner {
             // A `&str` owner has no integer parameter type to be pointer-sized.
             pointer_sized: false,
             strings: true,
+            int_guards: false,
         })
+    }
+
+    /// The signature (from `fn`) and body tokens of `fn name` in `definition`,
+    /// lexed by the total `&str`-reading lexer, for the readings whose tail is
+    /// opaque. `None` when the item is not found or its braces do not pair.
+    fn opaque_front(definition: &str, name: &str) -> Option<(Vec<Token>, Vec<Token>)> {
+        let (masked, spans) = crate::analysis::extract::mask::mask_with_string_spans(definition);
+        let item = masked.find(&format!("fn {name}"))?;
+        let open = item + masked[item..].find('{')?;
+        let close = masked.rfind('}')?;
+        if close <= open {
+            return None;
+        }
+        let source = StringSource {
+            original: definition,
+            spans: &spans,
+        };
+        let signature = lex_range(&masked, Some(&source), item..open)?;
+        if signature.first() != Some(&Token::Ident("fn".to_string()))
+            || signature.get(1) != Some(&Token::Ident(name.to_string()))
+            || signature.get(2) != Some(&Token::Sym("("))
+        {
+            return None;
+        }
+        let body = lex_range(&masked, Some(&source), open + 1..close)?;
+        Some((signature, body))
+    }
+
+    /// The leading guards `read_guard` reads, and whether a tail follows them.
+    fn leading_guards<'p>(
+        parser: &mut Parser<'p>,
+        body_len: usize,
+        read_guard: fn(&mut Parser<'p>) -> Option<(Cond, Ret)>,
+    ) -> Option<Vec<(Cond, Ret)>> {
+        let mut guards = Vec::new();
+        while parser.at < body_len {
+            let start = parser.at;
+            match read_guard(parser) {
+                Some(guard) => guards.push(guard),
+                None => {
+                    parser.at = start;
+                    break;
+                }
+            }
+        }
+        // An owner that ends on its last guard has no tail to return.
+        (parser.at < body_len).then_some(guards)
+    }
+
+    /// The integer-guard reading of `definition` (RIPR-SPEC-0197): `fn
+    /// name(n: T, ..) -> R { guards; <opaque tail> }` where every parameter is
+    /// one built-in integer type `T` (the type [`range_of`] knows; the one
+    /// range the evaluator checks), a guard is `if COND { return LIT; }`, a
+    /// `COND` is integer comparisons joined by `!(..)`, `&&`, `||` and
+    /// parentheses (the integer rule's own `Cond::Compare` and `Expr`), `LIT`
+    /// is a float (`R` is `f64`), a bool (`R` is `bool`) or an integer that
+    /// fits `R`, and the tail is never evaluated. Only for an owner the
+    /// integer rule refuses, so it never changes what that rule reads.
+    fn read_int_guards(definition: &str, name: &str) -> Option<Self> {
+        let (signature, body) = Self::opaque_front(definition, name)?;
+        let mut at = 3;
+        let mut parameters: Vec<String> = Vec::new();
+        let mut parameter_type: Option<&str> = None;
+        while signature.get(at) != Some(&Token::Sym(")")) {
+            let (Some(Token::Ident(parameter)), Some(Token::Sym(":")), Some(Token::Ident(ty))) = (
+                signature.get(at),
+                signature.get(at + 1),
+                signature.get(at + 2),
+            ) else {
+                return None;
+            };
+            range_of(ty)?;
+            // Mixed integer types need casts, and `&str` parameters a second
+            // evaluator: the one range checks every value.
+            if parameter_type.is_some_and(|seen| seen != ty) || parameters.contains(parameter) {
+                return None;
+            }
+            parameter_type = Some(ty);
+            parameters.push(parameter.clone());
+            at += 3;
+            match signature.get(at) {
+                Some(Token::Sym(",")) => at += 1,
+                Some(Token::Sym(")")) => {}
+                _ => return None,
+            }
+        }
+        let range = range_of(parameter_type?)?;
+        let [Token::Sym("->"), Token::Ident(returned)] = &signature[at + 1..] else {
+            return None;
+        };
+        let mut parser = Parser {
+            tokens: &body,
+            at: 0,
+            parameters: &parameters,
+        };
+        let guards = Self::leading_guards(&mut parser, body.len(), Parser::int_guard)?;
+        let fits = |ret: &Ret| match ret {
+            Ret::Lit(Lit::Float(_)) => returned == "f64",
+            Ret::Lit(Lit::Bool(_)) => returned == "bool",
+            Ret::Plain(Expr::Literal(value)) => {
+                range_of(returned).is_some_and(|(low, high)| (low..=high).contains(value))
+            }
+            _ => false,
+        };
+        if guards.is_empty() || !guards.iter().all(|(_, ret)| fits(ret)) {
+            return None;
+        }
+        Some(Self {
+            parameters,
+            range,
+            guards,
+            tail: Ret::Opaque,
+            returns: Some(returned.clone()),
+            pointer_sized: matches!(parameter_type, Some("isize" | "usize")),
+            strings: false,
+            int_guards: true,
+        })
+    }
+
+    /// Whether `other` is this owner with exactly one guard's returned value
+    /// changed: the same parameters, conditions and tail, and one `return`.
+    fn differs_in_one_guard_return(&self, other: &Self) -> bool {
+        self.parameters == other.parameters
+            && self.range == other.range
+            && self.returns == other.returns
+            && self.tail == other.tail
+            && self.guards.len() == other.guards.len()
+            && self
+                .guards
+                .iter()
+                .zip(&other.guards)
+                .all(|((cond, _), (other_cond, _))| cond == other_cond)
+            && self
+                .guards
+                .iter()
+                .zip(&other.guards)
+                .filter(|((_, ret), (_, other_ret))| ret != other_ret)
+                .count()
+                == 1
     }
 
     fn eval(&self, expr: &Expr, arguments: &[i128]) -> Option<i128> {
@@ -1094,6 +1272,12 @@ impl ClosedOwner {
         Some((self.guards.len(), self.outcome(&self.tail, arguments)?))
     }
 
+    /// Whether the tail is never evaluated: the `&str` and integer-guard
+    /// readings only credit a changed guard return and never refuse.
+    fn opaque(&self) -> bool {
+        self.strings || self.int_guards
+    }
+
     /// The call's arguments in this reading: integers for an integer owner,
     /// string-literal lengths for a `&str` owner. A call of the other kind is
     /// not read.
@@ -1106,7 +1290,7 @@ impl ClosedOwner {
     }
 
     fn literal_outcome(&self, expected: &str) -> Option<Outcome> {
-        if self.strings {
+        if self.opaque() {
             literal_outcome_str(expected)
         } else {
             literal_outcome(expected)
@@ -1118,7 +1302,7 @@ impl ClosedOwner {
     /// evidence": the call or the expected value is outside the subset, or
     /// they agree. The `&str` reading never refuses: it only credits.
     pub(super) fn provably_differs(&self, name: &str, call: &str, expected: &str) -> bool {
-        if self.strings {
+        if self.opaque() {
             return false;
         }
         let Some(arguments) = call_arguments(call, name) else {
@@ -1186,14 +1370,28 @@ impl ClosedChange {
             ClosedOwner::read_current(definition, name)?,
             ClosedOwner::read(&lines.join("\n"), name)?,
         );
-        // Both versions are one reading: integers or `&str`.
-        (after.strings == before.strings).then_some(Self { after, before })
+        // Both versions are one reading: integers, `&str` or integer guards.
+        if (after.strings, after.int_guards) != (before.strings, before.int_guards) {
+            return None;
+        }
+        // The integer-guard reading credits one changed guard `return`; a diff
+        // that moves a condition, another exit or the parameters is not one.
+        if after.int_guards && !after.differs_in_one_guard_return(&before) {
+            return None;
+        }
+        Some(Self { after, before })
     }
 
     /// Whether this is the `&str` reading (RIPR-SPEC-0197 early-return literal
     /// guards), whose owner-level declaration checks the caller owes.
     pub(super) fn reads_strings(&self) -> bool {
         self.after.strings
+    }
+
+    /// Whether this is the integer-guard reading (RIPR-SPEC-0197), whose
+    /// owner-level declaration checks the caller owes.
+    pub(super) fn reads_int_guards(&self) -> bool {
+        self.after.int_guards
     }
 
     /// #12394 item 5: the two versions of one struct field's initializer,
@@ -1427,7 +1625,7 @@ impl ClosedChange {
     pub(super) fn current(definition: &str, name: &str) -> Option<Self> {
         // The `&str` reading only credits a diff's changed guard return; the
         // audit's refusal over the current owner never reads it.
-        let owner = ClosedOwner::read_current(definition, name).filter(|owner| !owner.strings)?;
+        let owner = ClosedOwner::read_current(definition, name).filter(|owner| !owner.opaque())?;
         Some(Self {
             before: owner.clone(),
             after: owner,
@@ -1486,7 +1684,7 @@ impl ClosedChange {
         helper: &ClosedOwner,
         expected: &str,
     ) -> Option<String> {
-        if self.after.strings {
+        if self.after.opaque() {
             return None;
         }
         let arguments = call_arguments(call, name)?;
@@ -2457,6 +2655,9 @@ mod read_current_tests;
 
 #[cfg(test)]
 mod str_guard_tests;
+
+#[cfg(test)]
+mod int_guard_tests;
 
 #[cfg(test)]
 mod tests;
