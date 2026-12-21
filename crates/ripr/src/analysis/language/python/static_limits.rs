@@ -17,9 +17,10 @@ use super::literal_patch::{literal_patch_calls, without_calls};
 use super::related_tests::{
     HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
     MAX_HELPER_CALLERS, PythonRelatedCandidate, PythonRelationKind, body_calls_owner,
-    body_exercises_dunder_protocol, dunder_method_class, import_source_module_matches_owner,
-    is_python_identifier_char, line_prefix_looks_like_comment_or_string, related_test_relation,
-    test_imports_owner_module, test_may_reach_owner_class, test_references_owner_class,
+    body_exercises_dunder_protocol, dunder_method_class, enclosing_function_shadows_bare_name,
+    import_source_module_matches_owner, is_python_identifier_char,
+    line_prefix_looks_like_comment_or_string, related_test_relation, test_imports_owner_module,
+    test_may_reach_owner_class, test_references_owner_class,
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
@@ -389,7 +390,7 @@ pub(super) fn static_limit_for_focused_change(
             kind: StaticLimitKind::UnsupportedSyntax,
             evidence: "static_limit unsupported_syntax: related test compares through an `approx` tolerance band"
                 .to_string(),
-            missing: "Static limit `unsupported_syntax`: a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance.".to_string(),
+            missing: "Static limit `unsupported_syntax`: a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`, `abs=1e-12`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance.".to_string(),
         });
     }
     // #15250: for a logging-only edit the selection keeps a result-pin shape
@@ -2345,6 +2346,9 @@ pub(super) fn opaque_decorated_caller_limit(
             let mut matched = false;
             let mut crossed: Option<&PythonOwner> = None;
             for (name, earlier) in &frontier {
+                if enclosing_function_shadows_bare_name(caller, name, owners) {
+                    continue;
+                }
                 if caller.module_callees.iter().any(|callee| callee == name) {
                     matched = true;
                     crossed = crossed.or(*earlier);

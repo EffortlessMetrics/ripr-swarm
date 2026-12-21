@@ -20,10 +20,11 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, returned_array_construction_plain, returned_comparison_view,
-    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
-    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
-    use_may_rebind_owner, wrapper_return_boundary_pinned,
+    reach_evidence_with_diff, removed_exit_guard, returned_array_construction_plain,
+    returned_comparison_view, reveal_outcome, same_test_pairing_missing_summary,
+    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
+    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
+    wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -446,6 +447,7 @@ impl ClassifiedProbeEvidence {
                 crate::analysis::classify::early_return_literal_witness(
                     context.probe,
                     owner,
+                    context.index,
                     &flow_sinks,
                 )
             })
@@ -766,6 +768,7 @@ impl ClassifiedProbeEvidence {
                     ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
                 receiver_constructors: receiver_constructors.as_ref(),
+                index: context.index,
             },
             owner_has_other_callers,
             assertion_rebinding,
@@ -1891,6 +1894,18 @@ impl ClassifiedProbeEvidence {
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
         };
+        // #18663: only a workspace the index read completely, and an owner
+        // whose sole change is a plain `return Err(..)` line, can name the
+        // guard whose entry makes a pin of the removed variant observe it.
+        let removed_exit_guard = context
+            .owner_fn
+            .zip(context.owner_sole_change.as_deref())
+            .filter(|_| {
+                context.workspace_complete && matches!(context.probe.family, ProbeFamily::ErrorPath)
+            })
+            .and_then(|(owner, old_line)| {
+                removed_exit_guard(context.probe, owner, old_line, context.index)
+            });
         let self_copy_authority = context.owner_fn.and_then(|owner| {
             crate::analysis::classify::SelfCopyComparisonAuthority::establish(
                 context.probe,
@@ -2277,6 +2292,11 @@ impl ClassifiedProbeEvidence {
                 },
                 call_cannot_store: &|impl_type, method, field, expected| {
                     method_cannot_store(context.index, impl_type, method, field, expected)
+                },
+                removed_exit_entered: &|test| {
+                    removed_exit_guard
+                        .as_ref()
+                        .is_some_and(|guard| guard.enters_on_every_call(test))
                 },
                 captured_log_exact_membership_confirms: &|test, assertion| {
                     let Some(owner_id) = context.probe.owner.as_ref() else {

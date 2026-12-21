@@ -1,0 +1,8 @@
+--- a/pkg/_impl.py
++++ b/pkg/_impl.py
+@@ -1,4 +1,4 @@
+ def _wrapper(func, cache, info=None):
+-    if info is not None:
++    if info is None:
+         cache["info"] = info
+     return func

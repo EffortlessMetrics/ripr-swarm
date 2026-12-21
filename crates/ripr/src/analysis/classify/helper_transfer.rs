@@ -811,8 +811,15 @@ fn strip_trailing_generic_args(text: &str) -> Option<&str> {
 /// function in an unindexed file invisible and the name falsely
 /// unique).
 pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
+    callee_is_unique_in(&index.functions(), callee_name)
+}
+
+/// [`callee_is_unique`] over an already-read function slice (#15049).
+fn callee_is_unique_in(
+    functions: &crate::analysis::facts::FactSlice<'_, FunctionSummary>,
+    callee_name: &str,
+) -> bool {
     let name = unraw_identifier(callee_name);
-    let functions = index.functions();
     let mut definitions = functions
         .iter()
         .filter(|function| unraw_identifier(&function.name) == name);
@@ -823,6 +830,94 @@ pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
             .next()
             .is_some_and(|only| only.name == callee_name)
         && definitions.next().is_none()
+}
+
+/// The one function `callee_name` names for the production chain (#18829),
+/// or `None` when the name is ambiguous there.
+///
+/// Same-named definitions that live only in integration-test targets (plain
+/// files under `tests/`) are other entities: such a target compiles as its
+/// own crate, so its helper `comparator` can never be the private
+/// `fn comparator` of `src/`, and a production caller cannot name it either.
+/// When exactly one definition remains outside those targets and it is
+/// private to its crate, that definition is the only one a production caller
+/// can bind, so it is the chain's callee. A public definition stays
+/// ambiguous (a test target may import it under the same name), as does any
+/// unreadable placement: every other shape keeps [`callee_is_unique`].
+///
+/// Index order is file order, so the first function of the name can be the
+/// test target's helper (`crates/support/tests/api.rs` sorts before
+/// `src/lib.rs`). Every by-name lookup on the chain path therefore reads
+/// the callee through this function, never through a first match.
+pub(crate) fn production_chain_callee<'a>(
+    callee_name: &str,
+    index: &'a RustIndex,
+) -> Option<&'a FunctionSummary> {
+    production_chain_callee_in(&index.functions(), callee_name, index)
+}
+
+/// [`production_chain_callee`] over an already-read function slice, so a
+/// caller that also needs the slice reads the index once (#15049).
+fn production_chain_callee_in<'a>(
+    functions: &crate::analysis::facts::FactSlice<'a, FunctionSummary>,
+    callee_name: &str,
+    index: &RustIndex,
+) -> Option<&'a FunctionSummary> {
+    // A raw spelling declares the same Rust name (`r#weight` is `weight`), so
+    // either spelling competes here as it does in [`callee_is_unique`]. The
+    // chain resolves its callee by the recorded spelling, so the one
+    // definition must also carry `callee_name` as written.
+    let name = unraw_identifier(callee_name);
+    if name.is_empty() {
+        return None;
+    }
+    let mut named = functions
+        .iter()
+        .filter(|function| unraw_identifier(&function.name) == name);
+    let first = named.next()?;
+    if named.next().is_none() {
+        return (first.name == callee_name).then_some(first);
+    }
+    let mut outside_test_targets = functions.iter().filter(|function| {
+        unraw_identifier(&function.name) == name
+            && !super::call_identity::is_plain_integration_test_file(index, &function.file)
+    });
+    let (Some(only), None) = (outside_test_targets.next(), outside_test_targets.next()) else {
+        return None;
+    };
+    (only.name == callee_name && super::call_identity::owner_is_private_to_its_crate(index, only))
+        .then_some(only)
+}
+
+/// The callee a by-name lookup on the chain path reads: the production
+/// chain's one definition ([`production_chain_callee`]) when the name has
+/// one, otherwise the first function of the name. The fallback is the
+/// reading a name admitted by type alone (#19010,
+/// [`inherent_method_unique_for_type_name`]) had before #18829; it is never
+/// reached for a name admitted through [`production_chain_callee`].
+fn chain_lookup_callee<'a>(callee_name: &str, index: &'a RustIndex) -> Option<&'a FunctionSummary> {
+    let functions = index.functions();
+    production_chain_callee_in(&functions, callee_name, index).or_else(|| {
+        functions
+            .iter()
+            .find(|function| function.name == callee_name)
+    })
+}
+
+/// Whether the chain may climb above `caller` by its name (#18829). The
+/// climb reads callers of `caller.name`; when that name is admitted only for
+/// its one private production definition ([`production_chain_callee`]),
+/// those are callers of that definition. A same-named function of an
+/// integration-test target is another entity, so climbing from it would
+/// splice the production function's callers above a hop they never reach.
+fn caller_is_its_names_chain_definition(caller: &FunctionSummary, index: &RustIndex) -> bool {
+    // The admitted definition is the one outside integration-test targets,
+    // so only a caller inside such a target can be another entity. The path
+    // check comes first and costs no indexed read (#15049 read budget).
+    !super::call_identity::is_plain_integration_test_file(index, &caller.file)
+        || production_chain_callee(&caller.name, index).is_none_or(|definition| {
+            definition.file == caller.file && definition.start_line == caller.start_line
+        })
 }
 
 /// [`callee_is_unique`] memoized for a fixed [`RustIndex`] within a run memo
@@ -1076,10 +1171,7 @@ pub(crate) fn call_sites(
     let mut sites = Vec::new();
     // The unique callee the chain resolver already admitted by name;
     // a method callee additionally needs impl identity at the site.
-    let callee = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name);
+    let callee = chain_lookup_callee(callee_name, index);
     for call in &caller.calls {
         if call.name != callee_name {
             continue;
@@ -1360,10 +1452,18 @@ fn resolve_chain_typed(
             "helper chain from `{callee_name}` exceeds the {MAX_HELPER_HOPS}-hop bound"
         ));
     }
-    let rival_named = !callee_is_unique(callee_name, index);
+    // #19010: a name other types' methods share is admitted for the typed
+    // method. #18829: a name whose other definitions live only in
+    // integration-test targets is admitted for its one private production
+    // definition. Either way `rival_named` stays true, so the bare-name
+    // macro-argument route below is not taken.
+    // One indexed read answers both uniqueness questions (#15049).
+    let functions = index.functions();
+    let rival_named = !callee_is_unique_in(&functions, callee_name);
     if rival_named
         && !callee_type
             .is_some_and(|ty| inherent_method_unique_for_type_name(callee_name, ty, index))
+        && production_chain_callee_in(&functions, callee_name, index).is_none()
     {
         return stopped(uniqueness_stop_edge(callee_name));
     }
@@ -1381,7 +1481,17 @@ fn resolve_chain_typed(
     if callers.is_empty() {
         // #6614: a unique local-macro identifier argument is the only
         // caller edge; it carries reach, never a forwarded result.
+        // #18829: a function of an integration-test target cannot name a
+        // crate-private callee, so a macro argument of that name there is
+        // some other item of its own target, never this callee. Only a
+        // strictly unique name reaches here (`rival_named` stopped above).
         let Some((caller, call_text)) = macro_argument::macro_argument_caller(callee_name, index)
+            .filter(|(caller, _)| {
+                !(super::call_identity::is_plain_integration_test_file(index, &caller.file)
+                    && production_chain_callee(callee_name, index).is_some_and(|callee| {
+                        super::call_identity::owner_is_private_to_its_crate(index, callee)
+                    }))
+            })
         else {
             return stopped(format!("no static caller found for helper `{callee_name}`"));
         };
@@ -1487,7 +1597,9 @@ fn resolve_multi_caller(
             visited,
         );
         let mut entries: Vec<&FunctionSummary> = vec![caller];
-        let above = if chain.hops.is_empty() {
+        let above = if !caller_is_its_names_chain_definition(caller, index) {
+            Vec::new()
+        } else if chain.hops.is_empty() {
             let mut next_visited = visited.to_vec();
             next_visited.push(callee_name.to_string());
             resolve_chain_typed(
@@ -1707,10 +1819,7 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
     let Some(caller_package) = super::related_tests::package_prefix(&caller.file) else {
         return false;
     };
-    index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name)
+    chain_lookup_callee(callee_name, index)
         .and_then(|callee| super::related_tests::package_prefix(&callee.file))
         .is_some_and(|callee_package| callee_package != caller_package)
 }
@@ -1731,10 +1840,7 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
 /// crate (`pricing::discount(..)` beside the workspace `discount`) is not a
 /// caller either, so it neither binds nor makes the callee multi-caller.
 fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a FunctionSummary> {
-    let callee = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name);
+    let callee = chain_lookup_callee(callee_name, index);
     let callee_is_free = callee.is_some_and(|function| {
         function.item.container == crate::analysis::facts::FunctionContainer::Free
     });
@@ -2364,13 +2470,22 @@ fn extend_chain(
     let HelperChain {
         mut hops,
         stop_above,
-    } = resolve_chain_typed(
-        &caller.name,
-        inherent_self_type_of(caller),
-        index,
-        workspace_complete,
-        &next_visited,
-    );
+    } = if caller_is_its_names_chain_definition(caller, index) {
+        resolve_chain_typed(
+            &caller.name,
+            inherent_self_type_of(caller),
+            index,
+            workspace_complete,
+            &next_visited,
+        )
+    } else {
+        // The name is admitted for another definition; this caller keeps the
+        // uniqueness stop it had before that admission.
+        HelperChain {
+            hops: Vec::new(),
+            stop_above: Some(uniqueness_stop_edge(&caller.name)),
+        }
+    };
     // #18342: nothing spells a `Display`/`Debug` `fmt`, so the name-based
     // chain stops at it. The one production function that formats the
     // impl's type in the same file is the edge above it, carried as reach
@@ -3700,11 +3815,7 @@ fn callee_declared_beside_caller(
     caller: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    let Some(callee) = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name)
-    else {
+    let Some(callee) = chain_lookup_callee(callee_name, index) else {
         return false;
     };
     // A callee in another file has no `fn <name>` on that line of the caller's
@@ -3904,11 +4015,7 @@ fn owner_and_hops_return_builtin_integers(
         })
     };
     // Uniqueness of each name is the identity check's, which callers AND in.
-    index
-        .functions()
-        .iter()
-        .find(|function| function.name == owner_name)
-        .is_some_and(integer_return)
+    chain_lookup_callee(owner_name, index).is_some_and(integer_return)
         && hops.iter().all(|hop| integer_return(&hop.caller))
 }
 

@@ -278,6 +278,36 @@ can only hint that a caller "may lead here" without changing anything.
   competes for every type path (#18921). Known limit: the qualifier is
   matched by name, so a module or renamed import spelled exactly like a
   sibling's self type (`mod Foo` beside `impl Foo`) is read as that type.
+  A same-named definition in a plain integration-test target (a file under
+  `tests/` of a package that compiles every file in place) is another
+  entity, not a second candidate: that target is its own crate, so its
+  helper `comparator` cannot be the private `fn comparator` of `src/`, and
+  a production caller cannot name it. When exactly one definition remains
+  outside such targets and it is private to its crate, chain resolution
+  treats the name as unique (#18829), and that one definition is the
+  chain's callee at every by-name lookup on the chain path (caller
+  discovery, the member-package check, call-site binding): index order is
+  file order, so a first match could be a member package's test helper
+  (`crates/support/tests/api.rs` sorts before `src/lib.rs`), whose own
+  tests must never be related to the production function. The admission
+  holds for that definition only: a chain whose caller is the test target's
+  same-named function does not climb above it by name, so the production
+  function's callers are never placed above a hop they do not reach. A `pub`
+  definition, two production definitions, or an unreadable placement keep
+  the refusal. The refusal
+  names its definitions as `path:line` (ordered by path then numeric line,
+  forward slashes, at most five listed then `and N more`) and its next step
+  asks for a full path call or a rename of one same-named function, not a
+  disambiguation the user cannot perform. A test file mounted into the
+  production crate by `#[path]` or `include!`, and a helper under `src/`,
+  are not separate targets and keep the refusal. For the issue's shape, once
+  the false name clash is removed the finding reads `no_static_path` with the
+  named limit `rust_integration_public_api_path_unresolved` (a test may reach
+  this change through a call path ripr does not trace), the same class the
+  analyzer already gives this shape when no test helper shares the name; it
+  is advisory and does not offer a repair start. The relation and row
+  transfer rules above are unchanged; the finding lands on the class the
+  remaining evidence supports.
   A wrapper-local or test-local `fn`/`let` of the refused name, including
   on a lexical-fallback file, is not an entry. An `fn` item on the call
   line (`fn parse() { ... }`) is not a free-function entry.
@@ -895,9 +925,79 @@ remap, an `include!`, a module mounted from outside its directory or a
 remapped test module, and the first also when the test file's own ancestry is
 unresolved.
 
-Not covered (#19134 row 6): a type of the entry type's name in a module that a
-custom `cfg` disables in a plain `cargo test`, with imports gated on the same
-`cfg`, still declines.
+Default-build view of test sources (#19134 row 6). A crate can keep a second
+type of the entry type's name in a test module that only a custom `cfg`
+compiles (`#![cfg(test_node_semver)]` in `tests/node/mod.rs`), with the test
+file's imports switched on the same `cfg`. Read as text that is two types and
+two methods of one name, and every identity check above declines. Before the
+index is built, the diff analysis therefore rewrites the sources under `tests/`
+(never under `src/`) to what a plain `cargo test` compiles, for the `cfg` names
+it can show are off there:
+
+- The name is declared by the package's own `build.rs` with the literal
+  `rustc-check-cfg=cfg(NAME)`, and is not a name rustc or common tooling sets
+  (`test`, `miri`, `docsrs`, `loom`, `fuzzing` and the like).
+- Nothing in the checkout can set it. A build script is a program, so it is
+  read only when all of it is readable, by an allow-list: it parses; every
+  identifier it spells is a name it declares or one of a short vocabulary
+  (control flow, `Option`/`Result`, integer and string types, `env::var`,
+  `env::var_os`, `Command::new`, `.arg`, `.output`, string splitting and
+  parsing); it has no attribute, no cast, and no macro but `println!`; every
+  `println!` takes exactly one plain string literal (no escape, no `{}`
+  placeholder, no line break, not a raw string); and the only child process
+  is the compiler version probe, `Command::new(NAME)` where `NAME` is
+  declared once in the whole script, by `let NAME = env::var_os("RUSTC")..`
+  (no `const`, `static`, parameter or second binding of that name), with
+  `.arg("--version")` (or `-V`, `-vV`, `--verbose`), no `.env(..)`, and
+  captured output. What such a script prints is
+  then the list of its literals: none of them is `rustc-cfg=NAME`, and each
+  `rustc-cfg` or `rustc-check-cfg` directive has the plain one-name form. A
+  script that touches a file, starts another program, builds a string to
+  print, or uses any name outside the vocabulary decides nothing. The
+  manifest parses, names no `build` path, has no build dependencies and no
+  `rustflags` key in any spelling. No `.cargo/config.toml` or `.cargo/config`
+  sits at the package directory or above it inside the analysis root. A
+  `rust-toolchain` or `rust-toolchain.toml` there is accepted only as a
+  channel pin: the file parses to one `[toolchain]` table whose keys are
+  `channel` (a plain release name), `components`, `targets` and `profile`,
+  or, for the legacy file name, it is one bare release name. A `path` key in
+  any spelling, a bare compiler directory, another key or a file that does
+  not parse decides nothing (a checked-in compiler can add `--cfg` itself).
+  A `Cargo.toml` above the package inside the analysis root (a workspace
+  root, whose profiles Cargo uses) parses and spells no `rustflags` key.
+  Each of these files is read both as the analysed snapshot holds it and as
+  the working tree holds it, and every reading must pass, so a local edit
+  cannot decide what the committed build compiles; a link or a directory in
+  place of one of them decides nothing. A name in the compiler's `target_`
+  family is never custom, whatever the build script declares.
+  Named limit: files above the analysis root (a narrowed `--root` below the
+  checkout top), a cargo run from a subdirectory holding its own
+  `.cargo/config.toml`, the user's own cargo configuration and an exported
+  `RUSTFLAGS` are the caller's environment and are not read.
+- The name is read nowhere the view does not cover. No library, binary, bench
+  or example source of the package spells it, and every test source that
+  spells it is rewritten completely: after the rewrite the name appears in no
+  code text. A `cfg_attr`, a `cfg!(..)`, a gate another atom still decides, a
+  decided-off gate on a field, variant, statement or match arm, or a decided
+  inner attribute below the file level each drop the name for the whole
+  package.
+
+With such a name off, a file whose inner `#![cfg(..)]` is false becomes blank,
+an item under an outer `#[cfg(..)]` that is false becomes blank, and a
+`#[cfg(..)]` that is true is removed from its item. Only spaces replace ASCII
+text, so every remaining line and column keeps its position; a region holding
+a wider character is not rewritten, which drops the name. Every later reading
+(type and method uniqueness, imports, test discovery) then sees one build.
+
+This is a reading of the default build and says so here: a build that passes
+`--cfg NAME` through `RUSTFLAGS`, a cargo config above the analysis root or an
+environment variable compiles the other code, where these tests call the twin
+type and do not reach the owner. That configuration is outside what the
+analysis describes, as a non-default feature set already is. Not covered: a
+declaration in `[lints.rust] unexpected_cfgs`, names declared with values, and
+a gate that sits only on the module declaration (`#[cfg(NAME)] mod node;`):
+the declaration is removed but the module file's text is kept, so its twin
+type still counts and the route declines.
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop

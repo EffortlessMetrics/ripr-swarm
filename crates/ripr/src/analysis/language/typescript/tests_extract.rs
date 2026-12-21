@@ -1,5 +1,10 @@
 //! Test extraction for the TypeScript preview adapter.
 
+use super::registration_tables::{
+    Enumeration, TableUses, TableValue, Truthiness, bind_pattern, condition_name, iterated,
+    may_exit_early, may_leave_loop, object_enumeration, pattern_fits, pattern_throws, table_value,
+    truthiness,
+};
 use super::*;
 
 #[path = "tests_extract_inline_loader.rs"]
@@ -86,13 +91,6 @@ fn statement_call<'s, 'a>(stmt: &'s Statement<'a>) -> Option<&'s oxc_ast::ast::C
     }
 }
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "unit-test extraction surface; the analysis path uses extract_tests_and_conditional_credit_gap for one parse per file"
-    )
-)]
 pub(crate) fn extract_tests(file: &Path, source: &str) -> Vec<TypeScriptTest> {
     extract_tests_and_conditional_credit_gap(file, source).0
 }
@@ -176,6 +174,7 @@ pub(crate) fn try_extract_tests_with_expansion(
             source: hoisted,
             call_lines: Vec::new(),
             covered: Vec::new(),
+            reach_only_starts: Vec::new(),
         });
     }
     Ok(extraction)
@@ -224,7 +223,8 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
     match prepass {
         Some(Err(reason)) if super::parse::is_worker_failure(&reason) => return Err(reason),
         Some(Ok(Some(expanded))) if expanded != source => {
-            let mut extraction = extract_tests_expanding_suite_factories(file, &expanded, true)?;
+            let mut extraction =
+                extract_tests_expanding_suite_factories(file, &expanded, true, Vec::new())?;
             if !extraction.0.is_empty() {
                 // Offsets come from the rewritten text; only those inside the
                 // prefix it shares with the file are original call sites.
@@ -234,7 +234,7 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
         }
         _ => {}
     }
-    extract_tests_expanding_suite_factories(file, source, true)
+    extract_tests_expanding_suite_factories(file, source, true, Vec::new())
 }
 
 pub(crate) type Extraction = (
@@ -274,6 +274,7 @@ fn extract_tests_expanding_suite_factories(
     file: &Path,
     source: &str,
     expand: bool,
+    covered: Vec<std::ops::Range<usize>>,
 ) -> Result<Extraction, String> {
     // Same guard as owner extraction (#4101): a file under the nesting
     // budget can still overflow the caller stack, so the parse must
@@ -283,28 +284,34 @@ fn extract_tests_expanding_suite_factories(
         if !ret.errors.is_empty() {
             return (Vec::new(), None, None);
         }
-        if expand
-            && let Some(expansion) =
-                super::suite_factory::expand_suite_factories(&ret.program.body, source)
-        {
-            return (Vec::new(), None, Some(expansion));
-        }
-        // A top-level test's call to a same-file assertion helper reads as
-        // the helper's assertions (#9636); rerun on the rewritten source.
-        if expand
-            && let Some(inlined) =
+        if expand {
+            let source_type = source_type_for(file);
+            if let Some(inlined) =
                 super::helper_inline::inline_test_helpers(&ret.program.body, source)
-            // Defence in depth: a rewrite that fails to parse degrades to the
-            // original source (unknown), never to a file with no tests.
-            && Parser::new(allocator, &inlined.source, source_type_for(file))
-                .parse()
-                .errors
-                .is_empty()
-        {
-            return (Vec::new(), None, Some(inlined));
+            {
+                let ret = Parser::new(allocator, &inlined.source, source_type).parse();
+                if ret.errors.is_empty() {
+                    let expansion = super::suite_factory::expand_suite_factories(
+                        &ret.program.body,
+                        &inlined.source,
+                    )
+                    .filter(|expanded| {
+                        Parser::new(allocator, &expanded.source, source_type)
+                            .parse()
+                            .errors
+                            .is_empty()
+                    });
+                    return (Vec::new(), None, Some(expansion.unwrap_or(inlined)));
+                }
+            }
+            if let Some(expansion) =
+                super::suite_factory::expand_suite_factories(&ret.program.body, source)
+            {
+                return (Vec::new(), None, Some(expansion));
+            }
         }
         let imports = extract_imports_for_test_file(&ret.program.body);
-        let mocks = extract_mocks_from_statements(&ret.program.body, &imports);
+        let mocks = extract_mocks_from_statements(&ret.program.body, &imports, source, file);
         let mut tests = Vec::new();
         let admission = TypeScriptAdmissionContext::of_program(&ret.program, &imports, file);
         let hook_calls = HookCalls::of_program(&ret.program, &imports, &admission);
@@ -324,6 +331,16 @@ fn extract_tests_expanding_suite_factories(
                 source,
                 &imports,
             ),
+            // Only a file with a loop can iterate a table (#18939). A
+            // backslash may spell `forEach` with an escape (`forE\u0061ch`).
+            table_uses: if super::match_object_guard::whole_word_count(source, "for") > 0
+                || source.contains("forEach")
+                || source.contains('\\')
+            {
+                TableUses::of_program(&ret.program)
+            } else {
+                TableUses::default()
+            },
             file_has_focus: super::focused_registration::file_has_focused_registration(
                 &ret.program,
                 &imports,
@@ -375,7 +392,7 @@ fn extract_tests_expanding_suite_factories(
             .collect();
         withhold_rebound_scope_receivers(source, &masked, &scope.sites, &mut tests);
         // File-wide lists are held once and shared by every test of the file.
-        let shared_mocks: Shared<String> = mocks.into();
+        let shared_mocks: Shared<TypeScriptMockRegistration> = mocks.into();
         let named_imports = imports
             .iter()
             .filter(|import| !import.namespace && import.imported.is_some())
@@ -543,6 +560,7 @@ fn extract_tests_expanding_suite_factories(
             let source_text = SourceText::new(source);
             let mut sample = CreditSites {
                 bindings: Some(&scope.assertion_bindings),
+                covered: &covered,
                 ..CreditSites::default()
             };
             find_conditional_assertion_credit(&ret.program.body, &source_text, source, &mut sample);
@@ -563,13 +581,17 @@ fn extract_tests_expanding_suite_factories(
     };
     // Rerun on the source with the factory calls expanded; a test found in
     // an appended expansion reports its call's line.
-    let (mut tests, mut gap, _) =
-        extract_tests_expanding_suite_factories(file, &expansion.source, false)?;
+    let (mut tests, mut gap, _) = extract_tests_expanding_suite_factories(
+        file,
+        &expansion.source,
+        false,
+        expansion.covered.clone(),
+    )?;
     // A substitution that lands inside a string can leave the expanded source
     // unparsable, which would drop every test the file yielded before
     // expansion; fall back to the unexpanded extraction then.
     if tests.is_empty() {
-        return extract_tests_expanding_suite_factories(file, source, false);
+        return extract_tests_expanding_suite_factories(file, source, false, Vec::new());
     }
     // Factory expansion may append source and helper inlining may shift it.
     // Only offsets within the identical original prefix are call-site evidence.
@@ -579,6 +601,10 @@ fn extract_tests_expanding_suite_factories(
         // indexes `body_text` by `assertion.line - test.line`. A rendered
         // pointer reads the call line instead (`evidence_line`).
         let expanded_start = test.line;
+        if expansion.is_reach_only(expanded_start) {
+            test.assertions.clear();
+            test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
+        }
         let reported_start = expansion.reported_line(expanded_start);
         test.factory_call_line = expansion.call_line_of(expanded_start);
         test.line = reported_start;
@@ -588,8 +614,14 @@ fn extract_tests_expanding_suite_factories(
     }
     // The disclosure was found on an appended line the file does not have.
     if let Some(gap) = &mut gap {
+        gap.sites.retain(|site| !expansion.is_reach_only(site.line));
+        if let Some(site) = gap.sites.first() {
+            gap.sample_line = site.line;
+            gap.condition.clone_from(&site.condition);
+        }
         gap.sample_line = expansion.reported_line(gap.sample_line);
     }
+    let gap = gap.filter(|gap| !gap.sites.is_empty());
     Ok((tests, gap, Some(expansion)))
 }
 
@@ -639,14 +671,17 @@ fn keep_offsets_within_original_prefix(
 pub(crate) fn extract_mocks_from_statements(
     statements: &oxc_allocator::Vec<'_, Statement<'_>>,
     imports: &[TypeScriptImport],
-) -> Vec<String> {
+    source: &str,
+    file: &Path,
+) -> Vec<TypeScriptMockRegistration> {
+    let source = SourceText::new(source);
     let mut runner = MockRunner::from_imports(imports);
     // A callback or hoisted function may use an alias declared after it
     // (`beforeEach(() => m.mock(...)); const m = vi;`), so a first walk binds
     // every alias in the file and the second collects with all of them.
-    collect_mock_paths(&mut runner, statements, &mut Vec::new());
-    let mut out: Vec<String> = Vec::new();
-    collect_mock_paths(&mut runner, statements, &mut out);
+    collect_mock_paths(&mut runner, statements, &source, file, &mut Vec::new());
+    let mut out: Vec<TypeScriptMockRegistration> = Vec::new();
+    collect_mock_paths(&mut runner, statements, &source, file, &mut out);
     out
 }
 
@@ -833,92 +868,128 @@ fn member_parts<'e, 'a>(expression: &'e Expression<'a>) -> Option<(&'e Expressio
 fn collect_mock_paths(
     runner: &mut MockRunner,
     statements: &[Statement<'_>],
-    out: &mut Vec<String>,
+    source: &SourceText<'_>,
+    file: &Path,
+    out: &mut Vec<TypeScriptMockRegistration>,
 ) {
     for stmt in statements {
         match stmt {
-            Statement::BlockStatement(block) => collect_mock_paths(runner, &block.body, out),
+            Statement::BlockStatement(block) => {
+                collect_mock_paths(runner, &block.body, source, file, out)
+            }
             Statement::ExpressionStatement(expr_stmt) => {
-                collect_mock_path_from_expression(runner, &expr_stmt.expression, out);
+                collect_mock_path_from_expression(runner, &expr_stmt.expression, source, file, out);
             }
             Statement::IfStatement(if_stmt) => {
-                collect_mock_paths(runner, std::slice::from_ref(&if_stmt.consequent), out);
+                collect_mock_paths(
+                    runner,
+                    std::slice::from_ref(&if_stmt.consequent),
+                    source,
+                    file,
+                    out,
+                );
                 if let Some(alternate) = &if_stmt.alternate {
-                    collect_mock_paths(runner, std::slice::from_ref(alternate), out);
+                    collect_mock_paths(runner, std::slice::from_ref(alternate), source, file, out);
                 }
             }
-            Statement::DoWhileStatement(do_while) => {
-                collect_mock_paths(runner, std::slice::from_ref(&do_while.body), out)
-            }
-            Statement::WhileStatement(while_stmt) => {
-                collect_mock_paths(runner, std::slice::from_ref(&while_stmt.body), out)
-            }
-            Statement::ForStatement(for_stmt) => {
-                collect_mock_paths(runner, std::slice::from_ref(&for_stmt.body), out)
-            }
-            Statement::ForInStatement(for_in) => {
-                collect_mock_paths(runner, std::slice::from_ref(&for_in.body), out)
-            }
-            Statement::ForOfStatement(for_of) => {
-                collect_mock_paths(runner, std::slice::from_ref(&for_of.body), out)
-            }
-            Statement::LabeledStatement(labeled) => {
-                collect_mock_paths(runner, std::slice::from_ref(&labeled.body), out)
-            }
+            Statement::DoWhileStatement(do_while) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&do_while.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::WhileStatement(while_stmt) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&while_stmt.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::ForStatement(for_stmt) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&for_stmt.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::ForInStatement(for_in) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&for_in.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::ForOfStatement(for_of) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&for_of.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::LabeledStatement(labeled) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&labeled.body),
+                source,
+                file,
+                out,
+            ),
             Statement::TryStatement(try_stmt) => {
-                collect_mock_paths(runner, &try_stmt.block.body, out);
+                collect_mock_paths(runner, &try_stmt.block.body, source, file, out);
                 if let Some(handler) = &try_stmt.handler {
-                    collect_mock_paths(runner, &handler.body.body, out);
+                    collect_mock_paths(runner, &handler.body.body, source, file, out);
                 }
                 if let Some(finalizer) = &try_stmt.finalizer {
-                    collect_mock_paths(runner, &finalizer.body, out);
+                    collect_mock_paths(runner, &finalizer.body, source, file, out);
                 }
             }
             Statement::SwitchStatement(switch_stmt) => {
                 for case in &switch_stmt.cases {
-                    collect_mock_paths(runner, &case.consequent, out);
+                    collect_mock_paths(runner, &case.consequent, source, file, out);
                 }
             }
             Statement::VariableDeclaration(decl) => {
-                collect_mock_paths_from_variables(runner, decl, out)
+                collect_mock_paths_from_variables(runner, decl, source, file, out)
             }
             Statement::FunctionDeclaration(func) => {
                 if let Some(body) = &func.body {
-                    collect_mock_paths(runner, &body.statements, out);
+                    collect_mock_paths(runner, &body.statements, source, file, out);
                 }
             }
             Statement::ReturnStatement(ret) => {
                 if let Some(argument) = &ret.argument {
-                    collect_mock_path_from_expression(runner, argument, out);
+                    collect_mock_path_from_expression(runner, argument, source, file, out);
                 }
             }
-            Statement::ClassDeclaration(class) => collect_mock_paths_from_class(runner, class, out),
+            Statement::ClassDeclaration(class) => {
+                collect_mock_paths_from_class(runner, class, source, file, out)
+            }
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
                     if let Some(body) = &func.body {
-                        collect_mock_paths(runner, &body.statements, out);
+                        collect_mock_paths(runner, &body.statements, source, file, out);
                     }
                 }
                 oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => {
-                    collect_mock_paths_from_class(runner, class, out)
+                    collect_mock_paths_from_class(runner, class, source, file, out)
                 }
                 other => {
                     if let Some(expression) = other.as_expression() {
-                        collect_mock_path_from_expression(runner, expression, out);
+                        collect_mock_path_from_expression(runner, expression, source, file, out);
                     }
                 }
             },
             Statement::ExportNamedDeclaration(export) => match &export.declaration {
                 Some(oxc_ast::ast::Declaration::VariableDeclaration(decl)) => {
-                    collect_mock_paths_from_variables(runner, decl, out)
+                    collect_mock_paths_from_variables(runner, decl, source, file, out)
                 }
                 Some(oxc_ast::ast::Declaration::FunctionDeclaration(func)) => {
                     if let Some(body) = &func.body {
-                        collect_mock_paths(runner, &body.statements, out);
+                        collect_mock_paths(runner, &body.statements, source, file, out);
                     }
                 }
                 Some(oxc_ast::ast::Declaration::ClassDeclaration(class)) => {
-                    collect_mock_paths_from_class(runner, class, out)
+                    collect_mock_paths_from_class(runner, class, source, file, out)
                 }
                 _ => {}
             },
@@ -932,21 +1003,23 @@ fn collect_mock_paths(
 fn collect_mock_paths_from_class(
     runner: &mut MockRunner,
     class: &oxc_ast::ast::Class<'_>,
-    out: &mut Vec<String>,
+    source: &SourceText<'_>,
+    file: &Path,
+    out: &mut Vec<TypeScriptMockRegistration>,
 ) {
     for element in &class.body.body {
         match element {
             oxc_ast::ast::ClassElement::StaticBlock(block) => {
-                collect_mock_paths(runner, &block.body, out)
+                collect_mock_paths(runner, &block.body, source, file, out)
             }
             oxc_ast::ast::ClassElement::MethodDefinition(method) => {
                 if let Some(body) = &method.value.body {
-                    collect_mock_paths(runner, &body.statements, out);
+                    collect_mock_paths(runner, &body.statements, source, file, out);
                 }
             }
             oxc_ast::ast::ClassElement::PropertyDefinition(property) => {
                 if let Some(value) = &property.value {
-                    collect_mock_path_from_expression(runner, value, out);
+                    collect_mock_path_from_expression(runner, value, source, file, out);
                 }
             }
             _ => {}
@@ -957,12 +1030,14 @@ fn collect_mock_paths_from_class(
 fn collect_mock_paths_from_variables(
     runner: &mut MockRunner,
     decl: &oxc_ast::ast::VariableDeclaration<'_>,
-    out: &mut Vec<String>,
+    source: &SourceText<'_>,
+    file: &Path,
+    out: &mut Vec<TypeScriptMockRegistration>,
 ) {
     for declarator in &decl.declarations {
         runner.bind(declarator);
         if let Some(init) = &declarator.init {
-            collect_mock_path_from_expression(runner, init, out);
+            collect_mock_path_from_expression(runner, init, source, file, out);
         }
     }
 }
@@ -976,7 +1051,9 @@ fn collect_mock_paths_from_variables(
 fn collect_mock_path_from_expression(
     runner: &mut MockRunner,
     expression: &Expression<'_>,
-    out: &mut Vec<String>,
+    source: &SourceText<'_>,
+    file: &Path,
+    out: &mut Vec<TypeScriptMockRegistration>,
 ) {
     let call = match expression.get_inner_expression() {
         Expression::CallExpression(call) => call,
@@ -987,33 +1064,45 @@ fn collect_mock_path_from_expression(
             call
         }
         Expression::AwaitExpression(await_expr) => {
-            return collect_mock_path_from_expression(runner, &await_expr.argument, out);
+            return collect_mock_path_from_expression(
+                runner,
+                &await_expr.argument,
+                source,
+                file,
+                out,
+            );
         }
         Expression::SequenceExpression(sequence) => {
             for item in &sequence.expressions {
-                collect_mock_path_from_expression(runner, item, out);
+                collect_mock_path_from_expression(runner, item, source, file, out);
             }
             return;
         }
         Expression::ArrowFunctionExpression(arrow) => {
-            return collect_mock_paths(runner, &arrow.body.statements, out);
+            return collect_mock_paths(runner, &arrow.body.statements, source, file, out);
         }
         Expression::FunctionExpression(func) => {
             if let Some(body) = &func.body {
-                collect_mock_paths(runner, &body.statements, out);
+                collect_mock_paths(runner, &body.statements, source, file, out);
             }
             return;
         }
         Expression::UnaryExpression(unary) => {
-            return collect_mock_path_from_expression(runner, &unary.argument, out);
+            return collect_mock_path_from_expression(runner, &unary.argument, source, file, out);
         }
         Expression::LogicalExpression(logical) => {
-            collect_mock_path_from_expression(runner, &logical.left, out);
-            return collect_mock_path_from_expression(runner, &logical.right, out);
+            collect_mock_path_from_expression(runner, &logical.left, source, file, out);
+            return collect_mock_path_from_expression(runner, &logical.right, source, file, out);
         }
         Expression::ConditionalExpression(conditional) => {
-            collect_mock_path_from_expression(runner, &conditional.consequent, out);
-            return collect_mock_path_from_expression(runner, &conditional.alternate, out);
+            collect_mock_path_from_expression(runner, &conditional.consequent, source, file, out);
+            return collect_mock_path_from_expression(
+                runner,
+                &conditional.alternate,
+                source,
+                file,
+                out,
+            );
         }
         Expression::AssignmentExpression(assign) => {
             // `m = vi` binds an alias like a declaration does.
@@ -1022,12 +1111,12 @@ fn collect_mock_path_from_expression(
             {
                 runner.objects.push(target.name.to_string());
             }
-            return collect_mock_path_from_expression(runner, &assign.right, out);
+            return collect_mock_path_from_expression(runner, &assign.right, source, file, out);
         }
         Expression::ArrayExpression(array) => {
             for element in &array.elements {
                 if let Some(element) = element.as_expression() {
-                    collect_mock_path_from_expression(runner, element, out);
+                    collect_mock_path_from_expression(runner, element, source, file, out);
                 }
             }
             return;
@@ -1035,7 +1124,7 @@ fn collect_mock_path_from_expression(
         Expression::ObjectExpression(object) => {
             for property in &object.properties {
                 if let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property {
-                    collect_mock_path_from_expression(runner, &property.value, out);
+                    collect_mock_path_from_expression(runner, &property.value, source, file, out);
                 }
             }
             return;
@@ -1043,18 +1132,22 @@ fn collect_mock_path_from_expression(
         _ => return,
     };
     if let Some(path) = mock_path_from_call(runner, call)
-        && !out.iter().any(|existing| existing == &path)
+        && !out.iter().any(|existing| existing.specifier == path)
     {
-        out.push(path);
+        out.push(TypeScriptMockRegistration::new(
+            path,
+            file.to_path_buf(),
+            source.line_for_offset(call.span.start as usize),
+        ));
     }
     if let Expression::StaticMemberExpression(member) = &call.callee {
-        collect_mock_path_from_expression(runner, &member.object, out);
+        collect_mock_path_from_expression(runner, &member.object, source, file, out);
     }
     // Callbacks, including ones wrapped in another call
     // (`beforeEach(wrap(() => ...))`), may register a mock.
     for argument in &call.arguments {
         if let Some(argument) = argument.as_expression() {
-            collect_mock_path_from_expression(runner, argument, out);
+            collect_mock_path_from_expression(runner, argument, source, file, out);
         }
     }
 }
@@ -1277,6 +1370,15 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             .collect(),
     );
     scope.iterables.push(iterables);
+    // Filled statement by statement below: a table is read only by what
+    // follows its declaration, since a loop ahead of it throws on the
+    // uninitialized `const` (review of #19085).
+    scope.tables.push(Vec::new());
+    // #18939: a `return`, `continue` or `break` before a registration can
+    // skip it on every pass, so each later registration in this list is
+    // indexed for reach without credit.
+    let first_exit = statements.iter().position(may_exit_early);
+    let mut exit_guarded = false;
     let unshadowed_undefined = !scope
         .levels
         .iter()
@@ -1296,7 +1398,26 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             .flatten()
             .any(|(name, _)| name == "Deno")
         || imports.iter().any(|import| import.local == "Deno");
-    for stmt in statements {
+    for (index, stmt) in statements.iter().enumerate() {
+        if let Some(declared) = index.checked_sub(1).and_then(|at| statements.get(at))
+            && let Some(tables) = scope.tables.last_mut()
+        {
+            collect_const_tables(declared, tables);
+        }
+        if !exit_guarded
+            && let Some(exit) = first_exit.filter(|exit| index > *exit)
+            && let Some(exit) = statements.get(exit)
+        {
+            scope.guards.push(format!(
+                "no earlier exit at {}",
+                snippet_for_span(
+                    source.text(),
+                    exit.span().start as usize,
+                    exit.span().end as usize
+                )
+            ));
+            exit_guarded = true;
+        }
         if let Some(span) = name_literal_span(stmt) {
             scope.names.push(span);
         }
@@ -1379,6 +1500,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     .collect(),
             );
             scope.iterables.push(Vec::new());
+            scope.tables.push(Vec::new());
             scope.describe_names.push(describe_name);
             let focused_suite =
                 statement_call(stmt).is_some_and(super::focused_registration::call_is_focused);
@@ -1389,6 +1511,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             scope.admission.block_functions_are_lexical = inherited_strict;
             scope.focused_suites -= usize::from(focused_suite);
             scope.describe_names.pop();
+            scope.tables.pop();
             scope.iterables.pop();
             scope.levels.pop();
             if guarded {
@@ -1408,13 +1531,26 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 if_stmt.test.span().start as usize,
                 if_stmt.test.span().end as usize,
             );
-            for (branch, guard) in std::iter::once((&if_stmt.consequent, condition.clone())).chain(
-                if_stmt
-                    .alternate
-                    .iter()
-                    .map(|alternate| (alternate, format!("!({condition})"))),
-            ) {
-                scope.guards.push(guard);
+            // #18939: `if (todo)` over a literal table's rows. An arm some
+            // row takes is known to run; the other arm stays guarded.
+            let rows = scope.row_condition(&if_stmt.test);
+            for (branch, guard, runs) in std::iter::once((
+                &if_stmt.consequent,
+                condition.clone(),
+                rows.is_some_and(|rows| rows.some_truthy),
+            ))
+            .chain(if_stmt.alternate.iter().map(|alternate| {
+                (
+                    alternate,
+                    format!("!({condition})"),
+                    rows.is_some_and(|rows| rows.some_falsy),
+                )
+            })) {
+                if runs {
+                    scope.row_branches += 1;
+                } else {
+                    scope.guards.push(guard);
+                }
                 match branch {
                     Statement::BlockStatement(block) => collect_tests_from_statements(
                         &block.body,
@@ -1433,7 +1569,11 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                         tests,
                     ),
                 }
-                scope.guards.pop();
+                if runs {
+                    scope.row_branches -= 1;
+                } else {
+                    scope.guards.pop();
+                }
             }
             continue;
         }
@@ -1454,10 +1594,12 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     .collect(),
             );
             scope.iterables.push(Vec::new());
+            scope.tables.push(Vec::new());
             let inherited_strict = scope.admission.block_functions_are_lexical;
             scope.admission.block_functions_are_lexical |= statement_callback_is_strict(stmt);
             collect_tests_from_statements(body, file, source, imports, scope, tests);
             scope.admission.block_functions_are_lexical = inherited_strict;
+            scope.tables.pop();
             scope.iterables.pop();
             scope.levels.pop();
             scope.guards.pop();
@@ -1469,6 +1611,8 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             // callback parameters shadow every enclosing binding. A member
             // destructured from a table of namespace imports is that member
             // of each namespace (#13592).
+            let loop_tables = scope.loop_tables(stmt);
+            let outer_tables = scope.narrow_to_rows_that_run(stmt);
             let members = scope
                 .implementation_tables
                 .loop_members(stmt, source.text(), |name| {
@@ -1499,6 +1643,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     .collect(),
             );
             scope.iterables.push(Vec::new());
+            scope.tables.push(loop_tables);
             let inherited_strict = scope.admission.block_functions_are_lexical;
             scope.admission.block_functions_are_lexical |= statement_callback_is_strict(stmt);
             // #11196: a `for (const t of <object-row table>)` loop over one
@@ -1508,6 +1653,10 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             collect_tests_from_statements(body, file, source, imports, scope, tests);
             scope.row_loop = inherited_row_loop;
             scope.admission.block_functions_are_lexical = inherited_strict;
+            scope.tables.pop();
+            if let Some(outer_tables) = outer_tables {
+                scope.tables = outer_tables;
+            }
             scope.iterables.pop();
             scope.levels.pop();
             continue;
@@ -1616,6 +1765,10 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             tests.push(test);
         }
     }
+    if exit_guarded {
+        scope.guards.pop();
+    }
+    scope.tables.pop();
     scope.iterables.pop();
     scope.registration_levels.pop();
     scope.hook_levels.pop();
@@ -1789,6 +1942,16 @@ pub(crate) struct TestScope {
     /// File-level tables of namespace imports a loop may run a suite over
     /// (#13592, unjs/ohash).
     implementation_tables: super::implementation_tables::ImplementationTables,
+    /// Per entry of `levels`: the names that level binds to literal table
+    /// data and the values each takes, one per iteration for a loop binding
+    /// (#18939). A name missing here is unknown.
+    tables: Vec<Vec<(String, Vec<TableValue>)>>,
+    /// How the file uses each name: a table the file may change is not read.
+    table_uses: TableUses,
+    /// Branches the walk is inside whose condition was decided from a
+    /// table's rows. Inside one, only the rows that took the branch remain,
+    /// so a binding with more than one value is no longer read.
+    row_branches: usize,
     /// #17986: the file holds a focused (`.only`) registration its runner
     /// honours, so its unfocused tests do not run.
     file_has_focus: bool,
@@ -5425,7 +5588,19 @@ fn loop_body_from_statement<'a>(
 ) -> Option<(Vec<String>, &'a [Statement<'a>])> {
     let (bindings, body) = match stmt {
         Statement::ForOfStatement(for_of) => {
-            if !iterates_nonempty(&for_of.right, scope) {
+            let pattern = match &for_of.left {
+                oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) => {
+                    match declaration.declarations.as_slice() {
+                        [declarator] => Some(&declarator.id),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if scope.header_throws(&for_of.right, pattern)
+                || (!iterates_nonempty(&for_of.right, scope)
+                    && !scope.iterates_table_rows(&for_of.right, pattern))
+            {
                 return None;
             }
             (for_left_bindings(&for_of.left)?, &for_of.body)
@@ -5455,11 +5630,26 @@ fn loop_body_from_statement<'a>(
                 return None;
             };
             if member.property.name.as_str() != "forEach"
-                || !iterates_nonempty(&member.object, scope)
+                || scope.header_throws(
+                    &member.object,
+                    call.arguments.first().and_then(first_callback_parameter),
+                )
+                || !(iterates_nonempty(&member.object, scope)
+                    || scope.iterates_table_rows(
+                        &member.object,
+                        call.arguments.first().and_then(first_callback_parameter),
+                    ))
             {
                 return None;
             }
             let callback = call.arguments.first()?;
+            // A generator's body runs only when the generator is stepped,
+            // and `forEach` discards it (review of #19085).
+            if let oxc_ast::ast::Argument::FunctionExpression(function) = callback
+                && function.generator
+            {
+                return None;
+            }
             let body = function_body_statements_from_argument(callback)?;
             let bindings = argument_parameter_names(callback);
             if binds_registration_api(&bindings) {
@@ -5606,6 +5796,268 @@ fn collect_const_iterables(stmt: &Statement<'_>, out: &mut Vec<(String, Iterable
     }
 }
 
+/// The literal tables one scope binds, by name.
+type TableScope = Vec<(String, Vec<TableValue>)>;
+
+/// Record `const name = <array or object literal>` declarations with the
+/// literal's shape (#18939).
+fn collect_const_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableValue>)>) {
+    let Statement::VariableDeclaration(declaration) = stmt else {
+        return;
+    };
+    if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+        return;
+    }
+    for declarator in &declaration.declarations {
+        if let (BindingPattern::BindingIdentifier(identifier), Some(init)) =
+            (&declarator.id, &declarator.init)
+        {
+            let value = table_value(init);
+            if matches!(value, TableValue::Array(_) | TableValue::Object(_)) {
+                out.push((identifier.name.to_string(), vec![value]));
+            }
+        }
+    }
+}
+
+impl TestScope {
+    /// The values `name` takes, when its innermost binding is literal table
+    /// data the file leaves as written: one value for a `const` literal, one
+    /// per iteration for a loop binding. Every value listed does occur: a
+    /// loop whose body can end it early binds nothing here
+    /// ([`may_leave_loop`]), and a statement after a possible `continue` is
+    /// guarded before it is reached. Inside a branch decided from the rows, a binding with several
+    /// values is withheld: which of them reach the branch is not tracked.
+    fn table_values(&self, name: &str) -> Option<&[TableValue]> {
+        let depth = self
+            .levels
+            .iter()
+            .rposition(|level| level.iter().any(|(bound, _, _)| bound == name))?;
+        let bindings = self
+            .levels
+            .get(depth)?
+            .iter()
+            .filter(|(bound, _, _)| bound == name);
+        if bindings.count() != 1 {
+            return None;
+        }
+        let values = self
+            .tables
+            .get(depth)?
+            .iter()
+            .find(|(bound, _)| bound == name)
+            .map(|(_, values)| values.as_slice())?;
+        if !self.table_uses.contents_are_stable(name)
+            || (self.row_branches > 0 && values.len() != 1)
+        {
+            return None;
+        }
+        // An object's own `includes` or `toString` can change it.
+        if self.table_uses.methods_called(name)
+            && values
+                .iter()
+                .any(|value| matches!(value, TableValue::Object(_)))
+        {
+            return None;
+        }
+        Some(values)
+    }
+
+    /// What each iteration of a `for...of` or `.forEach` over `iterable`
+    /// binds, when `iterable` is a literal, a name [`Self::table_values`]
+    /// knows, or `Object.entries`/`keys`/`values` of either.
+    fn iteration_values(&self, iterable: &Expression<'_>) -> Option<Vec<TableValue>> {
+        let (source, enumeration) = iteration_source(iterable)?;
+        if enumeration.is_some() && !self.table_uses.object_is_global() {
+            return None;
+        }
+        let literal;
+        let values = match source {
+            Expression::Identifier(identifier) => self.table_values(identifier.name.as_str())?,
+            Expression::ArrayExpression(_) | Expression::ObjectExpression(_) => {
+                literal = [table_value(source)];
+                literal.as_slice()
+            }
+            _ => return None,
+        };
+        let mut items = Vec::new();
+        for value in values {
+            items.extend(iterated(value, enumeration)?);
+        }
+        Some(items)
+    }
+
+    /// Review of #19085: a loop over a name with several values (one per
+    /// row of an enclosing loop) runs only on the rows whose value has items.
+    /// Inside it, each name that enclosing loop binds keeps only those rows'
+    /// values, so `if (run)` reads the `run` of a row that also has inner
+    /// rows; a name with several values bound anywhere else is withheld,
+    /// since which of its rows reach here is not tracked. Returns the tables
+    /// to restore once the body is walked; `None` when every row runs.
+    fn narrow_to_rows_that_run(&mut self, stmt: &Statement<'_>) -> Option<Vec<TableScope>> {
+        let iterable = match stmt {
+            Statement::ForOfStatement(for_of) => &for_of.right,
+            Statement::ExpressionStatement(statement) => {
+                let Expression::CallExpression(call) = &statement.expression else {
+                    return None;
+                };
+                let Expression::StaticMemberExpression(member) = &call.callee else {
+                    return None;
+                };
+                if member.property.name.as_str() != "forEach" {
+                    return None;
+                }
+                &member.object
+            }
+            _ => return None,
+        };
+        let (source, enumeration) = iteration_source(iterable)?;
+        let Expression::Identifier(identifier) = source else {
+            return None;
+        };
+        let name = identifier.name.as_str();
+        let values = self.table_values(name)?;
+        let runs: Vec<bool> = values
+            .iter()
+            .map(|value| iterated(value, enumeration).is_some_and(|items| !items.is_empty()))
+            .collect();
+        if runs.iter().all(|runs| *runs) {
+            return None;
+        }
+        let depth = self
+            .levels
+            .iter()
+            .rposition(|level| level.iter().any(|(bound, _, _)| bound == name))?;
+        let outer = self.tables.clone();
+        for (level, tables) in self.tables.iter_mut().enumerate() {
+            if level == depth {
+                tables.retain(|(_, values)| values.len() == runs.len());
+                for (_, values) in tables.iter_mut() {
+                    *values = values
+                        .iter()
+                        .zip(&runs)
+                        .filter(|(_, runs)| **runs)
+                        .map(|(value, _)| value.clone())
+                        .collect();
+                }
+            } else {
+                tables.retain(|(_, values)| values.len() <= 1);
+            }
+        }
+        Some(outer)
+    }
+
+    /// The rows are known and the header `pattern` cannot take one of them
+    /// apart: the loop throws while the file is collected, whatever else
+    /// says it runs (review of #19085).
+    fn header_throws(
+        &self,
+        iterable: &Expression<'_>,
+        pattern: Option<&BindingPattern<'_>>,
+    ) -> bool {
+        pattern.is_some_and(|pattern| {
+            self.iteration_values(iterable)
+                .is_some_and(|items| pattern_throws(pattern, &items))
+        })
+    }
+
+    /// A loop over literal table rows that has at least one row, each of
+    /// which the header `pattern` can take apart.
+    fn iterates_table_rows(
+        &self,
+        iterable: &Expression<'_>,
+        pattern: Option<&BindingPattern<'_>>,
+    ) -> bool {
+        self.iteration_values(iterable).is_some_and(|items| {
+            !items.is_empty() && pattern.is_none_or(|pattern| pattern_fits(pattern, &items))
+        })
+    }
+
+    /// The table values the header of loop `stmt` binds its names to; empty
+    /// when the iterable is not literal table data.
+    fn loop_tables(&self, stmt: &Statement<'_>) -> Vec<(String, Vec<TableValue>)> {
+        let mut bound = Vec::new();
+        match stmt {
+            // A loop that can end before its last row binds no known rows.
+            Statement::ForOfStatement(for_of)
+                if !for_of.r#await && !may_leave_loop(&for_of.body) =>
+            {
+                // A `var` binding is one variable shared by every pass, so a
+                // deferred callback (a `describe` body) reads the last row's
+                // value, not its own (review of #19085).
+                if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) =
+                    &for_of.left
+                    && declaration.kind != oxc_ast::ast::VariableDeclarationKind::Var
+                    && let [declarator] = declaration.declarations.as_slice()
+                    && let Some(items) = self.iteration_values(&for_of.right)
+                    // A header that throws on a row binds nothing.
+                    && pattern_fits(&declarator.id, &items)
+                {
+                    bind_pattern(&declarator.id, &items, &mut bound);
+                }
+            }
+            Statement::ExpressionStatement(statement) => {
+                if let Expression::CallExpression(call) = &statement.expression
+                    && let Expression::StaticMemberExpression(member) = &call.callee
+                    && member.property.name.as_str() == "forEach"
+                    && let Some(parameter) =
+                        call.arguments.first().and_then(first_callback_parameter)
+                    && let Some(items) = self.iteration_values(&member.object)
+                    && pattern_fits(parameter, &items)
+                {
+                    bind_pattern(parameter, &items, &mut bound);
+                }
+            }
+            _ => {}
+        }
+        // A name bound to nothing known stays unknown.
+        bound.retain(|(_, values)| values.iter().any(|value| *value != TableValue::Unknown));
+        bound
+    }
+
+    /// Whether some row makes the `if` condition `test` truthy and whether
+    /// some row makes it falsy, when `test` is `name` or `!name` and every
+    /// value of `name` is known.
+    fn row_condition(&self, test: &Expression<'_>) -> Option<Truthiness> {
+        let (name, negated) = condition_name(test)?;
+        let rows = truthiness(self.table_values(name)?)?;
+        Some(if negated { rows.negated() } else { rows })
+    }
+}
+
+/// The object a `for...of`/`.forEach` iterates (`x`, or the `x` of
+/// `Object.entries(x)`/`keys`/`values`) and which enumeration, if any.
+fn iteration_source<'b, 'a>(
+    iterable: &'b Expression<'a>,
+) -> Option<(&'b Expression<'a>, Option<Enumeration>)> {
+    Some(match runtime_expression(iterable) {
+        Expression::CallExpression(call) => {
+            let (enumeration, argument) = object_enumeration(call)?;
+            (runtime_expression(argument), Some(enumeration))
+        }
+        other => (other, None),
+    })
+}
+
+/// The pattern of a callback's first parameter, when it has no default and
+/// the callback declares at most the row and its index. A third parameter
+/// or a rest names the array being iterated, and an inline literal has no
+/// other name the use scan could follow (review of #19085).
+fn first_callback_parameter<'b, 'a>(
+    argument: &'b oxc_ast::ast::Argument<'a>,
+) -> Option<&'b BindingPattern<'a>> {
+    let params = match argument {
+        oxc_ast::ast::Argument::ArrowFunctionExpression(function) => &function.params,
+        oxc_ast::ast::Argument::FunctionExpression(function) => &function.params,
+        _ => return None,
+    };
+    if params.items.len() > 2 || params.rest.is_some() {
+        return None;
+    }
+    let first = params.items.first()?;
+    first.initializer.is_none().then_some(&first.pattern)
+}
+
 /// Strip parentheses and TypeScript-only wrappers (`as`, `satisfies`, `!`,
 /// `<T>x`), which do not change the runtime value.
 pub(super) fn runtime_expression<'a, 'b>(expression: &'b Expression<'a>) -> &'b Expression<'a> {
@@ -5633,9 +6085,12 @@ fn nonempty_literal(expression: &Expression<'_>) -> Option<IterableLiteral> {
         }
         Expression::ObjectExpression(object)
             if object.properties.iter().any(|property| {
+                // `{ __proto__: x }` sets the prototype and adds no key.
                 matches!(
                     property,
-                    oxc_ast::ast::ObjectPropertyKind::ObjectProperty(_)
+                    oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property)
+                        if property.shorthand
+                            || property.key.static_name().as_deref() != Some("__proto__")
                 )
             }) =>
         {
@@ -5670,12 +6125,19 @@ fn known_literal(expression: &Expression<'_>, scope: &TestScope) -> Option<Itera
     if writes.count() != 1 {
         return None;
     }
+    // #18939: `rows.length = 0`, `rows.splice(0)` or `delete table.key`
+    // before the loop can leave the literal empty.
+    if !scope.table_uses.container_is_stable(name) {
+        return None;
+    }
     scope
         .iterables
         .get(depth)?
         .iter()
         .find(|(bound, _)| bound == name)
         .map(|(_, kind)| *kind)
+        // An object's own `includes` can empty it (review of #19085).
+        .filter(|kind| *kind != IterableLiteral::Object || !scope.table_uses.methods_called(name))
 }
 
 /// `for...of` / `.forEach` over a value known to yield at least one item: a
@@ -5693,7 +6155,9 @@ fn iterates_nonempty(expression: &Expression<'_>, scope: &TestScope) -> bool {
     };
     let is_object_enumeration = matches!(&member.object, Expression::Identifier(object) if object.name == "Object")
         && matches!(member.property.name.as_str(), "entries" | "keys" | "values");
+    // #18939: a file-level `Object` binding or import is not the built-in.
     is_object_enumeration
+        && scope.table_uses.object_is_global()
         && call.arguments.len() == 1
         && call
             .arguments
@@ -6113,6 +6577,50 @@ impl UnextractedTestFinder<'_> {
             && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
     }
 
+    fn relative_callback_suite(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        use oxc_ast::ast::BindingPattern;
+
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+            return false;
+        };
+        let (params, body) = match callback {
+            Argument::ArrowFunctionExpression(arrow) => (&arrow.params, &arrow.body),
+            Argument::FunctionExpression(function) => {
+                let Some(body) = &function.body else {
+                    return false;
+                };
+                (&function.params, body)
+            }
+            _ => return false,
+        };
+        self.admission.name_bound_only_by_relative_import(callee.name.as_str())
+            && params.items.iter().any(|param| {
+                let is_runner = |name: &str| matches!(name, "it" | "test");
+                let calls_parameter = |name: &str| {
+                    body.statements.iter().filter_map(statement_call).any(|test| {
+                        matches!(&test.callee, Expression::Identifier(callee) if callee.name == name)
+                            && matches!(test.arguments.first(), Some(Argument::StringLiteral(_)))
+                            && matches!(test.arguments.get(1), Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)))
+                    })
+                };
+                match &param.pattern {
+                    BindingPattern::BindingIdentifier(id) => {
+                        is_runner(id.name.as_str()) && calls_parameter(id.name.as_str())
+                    }
+                    BindingPattern::ObjectPattern(pattern) => pattern.properties.iter().any(|property| {
+                        !property.computed
+                            && property.key.static_name().is_some_and(|key| is_runner(&key))
+                            && super::owners::binding_identifier_name(&property.value)
+                                .is_some_and(calls_parameter)
+                    }),
+                    _ => false,
+                }
+            })
+    }
+
     fn call_is_active_each_declaration(
         &self,
         call: &oxc_ast::ast::CallExpression<'_>,
@@ -6136,6 +6644,11 @@ impl UnextractedTestFinder<'_> {
     }
 
     fn visit_statement(&mut self, stmt: &Statement<'_>) {
+        let span = stmt.span();
+        let span = span.start as usize..span.end as usize;
+        if self.covered.contains(&span) {
+            return;
+        }
         match stmt {
             Statement::BlockStatement(block) => self.visit_statements(&block.body),
             Statement::ExpressionStatement(expr_stmt) => {
@@ -6225,8 +6738,7 @@ impl UnextractedTestFinder<'_> {
                 }
             }
             Statement::FunctionDeclaration(func) => {
-                let span = func.span.start as usize..func.span.end as usize;
-                if !self.evaluated_only && !self.covered.contains(&span) {
+                if !self.evaluated_only {
                     self.visit_function(func);
                 }
             }
@@ -6468,6 +6980,18 @@ impl UnextractedTestFinder<'_> {
             return;
         }
         if statement_position && self.gap.is_none() && !self.callee_is_parameter(&call.callee) {
+            if !evaluated_arguments && self.relative_callback_suite(call) {
+                self.gap = Some((
+                    self.source.line_for_offset(call.span.start as usize),
+                    "possible test registration through a cross-file suite callback",
+                    snippet_for_span(
+                        self.source,
+                        call.span.start as usize,
+                        call.span.end as usize,
+                    ),
+                ));
+                return;
+            }
             // Tagged-template `.each`: `` test.each`table`('name', fn) `` — the
             // tagged template sits in CALLEE position, so the call's callee is
             // not an identifier/member the extractor recognizes at all; the
@@ -6876,6 +7400,7 @@ struct CreditSites<'b> {
     /// `node:assert` or chai assertion is seen (#17987). `None` probes with
     /// the runner-global bindings only.
     bindings: Option<&'b TypeScriptAssertionBindings>,
+    covered: &'b [std::ops::Range<usize>],
 }
 
 impl CreditSites<'_> {
@@ -6928,6 +7453,13 @@ fn find_conditional_assertion_credit(
         .map_or(statements.len(), |index| index + 1);
     let statements = &statements[..live_len];
     for (index, stmt) in statements.iter().enumerate() {
+        let span = stmt.span();
+        if sample
+            .covered
+            .contains(&(span.start as usize..span.end as usize))
+        {
+            continue;
+        }
         // An early `return` followed by an assertion (#17987): the assertion
         // runs only when the guard does not fire. An environment guard, at
         // any statement depth inside `stmt` (#18640), withholds what follows;
