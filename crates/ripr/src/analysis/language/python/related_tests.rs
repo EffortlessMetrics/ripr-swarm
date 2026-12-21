@@ -1292,6 +1292,59 @@ fn calls_in_own_scope(caller: &PythonOwner, callee: Option<&PythonOwner>, name: 
     caller.route_paths.is_empty() || calls_in_own_scope_awaited(caller, callee, name)
 }
 
+/// Whether a bare `name(` inside `caller` cannot name the module-level function
+/// `name`, because a scope that encloses `caller` binds `name` as a parameter,
+/// assignment, walrus target, or nested `def`/`class` (#19678). `global` and
+/// `nonlocal` leave bindings unknown and name nothing.
+pub(super) fn enclosing_function_shadows_bare_name(
+    caller: &PythonOwner,
+    name: &str,
+    owners: &[PythonOwner],
+) -> bool {
+    let mut scope = caller.qualified_name.as_str();
+    loop {
+        if let Some(enclosing) = owners.iter().find(|owner| {
+            owner.file == caller.file
+                && owner.owner_kind == Some(OwnerKind::Function)
+                && owner.qualified_name == scope
+        }) && enclosing_function_scope_binds_name(enclosing, name, owners)
+        {
+            return true;
+        }
+        let Some((parent, _)) = scope.rsplit_once('.') else {
+            break;
+        };
+        scope = parent;
+    }
+    false
+}
+
+fn enclosing_function_scope_binds_name(
+    scope: &PythonOwner,
+    name: &str,
+    owners: &[PythonOwner],
+) -> bool {
+    if scope
+        .parameters
+        .iter()
+        .any(|parameter| parameter.name == name)
+    {
+        return true;
+    }
+    if scope
+        .class_facts
+        .bound_names
+        .as_ref()
+        .is_some_and(|names| names.iter().any(|bound| bound == name))
+    {
+        return true;
+    }
+    let nested = format!("{}.{}", scope.qualified_name, name);
+    owners
+        .iter()
+        .any(|owner| owner.file == scope.file && owner.qualified_name == nested)
+}
+
 /// Whether the routed handler `caller` calls `name` in its own scope, and
 /// awaits that call where `callee` is defined `async def`: the body of a
 /// coroutine function runs only through an awaited call, and a call the
@@ -5320,6 +5373,56 @@ fn class_reexport_receiver<'i>(
     .then_some(import.alias.as_str())
 }
 
+fn arguments_name_parameter(args: &rustpython_parser::ast::Arguments, name: &str) -> bool {
+    args.posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .map(|arg| arg.def.arg.as_str())
+        .chain(args.vararg.iter().map(|arg| arg.arg.as_str()))
+        .chain(args.kwarg.iter().map(|arg| arg.arg.as_str()))
+        .any(|parameter| parameter == name)
+}
+
+/// Whether a nested `def`, `async def` or `lambda` anywhere under `statements`
+/// declares a parameter named `name`, so uses of `name` in that nested scope
+/// need not be the enclosing local (#19953).
+fn nested_parameter_named(statements: &[rustpython_parser::ast::Stmt], name: &str) -> bool {
+    use rustpython_parser::ast::{Expr, Stmt};
+    let mut found = false;
+    super::module_constants::visit_statements(statements, &mut |stmt| {
+        let Some(args) = (match stmt {
+            Stmt::FunctionDef(function) => Some(&function.args),
+            Stmt::AsyncFunctionDef(function) => Some(&function.args),
+            _ => None,
+        }) else {
+            return;
+        };
+        if arguments_name_parameter(args, name) {
+            found = true;
+        }
+    });
+    super::module_constants::visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Lambda(lambda) = expr
+            && arguments_name_parameter(&lambda.args, name)
+        {
+            found = true;
+        }
+    });
+    found
+}
+
+fn nested_parameter_named_in_body(body_text: &str, name: &str) -> bool {
+    let Some((_, statements)) = super::sink_alignment::parse_test_function_scope(body_text) else {
+        return true;
+    };
+    nested_parameter_named(&statements, name)
+}
+
+fn nested_parameter_named_in_test(test: &PythonTest, name: &str) -> bool {
+    nested_parameter_named_in_body(test.body_text.as_str(), name)
+}
+
 /// Whether `body` calls `method` on a receiver statically bound to the owner class
 /// (known locally as `local`). Three bound-receiver shapes, all excluding
 /// comment/string occurrences:
@@ -5364,6 +5467,7 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
         binding_target_for_construction(body, idx).is_some_and(|var| {
             assignment_count(body, &var) == 1
                 && !repair_receiver::nested_parameter_named(body, &var)
+                && !nested_parameter_named_in_body(body, &var)
                 && contains_attribute_call(body, &var, method)
         })
     })
@@ -5398,6 +5502,7 @@ pub(super) fn owner_method_bound_locals(
             if let Some(var) = binding_target_for_construction(body, construction)
                 && assignment_count(body, &var) == 1
                 && !binds_other_than_assignment(test, &var)
+                && !nested_parameter_named_in_test(test, &var)
                 && contains_attribute_call(body, &var, method)
                 && !locals.contains(&var)
             {

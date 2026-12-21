@@ -63,6 +63,7 @@ use crate::domain::{
     StageEvidence, StageState, ValueContext, ValueFact,
 };
 use crate::repair_guidance::{GuidanceReason, GuidanceRecovery};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 #[test]
@@ -429,6 +430,7 @@ fn classified_with(
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class,
     }
@@ -535,6 +537,7 @@ fn weakly_gripped_classified() -> ClassifiedSeam {
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     ClassifiedSeam {
@@ -559,6 +562,7 @@ fn ungripped_classified() -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -582,6 +586,7 @@ fn strongly_gripped_classified() -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -2912,6 +2917,128 @@ fn recommended_test_name_avoids_existing_test_in_target_file() {
         format!("{expected_base}_3"),
         "must skip every taken spelling in the target file"
     );
+}
+
+#[test]
+fn recommended_test_name_suffixes_when_unrelated_function_occupies_base() {
+    let mut entry = weakly_gripped_classified();
+    let base = recommended_test_for(&entry).name;
+    entry.evidence.repair_target_spelled_function_names.insert(
+        PathBuf::from("tests/pricing.rs"),
+        BTreeSet::from([base.clone()]),
+    );
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        format!("{base}_2"),
+        "unrelated existing function names must reserve the base spelling"
+    );
+}
+
+#[test]
+fn recommended_test_name_keeps_base_when_target_file_has_no_collision() {
+    let mut entry = weakly_gripped_classified();
+    let base = recommended_test_for(&entry).name;
+    entry.evidence.repair_target_spelled_function_names.insert(
+        PathBuf::from("tests/pricing.rs"),
+        BTreeSet::from(["unrelated_helper".to_string()]),
+    );
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        base,
+        "a free base name must stay unchanged"
+    );
+}
+
+#[test]
+fn recommended_test_name_skips_second_and_third_suffixes_from_target_file_names() {
+    let mut entry = weakly_gripped_classified();
+    let base = recommended_test_for(&entry).name;
+    entry.evidence.repair_target_spelled_function_names.insert(
+        PathBuf::from("tests/pricing.rs"),
+        BTreeSet::from([
+            base.clone(),
+            format!("{base}_2"),
+            "another_helper".to_string(),
+        ]),
+    );
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        format!("{base}_3"),
+        "must walk _2, _3 while unrelated names do not occupy the suffixes"
+    );
+}
+
+/// #19135: suffixing must use producer-built `repair_target_spelled_function_names`,
+/// not hand-populated packet fixtures alone.
+#[test]
+fn recommended_test_name_suffixes_from_producer_indexed_target_file_names() -> Result<(), String> {
+    use crate::analysis::repair_route::is_safe_for_repair_packet;
+    use crate::analysis::test_grip_evidence::evidence_for_seam;
+    use crate::analysis::{ClassifiedSeam, classify_seam, inventory_seams_from_index};
+
+    let prod = PathBuf::from("src/pricing.rs");
+    let prod_src = r#"
+pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
+    if amount >= threshold { amount - 10 } else { amount }
+}
+"#;
+    let tests = PathBuf::from("tests/pricing.rs");
+    let tests_src = r#"
+fn discounted_total_boundary_test() {}
+
+#[test]
+fn below_threshold_has_no_discount() {
+    assert_eq!(discounted_total(50, 100), 50);
+}
+
+#[test]
+fn far_above_threshold_discounts() {
+    assert_eq!(discounted_total(10_000, 100), 9_990);
+}
+"#;
+    let workspace = crate::analysis::test_grip_evidence::tests::workspace_index_from_files(&[
+        (prod.clone(), prod_src),
+        (tests.clone(), tests_src),
+    ])?;
+    let index = &*workspace;
+    let seam = inventory_seams_from_index(std::slice::from_ref(&prod), index)
+        .into_iter()
+        .find(|candidate| candidate.kind() == SeamKind::PredicateBoundary)
+        .ok_or_else(|| "expected predicate boundary seam".to_string())?;
+    let evidence = evidence_for_seam(&seam, index);
+    assert!(
+        evidence
+            .repair_target_spelled_function_names
+            .get(&tests)
+            .is_some_and(|names| names.contains("discounted_total_boundary_test")),
+        "producer must carry unrelated helper spelling"
+    );
+    let class = classify_seam(&seam, &evidence);
+    let entry = ClassifiedSeam {
+        seam,
+        evidence,
+        class,
+    };
+    if !is_safe_for_repair_packet(&entry) {
+        return Err("expected weak boundary fixture to be repair-packet ready".to_string());
+    }
+    let base = "discounted_total_boundary_test";
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        format!("{base}_2"),
+        "packet must suffix using producer-owned target-file names"
+    );
+    let mut stripped = entry;
+    stripped
+        .evidence
+        .repair_target_spelled_function_names
+        .clear();
+    assert_eq!(
+        recommended_test_for(&stripped).name,
+        base,
+        "without producer map uniquify regresses to related-test-only names"
+    );
+    Ok(())
 }
 
 #[test]
@@ -5298,6 +5425,7 @@ fn field_write_assertion_templates(borrows: Option<bool>) -> Vec<String> {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         crate::analysis::field_write_read(&seam),
         seam.expression(),

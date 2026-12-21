@@ -278,6 +278,461 @@ pub(crate) fn test_body_defines_callee_fn(body: &str, callee: &str) -> bool {
 pub(crate) fn body_shadows_callee_at_line(body: &str, callee: &str, body_line: usize) -> bool {
     test_body_defines_callee_fn(body, callee)
         || test_body_let_shadow_line(body, callee).is_some_and(|shadow| shadow <= body_line)
+        || test_body_scoped_shadow_at_line(body, callee)
+}
+
+/// Binding patterns inside one match arm, after the `if` guard is removed.
+fn match_arm_pattern_region(pre_arrow: &str) -> &str {
+    let bytes = pre_arrow.as_bytes();
+    let mut depth = 0i32;
+    for index in 0..bytes.len() {
+        if depth == 0 && bytes[index] == b'i' && pre_arrow[index..].starts_with("if ") {
+            let before_ok = index == 0
+                || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+            if before_ok {
+                return pre_arrow[..index].trim();
+            }
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+    }
+    pre_arrow.trim()
+}
+
+/// Within one arm's pattern slice, keep tuple/struct binding names that a
+/// plain `rsplit` on `,` would drop (#14508 review, #19494 depth floor).
+fn arm_pattern_before_arrow(text: &str) -> &str {
+    let mut depth = 0i32;
+    let mut cut = 0usize;
+    for (index, byte) in text.bytes().enumerate() {
+        match byte {
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            b'(' | b'[' => depth += 1,
+            b'{' => {
+                if depth == 0 {
+                    cut = index + 1;
+                }
+                depth += 1;
+            }
+            b',' | b';' if depth == 0 => cut = index + 1,
+            _ => {}
+        }
+    }
+    text[cut..].trim()
+}
+
+fn find_top_level_fat_arrow(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    for index in 0..bytes.len().saturating_sub(1) {
+        if depth == 0 && bytes[index] == b'=' && bytes[index + 1] == b'>' {
+            return Some(index);
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn consume_match_arm_body(text: &str) -> usize {
+    let leading = text.len() - text.trim_start().len();
+    let body = &text[leading..];
+    if body.is_empty() {
+        return leading;
+    }
+    let bytes = body.as_bytes();
+    if bytes[0] == b'{' {
+        let mut depth = 0usize;
+        for (index, byte) in bytes.iter().enumerate() {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return leading + index + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        return leading + body.len();
+    }
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut brace = 0i32;
+    for (index, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' => paren += 1,
+            b')' => paren = (paren - 1).max(0),
+            b'[' => bracket += 1,
+            b']' => bracket = (bracket - 1).max(0),
+            b'{' => brace += 1,
+            b'}' => {
+                if paren == 0 && bracket == 0 && brace == 0 {
+                    return leading + index;
+                }
+                brace = (brace - 1).max(0);
+            }
+            b',' if paren == 0 && bracket == 0 && brace == 0 => return leading + index,
+            _ => {}
+        }
+    }
+    leading + body.len()
+}
+
+fn match_arm_bindings_shadow_callee(arms: &str, callee: &str) -> bool {
+    let bytes = arms.as_bytes();
+    let mut pos = 0usize;
+    while pos < arms.len() {
+        while pos < arms.len() && (bytes[pos].is_ascii_whitespace() || bytes[pos] == b',') {
+            pos += 1;
+        }
+        if pos >= arms.len() || bytes[pos] == b'}' {
+            break;
+        }
+        let arm_start = pos;
+        let Some(arrow) = find_top_level_fat_arrow(&arms[pos..]) else {
+            break;
+        };
+        let pre_arrow = &arms[arm_start..arm_start + arrow];
+        let pattern = arm_pattern_before_arrow(match_arm_pattern_region(pre_arrow));
+        if pattern_contains_word(pattern, callee) {
+            return true;
+        }
+        pos = arm_start + arrow + 2;
+        pos += consume_match_arm_body(&arms[pos..]);
+    }
+    false
+}
+
+/// Lexical fallback for the scoped binding forms the parser facts cover
+/// (#14508 review): a closure, `for`, match-arm, `if let`/`while let` or
+/// nested-fn parameter that names `callee`. The lexical path is a
+/// whole-body approximation like [`test_body_let_shadow_line`]: it withholds
+/// credit for the whole body rather than computing the binding's exact
+/// extent. That is the fail-closed direction (a genuine call after the scope
+/// may lose credit on a file the parser could not read), and it keeps the
+/// fallback from crediting a scoped binding as the owner.
+pub(crate) fn test_body_scoped_shadow_at_line(body: &str, callee: &str) -> bool {
+    if callee.is_empty() {
+        return false;
+    }
+    if for_loop_binding_shadows(body, callee) {
+        return true;
+    }
+    if let_keyword_binding_shadows(body, "if let ", callee)
+        || let_keyword_binding_shadows(body, "while let ", callee)
+    {
+        return true;
+    }
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find("match ") {
+        let open = search + offset;
+        let Some(brace) = body[open..].find('{') else {
+            break;
+        };
+        let arms = &body[open + brace + 1..];
+        if match_arm_bindings_shadow_callee(arms, callee) {
+            return true;
+        }
+        search = open + brace + 1;
+    }
+    if closure_binding_shadows(body, callee) {
+        return true;
+    }
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find("fn ") {
+        let start = search + offset;
+        search = start + 3;
+        let Some(params) = nested_fn_parameter_slice(body, start) else {
+            continue;
+        };
+        if pattern_contains_word(params, callee) {
+            return true;
+        }
+    }
+    false
+}
+
+fn identifier_boundary_before(body: &str, index: usize) -> bool {
+    if index == 0 {
+        return true;
+    }
+    let before = body.as_bytes()[index - 1];
+    !(before.is_ascii_alphanumeric() || before == b'_')
+}
+
+/// Parameter list of a nested `fn name(..)` item, not `run_fn` plus a later `(`.
+fn nested_fn_parameter_slice(body: &str, fn_keyword_start: usize) -> Option<&str> {
+    if !identifier_boundary_before(body, fn_keyword_start) {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    let mut cursor = fn_keyword_start + 3;
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    let name_start = cursor;
+    while cursor < bytes.len() && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_') {
+        cursor += 1;
+    }
+    if cursor == name_start {
+        return None;
+    }
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    if bytes.get(cursor) == Some(&b'<') {
+        let mut angle = 0usize;
+        let mut closed = false;
+        for (offset, byte) in bytes[cursor..].iter().enumerate() {
+            match byte {
+                b'<' => angle += 1,
+                b'>' => {
+                    angle -= 1;
+                    if angle == 0 {
+                        cursor += offset + 1;
+                        closed = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !closed {
+            return None;
+        }
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+    }
+    if bytes.get(cursor) != Some(&b'(') {
+        return None;
+    }
+    let open = cursor;
+    let mut depth = 0usize;
+    for (offset, byte) in bytes[open..].iter().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&body[open + 1..open + offset]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn for_loop_binding_shadows(body: &str, callee: &str) -> bool {
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find("for ") {
+        let start = search + offset;
+        if !identifier_boundary_before(body, start) {
+            search = start + 1;
+            continue;
+        }
+        let pattern_start = start + 4;
+        let Some(in_index) = find_for_in_separator(&body[pattern_start..]) else {
+            search = start + 4;
+            continue;
+        };
+        let pattern = body[pattern_start..pattern_start + in_index].trim();
+        if pattern_contains_word(pattern, callee) {
+            return true;
+        }
+        search = start + 4;
+    }
+    false
+}
+
+/// `for <pat> in` at delimiter depth zero; `impl Trait for Type` is not a loop.
+fn find_for_in_separator(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if depth == 0 {
+            if bytes[index] == b'{' || bytes[index] == b';' || bytes[index..].starts_with(b"where ")
+            {
+                return None;
+            }
+            if bytes[index] == b'i' && text[index..].starts_with("in ") {
+                let before_ok = index == 0
+                    || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+                if before_ok {
+                    return Some(index);
+                }
+            }
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn let_keyword_binding_shadows(body: &str, keyword: &str, callee: &str) -> bool {
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find(keyword) {
+        let start = search + offset;
+        if !identifier_boundary_before(body, start) {
+            search = start + 1;
+            continue;
+        }
+        let pattern_start = start + keyword.len();
+        let Some((pattern, next)) = read_let_pattern_until_assign(&body[pattern_start..]) else {
+            search = start + keyword.len();
+            continue;
+        };
+        if pattern_contains_word(pattern, callee) {
+            return true;
+        }
+        search = pattern_start + next;
+    }
+    false
+}
+
+fn read_let_pattern_until_assign(text: &str) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if depth == 0 && bytes[index] == b';' {
+            return None;
+        }
+        if depth == 0 && bytes[index] == b'=' {
+            let doubled = bytes.get(index + 1) == Some(&b'=');
+            let arrow = bytes.get(index + 1) == Some(&b'>');
+            let le = bytes.get(index.saturating_sub(1)) == Some(&b'<');
+            let ne = bytes.get(index.saturating_sub(1)) == Some(&b'!');
+            if !doubled && !arrow && !le && !ne {
+                return Some((text[..index].trim(), index + 1));
+            }
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' => depth = (depth - 1).max(0),
+            b'}' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn closure_binding_shadows(body: &str, callee: &str) -> bool {
+    let bytes = body.as_bytes();
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find('|') {
+        let start = search + offset;
+        if bytes.get(start + 1) == Some(&b'|') {
+            search = start + 2;
+            continue;
+        }
+        if closure_pipe_opens_at(body, start) {
+            let Some(close) = find_closure_closing_pipe(body, start + 1) else {
+                break;
+            };
+            let params = &body[start + 1..close];
+            if closure_params_look_like_patterns(params) && pattern_contains_word(params, callee) {
+                return true;
+            }
+            search = close + 1;
+        } else {
+            search = start + 1;
+        }
+    }
+    false
+}
+
+fn closure_pipe_opens_at(body: &str, pipe_index: usize) -> bool {
+    if !pipe_follows_expression_boundary(body, pipe_index) {
+        return false;
+    }
+    let Some(close) = find_closure_closing_pipe(body, pipe_index + 1) else {
+        return false;
+    };
+    closure_params_look_like_patterns(&body[pipe_index + 1..close])
+}
+
+fn pipe_follows_expression_boundary(body: &str, pipe_index: usize) -> bool {
+    let bytes = body.as_bytes();
+    let mut index = pipe_index;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    if index == 0 {
+        return true;
+    }
+    let byte = bytes[index - 1];
+    if matches!(
+        byte,
+        b'(' | b'['
+            | b'{'
+            | b','
+            | b';'
+            | b'='
+            | b':'
+            | b'!'
+            | b'+'
+            | b'-'
+            | b'*'
+            | b'/'
+            | b'%'
+            | b'&'
+            | b'^'
+            | b'<'
+            | b'>'
+            | b'?'
+    ) {
+        return true;
+    }
+    if byte == b'>' && index >= 2 && bytes[index - 2] == b'=' {
+        return true;
+    }
+    if let Some(word_start) = preceding_word_start(body, index) {
+        let word = &body[word_start..index];
+        return matches!(word, "move" | "async" | "return" | "break" | "const");
+    }
+    false
+}
+
+fn preceding_word_start(body: &str, end: usize) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut index = end;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    let word_end = index;
+    while index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_') {
+        index -= 1;
+    }
+    (word_end > index).then_some(index)
+}
+
+fn find_closure_closing_pipe(body: &str, from: usize) -> Option<usize> {
+    body[from..].find('|').map(|offset| from + offset)
+}
+
+fn closure_params_look_like_patterns(params: &str) -> bool {
+    !(params.contains(';') || params.contains('{') || params.contains('}'))
 }
 
 /// Whole-word containment: `word` delimited by non-identifier characters on
