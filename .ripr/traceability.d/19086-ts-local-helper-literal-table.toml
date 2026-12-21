@@ -6,4 +6,5 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::a_call_that_may_register_nothing_gets_no_credit",
   "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::an_uncredited_call_keeps_the_file_limitation",
   "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::a_call_site_shorter_than_the_import_name_keeps_the_relation_only",
+  "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::a_destructuring_loop_header_is_credited_only_for_rows_it_can_take_apart",
 ]

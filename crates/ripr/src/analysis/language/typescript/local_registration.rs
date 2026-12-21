@@ -210,6 +210,9 @@ struct Suite<'a> {
     /// `for (const row of T)` / `for (let row of T)`: each pass has its own
     /// row, so a callback sees the row it was registered for.
     row_per_pass: bool,
+    /// The loop header's binding when it takes each row apart
+    /// (`for (const [input, expected] of T)`); `None` for a plain name.
+    row_pattern: Option<&'a oxc_ast::ast::BindingPattern<'a>>,
     guard: String,
     registrations: &'a [Statement<'a>],
     /// Statements of the function body ahead of its `describe(...)`.
@@ -265,6 +268,14 @@ impl<'a> Suite<'a> {
             registrations,
             prelude,
             suite_prelude,
+            row_pattern: match &for_of.left {
+                oxc_ast::ast::ForStatementLeft::VariableDeclaration(row) => row
+                    .declarations
+                    .first()
+                    .map(|declarator| &declarator.id)
+                    .filter(|id| !matches!(id, oxc_ast::ast::BindingPattern::BindingIdentifier(_))),
+                _ => None,
+            },
             row_per_pass: !for_of.r#await
                 && matches!(
                     &for_of.left,
@@ -537,8 +548,17 @@ impl<'a> Suite<'a> {
         // An object table is iterable only through the normalization.
         let iterable = matches!(runtime_expression(table), Expression::ArrayExpression(_))
             || !self.prelude.is_empty();
+        // A header that takes rows apart throws on a row it cannot, while
+        // the file is collected, and the suite then registers nothing
+        // (review of #19085). Every row must be a literal the pattern is
+        // known to fit. The normalization passes an array table through as
+        // written; the rows it builds from an object table are not known.
+        let header_fits = self.row_pattern.is_none_or(|pattern| {
+            matches!(table_value(table), TableValue::Array(rows) if pattern_fits(pattern, &rows))
+        });
         has_a_row(table)
             && iterable
+            && header_fits
             && table_uses.object_is_global()
             && self.always_registers(stmt)
             && Self::call_sites(stmt, param, arg, source).is_some()

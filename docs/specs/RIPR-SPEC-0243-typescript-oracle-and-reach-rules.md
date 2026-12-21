@@ -364,7 +364,10 @@ must hold; otherwise the call keeps the #18542 relation above:
 - the `describe` callback holds only declarations without an initializer ahead
   of the loop, the loop is `for (const row of T)` or `for (let row of T)`, and
   its body holds only `const` / `let` declarations and registrations, none of
-  which can leave the loop early;
+  which can leave the loop early. A header that takes each row apart
+  (`for (const [input, expected] of T)`) needs an array table whose rows are
+  all written out and fit the pattern, as Rule 21b reads them: a row it cannot
+  take apart throws while the file is collected, and nothing registers;
 - the function parameter is named nowhere in the file except as the callee of
   the calls inside the registration callbacks, and the helper does not name
   the import, so no expected value is computed from the function under test
@@ -399,9 +402,9 @@ A registration stops counting as an unindexed test only when every call of the
 helper is credited; one call with a table that may be empty keeps the
 `typescript_test_extraction_partial` limitation for the file. Row values are
 not followed: an expected value taken from the row stays a dynamic argument
-(`typescript_dynamic_assertion_unresolved`), and a row the helper cannot use
-(a row that is not an array) is not detected; that suite stops at collection
-for every version of the function. What the registration's own assertion
+(`typescript_dynamic_assertion_unresolved`), and a row the loop body cannot
+use under a plain row name (`row.pop()` on a row that is not an array) is not
+detected; that suite stops at collection for every version of the function. What the registration's own assertion
 observes is judged as for a test written directly, with the same limits. Code
 outside the file that changes a built-in the helper uses (a side-effect import
 or setup file replacing `Array.prototype.pop`) is outside the static model, as

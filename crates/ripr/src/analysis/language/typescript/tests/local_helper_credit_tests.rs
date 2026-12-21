@@ -835,3 +835,86 @@ runTest('withBase', withBase, cases);
     }
     Ok(())
 }
+
+/// `SUITE` with a loop header that takes each row apart.
+fn destructuring_suite(pattern: &str, table: &str) -> String {
+    suite(table)
+        .replace(
+            "for (const item of items)",
+            &format!("for (const {pattern} of items)"),
+        )
+        .replace(
+            "      const expected = item.pop();\n      const arguments_ = item;\n",
+            "",
+        )
+        .replace("...arguments_", "input, base")
+        .replace("arguments_.join(',')", "input")
+}
+
+#[test]
+fn a_destructuring_loop_header_is_credited_only_for_rows_it_can_take_apart() -> Result<(), String> {
+    for (label, pattern, table) in [
+        (
+            "array-rows",
+            "[input, base, expected]",
+            "[['a', '/', '/a']]",
+        ),
+        (
+            "object-rows",
+            "{ input, base, expected }",
+            "[{ input: 'a', base: '/', expected: '/a' }]",
+        ),
+    ] {
+        let source = destructuring_suite(pattern, table);
+        assert!(
+            source.contains(&format!("for (const {pattern} of items)")),
+            "{label}"
+        );
+        assert!(!source.contains("arguments_"), "{label}: {source}");
+        let finding = finding(&format!("helper-header-{label}"), &source)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    // A row the header cannot take apart throws while the file is collected,
+    // so the suite registers nothing (the Rule 21b repair of #19085, here).
+    for (label, pattern, table) in [
+        ("number-row", "[input, base, expected]", "[5]"),
+        ("null-row", "{ input, base, expected }", "[null]"),
+        ("undefined-row", "[input, base, expected]", "[undefined]"),
+        (
+            "one-row-of-two",
+            "[input, base, expected]",
+            "[['a', '/', '/a'], 5]",
+        ),
+        (
+            "nested-pattern",
+            "[[input], base, expected]",
+            "[[1, '/', '/a']]",
+        ),
+        // Rows that are not written out are not known to fit.
+        (
+            "spread-rows",
+            "[input, base, expected]",
+            "[...[], ['a', '/', '/a']]",
+        ),
+        (
+            "call-row",
+            "[input, base, expected]",
+            "[['a', '/', '/a'], JSON.parse('5')]",
+        ),
+        // The normalization builds an object table's rows.
+        ("object-table", "[input, base, expected]", "{ a: '/a' }"),
+    ] {
+        let source = destructuring_suite(pattern, table);
+        let finding = finding(&format!("helper-header-withheld-{label}"), &source)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
