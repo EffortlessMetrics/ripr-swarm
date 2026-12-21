@@ -6908,7 +6908,17 @@ fn developer_provisioning_retention_and_side_effect_policy_are_scoped() -> Resul
     ] {
         assert!(non_rust_programming_retention_reason(path).is_none());
         assert!(!super::is_process_policy_candidate(path));
-        assert!(!is_network_policy_candidate(path));
+    }
+    // Network inventory is broader than the provisioning retention/process
+    // scope: an ordinary `.cjs` path is a network-policy candidate (#15786)
+    // even when it is outside the narrow provisioning policies above.
+    for path in [
+        "tools/provision-dev-extra.cjs",
+        "tools/provision-dev.test-extra.cjs",
+        "tools/provision-dev.cjs.extra.cjs",
+        "tools/ordinary.cjs",
+    ] {
+        assert!(is_network_policy_candidate(path), "{path}");
     }
     with_temp_cwd("provisioning-side-effect-policy", |root| {
         write(&root.join("policy/process_allowlist.txt"), "");
