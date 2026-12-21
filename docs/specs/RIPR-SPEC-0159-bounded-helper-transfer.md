@@ -1117,8 +1117,10 @@ Named limits (each keeps its reading, none is claimed as covered):
   `if false { .. }`, an uncalled closure, code after `return` or `panic!`, a
   `while false` and an unpolled `async` block still count as a call. A
   call that sits in a nested item is not that (refused above).
-- Only the first caller of a helper name is read: a second call of the helper
-  or of `Type::name` in one body is not read.
+- Only the first helper caller stands: when several callers of the entry are
+  reached through reach-only hops, the first in source order is the witness and
+  tests through the others stay unrelated (under-relates, never binds a
+  value); a body that calls the name twice is refused, not read.
 - Named-import (`use crate::util::version;`) and qualified (`util::version(..)`)
   helper calls are unsupported; so is any `as Type` rename of the entry type,
   which disables the type identity for that type, and a free-function caller
