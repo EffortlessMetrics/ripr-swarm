@@ -894,7 +894,7 @@ impl EscapingReach {
             let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
             for edge in scan.edges {
                 match edge {
-                    RustModuleTreeEdge::Path(target) => {
+                    RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::BlockPath(target) => {
                         roots.push((lexical(&directory.join(target)), ChildAnchor::Directory));
                     }
                     RustModuleTreeEdge::Include(target) => {
@@ -2175,7 +2175,7 @@ impl PackageWalk {
                         pending.extend(default_module_files(base, &inline, &name));
                     }
                 }
-                RustModuleTreeEdge::Path(target) => {
+                RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::BlockPath(target) => {
                     self.seen_load_edge = true;
                     pending.push((lexical(&directory.join(target)), ChildAnchor::Directory));
                 }
