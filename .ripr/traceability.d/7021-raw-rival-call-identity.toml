@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/glob_call_identity.rs::a_raw_named_rival_and_the_real_owner_keep_distinct_reach",
+]
+code = [
+  "crates/ripr/src/analysis/classify/call_identity.rs",
+  "crates/ripr/src/analysis/classify/helper_transfer.rs",
+  "crates/ripr/src/analysis/classify/related_tests.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
+]
