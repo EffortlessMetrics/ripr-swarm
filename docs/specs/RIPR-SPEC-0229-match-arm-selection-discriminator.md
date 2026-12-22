@@ -598,11 +598,12 @@ implies but does not spell out:
   A glob rooted at `std`, `core` or `alloc`, or of another type's variants,
   does not count, unless the parent itself rebinds that root (`mod std;`,
   `use other as alloc;`); `::std` always names the library. `r#Beta` binds
-  the same name as `Beta`. A parent that both defines a `macro_rules!`
-  item and invokes a macro at module level may generate such a binding (a
-  `const` or a `use` the direct items do not show), so the name is not
-  read as the variant there either; a macro that is only defined expands
-  nothing and keeps the reading (#20056). The module-glob refusal is
+  the same name as `Beta`. A parent that defines a `macro_rules!` item
+  and invokes that same macro at module level may generate such a binding
+  (a `const` or a `use` the direct items do not show), so the name is not
+  read as the variant there either; a macro that is only defined, or a
+  different macro that is invoked instead, expands nothing of the defined
+  macro and keeps the reading (#20056). The module-glob refusal is
   conservative:
   `use prelude::*` where `prelude` re-exports the variants, or a glob of a
   workspace module that brings nothing of that name, loses credit for a

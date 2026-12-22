@@ -47,7 +47,7 @@ pub(super) struct ParentModule {
     consts: Vec<String>,
     /// The names of the modules it declares (`mod std;` rebinds `std`).
     modules: Vec<String>,
-    /// The module both defines a `macro_rules!` item and invokes a macro at
+    /// The module defines a `macro_rules!` item and invokes that macro at
     /// module level, so the invocation may generate a `const`/`static` or
     /// `use` binding that the items above do not show (#20056).
     invokes_defined_macro: bool,
@@ -215,8 +215,8 @@ impl ParentModule {
 
     fn of_scope(scope: &SyntaxNode) -> Self {
         let mut module = Self::default();
-        let mut defines_macro_rules = false;
-        let mut invokes_macro = false;
+        let mut defined_macros: Vec<String> = Vec::new();
+        let mut invoked_macros: Vec<String> = Vec::new();
         for child in scope.children() {
             if let Some(item) = ast::Use::cast(child.clone()) {
                 module.uses.extend(
@@ -235,17 +235,25 @@ impl ParentModule {
                 module
                     .consts
                     .extend(item.name().map(|name| plain(name.text())));
-            } else if ast::MacroRules::can_cast(child.kind()) {
-                defines_macro_rules = true;
-            } else if ast::MacroCall::can_cast(child.kind()) {
-                invokes_macro = true;
+            } else if let Some(item) = ast::MacroRules::cast(child.clone()) {
+                defined_macros.extend(item.name().map(|name| plain(name.text())));
+            } else if let Some(item) = ast::MacroCall::cast(child.clone()) {
+                // The invoked macro's own name is the path's last segment;
+                // only an invocation of a macro this module defines can
+                // expand here to a binding the items above do not show.
+                invoked_macros.extend(item.path().map(|path| {
+                    let text = path.syntax().text().to_string();
+                    plain(text.rsplit("::").next().unwrap_or("").trim())
+                }));
             } else if let Some(item) = ast::Module::cast(child) {
                 module
                     .modules
                     .extend(item.name().map(|name| plain(name.text())));
             }
         }
-        module.invokes_defined_macro = defines_macro_rules && invokes_macro;
+        module.invokes_defined_macro = defined_macros
+            .iter()
+            .any(|defined| invoked_macros.iter().any(|invoked| invoked == defined));
         module
     }
 }
