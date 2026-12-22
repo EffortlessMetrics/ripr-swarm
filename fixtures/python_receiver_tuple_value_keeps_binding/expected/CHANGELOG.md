@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_receiver_tuple_value_keeps_binding (4)
+
+Reason:
+RIPR-SPEC-0028: a receiver the test rebinds is not bound to the owner, so no placement or card is offered (#17878, #18811)
+
+Command:
+`cargo xtask goldens bless python_receiver_tuple_value_keeps_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`
