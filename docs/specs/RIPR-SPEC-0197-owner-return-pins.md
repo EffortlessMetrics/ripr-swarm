@@ -26,6 +26,7 @@ Linked issues:
 - #6692 (a hand-written `Clone` field pinned by `assert_eq!(recv.clone(), recv)` through derived equality)
 - #19467 (step 1: an inert nested `fn` in the test body does not refuse the
   binding gate)
+- #20115 (the always-failing reading through a `pretty_assertions` import)
 - #6957 (the owner's own enclosing module is not a shadow: nested
   production declarations keep their pin)
 - #6950 (an out-of-line parent module declaring the receiver shadows it:
@@ -3796,6 +3797,21 @@ spans lines is not compared. A function in another file that never returns
 without failing (`fn stop() -> ! { std::process::exit(0) }` behind an import)
 is not visible to the scan; that shape still reads the always-failing refusal
 and is a known boundary.
+
+`pretty_assertions::assert_eq!` and `assert_ne!` fail on the same operands as
+the standard macros, so they do not switch this reading off (#20115). An
+unrenamed import whose whole path is `pretty_assertions::assert_eq` or
+`pretty_assertions::assert_ne` (with or without a leading `::`, alone or in a
+list) is not counted as an import that binds a read name, and the same two
+macros spelled through that path are read as the standard ones are. A renamed
+import, a longer or differently rooted path, any other crate, and a file that
+declares anything named `pretty_assertions` (a module, an `as` alias, an
+`extern crate` rename) keep the second guard above. Whether the name resolves
+to the registry package is the macro-binding question, and it is answered
+first: when an assertion macro the test invokes may be rebound (a dependency
+key renamed onto another package, a foreign glob), the refusal names that
+binding and not the statement, because the statement may not fail under the
+other macro.
 
 The next step for this refusal names a test defect, not a placement problem:
 remove or fix the statement that fails on every run so the test can pass when
