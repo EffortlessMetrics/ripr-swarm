@@ -64,7 +64,7 @@ pub(super) struct MountedDeclaration {
     /// The `#[path = "..."]` literal on the declaration, when present.
     pub(super) path_literal: Option<String>,
     /// An attribute names `path` in a form that is not read (`cfg_attr`, an
-    /// escape in the string, a second `#[path]`): where the file is mounted
+    /// escape in the string): where the file is mounted
     /// from is then unknown, and the default layout is not assumed.
     pub(super) path_unread: bool,
 }
@@ -217,14 +217,14 @@ impl ParentModule {
             // `#[path = ".."]` moves nothing (#20074).
             let mut path_literal = None;
             let mut path_unread = false;
+            // rustc reads the first `path` attribute and ignores the rest.
             for attr in module.attrs() {
                 match path_attribute(attr.syntax()) {
-                    PathAttribute::Absent => {}
-                    PathAttribute::Literal(literal) if path_literal.is_none() => {
-                        path_literal = Some(literal);
-                    }
-                    PathAttribute::Literal(_) | PathAttribute::Unread => path_unread = true,
+                    PathAttribute::Absent => continue,
+                    PathAttribute::Literal(literal) => path_literal = Some(literal),
+                    PathAttribute::Unread => path_unread = true,
                 }
+                break;
             }
             declarations.push(MountedDeclaration {
                 name,

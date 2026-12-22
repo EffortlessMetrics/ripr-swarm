@@ -775,6 +775,11 @@ fn a_path_item_of_another_name_does_not_hide_the_inline_parent() -> Result<(), S
             "src/outer/sub/tests.rs",
         )?,
     )?;
+    let twice: &[&str] = &["#[path = \"tz.rs\"]", "#[path = \"zz.rs\"]", "mod tests;"];
+    assert_not_exposed(
+        "the first of two path attributes",
+        &inline_parent_classes_mounted("use crate::consts::Beta;", 1, twice, "src/outer/tz.rs")?,
+    )?;
     assert_exposed(
         "space in the path",
         &inline_parent_classes_mounted(
