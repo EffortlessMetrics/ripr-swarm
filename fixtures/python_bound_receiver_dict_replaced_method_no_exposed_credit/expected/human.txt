@@ -37,7 +37,9 @@ Start here:
     the changed owner's output; static evidence cannot confirm the changed behavior is
     discriminated. Add an assertion on the changed owner's output
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
-  Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
+  Next step — Python preview: ripr cannot tie the related test's call to the changed class; add a
+    test that calls `Counter.bump` on its own class with an exact return-value assertion for the
+    missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     - reach yes: 2 related Python test(s) found for owner `bump`
     - infection yes: Changed Python return expression can alter the owner return value: `return by + 2`

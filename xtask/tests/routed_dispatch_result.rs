@@ -347,12 +347,14 @@ esac
     .map_err(|e| e.to_string())?;
     // Production runs on Ubuntu with GNU timeout. Other test hosts only invoke
     // controlled, immediate fixtures; Linux below exercises the real deadline.
+    // The step bounds its PR reads at 15s and its queue-jobs read at 10s
+    // (#17183); any other spelling is refused so a changed call stays visible.
     #[cfg(not(target_os = "linux"))]
     {
         let timeout = scratch.0.join("timeout");
         fs::write(
             &timeout,
-            "#!/bin/sh\n[ \"$1\" = --kill-after=1s ] && [ \"$2\" = 15s ] || exit 96\nshift 2\nexec \"$@\"\n",
+            "#!/bin/sh\n[ \"$1\" = --kill-after=1s ] || exit 96\ncase \"$2\" in 10s|15s) ;; *) exit 96 ;; esac\nshift 2\nexec \"$@\"\n",
         )
         .map_err(|e| e.to_string())?;
         #[cfg(unix)]

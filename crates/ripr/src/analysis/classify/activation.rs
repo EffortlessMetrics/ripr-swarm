@@ -2268,14 +2268,37 @@ fn closed_form_reading(
         }
     }
     // Every row must sit on a line that carries a strong assertion, so an
-    // unasserted call (`let _ = initial("")`) is not an input row.
+    // unasserted call (`let _ = initial("")`) is not an input row. A row on a
+    // continuation line of a wrapped `assert_eq!` counts when the opening line
+    // is strongly asserted (#19887).
+    type StrongAssertionCoverage<'a> = Vec<(
+        &'a TestSummary,
+        Vec<(&'a OracleFact, std::ops::RangeInclusive<usize>)>,
+    )>;
+    let strong_assertion_coverage: StrongAssertionCoverage<'_> = related_tests
+        .iter()
+        .map(|test| {
+            let coverage = test
+                .assertions
+                .iter()
+                .filter(|assertion| matches!(assertion.strength, OracleStrength::Strong))
+                .map(|assertion| {
+                    (
+                        assertion,
+                        super::boundary_pairing::assertion_physical_span(test, assertion),
+                    )
+                })
+                .collect();
+            (*test, coverage)
+        })
+        .collect();
     let asserted = |row: &[ParameterValue]| {
         row.iter().all(|cell| {
-            related_tests.iter().any(|test| {
+            strong_assertion_coverage.iter().any(|(test, coverage)| {
                 cell.file.as_deref().is_none_or(|file| test.file == file)
-                    && test.assertions.iter().any(|assertion| {
-                        assertion.line == cell.line
-                            && matches!(assertion.strength, OracleStrength::Strong)
+                    && coverage.iter().any(|(assertion, span)| {
+                        super::boundary_pairing::strong_assertion_covers_line(assertion, cell.line)
+                            || span.contains(&cell.line)
                     })
             })
         })
@@ -2291,9 +2314,6 @@ fn closed_form_reading(
     // #12771: an unasserted row (`decode("6b").unwrap();`) is evidence for
     // neither side, and it takes nothing from the asserted rows beside it.
     // It must still be read, so no call hides an input ripr cannot place.
-    // A byte-string row is read the same way: its length is exact, but the
-    // discriminator stage pairs an oracle only with a string or scalar
-    // input, and a side it cannot pair would turn the unknown into a gap.
     let (mut on_literal, mut off_literal) = (false, false);
     // The expected operand of every row on the guard's literal and of every
     // row off it.
@@ -2309,10 +2329,7 @@ fn closed_form_reading(
             return ClosedFormReading::Withheld;
         };
         let operand = expected.get(position).cloned().flatten();
-        let counts = asserted(row)
-            && !row
-                .iter()
-                .any(|cell| owner_argument_spells_a_byte_string(&cell.text, &owner.name));
+        let counts = asserted(row);
         match exact.value.trim().parse::<u64>() {
             Ok(value) if value == literal => {
                 if counts {
@@ -2504,7 +2521,7 @@ fn decode_literal_escapes(inner: &str, delimiter: char) -> Option<String> {
 
 /// The two top-level operands of a `assert_eq!(left, right, ..)` text, split
 /// on commas outside every string, char literal and bracket.
-fn assert_eq_operands(text: &str) -> Option<(String, String)> {
+pub(in crate::analysis) fn assert_eq_operands(text: &str) -> Option<(String, String)> {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
     let open = masked.find("!(")? + 1;
     let mut depth = 0_usize;
@@ -2561,25 +2578,35 @@ fn row_expected_operands(
             let (file, line) = key;
             let test = related_tests.iter().find(|test| {
                 file.as_deref().is_none_or(|file| test.file == file)
-                    && test
-                        .assertions
-                        .iter()
-                        .any(|assertion| assertion.line == line)
+                    && test.assertions.iter().any(|assertion| {
+                        super::boundary_pairing::assertion_line_is_strongly_asserted(
+                            test, assertion, line,
+                        )
+                    })
             })?;
-            let mut on_line = test
+            let matching: Vec<_> = test
                 .assertions
                 .iter()
-                .filter(|assertion| assertion.line == line);
-            let assertion = on_line.next()?;
-            if on_line.next().is_some() || !matches!(assertion.strength, OracleStrength::Strong) {
+                .filter(|assertion| {
+                    super::boundary_pairing::assertion_line_is_strongly_asserted(
+                        test, assertion, line,
+                    )
+                })
+                .collect();
+            let assertion = matching.first()?;
+            if matching.len() > 1 || !matches!(assertion.strength, OracleStrength::Strong) {
                 return None;
             }
-            let text = assertion.text.trim();
-            let text = text.strip_prefix("debug_").unwrap_or(text);
-            if !text.starts_with("assert_eq!") {
+            let mut source = assertion.text.trim();
+            source = source.strip_prefix("debug_").unwrap_or(source);
+            if !source.starts_with("assert_eq!") {
                 return None;
             }
-            let (left, right) = assert_eq_operands(text)?;
+            let (left, right) = assert_eq_operands(source).or_else(|| {
+                assert_eq_operands(
+                    super::boundary_pairing::physical_assertion_text(test, assertion).trim(),
+                )
+            })?;
             let call = format!("{}(", owner.name);
             let expected = match (left.contains(&call), right.contains(&call)) {
                 (true, false) => right,
@@ -2598,48 +2625,6 @@ fn row_expected_operands(
             Some(ExpectedOperand::read(&expected))
         })
         .collect()
-}
-
-/// Whether an argument list of a call of `owner_name` in `text` spells a
-/// byte-string literal (`b".."`, `br".."`, `br#".."#`). Text after the
-/// call's closing parenthesis is the rest of the statement: the `b"foobar"`
-/// an `assert_eq!` expects is not an argument.
-fn owner_argument_spells_a_byte_string(text: &str, owner_name: &str) -> bool {
-    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
-    if masked.len() != text.len() {
-        return true;
-    }
-    let bytes = text.as_bytes();
-    let code = masked.as_bytes();
-    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    masked.match_indices(owner_name).any(|(start, _)| {
-        let open = start + owner_name.len();
-        if start.checked_sub(1).is_some_and(|prev| word(code[prev]))
-            || code.get(open) != Some(&b'(')
-        {
-            return false;
-        }
-        let mut depth = 0usize;
-        let close = code[open..]
-            .iter()
-            .position(|byte| {
-                match byte {
-                    b'(' => depth += 1,
-                    b')' => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-                depth == 0
-            })
-            .map_or(code.len(), |offset| open + offset);
-        (open..close).any(|at| {
-            code[at] == b'b' && !word(code[at - 1]) && {
-                let rest = &bytes[at + 1..close];
-                let rest = rest.strip_prefix(b"r").unwrap_or(rest);
-                let hashes = rest.iter().take_while(|byte| **byte == b'#').count();
-                rest.get(hashes) == Some(&b'"')
-            }
-        })
-    })
 }
 
 /// How one call of an associated owner's name is spelled in a test line.
@@ -13348,6 +13333,9 @@ fn owner_argument_values_in(test: &TestSummary, argument: &str, text_cells: bool
     let direct = scalar_values(argument);
     if !direct.is_empty() {
         return direct;
+    }
+    if super::boundary_pairing::argument_is_whole_byte_string_literal(argument) {
+        return vec![argument.trim().to_string()];
     }
     let name = crate::analysis::syntax::dereferenced_identifier(argument);
     if !is_plain_identifier(name) {
