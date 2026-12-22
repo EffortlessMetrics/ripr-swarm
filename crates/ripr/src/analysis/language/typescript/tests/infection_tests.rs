@@ -534,6 +534,104 @@ fn switch_return_with_a_competing_test_stays_unknown() -> Result<(), String> {
     Ok(())
 }
 
+fn guard_decided_change(
+    label: &str,
+    guard: &str,
+    old: &str,
+    new: &str,
+    test: &str,
+) -> Result<Finding, String> {
+    let source =
+        format!("export function label(hash?: string): string {{\n{guard}  return {new};\n}}\n");
+    finding_for(
+        label,
+        &source,
+        5,
+        &format!("  return {old};"),
+        &format!("  return {new};"),
+        test,
+    )
+}
+
+#[test]
+fn a_condition_an_earlier_guard_decides_reads_not_exposed() -> Result<(), String> {
+    // #18937 (ufo `withFragment`): past `!hash || hash === "#"` the
+    // `hash === ""` arm can never run, so an exact oracle on the live arm
+    // does not discriminate an edit to the condition or its dead arm.
+    let test = "import { label } from \"../src/price\";\ntest(\"label\", () => {\n  expect(label(\"abc\")).toBe(\"#abc\");\n});\n";
+    let guard = "  if (!hash || hash === \"#\") {\n    return \"none\";\n  }\n";
+    for (label, old, new) in [
+        (
+            "guard-decided-dead-arm",
+            "hash === \"\" ? \"\" : \"#\" + hash",
+            "hash === \"\" ? \"Stryker was here!\" : \"#\" + hash",
+        ),
+        (
+            "guard-decided-condition-false",
+            "hash === \"\" ? \"\" : \"#\" + hash",
+            "false ? \"\" : \"#\" + hash",
+        ),
+        (
+            "guard-decided-condition-literal",
+            "hash === \"\" ? \"\" : \"#\" + hash",
+            "hash === \"Stryker was here!\" ? \"\" : \"#\" + hash",
+        ),
+    ] {
+        let finding = guard_decided_change(label, guard, old, new, test)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert_eq!(finding.class, ExposureClass::InfectionUnknown, "{label}");
+        assert!(
+            has_evidence(
+                &finding,
+                "typescript_infection: unknown (guard_decided_condition)"
+            ),
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.ripr.infect.summary.contains("guard"),
+            "{label}: {}",
+            finding.ripr.infect.summary
+        );
+    }
+    // Control: `if (!hash) return;` does not decide `hash === "#"`, so an
+    // exact test that passes "#" keeps the exposed reading.
+    let control_test = "import { label } from \"../src/price\";\ntest(\"label\", () => {\n  expect(label(\"#\")).toBe(\"tag\");\n});\n";
+    let control = guard_decided_change(
+        "guard-undecided-control",
+        "  if (!hash) {\n    return \"none\";\n  }\n",
+        "hash === \"#\" ? \"other\" : \"#\" + hash",
+        "hash === \"#\" ? \"tag\" : \"#\" + hash",
+        control_test,
+    )?;
+    assert_eq!(
+        control.class,
+        ExposureClass::Exposed,
+        "control: {:?}",
+        control.evidence
+    );
+    // Control: an edit to the live arm past the full guard stays exposed.
+    let live = guard_decided_change(
+        "guard-decided-live-arm",
+        guard,
+        "hash === \"\" ? \"\" : \"#\" + hash",
+        "hash === \"\" ? \"\" : \"!\" + hash",
+        test,
+    )?;
+    assert_eq!(
+        live.class,
+        ExposureClass::Exposed,
+        "live: {:?}",
+        live.evidence
+    );
+    Ok(())
+}
+
 #[test]
 fn an_unmodeled_shape_in_an_untaken_arm_reads_the_stronger_no_fact() -> Result<(), String> {
     let untaken = literal_arm("infect-literal-untaken", "price(2)")?;

@@ -1,0 +1,641 @@
+//! A ternary condition an earlier early-exit guard already decides (#18937).
+//!
+//! `if (!hash || hash === "#") { return input; }` followed by
+//! `hash === "" ? "" : "#" + hash` leaves the `""` arm dead for every input
+//! that reaches the ternary: past the guard `hash` is truthy and not `"#"`,
+//! so `hash === ""` is always false. An exact oracle on the live arm therefore
+//! does not discriminate an edit to the condition or to its dead arm (ufo's
+//! surviving Stryker mutants 989/991/992). This reader names that shape only
+//! on proof; anything it cannot settle keeps the ladder verdict.
+
+/// The guard-decided ternary on the changed line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GuardDecidedCondition {
+    /// The ternary condition as written on the old side.
+    pub(crate) condition: String,
+    /// The early-exit guard condition that decides it.
+    pub(crate) guard: String,
+    /// The value the old condition always takes past the guard.
+    pub(crate) decided: bool,
+}
+
+/// Facts past an early-exit guard: the guarded variable is truthy and
+/// strictly unequal to each literal in `excluded`.
+#[derive(Clone, Debug, Default)]
+struct GuardFacts {
+    truthy: bool,
+    excluded: Vec<String>,
+    guard_text: String,
+}
+
+/// `Some` when the changed line (1-based `line` in the owner's file, at
+/// `source_start_line` in `source`) holds a ternary whose old condition an
+/// earlier top-level early-exit guard in the same owner decides, and the
+/// edit from `old` to `new` touches only that condition or its dead arm.
+/// The live arm, the text before the condition and any reassignment of the
+/// guarded variable between guard and ternary all decline.
+pub(crate) fn guard_decided_condition(
+    source: &str,
+    source_start_line: usize,
+    line: usize,
+    old: &str,
+    new: &str,
+) -> Option<GuardDecidedCondition> {
+    let changed = line.checked_sub(source_start_line)?;
+    let lines: Vec<&str> = source.lines().collect();
+    if lines.get(changed).map(|text| text.trim()) != Some(new.trim()) {
+        return None;
+    }
+    let old_ternary = Ternary::parse(old)?;
+    let new_ternary = Ternary::parse(new)?;
+    // The guarded variable and its old condition come from the old side.
+    let (variable, old_condition) = old_ternary.condition.clone();
+    let facts = earlier_guard_facts(&lines, changed, &variable)?;
+    let decided = old_condition.decided_value(&facts)?;
+    // The live arm must be byte-identical: an edit there is a real change.
+    let (old_live, new_live) = if decided {
+        (&old_ternary.then_arm, &new_ternary.then_arm)
+    } else {
+        (&old_ternary.else_arm, &new_ternary.else_arm)
+    };
+    if old_live != new_live || old_ternary.prefix != new_ternary.prefix {
+        return None;
+    }
+    // Nothing but the condition or the dead arm may differ.
+    let (old_dead, new_dead) = if decided {
+        (&old_ternary.else_arm, &new_ternary.else_arm)
+    } else {
+        (&old_ternary.then_arm, &new_ternary.then_arm)
+    };
+    if old_ternary.condition_text == new_ternary.condition_text && old_dead == new_dead {
+        return None;
+    }
+    Some(GuardDecidedCondition {
+        condition: old_ternary.condition_text.clone(),
+        guard: facts.guard_text,
+        decided,
+    })
+}
+
+/// A parsed single ternary: text before the condition, the condition span,
+/// the `?`/`:` arms and any trailing text after the else arm.
+struct Ternary {
+    prefix: String,
+    condition_text: String,
+    condition: (String, Condition),
+    then_arm: String,
+    else_arm: String,
+}
+
+impl Ternary {
+    fn parse(line: &str) -> Option<Self> {
+        let code = line.trim().strip_suffix(';').unwrap_or(line.trim());
+        let question = find_top_level(code, '?')?;
+        // `?.` and `??` are not ternaries.
+        if code[question..].starts_with("?.") || code[question..].starts_with("??") {
+            return None;
+        }
+        let colon = find_ternary_colon(code, question + 1)?;
+        let before = &code[..question];
+        let (cond_start, condition) = Condition::parse(before)?;
+        Some(Ternary {
+            prefix: code[..cond_start].to_string(),
+            condition_text: code[cond_start..question].trim().to_string(),
+            condition,
+            then_arm: code[question + 1..colon].trim().to_string(),
+            else_arm: code[colon + 1..].trim().to_string(),
+        })
+    }
+}
+
+/// A condition this reader can decide: `V === "lit"`, `V !== "lit"`, the
+/// literal on the left, a bare `V` / `!V`, or a boolean literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Condition {
+    Compare {
+        variable: String,
+        literal: String,
+        negated: bool,
+    },
+    Bare {
+        variable: String,
+        negated: bool,
+    },
+    Literal(bool),
+}
+
+impl Condition {
+    /// `(byte start of the condition, parsed condition)` within the text
+    /// before the ternary `?`.
+    fn parse(before: &str) -> Option<(usize, (String, Condition))> {
+        let trimmed = before.trim_end();
+        // A boolean-literal condition (`false ? ...`, the 989 mutant side).
+        for literal in ["false", "true"] {
+            if let Some(start) = trimmed.rfind(literal) {
+                let after = &trimmed[start + literal.len()..];
+                if after.trim().is_empty()
+                    && trimmed[..start]
+                        .chars()
+                        .last()
+                        .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+                {
+                    let value = literal == "true";
+                    // The variable is read from the other side by the caller
+                    // only for the old side; a literal has no variable.
+                    return Some((start, (String::new(), Condition::Literal(value))));
+                }
+            }
+        }
+        if let Some(operator) = find_outside_quotes(trimmed, &["===", "!=="]) {
+            let (op_start, negated) = operator;
+            let left = &trimmed[..op_start];
+            let right = trimmed[op_start + 3..].trim();
+            if let (Some((start, variable)), Some(literal)) =
+                (identifier_end(left), string_literal(right))
+            {
+                return Some((
+                    start,
+                    (
+                        variable.clone(),
+                        Condition::Compare {
+                            variable,
+                            literal,
+                            negated,
+                        },
+                    ),
+                ));
+            }
+            if let (Some(literal), Some((_, variable))) =
+                (string_literal(left), identifier_start(right))
+            {
+                return Some((
+                    op_start.saturating_sub(left.trim().len()),
+                    (
+                        variable.clone(),
+                        Condition::Compare {
+                            variable,
+                            literal,
+                            negated,
+                        },
+                    ),
+                ));
+            }
+            return None;
+        }
+        // Bare `V` or `!V` as the whole condition segment.
+        let segment_start = trimmed
+            .rfind(|c: char| ['=', '(', ',', ';'].contains(&c))
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let segment = trimmed[segment_start..].trim();
+        let (negated, name) = match segment.strip_prefix('!') {
+            Some(rest) => (true, rest.trim()),
+            None => (false, segment),
+        };
+        if is_identifier_path(name) {
+            let start = segment_start
+                + (trimmed[segment_start..].len() - trimmed[segment_start..].trim_start().len());
+            return Some((
+                start,
+                (
+                    name.to_string(),
+                    Condition::Bare {
+                        variable: name.to_string(),
+                        negated,
+                    },
+                ),
+            ));
+        }
+        None
+    }
+
+    fn decided_value(&self, facts: &GuardFacts) -> Option<bool> {
+        match self {
+            Condition::Literal(value) => Some(*value),
+            Condition::Bare { negated, .. } => facts.truthy.then_some(!negated),
+            Condition::Compare {
+                literal, negated, ..
+            } => {
+                let excluded = facts.excluded.iter().any(|each| each == literal)
+                    || (literal.is_empty() && facts.truthy)
+                    || ((literal == "null" || literal == "undefined") && facts.truthy);
+                // A non-empty string literal can only equal a truthy value
+                // when it is not excluded; that case is undecided.
+                excluded.then_some(*negated)
+            }
+        }
+    }
+}
+
+/// Facts from the first top-level early-exit guard on `variable` before the
+/// changed line, or `None` when no such guard decides it or the variable is
+/// reassigned between the guard and the changed line.
+fn earlier_guard_facts(lines: &[&str], changed: usize, variable: &str) -> Option<GuardFacts> {
+    if variable.is_empty() {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut index = 0usize;
+    let mut found: Option<(GuardFacts, usize)> = None;
+    while index < changed {
+        let line = lines[index];
+        let line_depth = depth;
+        depth += brace_delta(line);
+        let trimmed = line.trim();
+        if line_depth == 1
+            && (trimmed.starts_with("if (") || trimmed.starts_with("if("))
+            && let Some((condition, guard_end)) = early_exit_guard(lines, index, changed)
+            && let Some(facts) = facts_from_guard(&condition, variable)
+        {
+            found = Some((
+                GuardFacts {
+                    guard_text: condition,
+                    ..facts
+                },
+                guard_end,
+            ));
+        }
+        index += 1;
+    }
+    let (facts, guard_end) = found?;
+    // A reassignment of the variable after the guard voids its facts.
+    for line in &lines[guard_end + 1..changed] {
+        if reassigns(line, variable) {
+            return None;
+        }
+    }
+    // The changed line itself must sit at the owner's top level.
+    let mut depth = 0i32;
+    for line in &lines[..changed] {
+        depth += brace_delta(line);
+    }
+    (depth == 1).then_some(facts)
+}
+
+fn facts_from_guard(condition: &str, variable: &str) -> Option<GuardFacts> {
+    let mut facts = GuardFacts::default();
+    let mut any = false;
+    for term in split_top_level_or(condition) {
+        let term = term
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim();
+        if let Some(rest) = term.strip_prefix('!') {
+            if rest.trim() == variable {
+                facts.truthy = true;
+                any = true;
+                continue;
+            }
+            return None;
+        }
+        if let Some((op_start, negated)) = find_outside_quotes(term, &["===", "!=="]) {
+            let left = term[..op_start].trim();
+            let right = term[op_start + 3..].trim();
+            let literal = if left == variable {
+                string_literal(right)?
+            } else if right == variable {
+                string_literal(left)?
+            } else {
+                return None;
+            };
+            if negated {
+                // `V !== "lit"` exiting means past the guard `V === "lit"`,
+                // which this reader does not turn into exclusions.
+                return None;
+            }
+            facts.excluded.push(literal);
+            any = true;
+            continue;
+        }
+        if term == variable {
+            // `if (V) return;` leaves `V` falsy past the guard.
+            return None;
+        }
+        return None;
+    }
+    any.then_some(facts)
+}
+
+/// `(condition text, last line index of the guard)` when the `if` at `start`
+/// early-exits (`return`/`throw`) as its first statement.
+fn early_exit_guard(lines: &[&str], start: usize, limit: usize) -> Option<(String, usize)> {
+    let first = lines[start].trim();
+    let open = first.find('(')?;
+    let (condition, after) = balanced_parens(first, open)?;
+    let rest = after.trim();
+    if rest.starts_with('{') {
+        // Block form: the first body line must early-exit and the block
+        // must close before the changed line.
+        let mut depth = brace_delta(lines[start]);
+        let mut index = start + 1;
+        let mut first_body: Option<&str> = None;
+        while index < limit {
+            let body = lines[index].trim();
+            if first_body.is_none() && !body.is_empty() {
+                first_body = Some(body);
+            }
+            depth += brace_delta(lines[index]);
+            if depth <= 1 {
+                let exits = first_body
+                    .is_some_and(|body| body.starts_with("return") || body.starts_with("throw"));
+                return exits.then_some((condition, index));
+            }
+            index += 1;
+        }
+        return None;
+    }
+    // Single-line form: `if (...) return ...;`
+    (rest.starts_with("return") || rest.starts_with("throw")).then_some((condition, start))
+}
+
+fn reassigns(line: &str, variable: &str) -> bool {
+    let trimmed = line.trim();
+    // `V =`, `V +=`, `let/const/var V`, `V++`/`V--` (but not `V ===`/`V ==`).
+    if let Some(rest) = trimmed.strip_prefix(variable) {
+        let rest = rest.trim_start();
+        if rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>") {
+            return true;
+        }
+        if ["+=", "-=", "*=", "/=", "++", "--"]
+            .iter()
+            .any(|op| rest.starts_with(op))
+        {
+            return true;
+        }
+    }
+    if ["let ", "const ", "var "].iter().any(|keyword| {
+        trimmed
+            .strip_prefix(keyword)
+            .is_some_and(|rest| rest.trim_start().starts_with(variable))
+    }) {
+        return true;
+    }
+    // An assignment nested on the line (`f = () => { hash = ""; }`).
+    trimmed.match_indices(variable).any(|(index, _)| {
+        let before_ok = index == 0
+            || !trimmed[..index]
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
+        let rest = trimmed[index + variable.len()..].trim_start();
+        before_ok && rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>")
+    })
+}
+
+fn brace_delta(line: &str) -> i32 {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut delta = 0i32;
+    for ch in line.chars() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '{' => delta += 1,
+            '}' => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
+}
+
+/// The condition inside the parens opening at `open`, plus the text after
+/// the matching close paren.
+fn balanced_parens(text: &str, open: usize) -> Option<(String, String)> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, ch) in text.char_indices().skip_while(|(i, _)| *i < open) {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((
+                        text[open + 1..index].to_string(),
+                        text[index + 1..].to_string(),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_or(condition: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut start = 0usize;
+    let chars: Vec<(usize, char)> = condition.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (index, ch) = chars[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '|' if depth == 0 && chars.get(i + 1).is_some_and(|(_, next)| *next == '|') => {
+                parts.push(condition[start..index].to_string());
+                start = index + 2;
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(condition[start..].to_string());
+    parts
+}
+
+fn find_top_level(code: &str, needle: char) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, ch) in code.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ if ch == needle && depth == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_ternary_colon(code: &str, from: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut ternary = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, ch) in code.char_indices().skip_while(|(i, _)| *i < from) {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '?' if depth == 0 => ternary += 1,
+            ':' if depth == 0 => {
+                if ternary == 0 {
+                    return Some(index);
+                }
+                ternary -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `(byte start, is !==)` of the first `===`/`!==` outside quotes.
+fn find_outside_quotes(text: &str, operators: &[&str]) -> Option<(usize, bool)> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, ch) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '"' | '\'' | '`') {
+            quote = Some(ch);
+            continue;
+        }
+        for operator in operators {
+            if text[index..].starts_with(operator) {
+                return Some((index, *operator == "!=="));
+            }
+        }
+    }
+    None
+}
+
+/// The decoded text of a string literal spanning the whole token, if it is
+/// one (`"a"`, `'a'` or an interpolation-free template).
+fn string_literal(token: &str) -> Option<String> {
+    let token = token.trim();
+    let first = token.chars().next()?;
+    if !matches!(first, '"' | '\'' | '`') || token.len() < 2 {
+        return None;
+    }
+    let mut decoded = String::new();
+    let mut chars = token.char_indices();
+    let _ = chars.next();
+    let mut escaped = false;
+    for (index, ch) in chars {
+        if escaped {
+            decoded.push('\\');
+            decoded.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == first {
+            // The closing quote must end the token.
+            return (index == token.len() - 1 && !(first == '`' && decoded.contains("${")))
+                .then_some(decoded);
+        }
+        decoded.push(ch);
+    }
+    None
+}
+
+/// The identifier path at the end of `text` (`hash`, `parsed.hash`), with
+/// its byte start in `text`.
+fn identifier_end(text: &str) -> Option<(usize, String)> {
+    let trimmed = text.trim_end();
+    let start = trimmed
+        .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let name = &trimmed[start..];
+    is_identifier_path(name).then(|| (start, name.to_string()))
+}
+
+/// The identifier path at the start of `text`, with its byte start in
+/// `text`.
+fn identifier_start(text: &str) -> Option<(usize, String)> {
+    let trimmed = text.trim_start();
+    let offset = text.len() - trimmed.len();
+    let end = trimmed
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+        .unwrap_or(trimmed.len());
+    let name = &trimmed[..end];
+    is_identifier_path(name).then(|| (offset, name.to_string()))
+}
+
+fn is_identifier_path(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$'))
+                && part
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        })
+}
