@@ -2018,6 +2018,31 @@ pub(super) fn python_repair_placement(
     )
 }
 
+/// [`python_repair_placement`] for a known owner: a method finding keeps
+/// no card when another module of the owner's import closure can replace
+/// the method under a run-time name (`repair_blocked_by_runtime_rewrite`,
+/// #19982). The finding itself stays `weakly_exposed`. The owner is carried
+/// to the final placement so the bound-receiver filter (#11058) still
+/// applies on this path.
+pub(super) fn python_repair_placement_for_owner(
+    class: &ExposureClass,
+    owner: Option<&PythonOwner>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    repair_family: &ProbeFamily,
+    raised_chain: Option<&[String]>,
+) -> Option<PythonRepairPlacement> {
+    if owner.is_some_and(|owner| owner.class_facts.repair_blocked_by_runtime_rewrite) {
+        return None;
+    }
+    python_repair_placement(
+        class,
+        owner,
+        related_candidates,
+        repair_family,
+        raised_chain,
+    )
+}
+
 /// [`python_repair_placement`] with the host made explicit so both shell
 /// grammars are testable anywhere (#4378 pattern).
 #[cfg(test)]
