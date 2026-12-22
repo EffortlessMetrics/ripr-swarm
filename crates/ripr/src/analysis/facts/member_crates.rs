@@ -108,6 +108,10 @@ pub(crate) struct LibraryExportSummary {
     pub(crate) modules: BTreeSet<String>,
     /// The `use ..;` text of every plain `pub use` in the owner's files.
     pub(crate) public_uses: Vec<String>,
+    /// The leading identifier run after every `const`/`static` (and `mut`)
+    /// in `masked_files`, built on the first per-name check so later names
+    /// read a set instead of rescanning every file (#11613).
+    pub(crate) value_names: OnceLock<BTreeSet<String>>,
 }
 
 /// Per-analysis cache of member-crate import names, keyed by the test file's
@@ -137,13 +141,32 @@ pub(crate) struct MemberCrates {
     /// Per root-relative file: [`Self::is_declared_test_only_entry`], so the
     /// related tests of one declared file read its manifest once per analysis.
     declared_test_only_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative file: [`Self::is_declared_target_entry`]. The
+    /// library export summary asks it for every indexed file of every owner
+    /// crate root, so without the memo each question re-reads a manifest.
+    declared_target_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative crate root: [`Self::is_custom_lib_path_root`],
+    /// asked once per indexed file like the entry above.
+    custom_lib_path_roots: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     /// Per source directory: the custom `[lib] path` root of its nearest
     /// package, read once per analysis (#14495).
     custom_lib_roots: Arc<Mutex<BTreeMap<PathBuf, Option<CustomLibRoot>>>>,
     /// Per source directory: the crate names its nearest package binds to a
     /// registry or git dependency (#16078).
     foreign_dependencies: Arc<Mutex<BTreeMap<PathBuf, Arc<ForeignDependencies>>>>,
+    /// Whether a plain `cargo test` at the root builds for the host, read
+    /// once per analysis (#17399).
+    native_host_test_build: Arc<OnceLock<bool>>,
+    /// Per source directory: [`Self::features_possibly_enabled`] of its
+    /// nearest package, read once per analysis (#17464).
+    possible_features: Arc<Mutex<BTreeMap<PathBuf, Option<BTreeSet<String>>>>>,
+    /// Every package or workspace manifest in the analyzed tree, by
+    /// root-relative directory, read once per analysis (#17464).
+    tree_manifests: Arc<OnceLock<Option<Arc<TreeManifests>>>>,
 }
+
+/// Parsed manifests by root-relative directory.
+type TreeManifests = Vec<(PathBuf, toml::Table)>;
 
 impl MemberCrates {
     pub(crate) fn new(root: &Path) -> Self {
@@ -157,8 +180,13 @@ impl MemberCrates {
             library_roots: Arc::default(),
             imported_macro_exports: Arc::default(),
             declared_test_only_entries: Arc::default(),
+            declared_target_entries: Arc::default(),
+            custom_lib_path_roots: Arc::default(),
             custom_lib_roots: Arc::default(),
             foreign_dependencies: Arc::default(),
+            native_host_test_build: Arc::default(),
+            possible_features: Arc::default(),
+            tree_manifests: Arc::default(),
         }
     }
 
@@ -257,6 +285,41 @@ impl MemberCrates {
         self.test_import_names(test_file, owner_root, false)
     }
 
+    /// Whether the crate identifiers `names` an import root may use name only
+    /// the package that owns `owner_file` (#5334): its manifest is readable,
+    /// sets no `[lib] name` apart from the normalised package name, and no
+    /// dependency table (dependencies, dev-, build- and `[target.*]` ones)
+    /// holds a key equal to one of `names`, which a `package =` rename could
+    /// bind to another crate. Fail closed on anything unreadable.
+    pub(crate) fn import_names_are_plain(
+        &self,
+        owner_file: &Path,
+        names: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let root = lexical(root);
+        let owner_file = lexical(&root.join(owner_file));
+        let Some(directory) = owner_file.parent() else {
+            return false;
+        };
+        // Both the analysed snapshot and the working tree must leave the
+        // root plain: a committed-source run reads the first, cargo the second.
+        [true, false].into_iter().all(|snapshot| {
+            let Some((package, _)) = nearest_package_snapshot(&root, directory, snapshot) else {
+                return false;
+            };
+            let Some(package_name) = package.name() else {
+                return false;
+            };
+            package.library_identifier().as_deref() == Some(normalized(package_name).as_str())
+                && all_dependency_tables(&package.manifest)
+                    .iter()
+                    .all(|table| table.keys().all(|key| !names.contains(&normalized(key))))
+        })
+    }
+
     /// Rustdoc examples bind imports using the same manifest snapshot that
     /// admitted the example. Keep those answers apart from ordinary test imports.
     pub(crate) fn test_import_names(
@@ -307,7 +370,7 @@ impl MemberCrates {
         Some(
             roots
                 .iter()
-                .filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf))
+                .filter_map(|file| below_root(file, &root).map(Path::to_path_buf))
                 .collect(),
         )
     }
@@ -414,7 +477,7 @@ impl MemberCrates {
             // The shared negative inventory includes possible library roots
             // outside this workspace. They cannot be a local export witness;
             // an unrelated external declaration must not hide a bound local one.
-            let Ok(relative) = library.strip_prefix(&listed_root) else {
+            let Some(relative) = below_root(library, &listed_root) else {
                 continue;
             };
             let absolute = lexical(&root.join(relative));
@@ -535,12 +598,172 @@ impl MemberCrates {
         discovers && !moves_a_target
     }
 
+    /// Whether `file` (root-relative, `tests/<name>.rs`) is an integration
+    /// test target Cargo builds and runs through libtest in every
+    /// configuration, by discovery alone (#19210): the manifest leaves
+    /// `autotests` on ([`Self::auto_discovers_target_root`]) and declares no
+    /// `[[test]]` table named `<name>` or placing a `path` on the file. In
+    /// edition 2015 (or an edition not read here) any `[[test]]` table stops
+    /// discovery unless `autotests = true`. An
+    /// explicit table of the name replaces the discovered target whatever its
+    /// path (`harness = false`, `test = false`, `required-features` and a
+    /// moved `path` all do), so any table of the name, and any table
+    /// without a readable name or path, answers no.
+    pub(crate) fn is_plainly_built_test_root(&self, file: &Path) -> bool {
+        if file.extension().is_none_or(|extension| extension != "rs")
+            || file
+                .parent()
+                .and_then(Path::file_name)
+                .is_none_or(|name| name != "tests")
+            || !self.auto_discovers_target_root(file)
+        {
+            return false;
+        }
+        let (Some(root), Some(stem)) =
+            (&self.root, file.file_stem().and_then(|stem| stem.to_str()))
+        else {
+            return false;
+        };
+        let Some(root) = snapshot_root(root) else {
+            return false;
+        };
+        let Some(package_directory) = file.parent().and_then(Path::parent) else {
+            return false;
+        };
+        let package_directory = lexical(&root.join(package_directory));
+        let Some((package, _)) = nearest_package_snapshot(&root, &package_directory, true) else {
+            return false;
+        };
+        let file_abs = lexical(&root.join(file));
+        let Some(tests) = package.manifest.get("test") else {
+            return true;
+        };
+        let Some(tests) = tests.as_array() else {
+            return false;
+        };
+        // Edition 2015 turns discovery off once any `[[test]]` table exists,
+        // unless `autotests = true` says otherwise; an edition this cannot
+        // read (omitted reads as 2015, an inherited one is not resolved here)
+        // answers no.
+        let package_table = package.manifest.get("package");
+        let modern_edition = package_table
+            .and_then(|table| table.get("edition"))
+            .and_then(toml::Value::as_str)
+            .is_some_and(|edition| edition != "2015");
+        let autotests_on = package_table
+            .and_then(|table| table.get("autotests"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        if !tests.is_empty() && !modern_edition && !autotests_on {
+            return false;
+        }
+        tests.iter().all(|target| {
+            let name = target.get("name").and_then(toml::Value::as_str);
+            let path = target.get("path").and_then(toml::Value::as_str);
+            name.is_some()
+                && name != Some(stem)
+                && path.is_none_or(|path| lexical(&package.directory.join(path)) != file_abs)
+        })
+    }
+
+    /// Whether `file` (root-relative, `tests/<name>/main.rs`) is an
+    /// integration test target Cargo discovers and runs through libtest
+    /// (#19985). Discovery follows the rules of the flat `tests/<name>.rs`
+    /// form ([`Self::is_plainly_built_test_root`]); on top of those, no target
+    /// table of any kind may place its `path` on the file, because a table
+    /// under another name (`harness = false`, `test = false`,
+    /// `required-features`) then replaces the discovered target. A `path`
+    /// that is not plain text answers no. The caller checks that the flat
+    /// twin does not exist.
+    pub(crate) fn is_plainly_built_main_rs_test_root(&self, file: &Path) -> bool {
+        if file.file_name().is_none_or(|name| name != "main.rs") {
+            return false;
+        }
+        let Some(directory) = file.parent() else {
+            return false;
+        };
+        let (Some(tests), Some(name)) = (
+            directory.parent(),
+            directory.file_name().and_then(|name| name.to_str()),
+        ) else {
+            return false;
+        };
+        if !self.is_plainly_built_test_root(&tests.join(format!("{name}.rs"))) {
+            return false;
+        }
+        let Some(root) = self.root.as_deref().and_then(snapshot_root) else {
+            return false;
+        };
+        let Some(package_directory) = tests.parent() else {
+            return false;
+        };
+        let package_directory = lexical(&root.join(package_directory));
+        let Some((package, _)) = nearest_package_snapshot(&root, &package_directory, true) else {
+            return false;
+        };
+        let file_abs = lexical(&root.join(file));
+        let leaves_the_file = |target: &toml::Value| {
+            target.get("path").is_none_or(|path| {
+                path.as_str()
+                    .is_some_and(|path| lexical(&package.directory.join(path)) != file_abs)
+            })
+        };
+        package.manifest.get("lib").is_none_or(leaves_the_file)
+            && ["bin", "test", "bench", "example"].iter().all(|kind| {
+                package.manifest.get(*kind).is_none_or(|targets| {
+                    targets
+                        .as_array()
+                        .is_some_and(|targets| targets.iter().all(leaves_the_file))
+                })
+            })
+    }
+
+    /// Whether `file` (root-relative) and every directory between the analysis
+    /// root and it are real, not symbolic links (#19210). A link can land the
+    /// file's bytes anywhere, so a reading that grants credit by where a file
+    /// sits refuses one that cannot be confirmed (a missing file included).
+    /// It reads the live filesystem, not the indexed source epoch: for a
+    /// committed-epoch analysis of a dirty tree, the answer is about the
+    /// checkout as it is now.
+    pub(crate) fn path_has_no_symlink(&self, file: &Path) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let mut current = lexical(root);
+        for component in file.components() {
+            let std::path::Component::Normal(part) = component else {
+                return false;
+            };
+            current.push(part);
+            if std::fs::symlink_metadata(&current)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                || !current.exists()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Whether `crate_root`, a root-relative file, is the library root its
     /// package's manifest names through `[lib] path` (RIPR-SPEC-0171 example
     /// 5). Default `src/lib.rs` roots stay with
     /// [`Self::is_default_target_root`]; this admits only a root the manifest
     /// moved there. Without manifest authority the answer is no.
     pub(crate) fn is_custom_lib_path_root(&self, crate_root: &Path) -> bool {
+        if let Ok(memo) = self.custom_lib_path_roots.lock()
+            && let Some(answer) = memo.get(crate_root)
+        {
+            return *answer;
+        }
+        let answer = self.read_custom_lib_path_root(crate_root);
+        if let Ok(mut memo) = self.custom_lib_path_roots.lock() {
+            memo.insert(crate_root.to_path_buf(), answer);
+        }
+        answer
+    }
+
+    fn read_custom_lib_path_root(&self, crate_root: &Path) -> bool {
         let Some(root) = &self.root else {
             return false;
         };
@@ -587,12 +810,16 @@ impl MemberCrates {
 
     /// Whether `crate_root` is a crate no other crate can depend on, so a
     /// macro it defines or exports stays in it: a binary root
-    /// ([`Self::is_binary_target_root`]), or an integration test, bench or
+    /// ([`Self::is_binary_target_root`]), an integration test, bench or
     /// example root that automatic discovery alone makes a root
-    /// ([`Self::auto_discovers_target_root`]). A test harness is a binary
-    /// too; nothing can name it as a dependency.
+    /// ([`Self::auto_discovers_target_root`]), or one its manifest declares
+    /// by `[[test]]`, `[[bench]]` or `[[example]]` `path` (ripgrep's
+    /// `autotests = false` plus `[[test]] path = "tests/tests.rs"`, #5940).
+    /// A test harness is a binary too, and Cargo has no dependency edge to
+    /// an example, so nothing can name any of them as a dependency.
     pub(crate) fn is_non_importable_target_root(&self, crate_root: &Path) -> bool {
         self.is_binary_target_root(crate_root)
+            || self.is_explicit_target_root(crate_root, &["test", "bench", "example"], false)
             || (self.auto_discovers_target_root(crate_root)
                 && !self.may_be_selected_library_root(crate_root))
     }
@@ -617,6 +844,21 @@ impl MemberCrates {
     /// selected source epoch, and refuse unknown or overlapping library
     /// declarations instead of inferring a crate kind from a directory name.
     pub(crate) fn is_binary_target_root(&self, crate_root: &Path) -> bool {
+        self.is_explicit_target_root(crate_root, &["bin"], true)
+    }
+
+    /// Whether the nearest package manifest in the selected source epoch
+    /// names `crate_root` as the `path` of a target in one of the `kinds`
+    /// arrays (`bin`, `test`, `bench`, `example`), or, with
+    /// `automatic_bins`, Cargo discovers it as a binary. A virtual or
+    /// unreadable manifest, a `..` or absolute path, and a file some
+    /// package may select as its `[lib]` answer no.
+    fn is_explicit_target_root(
+        &self,
+        crate_root: &Path,
+        kinds: &[&str],
+        automatic_bins: bool,
+    ) -> bool {
         let Some(read_root) = &self.root else {
             return false;
         };
@@ -653,17 +895,23 @@ impl MemberCrates {
             }
             (joined != directory).then_some(joined)
         };
-        let explicit = manifest
-            .get("bin")
-            .and_then(toml::Value::as_array)
-            .is_some_and(|bins| {
-                bins.iter().any(|bin| {
-                    bin.get("path")
-                        .and_then(toml::Value::as_str)
-                        .and_then(relative_path)
-                        .is_some_and(|path| path == file)
+        let explicit = kinds.iter().any(|kind| {
+            manifest
+                .get(*kind)
+                .and_then(toml::Value::as_array)
+                .is_some_and(|targets| {
+                    targets.iter().any(|target| {
+                        target
+                            .get("path")
+                            .and_then(toml::Value::as_str)
+                            .and_then(relative_path)
+                            .is_some_and(|path| path == file)
+                    })
                 })
-            });
+        });
+        if !automatic_bins {
+            return explicit;
+        }
         let autodiscovered_bin = |path: &Path| {
             path.extension().is_some_and(|extension| extension == "rs")
                 && (path.parent() == Some(directory.join("src/bin").as_path())
@@ -945,15 +1193,37 @@ impl MemberCrates {
     }
 }
 
+/// Every manifest the tree listing finds under `read_root`, read through the
+/// committed-source overlay, by root-relative directory (#17464). The listing is root-relative, so
+/// no root spelling is compared (#19665). `None`
+/// when the listing is incomplete (a symlink, a committed manifest missing
+/// on disk, the entry limit) or a manifest cannot be read or parsed; a
+/// manifest absent at the analyzed commit is left out.
+fn read_tree_manifests(read_root: &Path) -> Option<TreeManifests> {
+    let mut manifests = Vec::new();
+    for relative in crate::analysis::workspace::target_manifest_directories(read_root)? {
+        match read_manifest(read_root, &read_root.join(&relative), true) {
+            Ok(Some(text)) => manifests.push((relative, text.parse::<toml::Table>().ok()?)),
+            Ok(None) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(manifests)
+}
+
 /// A negative inventory: extra roots only retain the conservative refusal.
 /// An absent overlay entry is not a manifest in this source epoch; an unread
 /// or malformed manifest leaves the inventory unknown. Library paths may
 /// leave their declaring package, unlike the binary paths certified above.
 fn selected_library_roots(read_root: &Path) -> Option<BTreeSet<PathBuf>> {
+    // Roots are spelled from `read_root` itself, as every consumer compares
+    // them against `lexical(read_root)` (#19665).
     let root = lexical(read_root);
     let mut roots = BTreeSet::new();
-    for directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
-        let relative = directory.strip_prefix(&root).ok()?.join("Cargo.toml");
+    for relative_directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
+        let directory = root.join(&relative_directory);
+        let relative = relative_directory.join("Cargo.toml");
         let Some(bytes) =
             crate::analysis::committed_source::read_source_bytes(read_root, &relative).ok()?
         else {
@@ -973,9 +1243,43 @@ fn selected_library_roots(read_root: &Path) -> Option<BTreeSet<PathBuf>> {
                 Some(path) => path.as_str()?,
             },
         };
-        roots.insert(lexical(&directory.join(path)));
+        let declared = directory.join(path);
+        if parent_step_crosses_symlink(&root, &declared) {
+            return None;
+        }
+        roots.insert(lexical(&declared));
     }
     Some(roots)
+}
+
+/// Whether a `..` in `path` steps back out of a symbolic link. The inventory
+/// admits in-root links that hold no manifest or Rust file (#17451), but
+/// the OS resolves `link/..` to the link target's parent, which the lexical
+/// spelling used for target identity does not name.
+/// Only components below `root` are inspected: a symlinked ancestor of the
+/// checkout (macOS `/var`) is resolved alike for every spelling.
+fn parent_step_crosses_symlink(root: &Path, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(root) else {
+        return path
+            .components()
+            .any(|component| component == std::path::Component::ParentDir);
+    };
+    let mut prefix = root.to_path_buf();
+    let mut inside_link = false;
+    for component in below.components() {
+        if component == std::path::Component::ParentDir {
+            if inside_link {
+                return true;
+            }
+        } else if matches!(component, std::path::Component::Normal(_)) {
+            prefix.push(component);
+            inside_link |=
+                std::fs::symlink_metadata(&prefix).is_ok_and(|meta| meta.file_type().is_symlink());
+            continue;
+        }
+        prefix.push(component);
+    }
+    false
 }
 
 /// Whether every `.rs` file under `directory` is in `indexed`, the package's
@@ -1148,7 +1452,7 @@ impl MemberCrates {
     /// `None` when it cannot be read or has no `[package]`.
     fn analyzed_manifest(&self, package: &Package) -> Option<toml::Table> {
         let root = self.root.as_ref()?;
-        let relative = package.directory.strip_prefix(lexical(root)).ok()?;
+        let relative = below_root(&package.directory, &lexical(root))?;
         let read_root = snapshot_root(root)?;
         let text = read_manifest(&read_root, &read_root.join(relative), true).ok()??;
         let manifest = text.parse::<toml::Table>().ok()?;
@@ -1192,8 +1496,205 @@ impl MemberCrates {
     ) -> Option<std::collections::BTreeSet<String>> {
         let root = lexical(self.root.as_ref()?);
         let file = lexical(&root.join(file));
-        let (package, _) = nearest_package_snapshot(&root, file.parent()?, true)?;
-        self.package_default_features(&package)
+        // A member naming `package.workspace = ".."` (regex-syntax) still
+        // owns its file and its own default feature closure (#17399).
+        let (package, _) = nearest_owning_package_snapshot(&root, file.parent()?, true)?;
+        let mut features = self.package_default_features(&package)?;
+        if *self.native_host_test_build.get_or_init(|| {
+            !crate::analysis::workspace::cargo_configuration_may_select_a_target(&root)
+        }) {
+            features.insert(crate::analysis::facts::NATIVE_HOST_TEST_BUILD.to_string());
+        }
+        Some(features)
+    }
+
+    /// Every feature of the package owning `file` (root-relative) that a
+    /// plain `cargo test` anywhere in the analyzed tree may enable (#17464):
+    /// a superset, so a feature outside it is provably off in that build and
+    /// `cfg(not(feature = "x"))` is provably on. Seeded with `default` and
+    /// with every feature a manifest in the tree may request of this package
+    /// (Cargo unifies features across the packages it builds): the
+    /// `features` of any dependency entry, dev and build dependencies and
+    /// `[target.*]` tables included, whose `path` names the package (its own
+    /// self dev-dependency too), or that inherits a `[workspace.dependencies]`
+    /// entry naming it; and `name/feature` or `name?/feature` entries of a
+    /// `[features]` list whose `name` is such a dependency. The closure then
+    /// follows the package's own `[features]` lists, crediting every entry
+    /// it meets (an optional dependency's implicit feature included).
+    ///
+    /// `None` (nothing is provably off) without manifest authority; for a
+    /// package naming `package.workspace`, a build script (which may emit
+    /// any `cfg`), or a `.cargo/config` between the package and the root
+    /// (which may pass `--cfg` through `rustflags`); when the manifest
+    /// inventory is not complete (a symlink, a committed manifest missing on
+    /// disk, an unreadable or unparsable manifest); when any manifest has a
+    /// `[patch]` or `[replace]`; or when a dependency `path` leaves the
+    /// listed manifests (a package outside the tree may enable features
+    /// too). Command-line `--features`, `--all-features` and `RUSTFLAGS` are
+    /// outside the default build this answers for.
+    pub(crate) fn features_possibly_enabled(&self, file: &Path) -> Option<BTreeSet<String>> {
+        let directory = lexical(file.parent()?);
+        if let Ok(memo) = self.possible_features.lock()
+            && let Some(known) = memo.get(&directory)
+        {
+            return known.clone();
+        }
+        let computed = self.compute_features_possibly_enabled(file);
+        if let Ok(mut memo) = self.possible_features.lock() {
+            memo.insert(directory, computed.clone());
+        }
+        computed
+    }
+
+    fn compute_features_possibly_enabled(&self, file: &Path) -> Option<BTreeSet<String>> {
+        let root = lexical(self.root.as_ref()?);
+        let file = lexical(&root.join(file));
+        let (package, chain) = nearest_package_snapshot(&root, file.parent()?, true)?;
+        let read_root = snapshot_root(&root)?;
+        let owner = below_root(&package.directory, &root)?.to_path_buf();
+        let package_table = package.manifest.get("package")?.as_table()?;
+        if package_table
+            .get("build")
+            .is_some_and(|build| build.as_bool() != Some(false))
+        {
+            return None;
+        }
+        if package_table.get("build").is_none() {
+            match crate::analysis::committed_source::read_source_bytes(
+                &read_root,
+                &owner.join("build.rs"),
+            ) {
+                Ok(None) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return None,
+            }
+        }
+        let package_index = chain.iter().position(|dir| *dir == package.directory)?;
+        for directory in chain.iter().skip(package_index) {
+            for name in ["config", "config.toml"] {
+                match std::fs::symlink_metadata(directory.join(".cargo").join(name)) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return None,
+                }
+            }
+        }
+        if [root.as_path(), read_root.as_path()].iter().any(|root| {
+            crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(root)
+                .iter()
+                .any(|path| path.ends_with("Cargo.toml"))
+        }) {
+            return None;
+        }
+        let manifests = self
+            .tree_manifests
+            .get_or_init(|| read_tree_manifests(&read_root).map(Arc::new))
+            .clone()?;
+        let manifests = manifests.as_slice();
+        let listed: BTreeSet<PathBuf> = manifests.iter().map(|(dir, _)| dir.clone()).collect();
+        if !listed.contains(&owner) {
+            return None;
+        }
+        // A dependency `path` relative to its manifest's directory, as a
+        // listed manifest directory; `None` when it leaves the listing.
+        let resolve = |directory: &Path, spec: &toml::Value| -> Option<Option<PathBuf>> {
+            let Some(path) = spec.as_table().and_then(|spec| spec.get("path")) else {
+                return Some(None);
+            };
+            let target = lexical(&directory.join(path.as_str()?));
+            listed.contains(&target).then_some(Some(target))
+        };
+        let string_items = |value: Option<&toml::Value>| -> Option<Vec<String>> {
+            let Some(value) = value else {
+                return Some(Vec::new());
+            };
+            value
+                .as_array()?
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect()
+        };
+        let mut seeds = vec!["default".to_string()];
+        // `[workspace.dependencies]` keys naming the package.
+        let mut inherited = BTreeSet::new();
+        for (directory, manifest) in manifests {
+            if manifest.contains_key("patch") || manifest.contains_key("replace") {
+                return None;
+            }
+            let Some(workspace) = manifest.get("workspace") else {
+                continue;
+            };
+            let workspace = workspace.as_table()?;
+            if workspace.contains_key("patch") || workspace.contains_key("replace") {
+                return None;
+            }
+            let Some(dependencies) = workspace.get("dependencies") else {
+                continue;
+            };
+            for (key, spec) in dependencies.as_table()? {
+                if resolve(directory, spec)?.as_ref() == Some(&owner) {
+                    inherited.insert(key.clone());
+                    seeds.extend(string_items(spec.get("features"))?);
+                }
+            }
+        }
+        for (directory, manifest) in manifests {
+            let mut naming = BTreeSet::new();
+            for table in all_dependency_tables(manifest) {
+                for (key, spec) in table {
+                    let names_owner = resolve(directory, spec)?.as_ref() == Some(&owner)
+                        || (inherited.contains(key)
+                            && spec
+                                .as_table()
+                                .and_then(|spec| spec.get("workspace"))
+                                .and_then(toml::Value::as_bool)
+                                == Some(true));
+                    if names_owner {
+                        naming.insert(key.clone());
+                        seeds.extend(string_items(spec.get("features"))?);
+                    }
+                }
+            }
+            let Some(features) = manifest.get("features") else {
+                continue;
+            };
+            for entries in features.as_table()?.values() {
+                for entry in string_items(Some(entries))? {
+                    if let Some((dependency, feature)) = entry.split_once('/')
+                        && naming.contains(dependency.trim_end_matches('?'))
+                    {
+                        seeds.push(feature.to_string());
+                    }
+                }
+            }
+        }
+        let own = manifests
+            .iter()
+            .find(|(directory, _)| *directory == owner)
+            .map(|(_, manifest)| manifest)?;
+        let table = match own.get("features") {
+            Some(table) => Some(table.as_table()?),
+            None => None,
+        };
+        let mut enabled = BTreeSet::new();
+        while let Some(name) = seeds.pop() {
+            let name = name
+                .strip_prefix("dep:")
+                .unwrap_or(&name)
+                .trim_end_matches('?')
+                .to_string();
+            // `name/feature` enables (at most) the optional dependency `name`.
+            let name = match name.split_once('/') {
+                Some((dependency, _)) => dependency.to_string(),
+                None => name,
+            };
+            if !enabled.insert(name.clone()) {
+                continue;
+            }
+            if let Some(entries) = table.and_then(|table| table.get(&name)) {
+                seeds.extend(string_items(Some(entries))?);
+            }
+        }
+        Some(enabled)
     }
 
     /// The closure of `package`'s `[features] default = [..]`; see
@@ -1355,7 +1856,16 @@ impl MemberCrates {
     /// through the committed-source overlay; a missing, unreadable or
     /// virtual manifest, or absent manifest authority, answers no.
     pub(crate) fn is_declared_target_entry(&self, file: &Path) -> bool {
-        self.is_declared_entry_of(file, &["bin", "example", "test", "bench"])
+        if let Ok(memo) = self.declared_target_entries.lock()
+            && let Some(answer) = memo.get(file)
+        {
+            return *answer;
+        }
+        let answer = self.is_declared_entry_of(file, &["bin", "example", "test", "bench"]);
+        if let Ok(mut memo) = self.declared_target_entries.lock() {
+            memo.insert(file.to_path_buf(), answer);
+        }
+        answer
     }
 
     /// [`Self::is_declared_target_entry`] for `[[test]]` targets only: the
@@ -1431,6 +1941,49 @@ impl MemberCrates {
             _ => names("build.rs"),
         };
         library || build_script
+    }
+
+    /// Whether `file` (root-relative, directly beside `bin_root`) can only be
+    /// a module of the explicit `[[bin]]` target rooted at `bin_root` (#19001).
+    /// The nearest package manifest turns `autobins` off, so Cargo discovers
+    /// no `src/bin/*.rs` root of its own, and names `file` as no target path,
+    /// library or build script. Any unreadable manifest answers no.
+    pub(crate) fn is_flat_bin_module_of(&self, file: &Path, bin_root: &Path) -> bool {
+        let Some(read_root) = &self.root else {
+            return false;
+        };
+        let root = lexical(read_root);
+        let file_abs = lexical(&root.join(file));
+        if file.parent() != bin_root.parent()
+            || !self.is_declared_entry_of(bin_root, &["bin"])
+            || self.is_declared_entry_of(file, &["bin", "example", "test", "bench"])
+            || self.is_library_or_build_script_entry(file)
+        {
+            return false;
+        }
+        file_abs
+            .parent()
+            .and_then(|directory| committed_package(read_root, &root, directory))
+            .is_some_and(|(_, manifest)| {
+                let autobins_off = manifest
+                    .get("package")
+                    .and_then(|package| package.get("autobins"))
+                    .and_then(toml::Value::as_bool)
+                    == Some(false);
+                // A `[[bin]]` with no `path` whose name is the file's stem
+                // makes Cargo root a target at `src/bin/<name>.rs` too.
+                let stem = file.file_stem().and_then(|stem| stem.to_str());
+                let inferred_bin_root = manifest
+                    .get("bin")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|targets| {
+                        targets.iter().any(|target| {
+                            target.get("path").is_none()
+                                && target.get("name").and_then(toml::Value::as_str) == stem
+                        })
+                    });
+                autobins_off && !inferred_bin_root
+            })
     }
 
     fn is_declared_entry_of(&self, file: &Path, kinds: &[&str]) -> bool {
@@ -1526,14 +2079,11 @@ fn committed_package(
     root: &Path,
     directory: &Path,
 ) -> Option<(PathBuf, Arc<toml::Table>)> {
-    for candidate in directory
-        .ancestors()
-        .take_while(|candidate| candidate.starts_with(root))
-    {
-        let relative = candidate.strip_prefix(root).map_or_else(
-            |_| PathBuf::from("Cargo.toml"),
-            |rel| rel.join("Cargo.toml"),
-        );
+    for candidate in directory.ancestors() {
+        let Some(relative) = below_root(candidate, root) else {
+            break;
+        };
+        let relative = relative.join("Cargo.toml");
         match crate::analysis::committed_source::read_cargo_manifest(read_root, &relative) {
             Ok(Some(bytes)) => {
                 let manifest = parse_manifest(&String::from_utf8(bytes).ok()?)?;
@@ -1938,7 +2488,7 @@ fn custom_lib_path_root_in(root: &Path, directory: &Path) -> Option<CustomLibRoo
     };
     let crate_root = resolved(&target).unwrap_or_else(|| target.clone());
     let module_dir = resolved(target_dir).unwrap_or_else(|| target_dir.to_path_buf());
-    let relative = |path: &Path| path.strip_prefix(root).ok().map(Path::to_path_buf);
+    let relative = |path: &Path| below_root(path, root).map(Path::to_path_buf);
     let answer = CustomLibRoot {
         package: relative(&package.directory)?,
         crate_root: relative(&crate_root)?,
@@ -1963,19 +2513,41 @@ fn nearest_package_snapshot(
     directory: &Path,
     snapshot: bool,
 ) -> Option<(Package, Vec<PathBuf>)> {
+    nearest_owning_package_snapshot(root, directory, snapshot)
+        .filter(|(package, _)| !names_explicit_workspace(package))
+}
+
+/// Whether the package manifest names `package.workspace`, an explicit
+/// workspace root that the ancestor walk does not model.
+fn names_explicit_workspace(package: &Package) -> bool {
+    package
+        .manifest
+        .get("package")
+        .and_then(|package| package.get("workspace"))
+        .is_some()
+}
+
+/// The nearest package manifest at or above `directory`, like
+/// [`nearest_package_snapshot`], but one naming `package.workspace` still
+/// answers. The explicit workspace path only says which workspace the
+/// package joins; the package that owns a file and its own `[features]`
+/// table, which no workspace can inherit, are the same (#17399). Use this
+/// only for a question the package's own manifest settles.
+fn nearest_owning_package_snapshot(
+    root: &Path,
+    directory: &Path,
+    snapshot: bool,
+) -> Option<(Package, Vec<PathBuf>)> {
     let chain: Vec<PathBuf> = directory
         .ancestors()
-        .take_while(|candidate| candidate.starts_with(root))
+        .take_while(|candidate| below_root(candidate, root).is_some())
         .map(Path::to_path_buf)
         .collect();
     for candidate in &chain {
         match read_manifest(root, candidate, snapshot) {
             Ok(Some(text)) => {
                 let manifest = parse_manifest(&text)?;
-                let package = manifest.get("package")?;
-                if package.get("workspace").is_some() {
-                    return None;
-                }
+                manifest.get("package")?;
                 return Some((
                     Package {
                         directory: candidate.clone(),
@@ -2031,9 +2603,8 @@ fn read_manifest(root: &Path, directory: &Path, snapshot: bool) -> std::io::Resu
     let Some(read_root) = snapshot_root(root) else {
         return Err(std::io::Error::other("workspace root unavailable"));
     };
-    let relative = directory
-        .strip_prefix(root)
-        .map_err(std::io::Error::other)?
+    let relative = below_root(directory, root)
+        .ok_or_else(|| std::io::Error::other("manifest directory leaves the workspace root"))?
         .join("Cargo.toml");
     crate::analysis::committed_source::read_cargo_manifest(&read_root, &relative)?
         .map(|bytes| {
@@ -2053,7 +2624,7 @@ fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
     let Some(read_root) = snapshot_root(root) else {
         return true;
     };
-    let Ok(relative) = directory.strip_prefix(root) else {
+    let Some(relative) = below_root(directory, root) else {
         return true;
     };
     let config_dir = relative.join(".cargo");
@@ -2164,6 +2735,18 @@ fn test_dependency_tables(manifest: &toml::Table, library_edge: bool) -> Vec<&to
     direct.chain(targets).collect()
 }
 
+/// `path` relative to `root` when it lies at or below it with only named
+/// segments left over. `starts_with`/`strip_prefix` alone accept a relative
+/// `root` of `..` against `../..`, so an escaping declared path would read as
+/// contained and a manifest above the root would be read (#19173).
+fn below_root<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+    let relative = path.strip_prefix(root).ok()?;
+    relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then_some(relative)
+}
+
 /// `path` with `.` dropped and `..` folded into its parent, without touching
 /// the file system.
 fn lexical(path: &Path) -> PathBuf {
@@ -2172,7 +2755,12 @@ fn lexical(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
+                // Only a named segment folds: a retained leading `..` (a
+                // relative analysis root such as `../..`) must not be
+                // popped by the next `..` (#18935).
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
                     out.push(component);
                 }
             }

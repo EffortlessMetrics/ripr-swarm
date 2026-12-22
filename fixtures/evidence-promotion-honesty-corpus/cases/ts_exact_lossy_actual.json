@@ -1,0 +1,25 @@
+{
+  "id": "ts_exact_lossy_actual",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/ts_exact_lossy_actual",
+  "vector": "exact_assertion_on_a_lossy_projection_of_the_owner_call_treated_as_discriminator",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_emit_repair_packet"
+    },
+    {
+      "type": "must_not_have_receipt_command"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

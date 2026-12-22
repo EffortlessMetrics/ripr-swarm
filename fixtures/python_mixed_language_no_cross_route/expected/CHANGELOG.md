@@ -730,3 +730,26 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_mixed_language_no_cross_route (35)
+
+Reason:
+RIPR-SPEC-0028: Python no-path wording says what ripr could not find and asks to check existing tests first (#2379)
+
+Command:
+`cargo xtask goldens bless python_mixed_language_no_cross_route --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — python_mixed_language_no_cross_route (36)
+
+Reason:
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
+
+Command:
+`cargo xtask goldens bless python_mixed_language_no_cross_route --reason "..."`
+
+Updated:
+- `expected/human.txt`

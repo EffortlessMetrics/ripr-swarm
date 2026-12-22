@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::facts::cfg_predicates::{

@@ -15,10 +15,25 @@ pub(super) struct SourceText<'a> {
     /// `typer.Typer()` receiver names, scanned once on first use; every
     /// owner in the file asks for them.
     cli_receiver_names: std::cell::OnceCell<Vec<String>>,
-    /// Whether the file's `self.assert*` receivers are visibly stock
-    /// `unittest.TestCase` ones, scanned once on first use.
-    standard_unittest_receivers: std::cell::OnceCell<bool>,
+    /// Which of the file's `self.assert*` receivers are visibly stock
+    /// `unittest.TestCase` ones, per class, scanned once on first use.
+    standard_unittest_receivers:
+        std::cell::OnceCell<super::oracles::stock_receivers::StockUnittestReceivers>,
     trusted_exception_names: std::cell::OnceCell<std::collections::BTreeSet<String>>,
+    /// The file's `contextlib.suppress` bindings, scanned once on first use.
+    suppress_bindings: std::cell::OnceCell<super::suppress_binding::SuppressBindings>,
+    /// The names this file binds to `unittest.mock.ANY`, scanned once on
+    /// first use (#17967).
+    wildcard_bindings: std::cell::OnceCell<WildcardBindings>,
+}
+
+/// The spellings that reach `unittest.mock.ANY` in one test file: bare names
+/// bound by `from unittest.mock import ANY [as X]`, and receivers bound to
+/// the mock module itself (`mock`, `unittest.mock`, an import alias).
+#[derive(Default)]
+pub(super) struct WildcardBindings {
+    pub(super) names: Vec<String>,
+    pub(super) receivers: Vec<String>,
 }
 
 impl<'a> SourceText<'a> {
@@ -34,6 +49,8 @@ impl<'a> SourceText<'a> {
             cli_receiver_names: std::cell::OnceCell::new(),
             standard_unittest_receivers: std::cell::OnceCell::new(),
             trusted_exception_names: std::cell::OnceCell::new(),
+            suppress_bindings: std::cell::OnceCell::new(),
+            wildcard_bindings: std::cell::OnceCell::new(),
         }
     }
 
@@ -68,10 +85,27 @@ impl SourceText<'_> {
         self.trusted_exception_names.get_or_init(|| scan(self.text))
     }
 
+    /// Which spellings call `contextlib.suppress` in this file (#17971).
+    pub(super) fn suppress_bindings(&self) -> &super::suppress_binding::SuppressBindings {
+        self.suppress_bindings
+            .get_or_init(|| super::suppress_binding::SuppressBindings::scan(self.text))
+    }
+
+    /// The file's bindings of `unittest.mock.ANY`, computed by `scan` on the
+    /// first call and reused after.
+    pub(super) fn wildcard_bindings(
+        &self,
+        scan: impl FnOnce(&str) -> WildcardBindings,
+    ) -> &WildcardBindings {
+        self.wildcard_bindings.get_or_init(|| scan(self.text))
+    }
+
     /// Computed by `scan` on the first call and reused after.
-    pub(super) fn standard_unittest_receivers(&self, scan: impl FnOnce(&str) -> bool) -> bool {
-        *self
-            .standard_unittest_receivers
+    pub(super) fn standard_unittest_receivers(
+        &self,
+        scan: impl FnOnce(&str) -> super::oracles::stock_receivers::StockUnittestReceivers,
+    ) -> &super::oracles::stock_receivers::StockUnittestReceivers {
+        self.standard_unittest_receivers
             .get_or_init(|| scan(self.text))
     }
 }
@@ -146,7 +180,7 @@ pub(super) fn normalized_path(path: &Path) -> String {
     normalized
 }
 
-pub(super) fn is_test_file(path: &Path) -> bool {
+pub(in crate::analysis::language) fn is_test_file(path: &Path) -> bool {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
