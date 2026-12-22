@@ -3161,43 +3161,6 @@ fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
 /// provenance records no edge for such declarations, so the unique indexed
 /// declaration whose default (or `#[path]`) layout names `file` proves it.
 /// Ambiguous or missing layouts leave the reading as it was.
-/// Whether a `#[path]` loaded `file`: every declaration of the name its
-/// provenance edge records, in the declaring file, carries one. Twins that
-/// disagree (`#[cfg(unix)] mod f;` beside `#[cfg(windows)] #[path = ".."]
-/// mod f;`) leave the layout reading.
-fn loaded_by_path(
-    index: &crate::analysis::rust_index::RustIndex,
-    file: &std::path::Path,
-    cache: &mut ParentCache,
-) -> bool {
-    let found = (|| {
-        let edge = index
-            .files()
-            .get(file)?
-            .role_provenance
-            .edges
-            .last()?
-            .clone();
-        let facts = index.files().get(&edge.parent)?;
-        let declarations = cache.declarations(&edge.parent, &facts.source);
-        let (_, declarations) = declarations.as_ref().as_ref()?;
-        let name = edge
-            .declaration
-            .trim()
-            .strip_prefix("mod ")?
-            .strip_suffix(';')?
-            .trim()
-            .replace("r#", "");
-        let mut twins = declarations
-            .iter()
-            .filter(|item| item.name == name)
-            .peekable();
-        twins.peek()?;
-        Some(twins.all(|item| item.path_literal.is_some() && !item.path_unread))
-    })();
-    found == Some(true)
-}
-
 fn mounted_parent_by_search(
     index: &crate::analysis::rust_index::RustIndex,
     file: &std::path::Path,
@@ -3231,6 +3194,7 @@ fn mounted_parent_by_search(
     // rustc resolves it from: the declaring module's directory.
     let mut named: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     let mut renamed: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let mut renamed_rivals = 0usize;
     for (candidate_path, facts) in index.files().iter() {
         // A default layout names the module; a `#[path]` names the file.
         let by_name = facts.source.contains(&plain_item) || facts.source.contains(&raw_item);
@@ -3250,11 +3214,10 @@ fn mounted_parent_by_search(
             .and_then(|stem| stem.to_str())
             .unwrap_or("");
         // The candidate's own modules sit in a directory named after it
-        // (`foo.rs` to `foo/`), except for a crate root or `mod.rs`, and
-        // except for a file its declaration shows a `#[path]` loaded. With
-        // no declaration to read, the layout is taken at its word.
-        let stem_directory = !matches!(candidate_stem, "lib" | "main" | "mod")
-            && !loaded_by_path(index, candidate_path, cache);
+        // (`foo.rs` to `foo/`), except for a crate root or `mod.rs`. A file
+        // some `#[path]` loaded has none, and nothing here says which file
+        // that is, so the layout is taken at its word.
+        let stem_directory = !matches!(candidate_stem, "lib" | "main" | "mod");
         for declaration in declarations {
             let own_name = declaration.name == name;
             if !(own_name || declaration.path_literal.is_some())
@@ -3264,46 +3227,59 @@ fn mounted_parent_by_search(
             {
                 continue;
             }
-            // rustc: an inline module's `#[path]` replaces the directory
-            // its name would add, and the file's own directory with it.
-            let mut directory = parent_directory.to_path_buf();
-            let mut pending_stem = stem_directory.then_some(candidate_stem);
-            for (inline, path) in declaration
-                .inline_names
-                .iter()
-                .zip(&declaration.inline_paths)
-            {
-                match path {
-                    Some(path) => {
-                        pending_stem = None;
-                        directory.push(path);
-                    }
-                    None => {
-                        if let Some(stem) = pending_stem.take() {
-                            directory.push(stem);
+            let children = |with_stem: bool| {
+                // rustc: an inline module's `#[path]` replaces the directory
+                // its name would add, and the file's own directory with it.
+                let mut directory = parent_directory.to_path_buf();
+                let mut pending_stem = with_stem.then_some(candidate_stem);
+                for (inline, path) in declaration
+                    .inline_names
+                    .iter()
+                    .zip(&declaration.inline_paths)
+                {
+                    match path {
+                        Some(path) => {
+                            pending_stem = None;
+                            directory.push(path);
                         }
-                        directory.push(inline);
+                        None => {
+                            if let Some(stem) = pending_stem.take() {
+                                directory.push(stem);
+                            }
+                            directory.push(inline);
+                        }
                     }
                 }
-            }
-            let children = match &declaration.path_literal {
-                Some(literal) => vec![normalize_path(&directory.join(literal))],
-                None => vec![
-                    normalize_path(&directory.join(format!("{name}.rs"))),
-                    normalize_path(&directory.join(name).join("mod.rs")),
-                ],
+                match &declaration.path_literal {
+                    Some(literal) => vec![normalize_path(&directory.join(literal))],
+                    None => vec![
+                        normalize_path(&directory.join(format!("{name}.rs"))),
+                        normalize_path(&directory.join(name).join("mod.rs")),
+                    ],
+                }
             };
-            if children.contains(&target) {
-                let found = (candidate_path.clone(), declaration.scopes.clone());
+            let found = (candidate_path.clone(), declaration.scopes.clone());
+            if children(stem_directory).contains(&target) {
                 if own_name {
                     named.push(found);
                 } else {
                     renamed.push(found);
                 }
+            } else if !own_name && stem_directory && children(false).contains(&target) {
+                // A renamed declaration that would mount the file if its
+                // own file were path-loaded establishes nothing, and keeps
+                // another renamed declaration from being the only one.
+                renamed_rivals += 1;
             }
         }
     }
-    let matches = if named.is_empty() { renamed } else { named };
+    let matches = if !named.is_empty() {
+        named
+    } else if renamed_rivals == 0 {
+        renamed
+    } else {
+        Vec::new()
+    };
     let found = match matches.as_slice() {
         [single] => Some(single.clone()),
         _ => None,

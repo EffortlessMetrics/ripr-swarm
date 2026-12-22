@@ -80,9 +80,6 @@ enum PathAttribute {
     Unread,
 }
 
-/// Reads `#[path = "..."]` from the attribute's tokens, so spacing and
-/// comments between them are free and a space inside the string is part of
-/// the file's name (#20074).
 /// The first `path` attribute on a module item, which is the one rustc reads:
 /// its literal, and whether it is there in a form that is not read.
 fn module_path(module: &ast::Module) -> (Option<String>, bool) {
@@ -97,6 +94,9 @@ fn module_path(module: &ast::Module) -> (Option<String>, bool) {
     (None, false)
 }
 
+/// Reads `#[path = "..."]` from the attribute's tokens, so spacing and
+/// comments between them are free and a space inside the string is part of
+/// the file's name (#20074).
 fn path_attribute(attr: &SyntaxNode) -> PathAttribute {
     let tokens: Vec<String> = attr
         .descendants_with_tokens()
