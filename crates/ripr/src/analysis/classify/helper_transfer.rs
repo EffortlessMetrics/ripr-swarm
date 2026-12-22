@@ -2943,6 +2943,34 @@ fn test_call_is_shadowed_ignoring_uniqueness(
     call_line: usize,
     own_package_crates: &BTreeSet<String>,
 ) -> bool {
+    test_file_imports_foreign_callee(index, test, callee, own_package_crates)
+        || test_body_shadows_name(index, test, callee, call_line)
+}
+
+/// [`test_call_is_shadowed_for_entry`] without the reading of local bindings:
+/// `entry`'s name is ambiguous in the workspace, or the test's file imports
+/// it from elsewhere. For a caller that reads the bindings itself by lexical
+/// scope (`let version = version(..)`, #5334).
+pub(crate) fn entry_name_is_rivalled_or_imported(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    entry: &FunctionSummary,
+) -> bool {
+    !callee_is_unique_cached(&entry.name, index)
+        || test_file_imports_foreign_callee(
+            index,
+            test,
+            &entry.name,
+            &own_package_library_names(index, test, entry),
+        )
+}
+
+fn test_file_imports_foreign_callee(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    callee: &str,
+    own_package_crates: &BTreeSet<String>,
+) -> bool {
     let files = index.files();
     let file_facts = files.get(&test.file);
     let source: &str = match &file_facts {
@@ -2961,10 +2989,7 @@ fn test_call_is_shadowed_ignoring_uniqueness(
                 .collect(),
         )
     };
-    if source_imports_foreign_entry_among(source, callee, &crate_names) {
-        return true;
-    }
-    test_body_shadows_name(index, test, callee, call_line)
+    source_imports_foreign_entry_among(source, callee, &crate_names)
 }
 
 /// Whether a test-local closure, nested fn or binding named `name` is in

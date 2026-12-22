@@ -18,11 +18,15 @@
 //!   placeholder whose trait matches (`{}` vs `{:?}`), with every positional
 //!   argument accounted for by the format string, and
 //! - the placeholder's argument is built as `T` (struct literal, tuple
-//!   struct, enum variant) directly or by a preceding `let`.
+//!   struct, enum variant) directly or by a preceding `let`, or is one bare
+//!   call of a test-side helper declared to return `T` (`helper_value`;
+//!   reach only, never the pinned-output route).
 //!
 //! An argument of unknown type, a mismatched trait, a width/precision
 //! argument (`$`, `*`) or an unrelated type admits nothing. Derived `Debug`
 //! has no indexed `fmt` owner and is out of scope.
+
+mod helper_value;
 
 use super::{
     impl_self_type_name, impl_trait_name, initializer_is_one_head_expr, is_ident_byte,
@@ -97,6 +101,9 @@ pub(super) struct FmtContext {
     /// Inherent associated fns of the self type whose only indexed
     /// declaration returns `Self` or the type: `T::name(..)` builds a `T`.
     constructors: Vec<String>,
+    /// Test-side helpers declared to return the self type, read on the first
+    /// test that asks; the pin and production routes never do.
+    helpers: std::sync::OnceLock<helper_value::Candidates>,
 }
 
 impl FmtContext {
@@ -132,6 +139,7 @@ impl FmtContext {
             competing_to_string,
             shadowed_macros,
             constructors: super::inherent_constructor_names(index, &self_type),
+            helpers: std::sync::OnceLock::new(),
         })
     }
 }
@@ -263,8 +271,15 @@ pub(super) fn test_dispatches_to_fmt(
     owner: &FunctionSummary,
     same_name_ids: &[&str],
     context: &FmtContext,
+    index: &RustIndex,
 ) -> bool {
-    body_dispatches_to_fmt(&test.body, owner, same_name_ids, context)
+    let helpers = fmt_owner(owner).map_or_else(Vec::new, |(_, self_type)| {
+        context
+            .helpers
+            .get_or_init(|| helper_value::Candidates::new(index, owner, &self_type))
+            .admitted_for(index, test)
+    });
+    body_dispatches_to_fmt(&test.body, owner, same_name_ids, context, &helpers)
 }
 
 /// [`test_dispatches_to_fmt`] over any function body: the body formats a
@@ -274,6 +289,7 @@ fn body_dispatches_to_fmt(
     owner: &FunctionSummary,
     same_name_ids: &[&str],
     context: &FmtContext,
+    helpers: &[&str],
 ) -> bool {
     let Some((fmt_trait, self_type)) = fmt_owner(owner) else {
         return false;
@@ -302,8 +318,10 @@ fn body_dispatches_to_fmt(
     let masked = mask_comments_and_strings(body);
     (fmt_trait == FmtTrait::Display
         && !context.competing_to_string
-        && to_string_dispatch(&scan, &masked, &self_type, &context.constructors))
-        || macro_dispatch(body, &scan, &masked, fmt_trait, &self_type, context)
+        && to_string_dispatch(&scan, &masked, &self_type, &context.constructors, helpers))
+        || macro_dispatch(
+            body, &scan, &masked, fmt_trait, &self_type, context, helpers,
+        )
 }
 
 /// #18342: the one production function in the owner's own file that formats
@@ -337,7 +355,7 @@ pub(super) fn production_dispatch_caller<'i>(
             && function.item.has_body
             && !function.source_role.is_evidence_role()
             && !body_may_rebind_names(&function.body)
-            && body_dispatches_to_fmt(&function.body, owner, &same_name_ids, &context)
+            && body_dispatches_to_fmt(&function.body, owner, &same_name_ids, &context, &[])
     });
     let caller = callers.next()?;
     callers.next().is_none().then_some(caller)
@@ -368,11 +386,17 @@ fn body_may_rebind_names(body: &str) -> bool {
 
 /// `value.to_string()` where `value` is typed as `self_type` by the strict
 /// rule below (constructor literal or typed `let`).
-fn to_string_dispatch(scan: &str, masked: &str, self_type: &str, constructors: &[String]) -> bool {
+fn to_string_dispatch(
+    scan: &str,
+    masked: &str,
+    self_type: &str,
+    constructors: &[String],
+    helpers: &[&str],
+) -> bool {
     let mut search = 0usize;
     while let Some(at) = scan[search..].find(".to_string").map(|at| search + at) {
         search = at + 1;
-        if to_string_dispatch_at(masked, at, self_type, constructors) {
+        if to_string_dispatch_at(masked, at, self_type, constructors, helpers) {
             return true;
         }
     }
@@ -385,6 +409,7 @@ fn to_string_dispatch_at(
     at: usize,
     self_type: &str,
     constructors: &[String],
+    helpers: &[&str],
 ) -> bool {
     let after = masked[at + ".to_string".len()..].trim_start();
     if !after.starts_with("()") {
@@ -398,6 +423,7 @@ fn to_string_dispatch_at(
             lets: &lets,
             body: masked,
             constructors,
+            helpers,
         },
         self_type,
     )
@@ -611,6 +637,8 @@ fn format_fragments(template: &[(char, String)]) -> Option<(Vec<String>, Vec<Str
 /// type and the test reaches that `fmt` by dispatch. One side is a string
 /// literal and the other a `.to_string()` call; every other shape (a
 /// `format!` side, a computed expected string, a `Debug` owner) is not read.
+/// A receiver typed only by a test helper's return is not read either: that
+/// route is reach only.
 pub(in crate::analysis) fn assertion_pins_display_string(
     test: &TestSummary,
     assertion: &crate::analysis::facts::OracleFact,
@@ -636,7 +664,8 @@ pub(in crate::analysis) fn assertion_pins_display_string(
     let Some(context) = FmtContext::new(index, owner) else {
         return false;
     };
-    if context.competing_to_string || !test_dispatches_to_fmt(test, owner, &same_name_ids, &context)
+    if context.competing_to_string
+        || !body_dispatches_to_fmt(&test.body, owner, &same_name_ids, &context, &[])
     {
         return false;
     }
@@ -683,7 +712,7 @@ pub(in crate::analysis) fn assertion_pins_display_string(
     masked
         .get(at..)
         .is_some_and(|rest| rest.starts_with(".to_string"))
-        && to_string_dispatch_at(&masked, at, &self_type, &context.constructors)
+        && to_string_dispatch_at(&masked, at, &self_type, &context.constructors, &[])
 }
 
 /// The receiver expression ending at `dot`: an identifier or a bracketed
@@ -762,6 +791,7 @@ fn macro_dispatch(
     fmt_trait: FmtTrait,
     self_type: &str,
     context: &FmtContext,
+    helpers: &[&str],
 ) -> bool {
     if raw.len() != masked.len() || scan.len() != masked.len() {
         return false;
@@ -801,6 +831,7 @@ fn macro_dispatch(
             lets: &lets,
             body: masked,
             constructors: &context.constructors,
+            helpers,
         };
         if args_dispatch(&args, format_index, scope, fmt_trait, self_type) {
             return true;
@@ -947,7 +978,14 @@ fn placeholders(format: &str) -> Option<Vec<Placeholder<'_>>> {
                     return None;
                 }
                 let (arg, spec) = inner.split_once(':').unwrap_or((inner, ""));
-                if spec.contains('$') || spec.contains('*') {
+                // A character before an alignment marker is the fill, not a
+                // count: `{:*^20}` takes no argument for its `*`.
+                let mut chars = spec.chars();
+                let counts = match (chars.next(), chars.next()) {
+                    (Some(_), Some('<' | '^' | '>')) => chars.as_str(),
+                    _ => spec,
+                };
+                if counts.contains('$') || counts.contains('*') {
                     return None;
                 }
                 let arg = arg.trim();
@@ -1007,7 +1045,23 @@ fn expr_has_type(expr: &str, scope: Scope<'_>, self_type: &str) -> bool {
     if expr.bytes().all(is_ident_byte) {
         return expr == self_type || binding_has_type(scope, expr, self_type);
     }
-    initializer_is_one_head_expr(expr) && constructs_self(expr, self_type, scope.constructors)
+    initializer_is_one_head_expr(expr)
+        && (constructs_self(expr, self_type, scope.constructors)
+            || helper_call(expr, scope.helpers))
+}
+
+/// Whether `expr` is exactly one bare call `name(..)` of an admitted helper:
+/// no path, turbofish or method chain, and nothing after the call.
+fn helper_call(expr: &str, helpers: &[&str]) -> bool {
+    let end = expr
+        .bytes()
+        .position(|byte| !is_ident_byte(byte))
+        .unwrap_or(expr.len());
+    let (name, rest) = expr.split_at(end);
+    let arguments = rest.trim_start();
+    helpers.contains(&name)
+        && arguments.starts_with('(')
+        && matching_close(arguments.as_bytes(), 0) == Some(arguments.len() - 1)
 }
 
 fn constructs_self(expr: &str, self_type: &str, constructors: &[String]) -> bool {
@@ -1046,16 +1100,48 @@ struct Scope<'a> {
     lets: &'a str,
     body: &'a str,
     constructors: &'a [String],
+    /// Test-side helpers this test calls that are declared to return the
+    /// self type ([`helper_value`]).
+    helpers: &'a [&'a str],
+}
+
+/// Whether the occurrence of `binding` at `at` is the callee of the whole
+/// initializer of its own `let`: `let [mut] version = version(..);`.
+fn is_own_initializer_callee(body: &str, at: usize, binding: &str) -> bool {
+    let Some(head) = body[..at]
+        .trim_end()
+        .strip_suffix('=')
+        .and_then(|head| head.trim_end().strip_suffix(binding))
+    else {
+        return false;
+    };
+    if !head.ends_with(|c: char| c.is_whitespace()) {
+        return false;
+    }
+    let head = head.trim_end();
+    let own_let = head
+        .strip_suffix("let")
+        .or_else(|| {
+            head.strip_suffix("mut")
+                .and_then(|head| head.trim_end().strip_suffix("let"))
+        })
+        .is_some_and(|prefix| !prefix.bytes().next_back().is_some_and(is_ident_byte));
+    let arguments = body[at + binding.len()..].trim_start();
+    own_let
+        && arguments.starts_with('(')
+        && matching_close(arguments.as_bytes(), 0)
+            .is_some_and(|close| arguments[close + 1..].trim_start().starts_with(';'))
 }
 
 /// Whether `binding` is confined to the shapes that keep its type known:
 /// every whole-word occurrence in the masked test body is either the single
 /// typed `let [mut] binding`, an argument of a formatting macro, or the
-/// receiver of `.to_string()`. Any other occurrence (a pattern, closure or
+/// receiver of `.to_string()`, or the callee of that `let`'s own initializer
+/// when it names an admitted helper. Any other occurrence (a pattern, closure or
 /// `fn` parameter, struct shorthand, match arm, another expression) may bind
 /// or move the name, so it stays untyped. This is a closed list of allowed
 /// shapes rather than an enumeration of binders.
-fn binding_confined(body: &str, binding: &str) -> bool {
+fn binding_confined(body: &str, binding: &str, helpers: &[&str]) -> bool {
     let bytes = body.as_bytes();
     let ranges = format_macro_ranges(body);
     let mut typed_lets = 0usize;
@@ -1082,7 +1168,10 @@ fn binding_confined(body: &str, binding: &str) -> bool {
             .is_some_and(|prefix| !prefix.bytes().next_back().is_some_and(is_ident_byte));
         if typed_let {
             typed_lets += 1;
-        } else if !(in_macro || to_string_receiver) {
+        } else if !(in_macro
+            || to_string_receiver
+            || helpers.contains(&binding) && is_own_initializer_callee(body, at, binding))
+        {
             return false;
         }
     }
@@ -1129,7 +1218,7 @@ fn format_macro_ranges(masked: &str) -> Vec<(usize, usize)> {
 
 fn binding_has_type(scope: Scope<'_>, binding: &str, self_type: &str) -> bool {
     let lets = scope.lets;
-    if !binding_confined(scope.body, binding) {
+    if !binding_confined(scope.body, binding, scope.helpers) {
         return false;
     }
     let Some(statement) = last_let_statement(lets, binding) else {
@@ -1148,14 +1237,13 @@ fn binding_has_type(scope: Scope<'_>, binding: &str, self_type: &str) -> bool {
         });
     }
     let init = statement[eq + 1..].trim();
+    let value = init
+        .trim_start_matches(['&'])
+        .trim_start()
+        .trim_start_matches("mut ");
     initializer_is_one_head_expr(init)
-        && constructs_self(
-            init.trim_start_matches(['&'])
-                .trim_start()
-                .trim_start_matches("mut "),
-            self_type,
-            scope.constructors,
-        )
+        && (constructs_self(value, self_type, scope.constructors)
+            || helper_call(value.trim_end(), scope.helpers))
 }
 
 /// Statements finished (`;`) before `at`: the only `let`s that can type an
