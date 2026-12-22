@@ -1117,6 +1117,30 @@ fn transformed_operand_folds_equal(
     }
 }
 
+/// #18183: the transformed operand's folded value on each version, when it
+/// folds on both.
+fn transformed_operand_fold_values(
+    actual: &str,
+    owner_name: &str,
+    owner_text: &str,
+    current_fold: &OwnerFold,
+    baseline_fold: &OwnerFold,
+) -> Option<(Value, Value)> {
+    if current_fold.has_receiver() || baseline_fold.has_receiver() {
+        return None;
+    }
+    let (call_arguments, operand_function) =
+        transformed_call::transformed_owner_call(actual, owner_name, owner_text)?;
+    let value_at = |fold: &OwnerFold| {
+        let values = fold.call_values(&call_arguments)?;
+        let Folded::Scalar(Value::Int(value)) = fold.at(None, &values)? else {
+            return None;
+        };
+        fold_function_value(&operand_function, &[value])
+    };
+    Some((value_at(current_fold)?, value_at(baseline_fold)?))
+}
+
 /// #17872: whether one equality assertion compares the owner's result only
 /// through arithmetic that gives the same value on the baseline and on the
 /// change (`assert_eq!(size(100).max(5), 5)` when `size(100)` moves from 1
@@ -1165,6 +1189,84 @@ pub(in crate::analysis) fn asserted_operand_collapses_change(
         return false;
     };
     transformed_operand_folds_equal(actual, &owner.name, current, &current_fold, &baseline_fold)
+}
+
+/// #18183: whether this assertion is a boolean integer sign test of the
+/// owner's result (`assert!((owner(..) - 2).is_negative())` or its
+/// `assert_eq!(.., true/false)` twin) whose folded answer differs on the
+/// baseline and on the change, so the test passes on one version and fails
+/// on the other. Granting only under a completed both-versions fold: any
+/// shape that does not fold, is not a trailing `is_positive`/`is_negative`,
+/// or folds to the same boolean on both versions answers `false`.
+pub(in crate::analysis) fn asserted_operand_separates_change(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    test: &TestSummary,
+    oracle_text: &str,
+) -> bool {
+    let current = owner.body.as_str();
+    if before == after || current.matches(after).count() != 1 {
+        return false;
+    }
+    if test
+        .let_bindings
+        .iter()
+        .any(|binding| binding.name == owner.name)
+        || body_declares_same_name_fn(test, &owner.name)
+        || body_imports_same_name(test, &owner.name)
+    {
+        return false;
+    }
+    // The asserted operand: the `assert!` condition (a leading `!` does not
+    // change that differing booleans give differing outcomes), or the
+    // owner-holding side of an `assert_eq!` against a boolean literal.
+    let actual = if let Some((condition, _negated)) = boolean_assertion_call(oracle_text) {
+        let resolved = resolve_operands(vec![condition], oracle_text, test.body.as_str());
+        let mut holding = resolved
+            .iter()
+            .map(|operand| operand.text.as_str())
+            .filter(|operand| count_name_tokens(operand, &owner.name) > 0);
+        let (Some(actual), None) = (holding.next(), holding.next()) else {
+            return false;
+        };
+        actual.to_string()
+    } else {
+        let Some((asserts_inequality, _)) = equality_assertion_shape(oracle_text) else {
+            return false;
+        };
+        if asserts_inequality {
+            return false;
+        }
+        let operands = invisibility_operands(oracle_text, test.body.as_str());
+        if !operands.iter().any(|operand| {
+            matches!(operand.text.trim(), "true" | "false")
+                && count_name_tokens(&operand.text, &owner.name) == 0
+        }) {
+            return false;
+        }
+        let mut holding = operands
+            .iter()
+            .map(|operand| operand.text.as_str())
+            .filter(|operand| count_name_tokens(operand, &owner.name) > 0);
+        let (Some(actual), None) = (holding.next(), holding.next()) else {
+            return false;
+        };
+        actual.to_string()
+    };
+    if !transformed_call::operand_is_integer_sign_test(&actual) {
+        return false;
+    }
+    let baseline = current.replacen(after, before, 1);
+    let Some((current_fold, baseline_fold)) =
+        OwnerFold::read(current).zip(OwnerFold::read(&baseline))
+    else {
+        return false;
+    };
+    matches!(
+        transformed_operand_fold_values(&actual, &owner.name, current, &current_fold, &baseline_fold),
+        Some((Value::Bool(changed), Value::Bool(unchanged))) if changed != unchanged
+    )
 }
 
 /// What the related tests' asserted inputs say about a changed range bound

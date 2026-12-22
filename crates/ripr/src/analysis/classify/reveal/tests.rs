@@ -479,6 +479,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         owner_is_free_function: false,
         owner_return_pin: &|_, _| false,
         agreeing_tuple_token_withhold: &|_, _| false,
+        tolerance_pins: &|_| Vec::new(),
         fixture_receiver_pin: &|_, _| false,
         wrapper_return_pin: &|_, _| false,
         reached_tail_pin: &|_, _| false,
@@ -492,6 +493,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         owner_parameters: &[],
         owner_value_helper_ignores_argument: &|_, _| false,
         asserted_operand_collapses_change: &|_, _| false,
+        asserted_operand_separates_change: &|_, _| false,
         expected_reaches_owner: &|_, _| false,
         expected_operand_value: &|_, _| None,
         effect_state_carried: &|_, _| true,
@@ -2246,6 +2248,7 @@ fn discriminate_with_owner_pin(
             owner_is_free_function: false,
             owner_return_pin: &pin,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -2259,6 +2262,7 @@ fn discriminate_with_owner_pin(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -2359,6 +2363,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 owner_is_free_function: false,
                 owner_return_pin: &pin,
                 agreeing_tuple_token_withhold: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -2372,6 +2377,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -2554,6 +2560,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 agreeing_tuple_token_withhold: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -2568,6 +2575,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -2681,6 +2689,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 owner_is_free_function: false,
                 owner_return_pin: &pin,
                 agreeing_tuple_token_withhold: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -2695,6 +2704,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -3126,6 +3136,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -3140,6 +3151,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -3235,6 +3247,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -3249,6 +3262,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -4668,6 +4682,7 @@ fn reveal_with_assigned_field_read(
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -4682,6 +4697,7 @@ fn reveal_with_assigned_field_read(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5176,6 +5192,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5190,6 +5207,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5264,6 +5282,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5278,6 +5297,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5321,6 +5341,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5335,6 +5356,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5399,6 +5421,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5413,6 +5436,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5479,6 +5503,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5493,6 +5518,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5739,6 +5765,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5753,6 +5780,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5801,6 +5829,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5815,6 +5844,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -6296,6 +6326,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     owner_is_free_function: false,
                     owner_return_pin: &|_, _| false,
                     agreeing_tuple_token_withhold: &|_, _| false,
+                    tolerance_pins: &|_| Vec::new(),
                     fixture_receiver_pin: &|_, _| false,
                     wrapper_return_pin: &|_, _| false,
                     reached_tail_pin: &|_, _| false,
@@ -6310,6 +6341,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     owner_parameters: &[],
                     owner_value_helper_ignores_argument: &|_, _| false,
                     asserted_operand_collapses_change: &|_, _| false,
+                    asserted_operand_separates_change: &|_, _| false,
                     expected_reaches_owner: &|_, _| false,
                     effect_state_carried: &|_, _| true,
                     setter_writes_field: &|_, _, _| false,
@@ -6391,6 +6423,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 agreeing_tuple_token_withhold: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -6407,6 +6440,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 effect_state_carried: &|_, _| true,
                 setter_writes_field: &|_, _, _| false,
@@ -6491,6 +6525,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 agreeing_tuple_token_withhold: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -6505,6 +6540,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &carried,
@@ -6839,6 +6875,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -6853,6 +6890,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -6962,6 +7000,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 agreeing_tuple_token_withhold: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -6976,6 +7015,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -7028,6 +7068,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -7042,6 +7083,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -7851,6 +7893,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -7865,6 +7908,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -8416,6 +8460,7 @@ fn tax_reveal_with_operand(
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             agreeing_tuple_token_withhold: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -8430,6 +8475,7 @@ fn tax_reveal_with_operand(
             owner_parameters,
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: reaches,
             expected_operand_value: operand_value,
             effect_state_carried: &|_, _| true,
@@ -8704,8 +8750,13 @@ fn self_computed_expected_value_is_weak_and_unconfirmed() {
 /// yet it compares a value with a copy of itself, which passes for any
 /// value with reflexive equality. Neither side calls the owner, so the #5830 self-computed
 /// reading does not apply. The row is capped at weak and observation
-/// stays unconfirmed. The control compares the same constant with an
-/// independent literal and keeps its credit.
+/// stays unconfirmed. The control calls the owner and compares its return
+/// value with an independent literal (`assert_eq!(tax(subtotal), 800)`). It
+/// is confirmed by the #5830 rule (an owner parameter named inside an
+/// assertion that calls the owner), so it keeps its credit by observing the
+/// owner's own return, not by naming the changed constant: a sink-level
+/// identity cap (#12010) leaves it standing, where a bare
+/// `assert_eq!(RATE, 8)` pin would be capped too (#20014).
 #[test]
 fn comparison_with_own_copy_is_weak_and_unconfirmed() {
     let params = vec!["subtotal".to_string()];
@@ -8723,7 +8774,10 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
             discriminate.summary
         );
     }
-    let test = test_with_assertions("rate_is_pinned", vec![exact("assert_eq!(RATE, 8);")]);
+    let test = test_with_assertions(
+        "tax_is_pinned",
+        vec![exact("assert_eq!(tax(subtotal), 800);")],
+    );
     let (discriminate, strength) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
     assert_eq!(strength, OracleStrength::Strong);
     assert_eq!(
@@ -8777,10 +8831,10 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
     // not cost that pin its credit: the discriminator stage reads the
     // strongest row. (The helper's `strength` is the first row's.)
     let test = test_with_assertions(
-        "rate_is_itself_and_pinned",
+        "rate_is_itself_and_tax_pinned",
         vec![
             exact("assert_eq!(RATE, RATE.clone());"),
-            exact("assert_eq!(RATE, 8);"),
+            exact("assert_eq!(tax(subtotal), 800);"),
         ],
     );
     let (discriminate, first_row) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
@@ -10654,6 +10708,91 @@ fn a_wrapped_comparison_in_a_test_helper_is_withheld() -> Result<(), String> {
     let wrapped = r#"assert_eq!(format!("{:?}", d.items), format!("{:?}", other(20)));"#;
     let body = format!("fn t() {{\nlet d = Bag::new();\n{wrapped}\n}}");
     assert!(!judge(wrapped, 9, &body));
+    Ok(())
+}
+
+/// #20020: a wrapped field comparison against literals on a receiver the
+/// owner never ran on (`other`, built from a struct literal while `c` ran
+/// `add`) passes on both versions, so it is withheld like the plain form.
+/// The same holds inside a same-file helper called with that receiver,
+/// while a helper called with the owner-fed receiver keeps its credit.
+#[test]
+fn a_wrapped_literal_comparison_on_an_unrun_receiver_is_withheld() -> Result<(), String> {
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let helper_body =
+        r#"fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![20])); }"#;
+    let bodies = |name: &str| {
+        if name == "check" {
+            return vec![helper_body.to_owned()];
+        }
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let judge = |assertion: &str, line: usize, body: &str, end_line: usize| {
+        let test = TestSummary {
+            start_line: 1,
+            end_line,
+            ..test_with_body_assertions(
+                "t",
+                body,
+                vec![OracleFact {
+                    line,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        field_collection_wrapped_side_owner_dependent(
+            "items",
+            FieldReadMode {
+                count_reads: true,
+                append_write: true,
+            },
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    // In the test itself: `other` never ran the owner.
+    for assertion in [
+        r#"assert_eq!(format!("{:?}", other.items), format!("{:?}", vec![20]));"#,
+        r#"assert_eq!(format!("{:?}", vec![20]), format!("{:?}", other.items));"#,
+        "assert_eq!(other.items.as_slice(), vec![20].as_slice());",
+    ] {
+        let body = format!(
+            "fn t() {{\nlet mut c = Bag::new();\nc.add(20);\nlet other = Bag {{ items: vec![20] }};\n{assertion}\n}}"
+        );
+        assert!(judge(assertion, 5, &body, 6), "{assertion}");
+    }
+    // Controls in the test itself keep their credit.
+    for (setup, assertion) in [
+        (
+            "let mut other = Bag::new(); other.add(20);",
+            r#"assert_eq!(format!("{:?}", other.items), format!("{:?}", vec![20]));"#,
+        ),
+        (
+            "let other = Bag { items: vec![20] };",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![20]));"#,
+        ),
+        (
+            "let other = Bag { items: vec![20] };",
+            r#"assert_eq!(format!("{:?}", other.items), format!("{:?}", make_bag(20).items));"#,
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+        assert!(!judge(assertion, 5, &body, 6), "{setup} {assertion}");
+    }
+    // Inside a helper: the argument the test passes decides.
+    let helper_assertion = r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![20]));"#;
+    let with_other = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nlet other = Bag { items: vec![20] };\ncheck(&other);\n}";
+    assert!(judge(helper_assertion, 9, with_other, 6));
+    let with_owner = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\ncheck(&c);\n}";
+    assert!(!judge(helper_assertion, 9, with_owner, 5));
     Ok(())
 }
 

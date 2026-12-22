@@ -81,6 +81,7 @@ mod refusal_miss;
 mod related_tests;
 mod reveal;
 mod self_copy_comparison;
+mod tolerance_macro;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 mod scanner_transfer;
 mod slice_boundary;
@@ -138,9 +139,9 @@ pub(in crate::analysis) use builder_override::{
 };
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
-    bare_owner_call_settles_on_owner, bound_free_owner_calls, owner_or_solo_call_identity,
-    prime_call_identity_shapes, qualified_owner_calls_resolve, shared_owner_call_identity,
-    test_call_settles_on_owner, test_calls_only_a_local_binding,
+    bare_owner_call_settles_on_owner, bound_free_owner_calls, integration_test_root,
+    owner_or_solo_call_identity, prime_call_identity_shapes, qualified_owner_calls_resolve,
+    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
     test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
     test_calls_only_through_local_rival_module, text_calls_owner,
 };
@@ -325,8 +326,9 @@ pub(in crate::analysis) use reveal::{
     predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    assertion_shares_only_constant_names, file_imports_foreign_callee_name, file_use_statements,
-    only_proximity_oracles, reveal_outcome, test_body_shadows_owner, use_statement_binds_name,
+    assertion_shares_only_constant_names, file_imports_foreign_callee_name_in_test_file,
+    file_use_statements, only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+    use_statement_binds_name,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;

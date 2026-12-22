@@ -937,6 +937,12 @@ struct PythonTest {
     /// Same-file value helpers the body calls by bare name (#15350); filled
     /// by `value_helpers.rs` and read only as reach-only relations.
     value_helpers: Vec<value_helpers::PythonValueHelper>,
+    /// Source text of each same-module function and same-class method the
+    /// body calls by bare name or through `self.`, followed through their
+    /// own such calls (#19495): a helper can replace the owner method on a
+    /// receiver it is handed. Read only by the bound-receiver guard.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replacing_helpers: Vec<String>,
     parametrized: bool,
     /// The original single parametrization is a plain two-argument literal call.
     simple_literal_parametrize: bool,
@@ -1324,11 +1330,15 @@ fn python_unlinked_owner_next_step(
     ))
 }
 
+/// `unbound_method_owner` is the changed method's qualified name when every
+/// related test calls a method of that name on a receiver ripr cannot tie to
+/// the owner's class (#19943): there is then no related test to strengthen.
 fn python_recommended_next_step(
     class: &ExposureClass,
     owner: &PythonOwner,
     probe_family: &ProbeFamily,
     has_oracle_eligible_relation: bool,
+    unbound_method_owner: Option<&str>,
     missing_discriminators: &[MissingDiscriminatorFact],
 ) -> Option<String> {
     match class {
@@ -1340,27 +1350,24 @@ fn python_recommended_next_step(
         _ if !has_oracle_eligible_relation => None,
         _ => {
             let missing = &missing_discriminators.first()?.value;
-            let action = match probe_family {
-                ProbeFamily::Predicate => "strengthen the existing related test with a focused boundary assertion",
-                ProbeFamily::ReturnValue => {
-                    "strengthen the existing related test with an exact return-value assertion"
-                }
-                ProbeFamily::ErrorPath => {
-                    "strengthen the existing related test with an exception assertion"
-                }
-                ProbeFamily::FieldConstruction => {
-                    "strengthen the existing related test with a field/object assertion"
-                }
+            let assertion = match probe_family {
+                ProbeFamily::Predicate => "a focused boundary assertion",
+                ProbeFamily::ReturnValue => "an exact return-value assertion",
+                ProbeFamily::ErrorPath => "an exception assertion",
+                ProbeFamily::FieldConstruction => "a field/object assertion",
                 ProbeFamily::SideEffect | ProbeFamily::CallDeletion => {
-                    "strengthen the existing related test with an output/log/call-effect assertion"
+                    "an output/log/call-effect assertion"
                 }
-                ProbeFamily::MatchArm | ProbeFamily::StaticUnknown => {
-                    "strengthen the existing related test with a focused assertion"
-                }
+                ProbeFamily::MatchArm | ProbeFamily::StaticUnknown => "a focused assertion",
             };
-            Some(format!(
-                "Python preview: {action} for the missing check `{missing}`."
-            ))
+            Some(match unbound_method_owner {
+                Some(method) => format!(
+                    "Python preview: ripr cannot tie the related test's call to the changed class; add a test that calls `{method}` on its own class with {assertion} for the missing check `{missing}`."
+                ),
+                None => format!(
+                    "Python preview: strengthen the existing related test with {assertion} for the missing check `{missing}`."
+                ),
+            })
         }
     }
 }
@@ -2052,6 +2059,11 @@ impl PythonAdapter {
         bool_oracle::credit_bare_bool_asserts(&mut all_tests, &all_owners, |file| {
             workspace_read.sources.get(file).map(String::as_str)
         });
+        bool_oracle::mark_replaced_method_owners(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            |file| workspace_read.sources.get(file).map(String::as_str),
+        );
         known_equality_helpers::credit_known_equality_helpers(&mut all_tests, |file| {
             workspace_read.sources.get(file).map(String::as_str)
         });

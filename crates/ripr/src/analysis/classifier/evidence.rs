@@ -1658,8 +1658,40 @@ impl ClassifiedProbeEvidence {
                             })
                         },
                         pin_syntax,
+                    ) || pin.admits_tolerance_macro(
+                        test,
+                        assertion,
+                        context.index,
+                        &|file, name| {
+                            context.index.files().get(file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        pin_syntax,
                     )
                 })
+        };
+        // RIPR-SPEC-0197 (#19534): the same-file tolerance macro calls the
+        // pin admits, graded as the exact pin they are read as. Extraction
+        // lists no oracle for them, so nothing else sees one.
+        let tolerance_pins = |test: &TestSummary| -> Vec<OracleFact> {
+            if owner_return_pin.is_none() {
+                return Vec::new();
+            }
+            pin_syntax
+                .tolerance_candidates(test, context.index)
+                .into_iter()
+                .filter(|fact| direct_owner_pin_admits(test, fact))
+                .map(|fact| OracleFact {
+                    kind: OracleKind::ExactValue,
+                    strength: OracleStrength::Strong,
+                    ..fact
+                })
+                .collect()
         };
         let owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             // Refuses every owner-pin route, not only token overlap: none of them
@@ -1993,6 +2025,7 @@ impl ClassifiedProbeEvidence {
                 }),
                 owner_return_pin: &owner_return_pin_admits,
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
+                tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
                 owner_return_pin_required: map_callback_pin_required,
                 wrapper_return_pin: &|test, assertion| {
@@ -2149,6 +2182,20 @@ impl ClassifiedProbeEvidence {
                         .zip(context.probe.before.as_deref())
                         .is_some_and(|(owner, before)| {
                             crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
+                                owner,
+                                before,
+                                &context.probe.expression,
+                                test,
+                                &assertion.text,
+                            )
+                        })
+                },
+                asserted_operand_separates_change: &|test, assertion| {
+                    context
+                        .owner_fn
+                        .zip(context.probe.before.as_deref())
+                        .is_some_and(|(owner, before)| {
+                            crate::analysis::test_grip_evidence::asserted_operand_separates_change(
                                 owner,
                                 before,
                                 &context.probe.expression,
@@ -2676,6 +2723,21 @@ impl ClassifiedProbeEvidence {
                                 && !cross_package_defeats(test, &owner.name)
                         })
                         && (owner_pin_admits(test, assertion)
+                            // #18183: a boolean sign test whose both-versions
+                            // fold differs pins the boundary call as reveal
+                            // reads it.
+                            || context
+                                .owner_fn
+                                .zip(context.probe.before.as_deref())
+                                .is_some_and(|(owner, before)| {
+                                    crate::analysis::test_grip_evidence::asserted_operand_separates_change(
+                                        owner,
+                                        before,
+                                        &context.probe.expression,
+                                        test,
+                                        &assertion.text,
+                                    )
+                                })
                             // #14701: `assert!(owner(..).field)` on the field
                             // a predicate sets pins it as reveal reads it.
                             || pairing_bool_field.zip(context.owner_fn).is_some_and(
