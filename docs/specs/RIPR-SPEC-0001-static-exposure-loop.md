@@ -259,7 +259,14 @@ a `cfg` or `cfg_attr` may compile the function out or swap it for a twin. A
 claim that sees that gate does not credit the function, so a test that runs a
 twin, or a function that no build compiles, never reads `exposed`,
 `weakly_exposed` or `reachable_unrevealed` with propagation credited from the
-changed body. The identity reports a gate when any of these holds:
+changed body. Throughout, a `cfg_attr` counts only when it may change code:
+one whose conditional attributes are all plain lint levels (`allow`, `warn`,
+`deny`, `forbid`, `expect`), `doc`, `no_std`, `deprecated`, `must_use`,
+`inline` or `cold` is no gate, so a crate root's
+`#![cfg_attr(not(feature = "std"), no_std)]` keeps its functions comparable
+(#15274). A `cfg`, `derive`, `path`, nested `cfg_attr`, path-qualified or
+unlisted attribute, or a raw `r#cfg_attr` still gates. The
+identity reports a gate when any of these holds:
 
 - a `cfg`/`cfg_attr` on the function, an enclosing item or the owner file, or
   an inner attribute of the function's own body (`fn f() { #![cfg(..)] .. }`),
@@ -733,6 +740,39 @@ invalidated direct field assignment must stop as
 `field_assignment_value_unresolved` instead of receiving a repair
 recommendation that the analyzer cannot credit.
 
+Parameter-field assignment against a named constant (#6671):
+
+```rust
+pub const CURRENT: u32 = 7;
+pub fn is_stale(manifest: &Manifest) -> bool {
+    CURRENT > manifest.version
+}
+
+// related test
+let mut manifest = Manifest::default();
+manifest.version = 7;
+is_stale(&manifest);
+```
+
+When the changed comparison reads a parameter field against a same-file
+boundary, RIPR credits a direct field assignment in a related test only
+under these conditions:
+
+- **Admission:** the assignment is on the same local object expression
+  passed in the parameter slot of a resolved owner call, so
+  `is_stale(&manifest)` may read `manifest.version` assigned on that
+  `manifest`.
+- **Invalidation:** the owner writes to that field, or shadows or
+  reassigns the base parameter, on or before the predicate line; the
+  caller's field value no longer reaches the comparison.
+- **Identity:** a right-hand side that names the boundary constant counts
+  only when the constant is declared once in the owner file and the test
+  file does not declare a same-named constant; a spelled literal is
+  judged on its own value, without naming the constant.
+- **Operand order:** reversed comparisons (`CURRENT > manifest.version`
+  and `manifest.version < CURRENT`) orient the owner-bound field as the
+  tested input and credit the same assignments.
+
 Boundary-literal infection example:
 
 ```rust
@@ -770,6 +810,14 @@ whose return is actually observed. It does not borrow an inner call from a call
 argument, arithmetic, a message or an unsupported wrapper/operator. A readable
 inner input remains evidence; a missing observer association is not a missing
 boundary input. An independently observed direct boundary call retains credit.
+A record literal passed to an owner that reads its parameter only as
+`param.field` feeds the owner only the fields it reads (#17961). In
+`adult(&P { age: 40, score: 18 })` with owner `p.age > 18`, the `18` sits on
+`score`, which `adult` never reads, so it is no boundary input and the value
+finding reads at most `weakly_exposed`. A boundary literal on the read field
+(`P { age: 18, .. }`) keeps its credit. An owner that uses the parameter any
+other way (passes it on, or names it inside a macro) keeps the whole literal as
+its input, the existing reading.
 
 An edit that adds or removes a `&&` or `||` operand (`other > 0 && 100 <=
 points` to `100 < points`, in an `if` or a match guard) changes more than the
@@ -809,8 +857,27 @@ index, block or `?`, as in `name.len() + 10`, `{ x } + 1` or `parse(s)? - 1`)
 or repeats an array element (`&[b'f'; 16]`, whose `16` is a length) yields no
 input value. A table-row or builder line is split at top-level commas with
 full `()`/`[]`/`{}` depth, and a char or byte literal such as `','` or `b'('`
-is one value, never a delimiter, so `(',', true)` passes `','`. Below the
-line itself, only a constructor or variant whose last path segment is
+is one value, never a delimiter, so `(',', true)` passes `','`. An escaped
+char literal (`'\n'`, `'\x41'`, `'\u{2C}'`) closes where the shared
+char-literal reader closes it and is exactly one value: no digit inside the
+escape is read as an input (#17997). A line holding `[(` is a table row only
+when nothing computes around that array: `normalize(&[(10, true)])` hands its
+rows to a lowercase call, so its `10` is not a row, while `for (n, ok) in
+[(10, true)]`, `vec![(10, true)]`, `Some([(10, true)])` and a std collection
+constructor (`HashMap::from([(10, true)])`) stay rows. A row array beneath an
+opaque call (`check_all(&[(2, true)])`, or the multi-line `check_all(&[` form)
+is neither credited nor dropped silently: when no owner input matches the
+boundary the changed boundary is unresolved, not a weak gap, because the call
+may forward the rows to the owner. A line with one dirty `[(` is rejected as a
+whole, and the abstain is conservative: a test whose rows truly miss the
+boundary also reads unresolved. A callee spelled with non-ASCII identifier
+characters (`café(10)`) is a call like any other. A builder call whose argument list is still open at the end of a line
+(`.amount(base` then `+ 10)`) is not read line by line: it leaves the changed
+boundary unresolved, not a weak gap, under the same condition as a deep line.
+That condition also holds when the owner is passed as a path
+(`rows.into_iter().all(score)`), whose rows no call argument shows. A nested
+continuation (`.amount(helper(` then `10))`) is a known limit: the line-at-a-time reader does not detect it. Below
+the line itself, only a constructor or variant whose last path segment is
 UpperCamel (`Some(10)`, `Token::Num(5)`, `Case { n: 1 }`), `vec![..]`, or a
 bare tuple or array passes its contents through; a method call
 (`x.min(10)`, `10.min(x)`), a lowercase function or macro call, an index, or

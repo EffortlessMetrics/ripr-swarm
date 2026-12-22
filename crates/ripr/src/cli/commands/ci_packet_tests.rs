@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 #[test]
@@ -126,7 +127,7 @@ fn recorded_packet_runs_each_step_with_its_present_inputs() -> Result<(), String
     // Every command line, in the retired workflow's step order, with
     // every optional flag its input turns on.
     let expected = [
-        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5",
+        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5 --base origin/main",
         "ripr agent start --root . --seam-id seam-1 --out target/ripr/workflow",
         "ripr agent packet --root . --seam-id seam-1 --json > target/ripr/workflow/agent-packet.json.partial",
         "ripr reports gap-ledger --root . --repo-exposure target/ripr/reports/repo-exposure.json --out target/ripr/reports/gap-decision-ledger.json --out-md target/ripr/reports/gap-decision-ledger.md",
@@ -382,14 +383,14 @@ fn pilot_deadline_variable_reaches_the_pilot_step_only_when_set() -> Result<(), 
     };
     assert_eq!(
         pilot_line(full_packet_settings())?,
-        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5"
+        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5 --base origin/main"
     );
     assert_eq!(
         pilot_line(CiSettings {
             pilot_timeout_ms: Some(900_000),
             ..full_packet_settings()
         })?,
-        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5 --timeout-ms 900000"
+        "ripr pilot --root . --out target/ripr/pilot --mode ready --max-seams 5 --base origin/main --timeout-ms 900000"
     );
     Ok(())
 }
@@ -407,10 +408,15 @@ fn pilot_deadline_is_a_distinct_argv_pair_with_the_exact_value() {
         "--max-seams",
         "5",
     ]);
-    assert_eq!(pilot_argv(None), base);
-    let mut with = base;
+    assert_eq!(pilot_argv("", None), base);
+    let mut with = base.clone();
     with.extend(args(&["--timeout-ms", "900000"]));
-    assert_eq!(pilot_argv(Some(900_000)), with);
+    assert_eq!(pilot_argv("", Some(900_000)), with);
+    // #17423: a pull request's base reaches pilot as the same
+    // `origin/<base_ref>` check and review-comments get.
+    let mut on_pr = base;
+    on_pr.extend(args(&["--base", "origin/release-1.2"]));
+    assert_eq!(pilot_argv("release-1.2", None), on_pr);
 }
 
 #[test]
@@ -529,6 +535,59 @@ fn the_agent_loop_runs_alone_with_step() -> Result<(), String> {
         !commands.iter().any(|line| line.starts_with("ripr pilot")),
         "{commands:?}"
     );
+    Ok(())
+}
+
+/// A FIFO at `pilot-summary.json` must not block the agent-loop `--step` path.
+#[cfg(unix)]
+#[test]
+fn pilot_summary_fifo_does_not_block_ci_packet_agent_loop_step() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ci-packet-fifo-{}-{}",
+        std::process::id(),
+        line!()
+    ));
+    fs::create_dir_all(root.join("target/ripr/pilot")).map_err(|err| err.to_string())?;
+    let summary = root.join("target/ripr/pilot/pilot-summary.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&summary)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    fs::create_dir_all(root.join("target/ripr/workflow")).map_err(|err| err.to_string())?;
+    fs::write(root.join(WORKFLOW_AGENT_BRIEF_ARTIFACT), "brief").map_err(|err| err.to_string())?;
+    let root_for_cleanup = root.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut run = PacketRun {
+            root,
+            exe: PathBuf::from("ripr"),
+            settings: CiSettings::default(),
+            only: args(&["Generate RIPR agent loop artifacts"]),
+            seen: Vec::new(),
+            top_seam: None,
+            failed: Vec::new(),
+            gate_blocked: false,
+            quiet: false,
+            recorded: Some(std::cell::RefCell::new(Vec::new())),
+        };
+        run.all_stages();
+        let _ = tx.send(run.recorded.take().map(std::cell::RefCell::into_inner));
+    });
+    let commands = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("ci-packet agent loop blocked on fifo summary: {err}"))?
+        .unwrap_or_default();
+    assert!(
+        !commands
+            .iter()
+            .any(|line| line.starts_with("ripr agent start --root . --seam-id")),
+        "{commands:?}"
+    );
+    let _ = fs::remove_dir_all(&root_for_cleanup);
     Ok(())
 }
 
@@ -1125,7 +1184,9 @@ fn full_and_shallow_clone(label: &str) -> Result<(PathBuf, PathBuf, PathBuf), St
     // branch (`main`) never exists as `origin/main` in the clone.
     git(&full, &["checkout", "--quiet", "-b", "feature"])?;
     let url = format!("file://{}", full.display());
-    git(
+    // Fixture setup: the trusted fixture runner allows the `file` transport
+    // that ripr's own git calls refuse (#17489).
+    crate::testing::fixture_git::fixture_git_ok(
         &scratch,
         &[
             "clone", "--quiet", "--depth", "1", "--branch", "feature", &url, "shallow",

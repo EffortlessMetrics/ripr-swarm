@@ -55,3 +55,28 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_boundary_operand_arithmetic (6)
+
+Reason:
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_arithmetic --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — typescript_boundary_operand_arithmetic (7)
+
+Reason:
+RIPR-SPEC-0122: strong-but-untied TypeScript weak finding shows as note and carries the untied_strong_oracle evidence fact; class unchanged (#19531)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_arithmetic --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

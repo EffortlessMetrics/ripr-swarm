@@ -107,6 +107,12 @@ pub(crate) enum RustModuleTreeEdge {
     /// Top-level `#[path = "..."] mod name;`, relative to the declaring
     /// file's directory.
     Path(PathBuf),
+    /// `#[path = "..."] mod name;` outside the item tree (function body,
+    /// `const` block, …). The file compiles but libtest never runs tests in
+    /// the loaded module. `inline` names the inline modules that enclose the
+    /// block, outermost first: rustc resolves the path below the directory
+    /// those modules own, not beside the declaring file (#19984).
+    BlockPath { inline: Vec<String>, path: PathBuf },
     /// `include!("...")`, relative to the including file's directory.
     Include(PathBuf),
     /// Out-of-line `mod name;` whose `#[path]` target is unresolved (a
@@ -245,8 +251,18 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
             continue;
         };
         let Some(inline) = enclosing_inline_modules(&module) else {
-            scan.complete = false;
-            scan.items_complete = false;
+            match (path_target, block_inline_modules(&module)) {
+                (ModulePathTarget::Literal(path), Some(inline)) if !path.contains('\\') => {
+                    scan.edges.push(RustModuleTreeEdge::BlockPath {
+                        inline,
+                        path: PathBuf::from(path),
+                    });
+                }
+                _ => {
+                    scan.complete = false;
+                    scan.items_complete = false;
+                }
+            }
             continue;
         };
         match path_target {
@@ -561,6 +577,37 @@ pub(crate) fn enclosing_inline_modules(module: &ast::Module) -> Option<Vec<Strin
         }
     }
     None
+}
+
+/// The inline modules enclosing a `mod` declaration that sits in a block (a
+/// function body, a `const` initializer), outermost first; empty when no
+/// inline module encloses the block. rustc resolves the declaration's
+/// `#[path]` below the directory those modules own (`mod m { fn f() {
+/// #[path = "x.rs"] mod x; } }` in a crate root loads `m/x.rs`).
+///
+/// `None` when an enclosing inline module is unnamed or carries an outer
+/// `#[path]` of its own, in any spelling: that attribute moves the directory,
+/// so this reading cannot place the target. The inner form
+/// (`mod m { #![path = "dir"] .. }`) is not read: the block is then placed
+/// below `m/`, where rustc loads nothing.
+pub(crate) fn block_inline_modules(module: &ast::Module) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for ancestor in module.syntax().ancestors().skip(1) {
+        if ancestor.kind() != SyntaxKind::MODULE {
+            continue;
+        }
+        let inline = ast::Module::cast(ancestor)?;
+        let attributes = inline
+            .attrs()
+            .map(|attr| attr.syntax().text().to_string())
+            .collect::<Vec<_>>();
+        if path_target_from_attributes(&attributes) != ModulePathTarget::Default {
+            return None;
+        }
+        names.push(inline.name()?.text().trim_start_matches("r#").to_string());
+    }
+    names.reverse();
+    Some(names)
 }
 
 #[cfg(test)]
