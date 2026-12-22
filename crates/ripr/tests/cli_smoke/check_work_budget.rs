@@ -21,8 +21,10 @@
 //! read the file once per test and assertion (1304). The earlier ceiling of
 //! 1150 had four reads left, so it moves to 1320, about 15% over the measure.
 //!
-//! Measured 2026-12-20 on Linux x86_64, one worker: 1215 reads stacked with
-//! #19785's literal-fold neither-version withhold on top of #14466 (#19861).
+//! Measured 2026-12-22 on Linux x86_64, one worker: 1276 reads with #19785's
+//! literal-fold neither-version withhold on main `3762b559` (#14466 included).
+//! `expected_matches_neither_version` folds the current owner before the
+//! baseline proof so pins on the new value avoid `folded_baseline()` (#19861).
 //!
 //! The ceiling has about 15% headroom on purpose. Analyzer changes add a few
 //! reads for good reasons, and a pin that every such change must bump stops
@@ -43,7 +45,7 @@ const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 /// Classifier calls the five-gap diff produces: one row each.
 const PROBES: usize = 8;
 
-/// Total indexed reads across all rows. Measured: 1215 stacked (#14466 + #19785).
+/// Total indexed reads across all rows. Measured: 1276 (#19785 on merged main).
 const READS_CEILING: u64 = 1_320;
 
 /// Below this the trace has stopped counting or the subject has shrunk. A

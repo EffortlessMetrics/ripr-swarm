@@ -578,11 +578,19 @@ impl PointerReturnChange {
         ) {
             return false;
         }
+        let Some(expected_value) = fold_expression(expected, &BTreeMap::new()) else {
+            return false;
+        };
+        if self
+            .fold_changed_at_call(call, None)
+            .is_some_and(|changed| expected_value == changed)
+        {
+            return false;
+        }
         let Some((changed, unchanged)) = self.versions_at_call(call, None) else {
             return false;
         };
-        fold_expression(expected, &BTreeMap::new())
-            .is_some_and(|expected| expected != changed && expected != unchanged)
+        expected_value != changed && expected_value != unchanged
     }
 
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
@@ -593,10 +601,24 @@ impl PointerReturnChange {
             .map(|(changed, unchanged)| changed == unchanged)
     }
 
+    /// The changed owner folded at the literal arguments of `call`, without
+    /// reading the baseline body (#19861 work-budget review).
+    fn fold_changed_at_call(&self, call: &str, test_body: Option<&str>) -> Option<i128> {
+        let values = self.call_argument_values(call, test_body)?;
+        fold_function_text(&self.current, &values)
+    }
+
     /// The changed and the baseline owner folded at the literal arguments
     /// of `call`.
     fn versions_at_call(&self, call: &str, test_body: Option<&str>) -> Option<(i128, i128)> {
         let baseline = self.folded_baseline()?;
+        let values = self.call_argument_values(call, test_body)?;
+        let changed = fold_function_text(&self.current, &values)?;
+        let unchanged = fold_function_text(baseline, &values)?;
+        Some((changed, unchanged))
+    }
+
+    fn call_argument_values(&self, call: &str, test_body: Option<&str>) -> Option<Vec<i128>> {
         let open = call.find('(')?;
         let inside = super::delimited_contents_at(call, open)?;
         let environment = BTreeMap::new();
@@ -609,9 +631,7 @@ impl PointerReturnChange {
         for argument in arguments {
             values.push(fold_expression(&argument, &environment)?);
         }
-        let changed = fold_function_text(&self.current, &values)?;
-        let unchanged = fold_function_text(baseline, &values)?;
-        Some((changed, unchanged))
+        Some(values)
     }
 }
 
