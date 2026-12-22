@@ -744,3 +744,49 @@ fn a_variant_input_in_a_tuple_scrutinee_keeps_its_reading() -> Result<(), String
     }
     Ok(())
 }
+
+/// #19663 review: a test file that declares its own `Kind` (here a struct
+/// with an associated constant) may bind `Kind::Beta` to that constant, so
+/// a qualified tuple component input keeps no credit there - the same
+/// rebinding distrust a plain scrutinee applies (#7620). The genuine
+/// controls above keep `exposed`.
+#[test]
+fn a_shadow_type_named_like_the_component_type_is_not_exposed() -> Result<(), String> {
+    let test = "use demo::f;\nstruct Kind;\nimpl Kind {\n    const Beta: demo::Kind = demo::Kind::Alpha;\n}\n#[test]\nfn picks() {\n    assert_eq!(f(Kind::Beta, 0), 1);\n}\n";
+    let classes = changed_arm_classes(TUPLE_KIND_LIB, TUPLE_KIND_DIFF, 10, test)?;
+    if classes.iter().any(|class| class == "exposed") {
+        return Err(format!(
+            "a shadowed Kind::Beta credited the changed tuple arm: {classes:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// #19663 review: a component parameter whose type is written qualified
+/// (`k: remote::Kind`) records no component type, as a plain scrutinee of
+/// that type does, so a qualified input at that position keeps the
+/// untyped reading even when the owner file declares a same-named enum.
+const QUALIFIED_COMPONENT_LIB: &str = "pub mod remote {\n    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n}\npub enum Kind {\n    Alpha,\n    Beta,\n}\npub fn f(k: remote::Kind, n: u32) -> u32 {\n    match (k, n) {\n        (remote::Kind::Alpha, _) => 1,\n        (remote::Kind::Beta, _) => 7,\n        _ => 3,\n    }\n}\n";
+const QUALIFIED_COMPONENT_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -11,7 +11,7 @@\n pub fn f(k: remote::Kind, n: u32) -> u32 {\n     match (k, n) {\n         (remote::Kind::Alpha, _) => 1,\n-        (remote::Kind::Beta, _) => 6,\n+        (remote::Kind::Beta, _) => 7,\n         _ => 3,\n     }\n }\n";
+
+#[test]
+fn a_qualified_component_type_keeps_the_untyped_reading() -> Result<(), String> {
+    for test in [
+        "use demo::f;\n#[test]\nfn picks() {\n    assert_eq!(f(demo::remote::Kind::Beta, 0), 7);\n}\n",
+        "use demo::f;\nuse demo::remote::Kind;\n#[test]\nfn picks() {\n    assert_eq!(f(Kind::Beta, 0), 7);\n}\n",
+    ] {
+        let classes = changed_arm_classes(
+            QUALIFIED_COMPONENT_LIB,
+            QUALIFIED_COMPONENT_DIFF,
+            14,
+            test,
+        )?;
+        if classes.iter().any(|class| class == "exposed") {
+            return Err(format!(
+                "{test} credited the changed tuple arm: {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+

@@ -393,11 +393,18 @@ pub(in crate::analysis) struct ArmSelector {
     tuple_namespace_verified: std::collections::BTreeSet<std::path::PathBuf>,
     /// #19663: for a tuple scrutinee, the declared type name of each
     /// component's parameter (`Kind` for `k: Kind`), or `None` for a
-    /// projected or untyped component. Empty for a non-tuple scrutinee.
+    /// projected, deref/borrow, or qualified-type component. Empty for a
+    /// non-tuple scrutinee.
     tuple_types: Vec<Option<String>>,
     /// The variants of each tuple component's type, once `in_workspace`
     /// finds its enum declaration, parallel to `tuple_types`.
     tuple_variants: Vec<Option<std::collections::BTreeSet<String>>>,
+    /// Whether a qualified or uncased input at each tuple position may be
+    /// read against the component's type, parallel to `tuple_types`.
+    /// `in_workspace` clears a position when a related test file may bind
+    /// that type name itself (a test-side `struct Kind` with a constant),
+    /// the rebinding distrust a plain scrutinee applies (#7620).
+    tuple_inputs_trusted: Vec<bool>,
     /// Each related test file (and the owner's file) that declares a
     /// `const`/`static` item, keyed by file: a bare input of such a name
     /// is that constant, not the variant it is named like (#19656).
@@ -743,14 +750,19 @@ impl ArmSelector {
                         return None;
                     }
                     // #19663: only a plain component records its
-                    // parameter's declared type; a projected component, and
-                    // a deref/borrow component (whose input #20070 judges
-                    // without a scrutinee type), keep the untyped reading.
+                    // parameter's declared type; a projected component, a
+                    // deref/borrow component (whose input #20070 judges
+                    // without a scrutinee type), and a type written
+                    // qualified (`remote::Kind`, whose variants a plain
+                    // scrutinee likewise does not resolve) keep the
+                    // untyped reading.
                     tuple_types.push(
                         if component.projection.is_some() || component.reference.is_some() {
                             None
                         } else {
-                            parameter_declaration(owner, name).and_then(|decl| decl.type_name)
+                            parameter_declaration(owner, name).and_then(|decl| {
+                                if decl.qualified { None } else { decl.type_name }
+                            })
                         },
                     );
                     // #19663: a deref or borrow component reads its
@@ -907,6 +919,7 @@ impl ArmSelector {
             test_sources: std::collections::BTreeMap::new(),
             tuple_namespace_verified: std::collections::BTreeSet::new(),
             tuple_variants: vec![None; tuple_types.len()],
+            tuple_inputs_trusted: vec![true; tuple_types.len()],
             tuple_types,
             constant_sources: std::collections::BTreeMap::new(),
             pattern_pins: std::collections::BTreeMap::new(),
@@ -994,6 +1007,23 @@ impl ArmSelector {
                     && test_file_may_rebind(&facts.source, type_name, &self.local_roots)
                 {
                     self.uncased_inputs_trusted = false;
+                }
+                // #19663: the same rebinding distrust per tuple component
+                // type: a test file that may bind `Kind` itself (a struct
+                // with an associated constant) leaves a qualified or
+                // uncased input at that position unreadable.
+                if file != self.owner_file {
+                    for (index, type_name) in self.tuple_types.iter().enumerate() {
+                        if let Some(type_name) = type_name
+                            && test_file_may_rebind(
+                                &facts.source,
+                                type_name,
+                                &self.local_roots,
+                            )
+                        {
+                            self.tuple_inputs_trusted[index] = false;
+                        }
+                    }
                 }
                 imports
                     .entry(file.to_path_buf())
@@ -1249,6 +1279,15 @@ impl ArmSelector {
                         .tuple_variants
                         .get(index)
                         .and_then(|variants| variants.as_ref());
+                    // A test file that may bind the component's type name
+                    // itself leaves a qualified or uncased input at this
+                    // position unreadable (#7620 distrust, as for a plain
+                    // scrutinee).
+                    let trusted = self
+                        .tuple_inputs_trusted
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false);
                     let readable = match &head {
                         PatternHead::Literal(_) => true,
                         PatternHead::Variant { name, bare, .. } if *bare => {
@@ -1257,7 +1296,8 @@ impl ArmSelector {
                                     == Some(true)
                         }
                         PatternHead::Variant { name, .. } => {
-                            type_name.is_some()
+                            trusted
+                                && type_name.is_some()
                                 && input_qualifier(entry) == type_name
                                 && declared.is_some_and(|variants| variants.contains(name))
                                 && input_path_root(entry).is_none_or(|root| {
@@ -1267,7 +1307,8 @@ impl ArmSelector {
                         PatternHead::UncasedVariant {
                             qualifier, name, ..
                         } => {
-                            type_name == Some(qualifier.as_str())
+                            trusted
+                                && type_name == Some(qualifier.as_str())
                                 && declared.is_some_and(|variants| variants.contains(name.as_str()))
                                 && input_path_root(entry).is_none_or(|root| {
                                     self.local_roots.iter().any(|local| local == root)

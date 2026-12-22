@@ -969,7 +969,12 @@ test-side `const Beta: Kind = Kind::Alpha;` is that constant, not the
 variant, so `f(Beta, 0)` asserting the `Kind::Alpha` arm's value does
 not credit a changed `(Kind::Beta, _)` arm. A discriminating call
 (`f(Kind::Beta, 0)`, `f(Beta, 0)` under `use demo::Kind::*;`) keeps
-`exposed`. Projected components (`a.1`), deref/borrow components
+`exposed`. A component whose parameter type is written qualified
+(`remote::Kind`) records no type, as a plain scrutinee of that type
+does, and a test file that may bind the component type's name itself
+(its own `struct Kind` with an associated constant, or a glob import)
+leaves a qualified or uncased input at that position unreadable, the
+same rebinding distrust as for a plain input (#7620). Projected components (`a.1`), deref/borrow components
 (`*k`, `&k`) and components whose type or variants are unknown keep
 the untyped reading above.
 
