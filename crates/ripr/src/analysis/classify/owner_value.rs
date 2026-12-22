@@ -620,7 +620,7 @@ impl<'a> Parser<'a> {
 
     fn len_unary(&mut self, rebuilt: &[bool]) -> Option<Cond> {
         if self.eat_sym("!") {
-            return Some(Cond::Not(Box::new(self.len_unary(rebuilt)?)));
+            return Some(Cond::Not(Box::new(self.len_negated(rebuilt)?)));
         }
         if self.eat_sym("(") {
             let inner = self.len_or(rebuilt)?;
@@ -655,6 +655,30 @@ impl<'a> Parser<'a> {
         self.at += 1;
         let bound: i128 = digits.parse().ok()?;
         Some(Cond::LenCmp(position, operator, bound))
+    }
+
+    /// The operand of `!` in a length guard: a parenthesised condition, a
+    /// further negation, or a bare `p.is_empty()` (a bool, so `!` negates
+    /// it directly). A bare `!p.len() < K` is a bitwise not of the length
+    /// followed by a comparison, not `!(p.len() < K)`, so it refuses.
+    fn len_negated(&mut self, rebuilt: &[bool]) -> Option<Cond> {
+        if self.eat_sym("!") {
+            return Some(Cond::Not(Box::new(self.len_negated(rebuilt)?)));
+        }
+        if self.eat_sym("(") {
+            let inner = self.len_or(rebuilt)?;
+            return self.eat_sym(")").then_some(inner);
+        }
+        let Some(Token::Ident(parameter)) = self.peek().cloned() else {
+            return None;
+        };
+        let position = self
+            .parameters
+            .iter()
+            .position(|known| *known == parameter)?;
+        self.at += 1;
+        (self.eat_sym(".") && self.eat_ident("is_empty") && self.eat_sym("(") && self.eat_sym(")"))
+            .then_some(Cond::Empty(position))
     }
 
     /// `if COND { return LIT; }`.

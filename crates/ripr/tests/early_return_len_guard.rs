@@ -70,15 +70,18 @@ impl TempRepo {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+        // The guard owns the root from the start, so a failed setup write
+        // still removes the partially created directory on drop.
+        let repo = Self { root };
+        std::fs::create_dir_all(repo.root.join("src")).map_err(|e| e.to_string())?;
         std::fs::write(
-            root.join("Cargo.toml"),
+            repo.root.join("Cargo.toml"),
             "[package]\nname = \"len-guard\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )
         .map_err(|e| e.to_string())?;
-        std::fs::write(root.join("src/lib.rs"), lib).map_err(|e| e.to_string())?;
-        std::fs::write(root.join("diff.patch"), patch).map_err(|e| e.to_string())?;
-        Ok(Self { root })
+        std::fs::write(repo.root.join("src/lib.rs"), lib).map_err(|e| e.to_string())?;
+        std::fs::write(repo.root.join("diff.patch"), patch).map_err(|e| e.to_string())?;
+        Ok(repo)
     }
 
     fn findings(&self) -> Result<Vec<Finding>, String> {
@@ -190,7 +193,10 @@ fn shapes_outside_the_rule_stay_below_exposed() {
         "",
         "assert_eq!(sorensen_dice(\"ab\", \"abc\"), 0.0);",
     );
-    assert_ne!(tail, Ok(ExposureClass::Exposed), "tail call: {tail:?}");
+    assert!(
+        matches!(&tail, Ok(class) if *class != ExposureClass::Exposed),
+        "tail call: {tail:?}"
+    );
     // A wide delta accepts both versions.
     let wide = class_of(
         &sorensen("0.0"),
@@ -198,7 +204,10 @@ fn shapes_outside_the_rule_stay_below_exposed() {
         MACRO,
         "assert_delta!(sorensen_dice(\"a\", \"abc\"), 0.0, 1.0);",
     );
-    assert_ne!(wide, Ok(ExposureClass::Exposed), "wide delta: {wide:?}");
+    assert!(
+        matches!(&wide, Ok(class) if *class != ExposureClass::Exposed),
+        "wide delta: {wide:?}"
+    );
     // The equality guard is a different lane (credited there for equal
     // rebuilt contents): a call that does not take it earns no credit here.
     let eq_owner = |early: &str| {
@@ -220,5 +229,8 @@ fn shapes_outside_the_rule_stay_below_exposed() {
         "",
         "assert_eq!(sorensen_dice(\"a\", \"abc\"), 1.0);",
     );
-    assert_ne!(eq, Ok(ExposureClass::Exposed), "param-eq guard: {eq:?}");
+    assert!(
+        matches!(&eq, Ok(class) if *class != ExposureClass::Exposed),
+        "param-eq guard: {eq:?}"
+    );
 }

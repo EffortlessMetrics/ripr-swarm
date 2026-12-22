@@ -3504,7 +3504,10 @@ The reading is the `&str` reading with these additions:
 - a guard condition may then compare a rebuilt parameter's length,
   `<rebuilt p>.len() <op> <integer bound>` with `<op>` one of
   `== != < <= > >=`, joined with the emptiness forms by `!`, `&&`, `||` and
-  parentheses. A `.len()` comparison on a parameter that was not rebuilt
+  parentheses. `!` negates only a parenthesised condition, a further
+  negation, or a `p.is_empty()` atom: a bare `!p.len() < K` is a bitwise
+  not of the length followed by a comparison and refuses. A `.len()`
+  comparison on a parameter that was not rebuilt
   keeps its earlier reading (the plain `&str` grammar still refuses
   `a.len() == 0`), and an equality guard `a == b` is not this reading;
 - a call argument for a rebuilt parameter is read from the literal's

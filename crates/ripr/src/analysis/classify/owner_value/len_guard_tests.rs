@@ -73,6 +73,10 @@ fn a_len_guard_owner_outside_the_grammar_is_not_credited() {
             "pub fn f(a: &str, b: &str) -> f64 {\n    let a: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    if a.len() < 2 || b.len() < 2 {\n        return 0.99;\n    }\n    0.5\n}\n",
         ),
         (
+            "bitwise negation of a length comparison",
+            "pub fn f(a: &str, b: &str) -> f64 {\n    let a: String = a.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    if !a.len() < 2 || b.len() < 2 {\n        return 0.99;\n    }\n    0.5\n}\n",
+        ),
+        (
             "equality guard is the param-eq lane, not this one",
             "pub fn f(a: &str, b: &str) -> f64 {\n    let a: String = a.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    if a == b {\n        return 0.99;\n    }\n    0.5\n}\n",
         ),
