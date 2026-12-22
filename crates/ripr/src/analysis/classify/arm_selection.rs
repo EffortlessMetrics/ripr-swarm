@@ -3155,19 +3155,17 @@ fn mounted_parent_by_search(
             ancestors: scopes,
         });
     }
-    let stem = file.file_stem()?.to_str()?;
-    let name = if stem == "mod" {
-        file.parent()?.file_name()?.to_str()?
-    } else {
-        stem
-    };
     let target = normalize_path(file);
     let mut matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     for (candidate_path, facts) in index.files().iter() {
-        if candidate_path == file || !facts.source.contains(&format!("mod {name}")) {
+        // Cheap prefilter only: the declaration name comes from the parsed
+        // declaration below, not the test file's stem, so a
+        // `#[path = "tz.rs"] mod tests;` or `mod r#tests;` is not missed.
+        if candidate_path == file || !facts.source.contains("mod ") {
             continue;
         }
-        for declaration in ParentModule::mounted_declarations(&facts.source, name) {
+        for declaration in ParentModule::mounted_declarations_all(&facts.source) {
+            let name = declaration.name.as_str();
             if declaration.inline_names.is_empty() {
                 continue;
             }

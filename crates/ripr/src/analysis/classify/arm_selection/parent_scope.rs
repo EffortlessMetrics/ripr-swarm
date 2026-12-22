@@ -21,7 +21,10 @@
 //! A parent that cannot be established leaves today's reading unchanged.
 
 use super::{UsePath, flattened_use_paths};
-use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, SyntaxKind, SyntaxNode, ast,
+    ast::{HasAttrs, HasName},
+};
 
 /// One `use` item: its flattened paths and the 1-based inclusive line range
 /// of the module or block holding it (`None` at the file root).
@@ -52,6 +55,8 @@ pub(super) struct ParentModule {
 /// One out-of-line module declaration and the scopes that contain it.
 #[derive(Clone, Debug)]
 pub(super) struct MountedDeclaration {
+    /// The declared module name as it binds (`r#tests` is `tests`).
+    pub(super) name: String,
     /// Declaring scopes, immediate parent first and the file root last.
     pub(super) scopes: Vec<ParentModule>,
     /// Inline modules enclosing the declaration, outermost first.
@@ -140,18 +145,24 @@ impl ParentModule {
     /// and the inline modules enclosing it. Inline declarations are not in
     /// the provenance facts, so a mounted file under an inline module is
     /// found by searching for its declaration and checking the file layout.
-    pub(super) fn mounted_declarations(source: &str, name: &str) -> Vec<MountedDeclaration> {
+    /// Every out-of-line module declaration in `source`, regardless of name.
+    /// The name and `#[path]` literal come from the parsed declaration, so a
+    /// `#[path = "tz.rs"] mod tests;` is found under `tests`/`tz.rs` and a
+    /// doc comment mentioning `#[path]` is not mistaken for the attribute.
+    pub(super) fn mounted_declarations_all(source: &str) -> Vec<MountedDeclaration> {
         let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
             return Vec::new();
         };
         let tree = parse.tree();
         let mut declarations = Vec::new();
         for module in tree.syntax().descendants().filter_map(ast::Module::cast) {
-            if module.name().is_none_or(|item| plain(item.text()) != name)
-                || module
-                    .syntax()
-                    .children()
-                    .any(|child| ast::ItemList::can_cast(child.kind()))
+            let Some(declared_name) = module.name().map(|item| plain(item.text())) else {
+                continue;
+            };
+            if module
+                .syntax()
+                .children()
+                .any(|child| ast::ItemList::can_cast(child.kind()))
             {
                 continue;
             }
@@ -188,14 +199,9 @@ impl ParentModule {
                 continue;
             }
             inline_names.reverse();
-            let text = node.text().to_string();
-            let path_literal = text.find("#[path").and_then(|at| {
-                let rest = &text[at..];
-                let start = rest.find('"')? + 1;
-                let end = rest[start..].find('"')? + start;
-                Some(rest[start..end].to_string())
-            });
+            let path_literal = parsed_path_literal(&module);
             declarations.push(MountedDeclaration {
+                name: declared_name,
                 scopes,
                 inline_names,
                 path_literal,
@@ -472,6 +478,39 @@ fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
                 })
                 && !(matches!(root, "std" | "core" | "alloc") && (extern_root || !rebound(root)))
         })
+}
+
+/// The `#[path = "..."]` literal on a parsed module declaration, when present.
+/// Only a real `path` attribute counts: a doc comment that mentions
+/// `#[path = ".."]` is a `doc` attribute, so its text is never read as a path.
+fn parsed_path_literal(module: &ast::Module) -> Option<String> {
+    for attr in module.attrs() {
+        let is_path = attr
+            .path()
+            .and_then(|path| path.segment())
+            .is_some_and(|segment| {
+                segment
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .trim()
+                    .trim_start_matches("r#")
+                    == "path"
+            });
+        if !is_path {
+            continue;
+        }
+        for element in attr.syntax().descendants_with_tokens() {
+            let Some(token) = element.as_token() else {
+                continue;
+            };
+            if token.kind() == SyntaxKind::STRING {
+                let text = token.text();
+                return Some(text.trim_matches('"').to_string());
+            }
+        }
+    }
+    None
 }
 
 fn line_starts(source: &str) -> Vec<usize> {
