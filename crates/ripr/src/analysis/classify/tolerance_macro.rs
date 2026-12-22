@@ -112,7 +112,7 @@ fn narrowed(value: f64) -> Option<f32> {
         return None;
     }
     let back = f64::from(near);
-    if back == value {
+    if back.to_bits() == value.to_bits() {
         return Some(near);
     }
     let far = if back < value {
@@ -120,7 +120,7 @@ fn narrowed(value: f64) -> Option<f32> {
     } else {
         near.next_down()
     };
-    ((value - back).abs() != (f64::from(far) - value).abs()).then_some(near)
+    ((value - back).abs().to_bits() != (f64::from(far) - value).abs().to_bits()).then_some(near)
 }
 
 /// `text` as the `f64` rustc reads: underscores dropped, an `f64` suffix
