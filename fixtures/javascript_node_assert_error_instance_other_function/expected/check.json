@@ -19,9 +19,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (JavaScript)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:index.js:typescript_preview:53cdf43e",
         "family": "error_path",
@@ -35,17 +35,17 @@
         "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `parse`"},
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
-        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `broad_error` (rank 3)"},
+        "observe": {"state":"weak","confidence":"low","summary":"The extracted `exact_error_variant` assertion does not establish a difference between the two messages. Effective oracle kind: `broad_error` (rank 3)."},
         "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `parse`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`.", "local flow reaches error variant: throw new TypeError('invalid media-type') (line 5)", "related test test/index.test.js:6 parse lowercases and strict rejects empty uses strong exact error variant oracle: assert.throws(..., new TypeError('invalid media type'))", "missing discriminator throws TypeError matching 'invalid media-type': changed TypeScript thrown or rejected error at line 5 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `parse`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: The extracted `exact_error_variant` assertion does not establish a difference between the two messages. Effective oracle kind: `broad_error` (rank 3).", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`.", "local flow reaches error variant: throw new TypeError('invalid media-type') (line 5)", "related test test/index.test.js:6 parse lowercases and strict rejects empty uses strong exact error variant oracle: assert.throws(..., new TypeError('invalid media type'))", "missing discriminator throws TypeError matching 'invalid media-type': changed TypeScript thrown or rejected error at line 5 lacks a concrete preview discriminator"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new TypeError('invalid media-type')","line":5}
       ],
