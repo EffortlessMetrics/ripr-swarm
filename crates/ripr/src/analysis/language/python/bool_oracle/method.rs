@@ -280,8 +280,9 @@ fn hands_class_to_workspace_call<'a>(
         let Expr::Call(call) = expr else {
             return false;
         };
-        if !callee_root(call.func.as_ref())
-            .is_some_and(|root| star || imported.iter().any(|name| name == root))
+        if !star
+            && !callee_root(call.func.as_ref())
+                .is_some_and(|root| imported.iter().any(|name| name == root))
         {
             return false;
         }
@@ -305,34 +306,68 @@ fn hands_class_to_workspace_call<'a>(
         found
     };
     let mut found = false;
+    every_expr(body, &mut |expr| found |= hands(expr));
+    found
+}
+
+/// Every expression of `body`, including the positions the shared walk does
+/// not enter: a lambda's default values, parameter annotations, an `except`
+/// clause's type and a `case` guard.
+fn every_expr(body: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
+    fn deep(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
+        walk_expr(expr, &mut |inner| {
+            visit(inner);
+            if let Expr::Lambda(lambda) = inner {
+                arguments(&lambda.args, visit);
+            }
+        });
+    }
+    fn arguments(args: &ast::Arguments, visit: &mut dyn FnMut(&Expr)) {
+        for arg in args
+            .posonlyargs
+            .iter()
+            .chain(&args.args)
+            .chain(&args.kwonlyargs)
+        {
+            if let Some(default) = arg.default.as_deref() {
+                deep(default, visit);
+            }
+            if let Some(annotation) = arg.def.annotation.as_deref() {
+                deep(annotation, visit);
+            }
+        }
+        for arg in args.vararg.iter().chain(&args.kwarg) {
+            if let Some(annotation) = arg.annotation.as_deref() {
+                deep(annotation, visit);
+            }
+        }
+    }
     visit_exprs_in_statements(body, &mut |expr| {
-        found |= hands(expr);
-        // The shared walk does not enter a lambda's default values.
+        visit(expr);
         if let Expr::Lambda(lambda) = expr {
-            walk_arguments(&lambda.args, &mut |inner| found |= hands(inner));
+            arguments(&lambda.args, visit);
         }
     });
-    // Nor does it enter an `except` clause's type or a `case` guard.
-    let mut outside_walk = |expr: &Expr| walk_expr(expr, &mut |inner| found |= hands(inner));
     visit_statements(body, &mut |stmt| match stmt {
+        Stmt::FunctionDef(function) => arguments(&function.args, visit),
+        Stmt::AsyncFunctionDef(function) => arguments(&function.args, visit),
         Stmt::Try(ast::StmtTry { handlers, .. })
         | Stmt::TryStar(ast::StmtTryStar { handlers, .. }) => {
             for ast::ExceptHandler::ExceptHandler(handler) in handlers {
                 if let Some(kind) = &handler.type_ {
-                    outside_walk(kind);
+                    deep(kind, visit);
                 }
             }
         }
         Stmt::Match(stmt) => {
             for case in &stmt.cases {
                 if let Some(guard) = &case.guard {
-                    outside_walk(guard);
+                    deep(guard, visit);
                 }
             }
         }
         _ => {}
     });
-    found
 }
 
 fn source_words(source: &str) -> impl Iterator<Item = &str> {

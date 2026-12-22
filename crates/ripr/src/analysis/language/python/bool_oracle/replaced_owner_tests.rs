@@ -306,8 +306,15 @@ fn a_class_handed_to_a_workspace_call_is_replaced() -> Result<(), String> {
             "from .hook import apply\n\n\n",
             "\n\nmatch 1:\n    case 1 if apply(Shop):\n        pass\n",
         ),
-        // A star import of a workspace module can bind the callee.
-        ("from .hook import *\n\n\n", "\n\napply(Shop)\n"),
+        // In a parameter annotation, and in a lambda default inside a guard.
+        (
+            "from .hook import apply\n\n\n",
+            "\n\ndef keep(row: apply(Shop) = None):\n    return row\n",
+        ),
+        (
+            "from .hook import apply\n\n\n",
+            "\n\nmatch 1:\n    case 1 if (lambda found=apply(Shop): found):\n        pass\n",
+        ),
     ] {
         let source = format!("{head}{CLASS}{tail}");
         assert!(replaced(&source, &hook, true)?, "{head}{tail}");
@@ -326,6 +333,7 @@ fn a_class_handed_to_a_workspace_call_is_replaced() -> Result<(), String> {
         "from . import hook, shop\n\nhook.apply(shop.Shop)\n",
         "from . import shop as stock\nfrom .hook import apply\n\napply(stock.Shop)\n",
         "from .shop import Shop\nfrom .hook import *\n\napply(Shop)\n",
+        "from .shop import Shop\nfrom .hook import *\n\n(apply if Shop else print)(Shop)\n",
     ] {
         let files = [
             ("pkg/hook.py", "def apply(cls):\n    return cls\n"),

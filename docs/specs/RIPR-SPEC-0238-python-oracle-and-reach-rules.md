@@ -1008,7 +1008,8 @@ or an `__init__.py` of a directory above it:
   literal does not count;
 - hands the class to a call of something it imports from a workspace module
   (`hook.apply(Cls)`, `register(model=Cls)`, `hook.registry().add(Cls)`), at
-  any depth, an `except` clause's type and a `case` guard included: the
+  any depth, a parameter annotation or default, an `except` clause's type
+  and a `case` guard included: the
   callee starts from the imported name, and an argument mentions the class's
   name or an alias of it, alone or at the end of a dotted path (`apply(Cls())`
   and `apply(shop.Cls)` count); after a star import of a workspace module
@@ -1021,7 +1022,8 @@ rows]`).
 It also holds when workspace code builds the class. The class, and each base
 class a workspace module defines (followed through imports and re-exports;
 eight class levels are read, and a deeper chain refuses), must be bound
-exactly once and defined at module level, in a class body or under an `if` or
+exactly once (a star import in the module counts as a second binding of
+every name, so it refuses) and defined at module level, in a class body or under an `if` or
 `try` of either; take no class keyword (`metaclass=`); define none of
 `__new__`, `__getattribute__` and `__init_subclass__`; and carry only
 decorators that are a name, an attribute of a name or a call of either, where
@@ -1048,8 +1050,9 @@ depth and inside function bodies too, with the `__init__.py` files above each
 (an absolute import is looked up from every directory above the importing
 file). Such a file refuses when it writes an attribute named like the method
 or the class on any receiver (`shop.Cls = ..`), when it names the class and
-writes a special method (`shop.Cls.__new__ = ..`), or when it spells one of the writer words above together
-with the method's name, the class's name, the owner module's name or a way to
+writes any special method that is not a descriptive dunder, on any receiver
+(`shop.Cls.__new__ = ..`), or when it spells one of the writer words above
+together with the method's name, the class's name, the owner module's name or a way to
 reach every loaded class (`modules`, `gc`, `__subclasses__`). A writer word
 alone in such a file refuses nothing, and `modules` counts there only beside
 a different writer word.
