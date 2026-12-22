@@ -483,6 +483,14 @@ fn controls() -> Vec<Row> {
         "n as f64 / d as f64",
         "assert_eq!(ratio(3, 0), 1.0);",
     ));
+    // #20058 item 1: 1.0 and 1.00000001 collapse at `f32`.
+    rows.push(row(
+        "float_literals_collapse_at_f32",
+        "pub fn ratio(n: u32, d: u32) -> f64",
+        &[("d == 0", "1.0/1.00000001")],
+        "n as f64 / d as f64",
+        "assert_eq!(ratio(3, 0), 1.0);",
+    ));
     rows.push(row(
         "float_return_f32",
         "pub fn ratio(n: u32, d: u32) -> f32",
