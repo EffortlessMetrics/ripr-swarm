@@ -22,7 +22,8 @@ fn repair_attempt_id_rejects_command_and_snapshot_wires() {
         );
     }
     let valid = "repair-attempt-0123456789abcdef01234567";
-    assert!(RepairAttemptId::parse(valid.to_string()).is_ok());
+    let parsed = RepairAttemptId::parse(valid.to_string()).ok();
+    assert_eq!(parsed.as_ref().map(RepairAttemptId::as_str), Some(valid));
     for suffix in [" ", "\n"] {
         let padded = format!("{valid}{suffix}");
         let label = padded.clone();
