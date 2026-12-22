@@ -132,17 +132,19 @@ impl ClassifiedCacheFamily {
     }
 }
 
-/// The product cache layer inventory, shared with cache maintenance in xtask.
+/// Every top-level cache directory ripr owns on disk, including retired families
+/// that older builds may still have written (#19764). Active writers remain
+/// listed only in [`CACHE_LAYER_NAMES`].
 pub fn cache_layer_names() -> &'static [&'static str] {
-    CACHE_LAYER_NAMES
-}
-
-fn cache_root_owned_layer_names() -> Vec<&'static str> {
-    CACHE_LAYER_NAMES
-        .iter()
-        .copied()
-        .chain(RETIRED_CACHE_LAYER_NAMES.iter().copied())
-        .collect()
+    static NAMES: OnceLock<&'static [&'static str]> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let names: Vec<&'static str> = CACHE_LAYER_NAMES
+            .iter()
+            .copied()
+            .chain(RETIRED_CACHE_LAYER_NAMES.iter().copied())
+            .collect();
+        Box::leak(names.into_boxed_slice())
+    })
 }
 
 pub(crate) fn cache_layer_dir(workspace_root: &Path, layer: CacheLayer) -> PathBuf {
@@ -1542,19 +1544,13 @@ pub(crate) fn inspect_cache_dir(cache_dir: &Path) -> CacheStatus {
 }
 
 /// Inspect a cache root, splitting the counts the way `cache clear` removes
-/// (#5987): files under a recognized top-level layer in `CACHE_LAYER_NAMES`
+/// (#5987): files under a recognized top-level layer in [`cache_layer_names`]
 /// are owned entries; every other file — foreign layers, stray notes, stale
 /// schemas — is disclosed separately as foreign. Clear's preserve-siblings
 /// design stays the authority; this report just stops counting files clear
 /// will never remove as cache entries.
 pub(crate) fn inspect_cache_root(cache_dir: &Path) -> CacheStatus {
-    let owned = cache_root_owned_layer_names();
-    inspect_cache_dir_attributed(cache_dir, Some(&owned))
-}
-
-/// Layer names `cache clear` removes, including retired on-disk families.
-pub(crate) fn cache_clear_layer_names() -> Vec<&'static str> {
-    cache_root_owned_layer_names()
+    inspect_cache_dir_attributed(cache_dir, Some(cache_layer_names()))
 }
 
 fn inspect_cache_dir_attributed(

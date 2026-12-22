@@ -372,6 +372,43 @@ fn harness_exposure(root: &Path, cache: &Path) -> Result<(serde_json::Value, Str
     harness_report(root, cache, "repo-exposure-json")
 }
 
+#[test]
+fn repo_exposure_summary_json_cargo_config_change_matches_cold_and_preserves_revert_hit()
+-> Result<(), String> {
+    let root = harness_cache_fixture("summary-cargo-config-currentness")?;
+    let cache = root.join("target/cache-history");
+    let run = |cache: &Path| harness_report(&root, cache, "repo-exposure-summary-json");
+    let (original, _) = run(&cache)?;
+    assert_eq!(original["metrics"]["raw_seams"], 1);
+    assert_eq!(original["metrics"]["grip_class"]["strongly_gripped"], 1);
+    assert_eq!(original["top_files"][0]["file"], "src/lib.rs");
+    let (warm, trace) = run(&cache)?;
+    assert_eq!(warm, original);
+    assert!(
+        trace.contains("cache_hit"),
+        "classified facts must be reused: {trace}"
+    );
+    fs::write(root.join(".cargo/config.toml"), "[build\n").map_err(|error| error.to_string())?;
+    let (edited, _) = run(&cache)?;
+    let (cold, _) = run(&root.join("target/cache-cold-malformed"))?;
+    assert_eq!(cold["metrics"]["raw_seams"], 1);
+    assert_eq!(cold["metrics"]["grip_class"]["strongly_gripped"], 0);
+    assert_eq!(cold["metrics"]["grip_class"]["ungripped"], 1);
+    assert_eq!(
+        edited, cold,
+        "summary warm output must reflect the current Cargo premise"
+    );
+    fs::write(root.join(".cargo/config.toml"), "[build]\njobs = 1\n")
+        .map_err(|error| error.to_string())?;
+    let (restored, trace) = run(&cache)?;
+    assert_eq!(restored, original);
+    assert!(
+        trace.contains("cache_hit"),
+        "original entries must survive revert: {trace}"
+    );
+    remove_base(&root)
+}
+
 fn harness_report(
     root: &Path,
     cache: &Path,

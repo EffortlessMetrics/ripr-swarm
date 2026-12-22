@@ -1,5 +1,5 @@
 use crate::analysis::seam_cache::{
-    CACHE_DIR_ENV, CacheStatus, Reclaimable, cache_base_dir_from_env, cache_clear_layer_names,
+    CACHE_DIR_ENV, CacheStatus, Reclaimable, cache_base_dir_from_env, cache_layer_names,
     file_fact_reclaimable, inspect_cache_dir, inspect_cache_root,
 };
 use crate::cli::help;
@@ -503,7 +503,7 @@ fn layer_from_status(
 
 fn build_clear_plan(cache_dir: &Path) -> Result<ClearPlan, String> {
     let mut plan = ClearPlan::default();
-    for marker in cache_clear_layer_names() {
+    for &marker in cache_layer_names() {
         let layer_path = cache_dir.join(marker);
         match std::fs::symlink_metadata(&layer_path) {
             Ok(metadata) if metadata.file_type().is_symlink() => {

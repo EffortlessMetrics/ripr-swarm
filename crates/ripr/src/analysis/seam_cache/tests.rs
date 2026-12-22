@@ -235,7 +235,7 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     // features (the `cache clear` leftover convention, same as
     // `SeamCounts`), but no producer runs to produce them, so a build
     // without the feature cannot claim they were produced.
-    let expected: BTreeSet<_> = cache_layer_names()
+    let expected: BTreeSet<_> = CACHE_LAYER_NAMES
         .iter()
         .copied()
         .filter(|name| cfg!(feature = "lang-typescript") || *name != "typescript-file-facts")
@@ -245,10 +245,10 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
         actual, expected,
         "every produced layer must be maintainable"
     );
-    let registered: BTreeSet<_> = cache_layer_names().iter().copied().collect();
+    let registered: BTreeSet<_> = CACHE_LAYER_NAMES.iter().copied().collect();
     assert_eq!(
         registered.len(),
-        cache_layer_names().len(),
+        CACHE_LAYER_NAMES.len(),
         "duplicate layer name"
     );
     Ok(())
@@ -270,7 +270,7 @@ fn sharded_layers_carry_the_suffix_cache_maintenance_reads() {
         );
         sharded.insert(sharded_layer.name());
     }
-    let suffixed: BTreeSet<_> = cache_layer_names()
+    let suffixed: BTreeSet<_> = CACHE_LAYER_NAMES
         .iter()
         .copied()
         .filter(|name| name.ends_with("-sharded"))
