@@ -35,3 +35,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_onpath_vimock_keeps_limit (4)
+
+Reason:
+RIPR-SPEC-0243: mocked_module limitation sample cites the mock call site (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_onpath_vimock_keeps_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

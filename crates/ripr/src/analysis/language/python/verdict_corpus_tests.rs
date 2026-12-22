@@ -3268,6 +3268,17 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let conditional_new = "class Config:\n    if True:\n        def __new__(cls, *args, **kwargs):\n            return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let field_unpacked = field_rebound.replace("    retries = 0\n", "    retries, other = 0, 1\n");
     assert_ne!(field_unpacked, field_rebound);
+    // A second annotation of the field, even to a literal and even inside a
+    // class-level `if`, can make it a `ClassVar` and drop it from
+    // `__init__`, which shifts positional binding (#19937 review).
+    let field_reannotated = field_rebound.replace(
+        "    retries = 0\n",
+        "    if True:\n        retries: ClassVar[int] = 5\n",
+    );
+    assert_ne!(field_reannotated, field_rebound);
+    let field_annotated_twice =
+        field_rebound.replace("    retries = 0\n", "    retries: int = 5\n");
+    assert_ne!(field_annotated_twice, field_rebound);
     // #18123 review (a48180b4): two fields on one line, a pseudo-field
     // marker module imported under another name across lines, an attribute
     // hook or base class, and receiver code (a method call, a property) can
@@ -3420,12 +3431,13 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (default_before_store, 5),
         (init_alias, 6),
         (post_init_alias, 11),
-        (field_rebound, 9),
         (marker_alias, 11),
         (conditional_init, 8),
         (conditional_new, 8),
         (conditional_redefinition, 4),
         (field_unpacked.as_str(), 9),
+        (field_reannotated.as_str(), 9),
+        (field_annotated_twice.as_str(), 9),
         (same_line_fields.as_str(), 10),
         (multiline_marker.as_str(), 13),
         (multiline_field.as_str(), 12),
@@ -3478,10 +3490,14 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // boundary input unmatched, as they do for the same class with no base,
     // and a test on the boundary keeps its credit (#19864; pytest passes on
     // both versions off the boundary and fails on the old one on it).
+    // A field rebound later in the class body to a literal keeps the rows
+    // too: the calls pass it explicitly, so its unsure default is never read
+    // (#19864 option 2).
     for (owner, line) in [
         (plain_object.as_str(), 4),
         (empty_base.as_str(), 8),
         (based.as_str(), 9),
+        (field_rebound, 9),
     ] {
         let finding = classify_finding_with_source(
             owner,
@@ -3551,6 +3567,25 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // input unmatched for the no-argument call.
     let no_argument =
         format!("{off_boundary}\n\ndef test_default():\n    assert Config().retries == 0\n");
+    // The same holds for a plain literal rebind: the rows keep the field but
+    // not the default the field reader saw, so the no-argument call leaves
+    // the input unread (#19864 option 2).
+    let finding = classify_finding_with_source(
+        field_rebound,
+        9,
+        old,
+        &test_module(imports, &no_argument),
+        false,
+        Some(field_rebound),
+    )?;
+    assert!(
+        names_unread_inputs(&finding),
+        "Config() under a literal field rebind"
+    );
+    assert!(
+        unmatched_only_as_abstention(finding),
+        "Config() under a literal field rebind"
+    );
     let finding = classify_finding_with_source(
         &field_unpacked,
         9,
