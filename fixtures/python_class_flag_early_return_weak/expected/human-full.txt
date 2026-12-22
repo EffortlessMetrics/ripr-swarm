@@ -52,7 +52,7 @@ Weakness
   - missing discriminator return value == "one Byte": changed Python returned-value at line 3 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == "one Byte"`
+  Python preview: the related test always leaves early at tests/test_sizes.py:10 `if not self.enabled:`, so its assertions after that line never run; change that condition or remove the exit, or assert before it, so a check of `return value == "one Byte"` runs
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
@@ -61,9 +61,9 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: size
   changed behavior: return_value changed at pkg/sizes.py:3: `return "one Byte"`
-  current test evidence: tests/test_sizes.py:9 test_one currently has oracle_strength=unknown, oracle_kind=unknown
+  current test evidence: tests/test_sizes.py:9 test_one currently has oracle_strength=unknown, oracle_kind=unknown; it always leaves early at tests/test_sizes.py:10 `if not self.enabled:`, so its assertions after that line never run
   missing discriminator: return value == "one Byte"
-  recommended test shape: Strengthen the existing unittest exact return-value assertion for `return value == "one Byte"`.
+  recommended test shape: Let the existing assertion run: change the condition of the early exit at tests/test_sizes.py:10 `if not self.enabled:` or remove that exit, or move the assertion before it, so the test checks `return value == "one Byte"`.
   suggested assertion: Assert the returned value equals the expected value for the changed inputs.
   suggested file: tests/test_sizes.py
   suggested test: test_one

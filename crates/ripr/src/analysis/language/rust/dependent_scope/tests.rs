@@ -770,3 +770,61 @@ fn scope_mode_reads_the_override() {
         ))
     );
 }
+
+/// #19570: the batched composition pass (reads in order on this thread,
+/// readings on the rayon workers) leaves exactly what noting each readable
+/// file in turn leaves, across batch boundaries and past a missing file.
+#[test]
+fn batched_composition_notes_match_one_note_per_file() -> Result<(), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|err| err.to_string())?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-19570-composition-{stamp}"));
+    let mut files = Vec::new();
+    for id in 0..(ADMISSION_BATCH_FILES * 2 + 7) {
+        let source = match id % 5 {
+            0 => format!("#[path = \"gen/m{id}.rs\"]\nmod m{id};\npub fn f{id}() {{}}\n"),
+            1 => format!("include!(\"inc{id}.rs\");\n"),
+            2 => format!("// path\n#[path = concat!(\"a\", \"b\")]\nmod odd{id};\n"),
+            3 => format!("#[path = \"../up{id}.rs\"]\nmod up{id};\nfn broken( {{\n"),
+            _ => format!("pub fn plain{id}() -> u32 {{ {id} }}\n"),
+        };
+        files.push(write_rel(
+            &root,
+            &format!("crates/c{}/src/f{id}.rs", id % 3),
+            &source,
+        )?);
+    }
+    // A file that is absent at the selected snapshot is skipped by both. The
+    // overlay also keeps the reads on the calling thread honest: a read moved
+    // to a worker would not see it and would report the file unreadable.
+    files.insert(40, PathBuf::from("crates/c0/src/absent.rs"));
+    let overlay = std::sync::Arc::new(
+        crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+            &root,
+            [("crates/c0/src/absent.rs", None)],
+        ),
+    );
+    let noted = crate::analysis::committed_source::with_overlay(Some(overlay), || {
+        let mut one_by_one = ComposedTargets::default();
+        for file in &files {
+            if let Some(bytes) = read_source(&root, file)? {
+                one_by_one.note(file, &bytes);
+            }
+        }
+        let mut batched = ComposedTargets::default();
+        batched.note_all(&root, &files)?;
+        Ok::<_, String>((one_by_one, batched))
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    let (one_by_one, batched) = noted?;
+    assert_eq!(batched.binary_names, one_by_one.binary_names);
+    assert_eq!(batched.literal_modules, one_by_one.literal_modules);
+    // Fixture controls: literal targets, spelled names and the `*` of a
+    // composition with no readable literal all occur.
+    assert!(batched.literal_modules.len() > ADMISSION_BATCH_FILES / 4);
+    assert!(batched.binary_names.contains("inc1.rs"));
+    assert!(batched.binary_names.contains("*"));
+    Ok(())
+}

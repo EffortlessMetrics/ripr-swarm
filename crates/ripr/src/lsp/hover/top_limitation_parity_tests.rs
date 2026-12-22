@@ -84,6 +84,25 @@ fn one_limitation_reads_the_same_on_mcp_hover_and_cli() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn python_route_specific_static_limit_matches_on_mcp_and_cli() -> Result<(), String> {
+    let mut finding = test_finding()?;
+    finding.language = Some(crate::domain::LanguageId::Python);
+    finding.static_limit_kind = Some(StaticLimitKind::UnsupportedSyntax);
+    finding.missing = vec![format!(
+        "{} {}",
+        crate::domain::PYTHON_CASE_ID_LIMIT.0,
+        crate::domain::PYTHON_CASE_ID_LIMIT.1
+    )];
+    let mcp_reason = limitation_field(&finding, "reason")?;
+    let mcp_recovery = limitation_field(&finding, "recovery")?;
+    assert_eq!(mcp_reason, crate::domain::PYTHON_CASE_ID_LIMIT.0);
+    assert_eq!(mcp_recovery, crate::domain::PYTHON_CASE_ID_LIMIT.1);
+    let cli = crate::output::human::render_finding(&finding);
+    assert!(cli.contains(&format!("  Next: {mcp_recovery}\n")), "{cli}");
+    Ok(())
+}
+
 /// #15335: hover names the old-file line of a finding on removed code,
 /// because the diagnostic sits at a current-file position that every
 /// line of one removed run shares.

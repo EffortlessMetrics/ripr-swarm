@@ -1,0 +1,4 @@
+case = "lib-pretty-total-path-qualified"
+issue = 19683
+accepted_growth = 17469
+reason = "lib-pretty-total-path-qualified is a known false actionable: its only discriminating test calls `pretty_assertions::assert_eq!` by path, which assertion-context admission refuses as an opaque macro even though the dependency is manifest-verified (#19683). Its earlier credited reading borrowed the whole-object assert_eq! of line_trims_the_label, a test with no call path to `total`; #17469 removes that borrowed oracle, so the verdict reads gap (reachable_unrevealed) until #19683 admits the verified path-qualified drop-in."

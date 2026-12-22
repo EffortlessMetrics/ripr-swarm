@@ -67,7 +67,13 @@ struct ModuleEdge {
     /// The declaration's only cfg guard is exactly `#[cfg(kani)]` (#13736):
     /// the child exists only in a Kani verification build.
     cfg_kani: bool,
+    /// The parent declared the child outside the item tree (#19920).
+    block_level: bool,
 }
+
+/// One indexed declaring owner keyed while resolving ambiguous module parents.
+type ModuleDeclarationOwner = (PathBuf, usize, String, bool, bool);
+type ModuleDeclarationOwnerCandidates = BTreeMap<PathBuf, BTreeSet<ModuleDeclarationOwner>>;
 
 /// The effective test requirement of a file's composition context.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1234,8 +1240,7 @@ fn resolved_module_edges(
     workspace_root: &Path,
     execution_parents: &mut BTreeMap<PathBuf, Vec<SourceRoleProvenanceEdge>>,
 ) -> BTreeMap<PathBuf, Result<ModuleEdge, &'static str>> {
-    let mut candidates: BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool)>> =
-        BTreeMap::new();
+    let mut candidates: ModuleDeclarationOwnerCandidates = BTreeMap::new();
     let mut ambiguous: BTreeSet<PathBuf> = BTreeSet::new();
     // (declaring file, `mod` line, declaration text) -> simple cfg guard, for
     // exclusive-alternative and Kani-only detection below. The declaration
@@ -1244,33 +1249,131 @@ fn resolved_module_edges(
     // never be read for a sibling declaration. A key reached by declarations
     // that disagree holds `None`, which grants nothing.
     let mut guards: GuardMap = BTreeMap::new();
-    let containing_directory_files = index
-        .files
-        .iter()
-        .filter(|(_, facts)| !facts.used_lexical_fallback)
-        .flat_map(|(file, facts)| {
-            let directory = file.parent().unwrap_or_else(|| Path::new(""));
-            facts
-                .module_declarations
-                .iter()
-                .filter_map(move |declaration| {
-                    let ModulePathTarget::Literal(literal) = &declaration.path_target else {
-                        return None;
-                    };
-                    resolve_relative(directory, literal)
-                })
-        })
-        .filter(|file| index.files.contains_key(file))
+    let literal_targets = |block_level: bool| {
+        index
+            .files
+            .iter()
+            .filter(|(_, facts)| !facts.used_lexical_fallback)
+            .flat_map(move |(file, facts)| {
+                let directory = file.parent().unwrap_or_else(|| Path::new(""));
+                facts
+                    .module_declarations
+                    .iter()
+                    .filter(move |declaration| {
+                        declaration.block_level == block_level
+                            && declaration.block_inline.is_empty()
+                    })
+                    .filter_map(move |declaration| {
+                        let ModulePathTarget::Literal(literal) = &declaration.path_target else {
+                            return None;
+                        };
+                        resolve_relative(directory, literal)
+                    })
+            })
+            .filter(|file| index.files.contains_key(file))
+            .collect::<Vec<_>>()
+    };
+    let mut containing_directory_files: BTreeSet<PathBuf> = literal_targets(false)
+        .into_iter()
         .chain(index.include_parents.keys().cloned())
         .chain(index.include_targets.iter().cloned())
         .collect();
+    // The anchors the item tree alone gives: block-level declarations are
+    // not followed, so this is the reading without any block (#19985).
+    let mut directory_anchors =
+        module_directory_anchors(index, workspace_root, &containing_directory_files, false);
+    let has_block_declarations = index.files.values().any(|facts| {
+        !facts.used_lexical_fallback
+            && facts
+                .module_declarations
+                .iter()
+                .any(|declaration| declaration.block_level)
+    });
+    if has_block_declarations {
+        // Files an item-level declaration loads keep those anchors: a block
+        // that names the same file compiles a second copy whose children
+        // libtest never runs, and must not make the first one ambiguous.
+        let item_anchors = directory_anchors;
+        let item_loaded = index
+            .files
+            .iter()
+            .filter(|(_, facts)| !facts.used_lexical_fallback)
+            .flat_map(|(file, facts)| {
+                let directories = item_anchors.get(file);
+                facts
+                    .module_declarations
+                    .iter()
+                    .filter(|declaration| !declaration.block_level)
+                    .flat_map(move |declaration| match &declaration.path_target {
+                        ModulePathTarget::Unknown => Vec::new(),
+                        ModulePathTarget::Literal(literal) => {
+                            resolve_relative(&directory_of(file), literal)
+                                .into_iter()
+                                .collect()
+                        }
+                        ModulePathTarget::Default => directories
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|directory| default_candidates(directory, &declaration.name))
+                            .collect(),
+                    })
+            })
+            .filter(|file| index.files.contains_key(file))
+            .collect::<BTreeSet<_>>();
+        // A block-loaded file is loaded through `#[path]`, so it owns its
+        // directory. One inside an inline module names its file below the
+        // declaring file's module directory (#19984), which the anchors
+        // decide: seed those targets and settle the anchors once more.
+        containing_directory_files.extend(literal_targets(true));
+        let mut block_anchors =
+            module_directory_anchors(index, workspace_root, &containing_directory_files, true);
+        let nested_block_targets = index
+            .files
+            .iter()
+            .filter(|(_, facts)| !facts.used_lexical_fallback)
+            .flat_map(|(file, facts)| {
+                let directories = item_loaded
+                    .contains(file)
+                    .then(|| item_anchors.get(file))
+                    .flatten()
+                    .or_else(|| block_anchors.get(file));
+                facts
+                    .module_declarations
+                    .iter()
+                    .filter(|declaration| !declaration.block_inline.is_empty())
+                    .flat_map(move |declaration| {
+                        directories
+                            .into_iter()
+                            .flatten()
+                            .filter_map(move |directory| {
+                                nested_block_target(directory, declaration)
+                            })
+                    })
+            })
+            .filter(|file| {
+                index.files.contains_key(file) && !containing_directory_files.contains(file)
+            })
+            .collect::<Vec<_>>();
+        if !nested_block_targets.is_empty() {
+            containing_directory_files.extend(nested_block_targets);
+            block_anchors =
+                module_directory_anchors(index, workspace_root, &containing_directory_files, true);
+        }
+        for file in &item_loaded {
+            match item_anchors.get(file) {
+                Some(anchors) => {
+                    block_anchors.insert(file.clone(), anchors.clone());
+                }
+                None => {
+                    block_anchors.remove(file);
+                }
+            }
+        }
+        directory_anchors = block_anchors;
+    }
     let resolver = DeclarationResolver {
         index,
-        directory_anchors: module_directory_anchors(
-            index,
-            workspace_root,
-            &containing_directory_files,
-        ),
+        directory_anchors,
     };
 
     for (file, facts) in &index.files {
@@ -1306,11 +1409,133 @@ fn resolved_module_edges(
                         declaration.line,
                         text,
                         declaration.requires_test,
+                        declaration.block_level,
                     ));
                 }
             }
         }
     }
+
+    // #20044: `include!` pastes a fragment's text into its including unit,
+    // so a block-level `#[path] mod` in a fragment that is not an indexed
+    // Rust file (`include!("frag.inc")`) loads its target just like one
+    // written in the includer: the target is compiled, but libtest never
+    // runs its tests. The index holds no declaration facts for such a
+    // fragment, so read them here and give each target a block-level edge
+    // from the includer. A literal outside inline modules resolves beside
+    // the fragment, one inside them below the includer's module directory.
+    let mut fragment_crate_roots = CrateRoots::default();
+    for (includer, line, fragment) in unindexed_include_fragments(index) {
+        let Some(source) = read_fragment(workspace_root, &fragment) else {
+            continue;
+        };
+        let Some(declarations) = crate::analysis::syntax::block_module_declarations(&source) else {
+            continue;
+        };
+        for declaration in declarations {
+            let ModulePathTarget::Literal(literal) = &declaration.path_target else {
+                continue;
+            };
+            let targets: Vec<PathBuf> = if declaration.block_inline.is_empty() {
+                resolve_relative(&directory_of(&fragment), literal)
+                    .into_iter()
+                    .collect()
+            } else {
+                // An includer that declares no module of its own has no
+                // anchors yet: it owns its directory on the same terms as
+                // `module_directory_anchors` (a `#[path]` or `include!`
+                // target, a crate root or a `mod.rs`/`lib.rs`/`main.rs`),
+                // else its stem directory.
+                let mut own_directory = || {
+                    let file_name = includer.file_name().and_then(|name| name.to_str());
+                    if containing_directory_files.contains(&includer)
+                        || matches!(file_name, Some("mod.rs" | "lib.rs" | "main.rs"))
+                        || fragment_crate_roots.is_crate_root(workspace_root, &includer)
+                    {
+                        directory_of(&includer)
+                    } else {
+                        ordinary_module_directory(&includer)
+                    }
+                };
+                let directories = resolver
+                    .directory_anchors
+                    .get(&includer)
+                    .cloned()
+                    .unwrap_or_else(|| BTreeSet::from([own_directory()]));
+                directories
+                    .iter()
+                    .filter_map(|directory| nested_block_target(directory, &declaration))
+                    .collect()
+            };
+            for child in targets {
+                if !index.files.contains_key(&child) {
+                    continue;
+                }
+                candidates.entry(child).or_default().insert((
+                    includer.clone(),
+                    line,
+                    format!("mod {};", declaration.name),
+                    declaration.requires_test,
+                    true,
+                ));
+            }
+        }
+    }
+
+    // A block-level loader adds no parent to a file libtest runs anyway
+    // (#19985): the file then reads as it does without the block. That is
+    // granted only where the run is certain. Either an item-level
+    // declaration in an integration-test root Cargo discovers and runs
+    // (`tests/<name>.rs` or `tests/<name>/main.rs`) loads the file, or the
+    // file is such a root itself; and every block naming it sits below that
+    // root's `tests/` directory, so one package's test run covers both. An
+    // item-level loader in any other file (a module, an unloaded file, a
+    // switched-off or foreign target) proves no run, and both owners stay.
+    let built_test_root_directory = |file: &Path| -> Option<PathBuf> {
+        if index.member_crates.is_plainly_built_test_root(file) {
+            // Cargo refuses a package holding both `tests/<name>.rs` and
+            // `tests/<name>/main.rs`, so neither runs.
+            let twin = file.with_extension("").join("main.rs");
+            return (!index.files.contains_key(&twin))
+                .then(|| file.parent().map(Path::to_path_buf))
+                .flatten();
+        }
+        // `tests/<name>/main.rs` is discovered under the same manifest rules
+        // as `tests/<name>.rs`, unless both exist or a target table of
+        // another name places its `path` on it.
+        if file.file_name().is_none_or(|name| name != "main.rs") {
+            return None;
+        }
+        let directory = file.parent()?;
+        let tests = directory.parent()?;
+        let flat = tests.join(format!("{}.rs", directory.file_name()?.to_str()?));
+        (!index.files.contains_key(&flat)
+            && index.member_crates.is_plainly_built_main_rs_test_root(file))
+        .then(|| tests.to_path_buf())
+    };
+    for (child, owners) in &mut candidates {
+        if !owners.iter().any(|owner| owner.4) {
+            continue;
+        }
+        let blocks_sit_below = |tests: &Path| {
+            owners
+                .iter()
+                .filter(|owner| owner.4)
+                .all(|owner| owner.0.starts_with(tests))
+        };
+        let run_by_item_loader = owners.iter().any(|owner| {
+            !owner.4
+                && built_test_root_directory(&owner.0).is_some_and(|tests| blocks_sit_below(&tests))
+        });
+        if run_by_item_loader {
+            owners.retain(|owner| !owner.4);
+        } else if owners.iter().all(|owner| owner.4)
+            && built_test_root_directory(child).is_some_and(|tests| blocks_sit_below(&tests))
+        {
+            owners.clear();
+        }
+    }
+    candidates.retain(|_, owners| !owners.is_empty());
 
     let mut edges = BTreeMap::new();
     // Ambiguity is fail-closed per child: another declaration's multiple
@@ -1354,16 +1579,17 @@ fn resolved_module_edges(
             child.clone(),
             owners
                 .iter()
-                .map(
-                    |(parent, line, declaration, requires_test)| SourceRoleProvenanceEdge {
+                .map(|(parent, line, declaration, requires_test, block_level)| {
+                    SourceRoleProvenanceEdge {
                         kind: SourceRoleProvenanceEdgeKind::Module,
                         parent: parent.clone(),
                         child: child.clone(),
                         declaration: declaration.clone(),
                         line: *line,
                         requires_test: *requires_test,
-                    },
-                )
+                        block_level: *block_level,
+                    }
+                })
                 .collect(),
         );
         // Only the exact positive `#[cfg(kani)]` guard: `not(kani)`,
@@ -1371,11 +1597,13 @@ fn resolved_module_edges(
         // or a negated one, and keep the child in production. Every admitted
         // owner must carry it: exclusive `cfg(kani)` / `cfg(not(kani))`
         // alternatives compile the child in ordinary builds too.
-        let cfg_kani = owners.iter().all(|(parent, line, declaration, _)| {
+        let cfg_kani = owners.iter().all(|(parent, line, declaration, _, _)| {
             guard_of(&guards, parent, *line, declaration)
                 .is_some_and(|(predicate, negated)| predicate == "kani" && !negated)
         });
-        if let Some((parent, line, declaration, requires_test)) = owners.into_iter().next() {
+        if let Some((parent, line, declaration, requires_test, block_level)) =
+            owners.iter().next().cloned()
+        {
             edges.insert(
                 child,
                 Ok(ModuleEdge {
@@ -1384,11 +1612,53 @@ fn resolved_module_edges(
                     line,
                     requires_test,
                     cfg_kani,
+                    block_level,
                 }),
             );
         }
     }
     edges
+}
+
+/// Fragment bytes read for #20044, the include pass's own size bound.
+const MAX_UNINDEXED_FRAGMENT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// `(includer, include! line, fragment)` for every file-level literal
+/// `include!` whose target exists inside the repository but is not an
+/// indexed Rust file (#20044).
+fn unindexed_include_fragments(index: &RustIndex) -> Vec<(PathBuf, usize, PathBuf)> {
+    index
+        .include_limitations
+        .iter()
+        .filter(|limitation| limitation.reason_code == "rust_include_target_not_indexed")
+        .flat_map(|limitation| {
+            super::literal_include_fragments(index, limitation)
+                .into_iter()
+                .flatten()
+                .map(|fragment| (limitation.parent.clone(), limitation.line, fragment))
+        })
+        .collect()
+}
+
+/// The text of an unindexed `include!` fragment, or `None` when it cannot be
+/// read, is too large or is not UTF-8. It reads the bytes the module files
+/// are read from (`HEAD` for a dirty path under `--committed`) and drops a
+/// leading byte-order mark, as rustc does.
+fn read_fragment(workspace_root: &Path, fragment: &Path) -> Option<String> {
+    let metadata = std::fs::metadata(workspace_root.join(fragment)).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_UNINDEXED_FRAGMENT_BYTES {
+        return None;
+    }
+    let bytes =
+        crate::analysis::committed_source::read_source_bytes(workspace_root, fragment).ok()??;
+    if bytes.len() as u64 > MAX_UNINDEXED_FRAGMENT_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    Some(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    })
 }
 
 /// The module name of a `mod <name>;` declaration text.
@@ -1421,14 +1691,14 @@ fn guard_of<'a>(
 /// `rust-lang/log` `src/kv/mod.rs` `mod source;` shape). Any other shape,
 /// including non-complementary or compound cfgs, stays ambiguous.
 fn are_exclusive_cfg_alternatives(
-    owners: &BTreeSet<(PathBuf, usize, String, bool)>,
+    owners: &BTreeSet<(PathBuf, usize, String, bool, bool)>,
     guards: &GuardMap,
 ) -> bool {
     let mut iter = owners.iter();
     let (Some(first), Some(second), None) = (iter.next(), iter.next(), iter.next()) else {
         return false;
     };
-    if first.0 != second.0 || first.2 != second.2 || first.3 != second.3 {
+    if first.0 != second.0 || first.2 != second.2 || first.3 != second.3 || first.4 != second.4 {
         return false;
     }
     match (
@@ -1453,22 +1723,22 @@ fn are_exclusive_cfg_alternatives(
 /// ambiguous and fails closed.
 fn is_shared_integration_test_module(
     child: &Path,
-    owners: &BTreeSet<(PathBuf, usize, String, bool)>,
-    candidates: &BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool)>>,
+    owners: &BTreeSet<(PathBuf, usize, String, bool, bool)>,
+    candidates: &ModuleDeclarationOwnerCandidates,
 ) -> bool {
     let Some(tests_dir) = integration_test_module_tests_dir(child) else {
         return false;
     };
     let mut declarations = owners
         .iter()
-        .map(|(_, _, declaration, requires_test)| (declaration, requires_test));
+        .map(|(_, _, declaration, requires_test, _)| (declaration, requires_test));
     let Some(first) = declarations.next() else {
         return false;
     };
     declarations.all(|other| other == first)
-        && owners.iter().all(|(parent, _, _, _)| {
+        && owners.iter().all(|(parent, _, _, _, _)| {
             parent.parent() == Some(tests_dir)
-                && parent.extension().and_then(|ext| ext.to_str()) == Some("rs")
+                && parent.extension().is_some_and(|ext| ext == "rs")
                 && !candidates.contains_key(parent)
         })
 }
@@ -1486,8 +1756,8 @@ fn is_shared_integration_test_module(
 /// ambiguous and fail closed.
 fn are_distinct_target_crate_roots(
     index: &RustIndex,
-    owners: &BTreeSet<(PathBuf, usize, String, bool)>,
-    candidates: &BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool)>>,
+    owners: &BTreeSet<(PathBuf, usize, String, bool, bool)>,
+    candidates: &ModuleDeclarationOwnerCandidates,
     ambiguous: &BTreeSet<PathBuf>,
     crate_roots: &mut CrateRoots,
     workspace_root: &Path,
@@ -1500,18 +1770,18 @@ fn are_distinct_target_crate_roots(
     }
     let mut declarations = owners
         .iter()
-        .map(|(_, _, declaration, requires_test)| (declaration, requires_test));
+        .map(|(_, _, declaration, requires_test, _)| (declaration, requires_test));
     let Some(first) = declarations.next() else {
         return false;
     };
     let distinct_files = owners
         .iter()
-        .map(|(parent, _, _, _)| parent)
+        .map(|(parent, _, _, _, _)| parent)
         .collect::<BTreeSet<_>>()
         .len();
     declarations.all(|other| other == first)
         && distinct_files == owners.len()
-        && owners.iter().all(|(parent, _, _, _)| {
+        && owners.iter().all(|(parent, _, _, _, _)| {
             !candidates.contains_key(parent)
                 && !ambiguous.contains(parent)
                 && !index.include_parents.contains_key(parent)
@@ -1542,6 +1812,7 @@ fn module_directory_anchors(
     index: &RustIndex,
     workspace_root: &Path,
     containing_directory_files: &BTreeSet<PathBuf>,
+    follow_block_declarations: bool,
 ) -> BTreeMap<PathBuf, BTreeSet<PathBuf>> {
     let mut crate_roots = CrateRoots::default();
     let mut pending = index
@@ -1577,10 +1848,18 @@ fn module_directory_anchors(
             continue;
         }
         for declaration in &facts.module_declarations {
+            if declaration.block_level && !follow_block_declarations {
+                continue;
+            }
             match &declaration.path_target {
                 ModulePathTarget::Unknown => {}
                 ModulePathTarget::Literal(literal) => {
-                    if let Some(child) = resolve_relative(&directory_of(&file), literal)
+                    let child = if declaration.block_inline.is_empty() {
+                        resolve_relative(&directory_of(&file), literal)
+                    } else {
+                        nested_block_target(&directory, declaration)
+                    };
+                    if let Some(child) = child
                         && index.files.contains_key(&child)
                     {
                         pending.push((child.clone(), directory_of(&child)));
@@ -1618,6 +1897,28 @@ fn default_candidates(directory: &Path, name: &str) -> [PathBuf; 2] {
     ]
 }
 
+/// The file a block-level literal `#[path]` inside inline modules names
+/// (#19984): the literal read below `<module directory>/<inline modules>/`.
+/// `None` for any other declaration or a literal that does not resolve.
+fn nested_block_target(
+    module_directory: &Path,
+    declaration: &ModuleDeclarationFact,
+) -> Option<PathBuf> {
+    let ModulePathTarget::Literal(literal) = &declaration.path_target else {
+        return None;
+    };
+    if declaration.block_inline.is_empty() {
+        return None;
+    }
+    let base = declaration
+        .block_inline
+        .iter()
+        .fold(module_directory.to_path_buf(), |base, segment| {
+            base.join(segment)
+        });
+    resolve_relative(&base, literal)
+}
+
 /// Resolves declarations against all directory anchors of their source file.
 struct DeclarationResolver<'index> {
     index: &'index RustIndex,
@@ -1638,6 +1939,29 @@ impl DeclarationResolver<'_> {
     ) -> DeclarationTargets {
         match &declaration.path_target {
             ModulePathTarget::Unknown => DeclarationTargets::Unresolvable,
+            ModulePathTarget::Literal(_) if !declaration.block_inline.is_empty() => {
+                // In a block inside an inline module the literal is read
+                // below the file's module directory (#19984), the directory
+                // default children resolve from.
+                let Some(directories) = self.directory_anchors.get(physical_file) else {
+                    return DeclarationTargets::Unresolvable;
+                };
+                let indexed = directories
+                    .iter()
+                    .filter_map(|directory| nested_block_target(directory, declaration))
+                    .filter(|candidate| self.index.files.contains_key(candidate))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                if directories.len() > 1 && !indexed.is_empty() {
+                    return DeclarationTargets::Ambiguous(indexed);
+                }
+                match indexed.as_slice() {
+                    [] => DeclarationTargets::Unresolvable,
+                    [single] => DeclarationTargets::Exact(single.clone()),
+                    [..] => DeclarationTargets::Ambiguous(indexed.clone()),
+                }
+            }
             ModulePathTarget::Literal(literal) => {
                 match resolve_relative(&directory_of(physical_file), literal) {
                     Some(child) if self.index.files.contains_key(&child) => {
@@ -1962,6 +2286,7 @@ impl ContextResolver<'_> {
                     declaration: edge.declaration,
                     line: edge.line,
                     requires_test: edge.requires_test,
+                    block_level: edge.block_level,
                 });
                 if provenance.earliest_unresolved_reason.is_none() {
                     provenance.earliest_unresolved_reason = context.unresolved_reason();
@@ -1992,6 +2317,7 @@ impl ContextResolver<'_> {
                     // parent/child pair.
                     line: 0,
                     requires_test,
+                    block_level: false,
                 });
                 // The gate resolves the verdict, but an unresolved edge in
                 // the ancestry still happened: keep naming it.
@@ -2030,6 +2356,7 @@ impl ContextResolver<'_> {
                     declaration: "include!".to_string(),
                     line: 0,
                     requires_test: include_verdict.unwrap_or(false),
+                    block_level: false,
                 });
                 provenance.edges.append(&mut edges);
                 match (module_verdict, include_verdict) {
@@ -2041,6 +2368,7 @@ impl ContextResolver<'_> {
                             declaration: edge.declaration,
                             line: edge.line,
                             requires_test: edge.requires_test,
+                            block_level: edge.block_level,
                         });
                         let context = if module_test {
                             Context::RequiresTest

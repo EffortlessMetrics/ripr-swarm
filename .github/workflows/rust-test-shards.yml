@@ -32,7 +32,12 @@ jobs:
   rust-test-shard:
     name: Rust tests shard ${{ matrix.shard }} of 2
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 154 merge-group runs on 2026-12-17: a green shard took a median 48 and at
+    # most 59.2 minutes, so the former 60 minute limit sat on the slowest green
+    # run. 90 covers the build step's 45 plus the slowest observed test step
+    # (24.5) and the remaining steps (at most 10.8) with margin, and stays
+    # under the hosted gates job's 120 (#19632).
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: read
@@ -118,6 +123,18 @@ jobs:
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
 
+      # #19809: on runner image 20261214 shard 1 ran out of disk. Its test
+      # build, guide help, xtask copy and the separate lang-perl library build
+      # left 51 MB free, and the linker died with SIGBUS or the runner agent
+      # could not write its own log. Remove preinstalled SDKs no step here
+      # uses (Android, .NET, Haskell, Swift, CodeQL). It only adds disk; every
+      # build and test stays as it is, and a failed removal only warns.
+      - name: Free runner disk for the test build
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#19809)"
+          df -h /
+
       # Hosted shard losses ("runner received a shutdown signal", exit 143, or "lost
       # communication") happened inside the test-profile compile of
       # `cargo nextest run --workspace`, which builds the `ripr` lib test and the
@@ -158,9 +175,16 @@ jobs:
         with:
           predecessors: 'true'
 
+      # The limit is a hang guard, not a budget. 116 green builds in 154
+      # merge-group runs on 2026-12-17 took 16.6 to 27.8 minutes (median 22.4, 95th
+      # percentile 27.2), and a build that reached the former 30 minute limit
+      # ejected its queue entry with no source failure (#19632): the same
+      # composition's sibling shard built in 22 to 26 minutes in each of the three
+      # recorded cases. The job
+      # limit above moves with this one.
       - name: Build the test binaries one memory-heavy crate at a time
         id: dependency-build
-        timeout-minutes: 30
+        timeout-minutes: 45
         env:
           CARGO_BUILD_JOBS: "3"
         run: |
@@ -445,6 +469,49 @@ jobs:
           sparse-checkout: /tools/ci/shard-verifier-artifact.py
           sparse-checkout-cone-mode: false
 
+      - name: Classify shards never started after queue supersession
+        id: shards-never-started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          state=unknown
+          frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-shard-jobs.XXXXXX" 2>/dev/null) || frame=
+          if [ -n "$frame" ]; then
+            if timeout --kill-after=1s 10s gh api --hostname github.com \
+              "repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" > "$frame" 2>/dev/null; then
+              bytes=$(wc -c < "$frame" 2>/dev/null) || bytes=999999999
+              [ "$bytes" -le 1048576 ] && observed=$(jq -r '
+                def invalid_job:
+                  type != "object" or
+                  (.name | type) != "string" or
+                  (.steps | type) != "array" or
+                  any(.steps[]; type != "object" or (.name | type) != "string" or (has("conclusion") | not) or (.conclusion != null and (.conclusion | type) != "string"));
+                def guard_failed:
+                  any(.steps[]; ((.name | startswith("Check native queue group")) and .conclusion == "failure"));
+                def test_steps:
+                  [.steps[] | select(.name | startswith("Required Rust tests (shard"))];
+                if (.total_count | type) != "number" or
+                  (.jobs | type) != "array" or
+                  .total_count > (.jobs | length) or
+                  any(.jobs[]; invalid_job)
+                then "unknown"
+                else
+                  [.jobs[] | select(.name | test("Rust tests shard [12] of 2$"))] as $shards |
+                  if ($shards | length) != 2 then "unknown"
+                  elif all($shards[]; guard_failed and ((test_steps | length) == 0 or all(test_steps[]; .conclusion == "skipped"))) then "never_started"
+                  else "started_or_unproven" end
+                end
+              ' "$frame" 2>/dev/null) || observed=
+              [ -z "$observed" ] || state=$observed
+            fi
+            rm -f -- "$frame" 2>/dev/null || true
+          fi
+          printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" = never_started ]; then
+            echo 'Both shard producers were withheld by the native queue supersession guard before the required test step; missing shard artifacts are not a shard-cover failure.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # No toolchain or cache here: the verifier is the xtask binary shard 1 built
       # from this same checkout, so this job never compiles anything.
       # A partial "re-run failed jobs" uploads fresh artifacts only for the
@@ -454,6 +521,7 @@ jobs:
       # verifying one (its run-context check binds the choice to this run,
       # checkout, and partition).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         with:
           pattern: ${{ inputs.artifact-name }}-nextest-shard-*
           path: shards
@@ -474,6 +542,7 @@ jobs:
       # files; a partial re-run is disclosed as `verified_attempts` in the
       # combined context.
       - name: Check the shards are a complete, disjoint, green cover
+        if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_PREFIX: ${{ inputs.artifact-name }}
@@ -496,7 +565,7 @@ jobs:
           cat target/nextest/ci/shards-summary.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload combined test results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.shards-never-started.outputs.state != 'never_started' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}-nextest-${{ github.run_attempt }}

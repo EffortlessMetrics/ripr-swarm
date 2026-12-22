@@ -23,6 +23,7 @@ use crate::output::markdown::powershell_command;
 use crate::output::path::display_path;
 use crate::output::pilot::ranking::{top_actionable_seams, withheld_static_limitations};
 use crate::output::python_repair_card::PythonRepairCard;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod framework_snapshot;
@@ -144,6 +145,7 @@ fn python_repair_card() -> PythonRepairCard {
         verify_command:
             "pytest tests/test_pricing.py::test_calculate_discount_above_threshold".to_string(),
         verify_cwd: None,
+        project_verify: None,
         verify_command_confidence: "high".to_string(),
         receipt_command: None,
         receipt_status: "unavailable_until_python_gap_ledger".to_string(),
@@ -220,6 +222,7 @@ fn classified_with(
             missing_discriminators,
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -617,6 +620,7 @@ fn pilot_summary_discloses_the_repo_exposure_byte_bound_and_only_then() -> Resul
         Some((1, crate::analysis::SeamLimitSource::Configured)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("one entry over a one-byte budget must be cut")?;
     let artifacts = pilot_artifacts();
@@ -2041,6 +2045,47 @@ fn suggested_retry_timeout_ms_floors_doubles_caps_and_never_shrinks() {
 }
 
 #[test]
+fn complete_summary_discloses_an_automatic_timeout_extension() -> Result<(), String> {
+    let artifacts = pilot_artifacts();
+    let entries = [];
+    let extended = PilotSummaryContext {
+        timeout_ms: 270_000,
+        timeout_extension_ms: 240_000,
+        ..pilot_context(&artifacts)
+    };
+    let terminal = render_pilot_terminal(&entries, extended);
+    let md = render_pilot_summary_md(&entries, extended);
+    let json = render_pilot_summary_json(&entries, extended);
+    let label = "270000 ms (30000 default + 240000 automatic extension)";
+    assert!(
+        terminal.contains(&format!("  timeout: {label}\n")),
+        "{terminal}"
+    );
+    assert!(md.contains(&format!("- Timeout: {label}\n")), "{md}");
+    let parsed: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|err| format!("complete pilot JSON must parse: {err}\n{json}"))?;
+    assert_eq!(parsed["timeout_ms"], 270_000);
+    assert_eq!(parsed["timeout_extension_ms"], 240_000);
+
+    let explicit = PilotSummaryContext {
+        timeout_ms: 270_000,
+        timeout_extension_ms: 0,
+        ..pilot_context(&artifacts)
+    };
+    let explicit_md = render_pilot_summary_md(&entries, explicit);
+    let explicit_json = render_pilot_summary_json(&entries, explicit);
+    assert!(
+        explicit_md.contains("- Timeout: 270000 ms\n"),
+        "an explicit 270s budget keeps the plain control wording:\n{explicit_md}"
+    );
+    assert!(
+        !explicit_json.contains("timeout_extension_ms"),
+        "an explicit budget has no automatic extension to disclose:\n{explicit_json}"
+    );
+    Ok(())
+}
+
+#[test]
 fn timeout_summary_after_default_extension_names_the_default_and_caps_retry() {
     let artifacts = pilot_artifacts();
     let context = PilotSummaryContext {
@@ -2377,6 +2422,7 @@ fn why_line_uses_static_discriminator_summary_when_no_missing_discriminator() {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::WeaklyGripped,
@@ -2404,6 +2450,7 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::Opaque,

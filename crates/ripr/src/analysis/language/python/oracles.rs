@@ -1,4 +1,5 @@
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
+use super::suppress_binding::SuppressSpelling;
 use super::{
     KnownEqualityLibrary, PythonAssertion, PythonKnownEqualityHelper, PythonOracleShape,
     expr_full_name,
@@ -86,16 +87,26 @@ fn collect_assertions(
             Stmt::With(with_stmt) => {
                 let after = &statements[index + 1..];
                 collect_with_item_assertions(&with_stmt.items, &with_stmt.body, after, source, out);
-                let first = out.len();
-                collect_assertions(&with_stmt.body, source, loops, almost_receiver, out);
-                forget_known_equality_helpers(&mut out[first..]);
+                collect_with_body_assertions(
+                    &with_stmt.items,
+                    &with_stmt.body,
+                    source,
+                    loops,
+                    almost_receiver,
+                    out,
+                );
             }
             Stmt::AsyncWith(with_stmt) => {
                 let after = &statements[index + 1..];
                 collect_with_item_assertions(&with_stmt.items, &with_stmt.body, after, source, out);
-                let first = out.len();
-                collect_assertions(&with_stmt.body, source, loops, almost_receiver, out);
-                forget_known_equality_helpers(&mut out[first..]);
+                collect_with_body_assertions(
+                    &with_stmt.items,
+                    &with_stmt.body,
+                    source,
+                    loops,
+                    almost_receiver,
+                    out,
+                );
             }
             Stmt::Try(try_stmt) => {
                 let first = out.len();
@@ -331,14 +342,173 @@ fn collect_try_body_assertions(
         // Retain assertion-like evidence without claiming either a gap or a
         // discriminator. Reuse the opaque-oracle path, also used for replaced
         // unittest oracles; do not let later specialized reads restore credit.
-        for assertion in &mut out[first..] {
-            assertion.oracle_kind = OracleKind::Unknown;
-            assertion.oracle_strength = OracleStrength::Unknown;
-            assertion.oracle_shape = PythonOracleShape::UnknownCustomHelper;
-            assertion.bare_bool_call = None;
-            assertion.known_equality_helper = None;
-            assertion.owner_exact_callee = None;
+        make_assertions_unknown(&mut out[first..]);
+    }
+}
+
+fn make_assertions_unknown(assertions: &mut [PythonAssertion]) {
+    for assertion in assertions {
+        assertion.oracle_kind = OracleKind::Unknown;
+        assertion.oracle_strength = OracleStrength::Unknown;
+        assertion.oracle_shape = PythonOracleShape::UnknownCustomHelper;
+        assertion.bare_bool_call = None;
+        assertion.known_equality_helper = None;
+        assertion.owner_exact_callee = None;
+    }
+}
+
+/// What a `with` body's assertions are worth, from the items' context managers
+/// (#17971). Ordered weakest first so the strictest item decides.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WithBodyCredit {
+    /// `suppress(AssertionError)`, `raises(AssertionError)` or a base class: a
+    /// failing assertion is swallowed or required, so the body observes nothing.
+    Swallowed,
+    /// The caught type is not a bounded name: neither a gap nor a discriminator.
+    Unknown,
+    /// `raises(OtherError)`: statements after the first one that can raise
+    /// never run, so only that prefix is read.
+    UntilFirstRaise,
+    /// Any other context manager does not swallow an assertion failure.
+    Full,
+}
+
+fn with_item_credit(item: &ast::WithItem, source: &SourceText<'_>) -> WithBodyCredit {
+    let Expr::Call(call) = &item.context_expr else {
+        // `cm = suppress(AssertionError)` then `with cm:` swallows too.
+        return match expr_full_name(&item.context_expr)
+            .map(|name| source.suppress_bindings().resolve(&name))
+        {
+            Some(SuppressSpelling::Suppress | SuppressSpelling::Unresolved) => {
+                WithBodyCredit::Unknown
+            }
+            _ => WithBodyCredit::Full,
+        };
+    };
+    let Some(name) = expr_full_name(call.func.as_ref()) else {
+        return WithBodyCredit::Full;
+    };
+    // The binding decides, not the spelling: `nullcontext as suppress` lets a
+    // failure out, and `suppress as quiet` swallows it (#17971 review).
+    let is_suppress = match source.suppress_bindings().resolve(&name) {
+        SuppressSpelling::Suppress => true,
+        SuppressSpelling::Unresolved => return WithBodyCredit::Unknown,
+        SuppressSpelling::NotSuppress => false,
+    };
+    let is_raises = name == "pytest.raises"
+        || name == "raises"
+        || is_unittest_receiver(&name, "assertRaises")
+        || is_unittest_receiver(&name, "assertRaisesRegex");
+    if !is_suppress && !is_raises {
+        return WithBodyCredit::Full;
+    }
+    let kinds: Vec<&Expr> = if is_suppress {
+        call.args.iter().collect()
+    } else {
+        call.args
+            .first()
+            .or_else(|| keyword_value(call, "expected_exception"))
+            .into_iter()
+            .collect()
+    };
+    if (kinds.is_empty() && is_raises) || kinds.iter().any(|kind| matches!(kind, Expr::Starred(_)))
+    {
+        return WithBodyCredit::Unknown;
+    }
+    if is_suppress && kinds.is_empty() {
+        return WithBodyCredit::Full;
+    }
+    // A suppressed or expected raise leaves the block, so nothing after the
+    // first statement that can raise runs (#17971).
+    let mut credit = WithBodyCredit::UntilFirstRaise;
+    for kind in kinds {
+        match handler_types::catches(kind, source) {
+            Some(true) => return WithBodyCredit::Swallowed,
+            Some(false) => {}
+            None => credit = credit.min(WithBodyCredit::Unknown),
         }
+    }
+    credit
+}
+
+/// A statement that cannot raise: `pass`, or binding a literal to plain names.
+/// A subscript or attribute target (`d[5] = 1`) and a name value (`x = y`) can
+/// raise, so neither counts.
+fn statement_cannot_raise(stmt: &Stmt) -> bool {
+    let literal = |value: &Expr| matches!(value, Expr::Constant(_));
+    match stmt {
+        Stmt::Pass(_) => true,
+        Stmt::Assign(assign) => {
+            assign
+                .targets
+                .iter()
+                .all(|target| matches!(target, Expr::Name(_)))
+                && literal(assign.value.as_ref())
+        }
+        Stmt::AnnAssign(assign) => {
+            matches!(assign.target.as_ref(), Expr::Name(_))
+                && assign.value.as_deref().is_some_and(literal)
+        }
+        _ => false,
+    }
+}
+
+/// A statement whose body runs further statements. When one of these is the
+/// first that can raise, which of its nested statements run before the raise
+/// is unknown, so none of its assertions are read.
+fn statement_is_compound(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::If(_)
+            | Stmt::For(_)
+            | Stmt::AsyncFor(_)
+            | Stmt::While(_)
+            | Stmt::Try(_)
+            | Stmt::TryStar(_)
+            | Stmt::With(_)
+            | Stmt::AsyncWith(_)
+            | Stmt::Match(_)
+            | Stmt::FunctionDef(_)
+            | Stmt::AsyncFunctionDef(_)
+            | Stmt::ClassDef(_)
+    )
+}
+
+fn collect_with_body_assertions(
+    items: &[ast::WithItem],
+    body: &[Stmt],
+    source: &SourceText<'_>,
+    loops: &[String],
+    almost_receiver: Option<&str>,
+    out: &mut Vec<PythonAssertion>,
+) {
+    let credit = items
+        .iter()
+        .map(|item| with_item_credit(item, source))
+        .min()
+        .unwrap_or(WithBodyCredit::Full);
+    let body = match credit {
+        WithBodyCredit::Swallowed => return,
+        WithBodyCredit::UntilFirstRaise => {
+            let end = body
+                .iter()
+                .position(|stmt| !statement_cannot_raise(stmt))
+                .map_or(body.len(), |at| {
+                    if statement_is_compound(&body[at]) {
+                        at
+                    } else {
+                        at + 1
+                    }
+                });
+            &body[..end]
+        }
+        WithBodyCredit::Unknown | WithBodyCredit::Full => body,
+    };
+    let first = out.len();
+    collect_assertions(body, source, loops, almost_receiver, out);
+    forget_known_equality_helpers(&mut out[first..]);
+    if credit == WithBodyCredit::Unknown {
+        make_assertions_unknown(&mut out[first..]);
     }
 }
 
@@ -740,6 +910,7 @@ fn assertion_from_assert(
         bare_bool_call: bare_bool_call(assert_stmt.test.as_ref(), source),
         known_equality_helper: None,
         owner_exact_callee,
+        stock_unittest_receiver: false,
     }
 }
 
@@ -752,6 +923,7 @@ fn bare_bool_call(expr: &Expr, source: &SourceText<'_>) -> Option<super::PythonB
     match expr {
         Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => {
             literal_bool_call(unary.operand.as_ref(), true, source)
+                .or_else(|| method_bool_call(unary.operand.as_ref(), true, source))
         }
         // `assert f(lit) is True` / `is False` (#13620): identity with a bool
         // literal pins the same value `== True` / `== False` does, once the
@@ -782,9 +954,9 @@ fn bare_bool_call(expr: &Expr, source: &SourceText<'_>) -> Option<super::PythonB
             };
             literal_bool_call(call, !expected, source)
         }
-        Expr::Call(call) => {
-            unittest_bool_call(call, source).or_else(|| literal_bool_call(expr, false, source))
-        }
+        Expr::Call(call) => unittest_bool_call(call, source)
+            .or_else(|| literal_bool_call(expr, false, source))
+            .or_else(|| method_bool_call(expr, false, source)),
         other => literal_bool_call(other, false, source),
     }
 }
@@ -837,6 +1009,21 @@ fn unittest_bool_call(
         .then_some(bool_call)
 }
 
+/// `self.assertTrue/assertFalse/assertIs(..)` whose own class visibly keeps
+/// unittest's methods. Asked only for those names: the first ask parses the
+/// file.
+fn stock_unittest_truthiness_receiver(call: &ast::ExprCall, source: &SourceText<'_>) -> bool {
+    let Some(name) = expr_full_name(call.func.as_ref()) else {
+        return false;
+    };
+    ["assertTrue", "assertFalse", "assertIs"]
+        .into_iter()
+        .any(|method| is_unittest_receiver(&name, method))
+        && source
+            .standard_unittest_receivers(stock_receivers::stock_unittest_receivers)
+            .at(usize::from(call.range.start()))
+}
+
 fn literal_bool_call(
     inner: &Expr,
     negated: bool,
@@ -848,6 +1035,15 @@ fn literal_bool_call(
     let Expr::Name(callee) = call.func.as_ref() else {
         return None;
     };
+    literal_bool_call_args(call, callee.id.as_str(), negated, source)
+}
+
+fn literal_bool_call_args(
+    call: &ast::ExprCall,
+    callee: &str,
+    negated: bool,
+    source: &SourceText<'_>,
+) -> Option<super::PythonBareBoolCall> {
     if !call.keywords.is_empty()
         || !call
             .args
@@ -857,7 +1053,7 @@ fn literal_bool_call(
         return None;
     }
     Some(super::PythonBareBoolCall {
-        callee: callee.id.to_string(),
+        callee: callee.to_string(),
         call_text: text_for_range(source, call.range).trim().to_string(),
         bool_arguments: call
             .args
@@ -880,7 +1076,56 @@ fn literal_bool_call(
             })
             .collect(),
         names_settled: false,
+        receiver: None,
     })
+}
+
+/// `assert recv.m(lit, ..)` where `recv` is an inline `Cls(..)` or a plain
+/// local name (#18687). Whether the receiver provably is a `Cls` and the method
+/// returns `bool` is decided later (`bool_oracle/method.rs`).
+fn method_bool_call(
+    inner: &Expr,
+    negated: bool,
+    source: &SourceText<'_>,
+) -> Option<super::PythonBareBoolCall> {
+    let Expr::Call(call) = inner else {
+        return None;
+    };
+    let Expr::Attribute(method) = call.func.as_ref() else {
+        return None;
+    };
+    let receiver = match method.value.as_ref() {
+        Expr::Call(constructor) => match constructor.func.as_ref() {
+            Expr::Name(class) if is_literal_constructor_call(constructor) => {
+                super::PythonBoolReceiver {
+                    class: class.id.to_string(),
+                    local: None,
+                    settled: true,
+                }
+            }
+            _ => return None,
+        },
+        Expr::Name(local) => super::PythonBoolReceiver {
+            class: String::new(),
+            local: Some(local.id.to_string()),
+            settled: false,
+        },
+        _ => return None,
+    };
+    let mut bool_call = literal_bool_call_args(call, method.attr.as_str(), negated, source)?;
+    bool_call.receiver = Some(receiver);
+    Some(bool_call)
+}
+
+/// Whether every constructor argument is a literal (`is_literal_argument`), with
+/// no `*args` or `**kwargs`: a fake or fixture argument may change what the
+/// receiver's attributes hold (#18687).
+pub(super) fn is_literal_constructor_call(call: &ast::ExprCall) -> bool {
+    call.args.iter().all(is_literal_argument)
+        && call
+            .keywords
+            .iter()
+            .all(|keyword| keyword.arg.is_some() && is_literal_argument(&keyword.value))
 }
 
 /// A number, string, bool or `None` literal, with an optional sign on a number.
@@ -987,6 +1232,7 @@ fn assertion_from_expr(
             bare_bool_call: None,
             known_equality_helper: None,
             owner_exact_callee: None,
+            stock_unittest_receiver: false,
         });
     }
     let gate_text = compared_operands(call)
@@ -1028,6 +1274,7 @@ fn assertion_from_expr(
             .then(|| known_equality_candidate(call, source))
             .flatten(),
         owner_exact_callee: None,
+        stock_unittest_receiver: stock_unittest_truthiness_receiver(call, source),
     })
 }
 

@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"status_code = 200 if self.healthy else 503","line":6}
       ],
-      "evidence": ["owner: StatusView.get", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_views.py", "suggested_test_name: test_unrelated_client_get", "suggested_test_node_id: tests/test_views.py::test_unrelated_client_get", "suggested_verify_command: python -m pytest tests/test_views.py::test_unrelated_client_get", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_unrelated_client_get)", "test_verify_command: python -m pytest tests/test_views.py::test_unrelated_client_get (test_unrelated_client_get)", "related_test_relation: syntactic_call (test_unrelated_client_get)", "test_oracle: exact_value strong (test_unrelated_client_get)", "test_oracle_shape: status_code_assertion (test_unrelated_client_get)"],
+      "evidence": ["owner: StatusView.get", "owner_kind: method", "test_framework: pytest (test_unrelated_client_get)", "test_verify_command: python -m pytest tests/test_views.py::test_unrelated_client_get (test_unrelated_client_get)", "related_test_relation: syntactic_call (test_unrelated_client_get)", "test_oracle: exact_value strong (test_unrelated_client_get)", "test_oracle_shape: status_code_assertion (test_unrelated_client_get)"],
       "missing": ["A strong Python oracle reaches `get`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -85,13 +85,6 @@
           "oracle": "assert response.status_code == 200"
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_views.py",
-        "suggested_test_name": "test_unrelated_client_get",
-        "suggested_test_node_id": "tests/test_views.py::test_unrelated_client_get",
-        "verify_command": "python -m pytest tests/test_views.py::test_unrelated_client_get",
-        "verify_command_confidence": "high"
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",

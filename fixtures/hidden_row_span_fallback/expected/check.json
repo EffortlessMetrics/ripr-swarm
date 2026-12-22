@@ -49,8 +49,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"read limit exceeded\");","line":3}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:c71c6b41;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:c71c6b41;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -93,7 +93,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -125,7 +125,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -176,8 +176,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"write limit exceeded\");","line":6}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=6;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:edfdf851;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=6;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:edfdf851;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -220,7 +220,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -252,7 +252,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -303,8 +303,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"connect limit exceeded\");","line":9}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=9;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:b3ca8e4b;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=9;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:b3ca8e4b;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -347,7 +347,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -379,7 +379,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -430,8 +430,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"idle limit exceeded\");","line":12}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=12;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:e73535f4;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=12;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:e73535f4;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -474,7 +474,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -506,7 +506,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -557,8 +557,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"retry limit exceeded\");","line":15}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=15;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:4de4af75;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=15;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:4de4af75;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -601,7 +601,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -633,7 +633,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -684,8 +684,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"burst limit exceeded\");","line":18}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=18;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:9048dd58;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=18;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:9048dd58;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -728,7 +728,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -760,7 +760,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -811,8 +811,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"flush limit exceeded\");","line":21}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=21;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:963448c8;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=21;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:963448c8;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -855,7 +855,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -887,7 +887,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -938,8 +938,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"sync limit exceeded\");","line":24}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=24;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:44074a4c;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=24;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:44074a4c;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -982,7 +982,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -1014,7 +1014,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -1065,8 +1065,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"open limit exceeded\");","line":27}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=27;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:b1f7586f;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=27;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:b1f7586f;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -1109,7 +1109,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -1141,7 +1141,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -1192,8 +1192,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"close limit exceeded\");","line":30}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=30;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:b4cb9ccc;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=30;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:b4cb9ccc;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -1236,7 +1236,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -1268,7 +1268,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -1319,8 +1319,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"seek limit exceeded\");","line":33}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=33;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:873e8038;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=33;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:873e8038;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -1363,7 +1363,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -1395,7 +1395,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
@@ -1446,8 +1446,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"poll limit exceeded\");","line":36}
       ],
-      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=36;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:42193050;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: check", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/limits.ts;line=36;kind=typescript_preview_probe;source_id=probe:src_limits.ts:typescript_preview:42193050;owner=check", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `check(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -1490,7 +1490,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -1522,7 +1522,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",

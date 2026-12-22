@@ -14,6 +14,13 @@ fn changed(path: &str) -> ChangedFile {
     }
 }
 
+fn mock_specifiers(mocks: &Shared<TypeScriptMockRegistration>) -> Vec<String> {
+    mocks
+        .iter()
+        .map(|mock| mock.specifier().to_string())
+        .collect()
+}
+
 pub(super) fn test_owner(name: &str, file: &str) -> TypeScriptOwner {
     TypeScriptOwner {
         name: name.to_string(),
@@ -157,6 +164,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
+        stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
@@ -165,6 +173,8 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
@@ -439,8 +449,31 @@ fn assert_static_limit(finding: &Finding, kind: StaticLimitKind, expected_text: 
         finding.missing
     );
     let recommended = finding.recommended_next_step.as_deref().unwrap_or_default();
+    // #17401: the next step is user-facing guidance, never the analyzer's
+    // own repair route ("add ... support"). Limits raised from the changed
+    // production code say a test cannot clear them (#17693) instead of
+    // asking for a test that may already exist; a mocked module keeps the
+    // shared test-shaped guidance, which a test change can settle.
+    let production_side = matches!(
+        kind,
+        StaticLimitKind::DynamicDispatch
+            | StaticLimitKind::Metaprogramming
+            | StaticLimitKind::DecoratorIndirection
+            | StaticLimitKind::MissingImportGraph
+    );
+    // Pinned as literal text, not only compared with the shared owner, so a
+    // regression in `next_step_for_language` itself still goes red here.
+    let guidance_ok = if production_side {
+        recommended.contains("Check by hand that a test")
+            && recommended.contains("a test cannot clear this limit, because")
+            && !recommended.contains(kind.next_step().trim_end_matches('.'))
+    } else {
+        recommended.contains(kind.next_step().trim_end_matches('.'))
+    };
     assert!(
-        recommended.contains(expected_text) && recommended.contains("Repair route:"),
+        recommended.contains(expected_text)
+            && guidance_ok
+            && !recommended.contains("Repair route:"),
         "expected limitation-oriented next step for {expected_text:?}, got {recommended:?}"
     );
     assert!(finding.activation.missing_discriminators.is_empty());
@@ -7793,9 +7826,11 @@ test("alpha", () => {
     let tests = extract_tests(Path::new("tests/lib.test.ts"), source);
     assert_eq!(tests.len(), 1);
     assert_eq!(
-        tests[0].mocks_in_file,
+        mock_specifiers(&tests[0].mocks_in_file),
         vec!["./api".to_string(), "./logger".to_string()]
     );
+    assert_eq!(tests[0].mocks_in_file[0].line, 3);
+    assert_eq!(tests[0].mocks_in_file[1].line, 4);
 }
 
 #[test]
@@ -7808,7 +7843,11 @@ test("alpha", () => {
 "#;
     let tests = extract_tests(Path::new("tests/lib.test.ts"), source);
     assert_eq!(tests.len(), 1);
-    assert_eq!(tests[0].mocks_in_file, vec!["./repository".to_string()]);
+    assert_eq!(
+        mock_specifiers(&tests[0].mocks_in_file),
+        vec!["./repository".to_string()]
+    );
+    assert_eq!(tests[0].mocks_in_file[0].line, 2);
 }
 
 #[test]
@@ -7828,7 +7867,7 @@ test("alpha", () => {
     let tests = extract_tests(Path::new("tests/lib.test.ts"), source);
     assert_eq!(tests.len(), 1);
     assert_eq!(
-        tests[0].mocks_in_file,
+        mock_specifiers(&tests[0].mocks_in_file),
         vec!["./repository".to_string(), "./service".to_string()]
     );
 }
@@ -7876,7 +7915,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             file: PathBuf::from("tests/lib.test.ts"),
             line: 1,
             body_text: "applyDiscount(1, 2)".to_string(),
-            mocks_in_file: vec!["./api".to_string()].into(),
+            mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
             imports_in_file: vec![TypeScriptImport {
                 source: "../src/lib".to_string(),
                 imported: Some("applyDiscount".to_string()),
@@ -7892,7 +7931,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             file: PathBuf::from("tests/lib.test.ts"),
             line: 2,
             body_text: "applyDiscount(3, 4)".to_string(),
-            mocks_in_file: vec!["./api".to_string()].into(),
+            mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
             imports_in_file: vec![TypeScriptImport {
                 source: "../src/lib".to_string(),
                 imported: Some("applyDiscount".to_string()),
@@ -8043,9 +8082,10 @@ fn owner_line_context_enumerates_relation_index_once_for_named_limitations() -> 
 fn reference_mock_paths(candidates: &[TypeScriptRelatedCandidate<'_>]) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     for candidate in candidates {
-        for path in &candidate.test.mocks_in_file {
+        for mock in &candidate.test.mocks_in_file {
+            let path = mock.specifier();
             if !paths.iter().any(|existing| existing == path) {
-                paths.push(path.clone());
+                paths.push(path.to_string());
             }
         }
     }
@@ -8084,7 +8124,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         body_text: "applyDiscount(1, 2)".to_string(),
         mocks_in_file: mocks
             .iter()
-            .map(|path| path.to_string())
+            .map(|path| TypeScriptMockRegistration::for_test_specifier(*path))
             .collect::<Vec<_>>()
             .into(),
         imports_in_file: vec![TypeScriptImport {
@@ -8195,7 +8235,7 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
         file: PathBuf::from("tests/other.test.ts"),
         line: 1,
         body_text: "otherHelper()".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
     let paths = collect_related_mock_paths(
@@ -8239,7 +8279,7 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
         file: PathBuf::from("tests/cart.test.ts"),
         line: 1,
         body_text: "expect(order.applyDiscount(50)).toBe(40);".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
     let paths = collect_related_mock_paths(
@@ -8284,7 +8324,7 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
         body_text: "applyDiscount(50, 100)".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
     let finding = classify_change(
@@ -8370,7 +8410,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         file: pkg_b.join("tests").join("work.test.ts"),
         line: 1,
         body_text: "doWork();".to_string(),
-        mocks_in_file: vec!["./work".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./work")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
 
@@ -8488,7 +8528,12 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
         body_text: "applyDiscount(50, 100)".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::new(
+            "./api",
+            PathBuf::from("tests/lib.test.ts"),
+            3,
+        )]
+        .into(),
         ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
@@ -8529,7 +8574,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
     );
     assert_evidence_contains(
         &finding,
-        "typescript_limitation_sample: typescript_mock_only_observer at src/lib.ts:2",
+        "typescript_limitation_sample: typescript_mock_only_observer at tests/lib.test.ts:3",
     );
     assert_evidence_contains(
         &finding,
@@ -13375,10 +13420,10 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
 }
 
 /// RIPR-SPEC-0099 test 2 — DEFAULT-OFF CONTROL:
-/// Identical setup, alias_map=None (flag OFF) → stays `no_static_path`,
-/// BUT the `typescript_path_alias_unresolved` disclosure limitation IS emitted.
+/// Identical setup, alias_map=None (flag OFF) → reads `static_unknown` when the
+/// alias gap names the owner (#16971), with the disclosure limitation present.
 #[test]
-fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> Result<(), String> {
+fn tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure() -> Result<(), String> {
     let owner = TypeScriptOwner {
         name: "applyDiscount".to_string(),
         file: PathBuf::from("src/owner.ts"),
@@ -13419,7 +13464,7 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
     let all_owners = [owner];
     let all_tests = [test];
 
-    // Flag OFF (no alias map) → alias cannot resolve → no_static_path.
+    // Flag OFF (no alias map) → alias cannot resolve → static_unknown (#16971).
     let finding = classify_change(
         Path::new("src/owner.ts"),
         1,
@@ -13434,8 +13479,8 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
 
     assert_eq!(
         finding.class,
-        ExposureClass::NoStaticPath,
-        "flag OFF: expected NoStaticPath (alias not resolved), got {:?}",
+        ExposureClass::StaticUnknown,
+        "flag OFF: expected StaticUnknown (unresolved owner import), got {:?}",
         finding.class
     );
     assert!(
@@ -13451,13 +13496,13 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
     Ok(())
 }
 
-/// #4550: when the only test that plausibly reaches the owner imports it
-/// through an alias ripr did not resolve, the no-reach `missing` summary and
-/// next step name that import and the limitation's own recovery instead of
-/// claiming no test references the owner. A finding without the limitation
-/// keeps the generic text. The class stays `no_static_path` either way.
+/// #4550 / #16971: when the only test that plausibly reaches the owner imports it
+/// through an alias ripr did not resolve, the `missing` summary and the
+/// `static_unknown` preview advisory name that import, the specifier, and the
+/// limitation's own recovery instead of claiming no test references the owner.
+/// A finding without the limitation keeps the generic no-reach text.
 #[test]
-fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), String> {
+fn unresolved_alias_import_names_import_in_static_limit_next_step() -> Result<(), String> {
     let owner = TypeScriptOwner {
         name: "applyDiscount".to_string(),
         file: PathBuf::from("src/owner.ts"),
@@ -13515,7 +13560,7 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
         "applyDiscount",
         "const result = applyDiscount(100, 10);\nexpect(result).toBe(90);",
     )])?;
-    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_evidence_contains(
         &finding,
         "typescript_limitation: typescript_path_alias_unresolved",
@@ -13543,9 +13588,12 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
         .as_deref()
         .ok_or("expected a next step")?;
     assert!(
-        next.contains("test `discounts` imports `applyDiscount` through `@/owner`")
+        next.starts_with(
+            "TypeScript preview advisory: test `discounts` imports `applyDiscount` through non-relative specifier `@/owner`, which ripr did not resolve"
+        ) && next.contains("alias resolution is not enabled")
+            && next.contains("`[typescript] resolve_tsconfig_paths` is false in ripr.toml")
             && next.contains("set `[typescript] resolve_tsconfig_paths = true` for credit"),
-        "next step must name the import and the recovery, got: {next}"
+        "next step must name the import, specifier, and recovery, got: {next}"
     );
 
     // Negative control: a test that neither imports nor calls the owner
@@ -13929,8 +13977,8 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
 
     assert_eq!(
         finding.class,
-        ExposureClass::NoStaticPath,
-        "ambiguous (multi-entry): expected NoStaticPath (fail-closed), got {:?}",
+        ExposureClass::StaticUnknown,
+        "ambiguous (multi-entry): expected StaticUnknown (fail-closed alias gap), got {:?}",
         finding.class
     );
     // Disclosure limitation must be emitted even when flag ON but alias ambiguous.
@@ -16355,6 +16403,80 @@ fn spec_0027_guard_without_comparison_is_not_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// #19531: only the two strong-but-untied readings carry the marker that
+/// demotes them to a possible gap: an unrecognised line shape and an
+/// unwitnessed boundary with no named input. A boundary whose missing input
+/// is named, and a reading the related test discriminates, do not. The
+/// change-specific-reason control is the unchanged `warning` golden
+/// `typescript_vitest_ternary_boundary_off_input`.
+#[test]
+fn untied_strong_oracle_marker_only_on_the_two_untied_readings() -> Result<(), String> {
+    let marker = |finding: &Finding| {
+        finding
+            .evidence
+            .iter()
+            .filter_map(|line| line.strip_prefix(crate::domain::UNTIED_STRONG_ORACLE_PREFIX))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let tests = [exact_value_test("parseLimit", "parseLimit('10')", "10")];
+
+    let shape = classify_boundary_line("parseLimit", "  n.value", &tests)?;
+    assert_eq!(shape.class, ExposureClass::WeaklyExposed);
+    assert!(
+        shape
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("does not recognise the shape of the changed line"),
+        "fixture subject: {}",
+        shape.ripr.reveal.discriminate.summary
+    );
+    assert_eq!(marker(&shape), ["line_shape_unrecognised"]);
+    assert!(crate::domain::is_untied_strong_oracle(&shape));
+
+    let guard = classify_boundary_line("parseLimit", "  if (Number.isNaN(n)) {", &tests)?;
+    assert_eq!(guard.class, ExposureClass::WeaklyExposed);
+    assert!(
+        guard
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("boundary is not statically witnessed"),
+        "fixture subject: {}",
+        guard.ripr.reveal.discriminate.summary
+    );
+    assert_eq!(marker(&guard), ["boundary_unwitnessed"]);
+
+    // A named missing boundary input is a signal-carrying reading.
+    let other = [exact_value_test(
+        "applyDiscount",
+        "applyDiscount(100, 'silver')",
+        "95",
+    )];
+    let named = classify_boundary_line("applyDiscount", "  if (tier === 'gold') {", &other)?;
+    assert_eq!(named.class, ExposureClass::WeaklyExposed);
+    assert!(
+        !named.activation.missing_discriminators.is_empty(),
+        "fixture subject: {:?}",
+        named.ripr.reveal.discriminate.summary
+    );
+    assert!(marker(&named).is_empty(), "{:?}", named.evidence);
+
+    // Discriminated: exposed, no marker.
+    let gold = [exact_value_test(
+        "applyDiscount",
+        "applyDiscount(100, \"gold\")",
+        "90",
+    )];
+    let exposed = classify_boundary_line("applyDiscount", "  if (tier === 'gold') {", &gold)?;
+    assert_eq!(exposed.class, ExposureClass::Exposed);
+    assert!(marker(&exposed).is_empty(), "{:?}", exposed.evidence);
+    Ok(())
+}
+
 /// RIPR-SPEC-0027: an ambiguous-fallback shape is never `exposed`, and
 /// punctuation- or comment-only added lines produce no probe at all.
 #[test]
@@ -16831,7 +16953,7 @@ describe("pricing", () => {
         tests.iter().all(|test| test
             .mocks_in_file
             .iter()
-            .any(|mock| mock == "../src/pricing")),
+            .any(|mock| mock.specifier() == "../src/pricing")),
         "doMock and describe-nested vi.mock must be collected into every test, got {:?}",
         tests
             .iter()
@@ -20639,12 +20761,49 @@ fn changed_enum_member_is_a_limited_finding_not_silence() -> Result<(), String> 
     Ok(())
 }
 
+/// #18443 gives a directly exported namespace function its own qualified owner.
+#[test]
+fn owner_extraction_gap_excludes_exported_namespace_function() -> Result<(), String> {
+    let root = ts_unique_tempdir("owner-exported-namespace")?;
+    let path = "src/geometry.ts";
+    ts_write_file(
+        &root.join(path),
+        "export namespace Pricing {\n  export function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n}\n",
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines(
+            path,
+            &[(4, "      return amount * 0.3;")],
+        )],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let result = result?;
+    assert!(result.findings.iter().any(|finding| {
+        finding.probe.location.line == 4
+            && finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::Pricing.tax"))
+    }));
+    assert!(!result.limitations.iter().any(|limitation| {
+        limitation
+            .bounded_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("typescript_owner_extraction_partial"))
+    }));
+    Ok(())
+}
+
+/// #4104-A still discloses private members, even alongside a supported export.
 #[test]
 fn owner_extraction_gap_discloses_namespace_function() -> Result<(), String> {
     assert_owner_extraction_gap_disclosed(
         "owner-gap-namespace",
         "src/geometry.ts",
-        "export namespace Pricing {\n  export function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n}\n",
+        "export namespace Pricing {\n  function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n  export function publicRate() { return 1; }\n}\n",
         (4, "      return amount * 0.3;"),
         "module/namespace declaration",
     )
@@ -22190,13 +22349,16 @@ mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
 mod commonjs_inline_export_tests;
 mod commonjs_named_class_export_tests;
+mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
+mod computed_module_load_tests;
 mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
 mod default_object_member_tests;
+mod default_parameter_witness_tests;
 mod derived_operand_tests;
 mod direct_comparison_tests;
 mod directory_specifier_tests;
@@ -22206,6 +22368,7 @@ mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;
 mod export_value_alias_tests;
+mod exported_class_entry_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
@@ -22227,9 +22390,11 @@ mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue7507_shadow_tests;
 mod jsx_barrel_render_tests;
+mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
+mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
@@ -22243,6 +22408,7 @@ mod mocked_callee_tests;
 mod module_const_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
+mod module_value_export_reader_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
@@ -22262,6 +22428,7 @@ mod private_method_owner_tests;
 mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
+mod registration_table_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
@@ -22273,6 +22440,7 @@ mod rounding_mode_tests;
 mod runner_test_exclude_tests;
 mod runner_test_include_tests;
 mod scope_receiver_tests;
+mod self_name_import_static_unknown_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
 mod string_length_boundary_tests;
@@ -22328,6 +22496,7 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
         |_| false,
         Some(&map),
         None,
+        None,
     ) else {
         return Err("expected a workspace package import gap".into());
     };
@@ -22348,6 +22517,7 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
         std::slice::from_ref(&other),
         |_| false,
         Some(&map),
+        None,
         None,
     ) else {
         return Err("expected an unrelated bare specifier gap".into());

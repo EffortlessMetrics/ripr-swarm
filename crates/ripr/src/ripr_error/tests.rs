@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "ripr_error"))]
 use super::{RiprError, RiprErrorCategory};
 use crate::core_error::CoreError;
 use std::error::Error;

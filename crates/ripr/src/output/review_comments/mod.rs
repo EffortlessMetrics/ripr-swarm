@@ -106,7 +106,7 @@ pub(crate) fn render_review_comments_json_with_scope(
     analysis_outcome: Option<&AnalysisOutcome>,
 ) -> Result<String, String> {
     let (causal_projection, causal_projection_warning) =
-        load_causal_projection_for_review(context.root);
+        load_causal_projection_for_review(context.root, context.base, context.head);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -351,7 +351,8 @@ pub(crate) fn render_gap_record_review_comments_json(
     gap_ledger_path: &str,
     records: &[GapRecord],
 ) -> Result<String, String> {
-    let (causal_projection, causal_projection_warning) = load_causal_projection_for_review(root);
+    let (causal_projection, causal_projection_warning) =
+        load_causal_projection_for_review(root, base, head);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -450,8 +451,15 @@ pub(crate) fn render_gap_record_review_comments_json(
     super::json::render_pretty(&value, "gap-ledger review comments")
 }
 
-fn load_causal_projection_for_review(root: &Path) -> (Option<CausalDeltaArtifact>, Option<String>) {
-    CausalDeltaArtifact::load_optional(root)
+/// Bind the workspace canonical delta to this run's base and head, resolved
+/// the way the run receipt resolves them (#18061).
+fn load_causal_projection_for_review(
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> (Option<CausalDeltaArtifact>, Option<String>) {
+    let subject = crate::app::causal_projection::CausalDeltaSubject::resolve(root, base, head);
+    CausalDeltaArtifact::load_optional(root, subject.as_ref())
 }
 
 #[cfg(test)]
@@ -549,7 +557,7 @@ pub(crate) fn gap_ledger_analysis_scope_json(
     owner_opt_outs: Option<&Value>,
 ) -> Value {
     let mut scope = if let Some(coverage) = coverage {
-        json!({
+        let mut scope = json!({
             "scope": "rust_workspace_complete",
             "run_status": "complete",
             "basis": "repo_exposure_complete_run",
@@ -557,7 +565,19 @@ pub(crate) fn gap_ledger_analysis_scope_json(
             "records_total": records.len(),
             "records_digest": coverage.get("records_digest").cloned().unwrap_or(Value::Null),
             "downstream_consumable": true,
-        })
+        });
+        // #10166: admitted without comparing machine-level Cargo setup; say so
+        // beside the scope, additive and absent on the same-path route.
+        if coverage
+            .get(crate::output::gap_source_subject::IN_TREE_ONLY_KEY)
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            scope["workspace_inputs_compared"] = json!("in_tree_only");
+            scope["workspace_inputs_note"] =
+                json!(crate::output::gap_source_subject::IN_TREE_ONLY_NOTE);
+        }
+        scope
     } else {
         let mut scope =
             analysis_scope_json(&ReviewCommentsAnalysisScope::gap_ledger_artifact(records));

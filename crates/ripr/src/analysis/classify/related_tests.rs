@@ -22,6 +22,7 @@ use crate::analysis::extract::{
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, OracleFact};
 use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
 use crate::analysis::sync_memo::SyncMemo;
+use crate::analysis::syntax::unraw_identifier;
 use crate::analysis::workspace::{PathDependencyAdjacency, PathDependencyGraphStatus};
 use crate::domain::{Probe, RelationConfidence, RelationReason};
 use ra_ap_syntax::{
@@ -47,10 +48,12 @@ mod into_dispatch;
 mod invoked_closure;
 mod iterator_dispatch;
 mod member_qualifier;
+mod module_helper;
 mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;
+mod root_rebinding;
 mod root_type_rival;
 mod std_receiver;
 mod std_trait_rival;
@@ -269,6 +272,9 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Changed single-line constants with their old and new declarations
     /// (RIPR-SPEC-0048), for the value-flow check.
     changed_consts: super::ChangedConsts,
+    /// Blanket trait impl entry method names keyed by the owner method they
+    /// call on `self` (#6732 candidate prefilter).
+    blanket_proxy_call_names: BTreeMap<String, Vec<String>>,
     /// #14852: whether the diff's base side may rebind `vec` or a standard
     /// assertion macro ([`super::base_side_may_rebind_trusted_macros`]).
     /// `None` (not computed) reads as yes.
@@ -289,7 +295,7 @@ impl RelatedTestCandidateIndex {
         for (function_index, function) in index.functions().iter().enumerate() {
             push_index(
                 &mut candidates.by_function_name,
-                function.name.clone(),
+                unraw_identifier(&function.name).to_owned(),
                 function_index,
             );
         }
@@ -353,6 +359,8 @@ impl RelatedTestCandidateIndex {
         }
         candidates.common_tokens = CommonTestTokens::new(index.tests());
         candidates.unseen_reach = super::UnseenReachNames::build(index);
+        candidates.blanket_proxy_call_names =
+            super::transitive_reach::blanket_proxy_call_names_by_owner(index).clone();
 
         candidates
     }
@@ -589,6 +597,17 @@ impl RelatedTestCandidateIndex {
                 &mut selected,
                 self.by_call_name.get(owner_name).map(Vec::as_slice),
             );
+            for proxy in self
+                .blanket_proxy_call_names
+                .get(owner_name)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
+                extend_bucket(
+                    &mut selected,
+                    self.by_call_name.get(proxy.as_str()).map(Vec::as_slice),
+                );
+            }
 
             let lowered_owner = owner_name.to_ascii_lowercase();
             if !extend_substring_bucket(
@@ -709,7 +728,7 @@ impl RelatedTestCandidateIndex {
 
     fn function_indices(&self, name: &str) -> &[usize] {
         self.by_function_name
-            .get(name)
+            .get(unraw_identifier(name))
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
@@ -1077,6 +1096,14 @@ struct MethodEntryHop<'a> {
     identity: super::call_identity::OwnerCallIdentity,
 }
 
+/// #5334: a helper-chain hop whose caller is an inherent associated function
+/// without a receiver (`Version::parse(text)`): the public entry a test reaches
+/// as the spelled path `Type::name(..)`.
+struct AssocEntryHop<'a> {
+    caller: &'a FunctionSummary,
+    identity: super::call_identity::OwnerCallIdentity,
+}
+
 /// #18589: a helper-chain hop whose caller is a trait impl method taking
 /// `self` (heck's `impl ToKebabCase for str { fn to_kebab_case(&self) }`).
 struct TraitEntryHop<'a> {
@@ -1187,7 +1214,7 @@ fn find_related_tests_with_candidates<'a>(
             #[cfg(test)]
             RelatedTestCandidates::FullScan => {
                 for function in &index.functions() {
-                    if function.name == owner_name {
+                    if unraw_identifier(&function.name) == unraw_identifier(owner_name) {
                         record_same_name(function);
                     }
                 }
@@ -1214,7 +1241,7 @@ fn find_related_tests_with_candidates<'a>(
             RelatedTestCandidates::FullScan => index
                 .functions()
                 .iter()
-                .filter(|function| function.name == owner_name)
+                .filter(|function| unraw_identifier(&function.name) == unraw_identifier(owner_name))
                 .collect(),
         };
         path_arg::PathArgOwner::new(owner, &same_name)
@@ -1241,7 +1268,7 @@ fn find_related_tests_with_candidates<'a>(
             RelatedTestCandidates::FullScan => index
                 .functions()
                 .iter()
-                .filter(|function| function.name == owner_name)
+                .filter(|function| unraw_identifier(&function.name) == unraw_identifier(owner_name))
                 .map(|function| function.id.0.as_str())
                 .collect(),
         }
@@ -1464,12 +1491,9 @@ fn find_related_tests_with_candidates<'a>(
                         crate::analysis::facts::FunctionContainer::Inherent { .. }
                     ) && caller.item.has_self_param
                         && !fmt_dispatch::is_fmt_dispatch_owner(caller)
-                        && index
-                            .functions()
-                            .iter()
-                            .filter(|function| function.name == caller.name)
-                            .count()
-                            == 1
+                        // #19010: the one function of its name, or the one
+                        // inherent method of its name for its impl type.
+                        && super::helper_transfer::inherent_entry_is_unique(caller, index)
                 })
                 .filter_map(|caller| {
                     Some(MethodEntryHop {
@@ -1479,6 +1503,64 @@ fn find_related_tests_with_candidates<'a>(
                             index, caller,
                         )?,
                     })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // #5334: a chain whose entry is an inherent associated function without a
+    // receiver (`impl Version { pub fn parse(text) }`), called by a test as the
+    // spelled path `Version::parse(..)`. Every hop up through the entry is a
+    // direct call, the entry is the one inherent function of its name on its
+    // bare impl type, and no trait, trait impl or unplaced function shares the
+    // name. The test's type name is bound by the same lexical authority the
+    // receiver entry uses.
+    let assoc_entry_hops: Vec<AssocEntryHop<'_>> = helper_chain
+        .map(|chain| {
+            chain
+                .hops
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| {
+                    chain.hops[..=*at]
+                        .iter()
+                        .all(|hop| !hop.through_macro && !hop.module_qualified)
+                })
+                .map(|(_, hop)| &hop.caller)
+                .filter(|caller| {
+                    matches!(caller.item.container, FunctionContainer::Inherent { .. })
+                        && !caller.item.has_self_param
+                        && !caller.source_role.is_evidence_role()
+                        && !caller
+                            .attrs
+                            .iter()
+                            .chain(&caller.impl_attrs)
+                            .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
+                        && super::helper_transfer::inherent_entry_type_is_unambiguous(index, caller)
+                })
+                .filter_map(|caller| {
+                    Some(AssocEntryHop {
+                        caller,
+                        identity: super::call_identity::assoc_entry_type_identity(index, caller)?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // #5334: a chain hop that is a free helper of a sibling module file of an
+    // integration-test crate (`tests/util/mod.rs`), which the same-file
+    // helper credit never lends. Every hop up through it is a direct call.
+    let module_helper_hops: Vec<&FunctionSummary> = helper_chain
+        .map(|chain| {
+            chain
+                .hops
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| chain.hops[..=*at].iter().all(|hop| !hop.through_macro))
+                .map(|(_, hop)| &hop.caller)
+                .filter(|caller| {
+                    caller.item.container == FunctionContainer::Free
+                        && caller.source_role
+                            == crate::analysis::facts::FunctionSourceRole::Production
                 })
                 .collect()
         })
@@ -2008,6 +2090,23 @@ fn find_related_tests_with_candidates<'a>(
                     && owner_fn.is_some_and(|owner| !path_is_absolute_form(&owner.file))
             }
         };
+        // The indexed prefilter holds every owner some blanket impl entry
+        // calls on `self`; any other owner skips the per-test function scan.
+        let blanket_entry_possible = match candidates {
+            RelatedTestCandidates::Indexed(candidate_index) => candidate_index
+                .blanket_proxy_call_names
+                .contains_key(owner_name),
+            #[cfg(test)]
+            RelatedTestCandidates::FullScan => true,
+        };
+        let reaches_owner_through_blanket_impl = workspace_complete
+            && test_in_owner_package
+            && blanket_entry_possible
+            && owner_fn.is_some_and(|owner| {
+                super::transitive_reach::test_reaches_trait_owner_through_blanket_impl(
+                    test, owner, index,
+                )
+            });
         let dispatches_to_helper_fmt_entry = !calls_helper_entry
             && !property_only_owner_call
             && test_in_owner_package
@@ -2039,30 +2138,61 @@ fn find_related_tests_with_candidates<'a>(
             && !property_only_owner_call
             && test_in_owner_package
             && method_entry_hops.iter().any(|entry| {
-                method_entry_uses_plain_receiver(test, entry.caller, &entry.self_type, index)
-                    && entry.identity.binds_inherent_entry_type(test, index)
-                    && (method_call_resolves_to_impl(
-                        test,
-                        &entry.caller.name,
-                        &entry.self_type,
-                        None,
-                    )
-                        // #16976: a receiver built by another associated fn
-                        // of the impl (`Req::parse("3")`, `..unwrap()`) is
-                        // typed by the shared owner-pin receiver reader the
-                        // #9638 method-entry route already uses.
-                        || method_entry_receivers_typed(test, entry.caller, index))
-                    && !impl_identity_is_shadowed(
+                // #19010: the receiver call sits in a same-file assertion
+                // helper the test calls; the helper's own body types it.
+                helper_borne_method_entry(test, entry, index)
+                    || (method_entry_uses_plain_receiver(
                         test,
                         entry.caller,
                         &entry.self_type,
-                        index
-                            .files()
-                            .get(&test.file)
-                            .map(|facts| facts.data().source.as_ref()),
+                        &BTreeSet::new(),
                         index,
-                    )
+                    ) && entry.identity.binds_inherent_entry_type(
+                        test,
+                        index,
+                        &entry.caller.name,
+                    ) && (method_call_resolves_to_impl(
+                            test,
+                            &entry.caller.name,
+                            &entry.self_type,
+                            None,
+                        )
+                            // #16976: a receiver built by another associated fn
+                            // of the impl (`Req::parse("3")`, `..unwrap()`) is
+                            // typed by the shared owner-pin receiver reader the
+                            // #9638 method-entry route already uses.
+                            || method_entry_receivers_typed(test, entry.caller, index))
+                        && !impl_identity_is_shadowed(
+                            test,
+                            entry.caller,
+                            &entry.self_type,
+                            index
+                                .files()
+                                .get(&test.file)
+                                .map(|facts| facts.data().source.as_ref()),
+                            index,
+                        ))
             });
+        // #5334: a spelled `Type::name(..)` call of an associated-function
+        // entry. In-package only, like the receiver routes; the call's own
+        // path must settle on the entry through the shared owner-call
+        // identity, and the test's type name must bind to the entry's type.
+        let calls_assoc_entry = !calls_helper_entry
+            && !calls_helper_method_entry
+            && !property_only_owner_call
+            && test_in_owner_package
+            && assoc_entry_hops
+                .iter()
+                .any(|entry| test_calls_assoc_entry(test, entry, index));
+        // #5334: a bare call of a helper that lives in a sibling module file of
+        // the test's own integration-test crate and is the one name the file's
+        // lone glob import brings in.
+        let calls_module_helper_entry = !calls_helper_entry
+            && !property_only_owner_call
+            && test_in_owner_package
+            && module_helper_hops
+                .iter()
+                .any(|helper| module_helper::test_calls_module_helper(test, helper, index));
         // #9638: a receiver call of a method hop's caller (`v.grow(8)` for
         // `fn grow(&mut self, ..) { self.try_grow(..) }`). It does not ride
         // the free-call bypasses of `calls_helper_entry`: a receiver call has
@@ -2119,7 +2249,10 @@ fn find_related_tests_with_candidates<'a>(
                 || calls_trait_method_entry
                 || dispatches_to_helper_fmt_entry
                 || calls_helper_method_entry
-                || hands_owner_path_to_helper);
+                || calls_assoc_entry
+                || calls_module_helper_entry
+                || hands_owner_path_to_helper
+                || reaches_owner_through_blanket_impl);
 
         if !calls_owner
             && !equality_asserts_owner
@@ -2180,7 +2313,9 @@ fn find_related_tests_with_candidates<'a>(
             // A name-only call (an unrelated same-named method) never hides
             // the formatting reach of a helper-entry `fmt` (#8999).
             if by_name == RelationReason::WeakTokenSubstring
-                && (dispatches_to_helper_fmt_entry || calls_helper_method_entry)
+                && (dispatches_to_helper_fmt_entry
+                    || calls_helper_method_entry
+                    || reaches_owner_through_blanket_impl)
             {
                 RelationReason::HelperOwnerCall
             } else {
@@ -5657,6 +5792,33 @@ pub(in crate::analysis) fn impl_self_type_name(owner_id: &str) -> Option<String>
     compact_impl_type_name(self_ty)
 }
 
+/// Whether an impl-method owner's self type carries type arguments
+/// (`impl Render for Site<u8>`), so its compact name (`Site`) is not the
+/// complete identity and a receiver of a sibling specialization would match
+/// it (#13041 review). A plain named self type is the only one whose compact
+/// name is also its complete identity.
+pub(in crate::analysis) fn impl_self_type_is_specialized(owner_id: &str) -> bool {
+    let Some(impl_rest) = owner_id.split("::impl ").nth(1) else {
+        return false;
+    };
+    let Some(impl_body) = impl_rest.rsplit_once("::").map(|(body, _)| body) else {
+        return false;
+    };
+    let self_ty = match impl_body.rsplit_once(" for ") {
+        Some((_, ty)) => ty,
+        None => impl_body,
+    };
+    let ty = self_ty.trim();
+    // A reference self type (`impl Render for &f64`) is a different impl from
+    // the value type, and the compact name strips the `&`, so it must be
+    // refused rather than credited to the value owner (#13041 review).
+    if ty.starts_with('&') {
+        return true;
+    }
+    let ty = ty.strip_prefix("mut ").unwrap_or(ty).trim();
+    ty.contains('<')
+}
+
 /// Trait of a trait-impl method owner from its symbol id
 /// (`src/lib.rs::impl Render for f64::render` → `Render`). `None` for
 /// inherent impls and free functions, and for a generic trait
@@ -6436,7 +6598,7 @@ fn associated_constructor_names_own_type(
         index.functions().iter().any(|function| {
             function.name == name
                 && matches!(&function.item.container,
-                    FunctionContainer::TraitImpl { trait_path, self_ty }
+                    FunctionContainer::TraitImpl { trait_path, self_ty, .. }
                         if base_type_name(self_ty) == ty
                             && impl_trait_name_from_path(trait_path) == trait_name)
         })
@@ -6612,7 +6774,10 @@ fn text_resolves_method_to_type(
 
 /// Byte offsets of every `method` token in `text` at an identifier boundary
 /// and followed (after whitespace) by `(`: each spelling that may call it.
-fn method_call_sites<'t>(text: &'t str, method: &'t str) -> impl Iterator<Item = usize> + 't {
+pub(in crate::analysis) fn method_call_sites<'t>(
+    text: &'t str,
+    method: &'t str,
+) -> impl Iterator<Item = usize> + 't {
     let mut search = 0usize;
     std::iter::from_fn(move || {
         if method.is_empty() {
@@ -6628,6 +6793,261 @@ fn method_call_sites<'t>(text: &'t str, method: &'t str) -> impl Iterator<Item =
         }
         None
     })
+}
+
+/// Whether the call of `method` at byte `at` of `masked` is in the body of a
+/// closure bound by a `let` (`let f = || recv.method();`, or a brace body
+/// `let f = || { recv.method() };` at any block depth inside it), which the
+/// test does not run unless the binding is later called. A call in an
+/// assertion operand or a plain initializer is executable (#13041 review).
+/// Fail-closed: a closure body we cannot bound counts as uninvoked.
+pub(in crate::analysis) fn call_site_in_let_closure(masked: &str, at: usize) -> bool {
+    // Read the statement the call sits in, then the head of each block that
+    // encloses it: a brace body starts a new statement after its `{`, so the
+    // `let .. = ||` that owns it is the text before that brace.
+    let mut end = at.min(masked.len());
+    loop {
+        let start = masked[..end].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+        if statement_binds_a_closure(&masked[start..end]) {
+            return true;
+        }
+        let mut depth = 0usize;
+        let enclosing = masked[..end].rmatch_indices(['{', '}']).find(|(_, brace)| {
+            if *brace == "}" {
+                depth += 1;
+                false
+            } else if depth == 0 {
+                true
+            } else {
+                depth -= 1;
+                false
+            }
+        });
+        match enclosing {
+            Some((open, _)) => end = open,
+            None => return false,
+        }
+    }
+}
+
+/// Whether `statement` is `let .. = [move] |..|` up to its end.
+fn statement_binds_a_closure(statement: &str) -> bool {
+    let Some(let_at) = statement.rfind("let ") else {
+        return false;
+    };
+    let Some(eq) = statement[let_at..].find('=') else {
+        return false;
+    };
+    let initializer = statement[let_at + eq + 1..].trim_start();
+    let initializer = initializer
+        .strip_prefix("move ")
+        .unwrap_or(initializer)
+        .trim_start();
+    initializer.starts_with("||")
+        || (initializer.starts_with('|') && initializer[1..].contains('|'))
+}
+
+/// Whether the call of `method` at byte `at` of `masked` sits inside an
+/// `async` block passed to `drop`, which never polls the future, so the call
+/// is not executed (#13041 review).
+///
+/// Only the innermost `async` block that encloses `at` decides: a completed
+/// `drop(async { .. });` before the call, or an identifier that contains
+/// `async`, does not make a later live call unexecuted (#13041 review).
+pub(in crate::analysis) fn call_site_in_dropped_future(masked: &str, at: usize) -> bool {
+    let is_ident = |ch: char| ch == '_' || unicode_ident::is_xid_continue(ch);
+    let mut search_end = at.min(masked.len());
+    while let Some(async_at) = masked[..search_end].rfind("async") {
+        search_end = async_at;
+        let after_keyword = async_at + "async".len();
+        if masked[..async_at].chars().next_back().is_some_and(is_ident)
+            || masked[after_keyword..].chars().next().is_some_and(is_ident)
+        {
+            continue;
+        }
+        let mut rest = masked[after_keyword..].trim_start();
+        if let Some(after_move) = rest.strip_prefix("move")
+            && !after_move.chars().next().is_some_and(is_ident)
+        {
+            rest = after_move.trim_start();
+        }
+        if !rest.starts_with('{') {
+            continue;
+        }
+        let open = masked.len() - rest.len();
+        let Some(close) = matching_close_brace(masked, open) else {
+            continue;
+        };
+        if close < at {
+            // This block ends before the call, so it does not contain it.
+            continue;
+        }
+        let head = masked[..async_at].trim_end();
+        let Some(callee) = head.strip_suffix('(') else {
+            return false;
+        };
+        let callee = callee.trim_end();
+        let passed_to_drop = callee.ends_with("drop")
+            && !callee[..callee.len() - "drop".len()]
+                .chars()
+                .next_back()
+                .is_some_and(is_ident);
+        return passed_to_drop && masked[close + 1..].trim_start().starts_with(')');
+    }
+    false
+}
+
+/// The byte index of the `}` matching the `{` at `open` in masked text.
+fn matching_close_brace(masked: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, byte) in masked.as_bytes()[open..].iter().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Keywords that can precede a `!` as an operator, not a macro name. A
+/// keyword cannot be a macro path, so `if !(..)`, `while !(..)` and
+/// `return !(..)` are negations (#13041 review).
+const NON_MACRO_KEYWORDS: &[&str] = &[
+    "if", "while", "return", "match", "in", "else", "for", "loop", "unsafe", "async", "move",
+    "let", "const", "static", "fn", "impl", "trait", "mod", "struct", "enum", "union", "use",
+    "pub", "crate", "super", "self", "Self", "where", "dyn", "ref", "mut", "as", "break",
+    "continue", "yield", "await", "try", "do", "box", "type", "extern",
+];
+
+/// Macros whose arguments are evaluated, so a call inside one is executable.
+/// `stringify!`, `concat!`, `cfg!`, `env!` and the `include*!` family are not
+/// here: they read tokens or literals at compile time and run no code
+/// (#13041 review).
+const EVALUATING_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "assert_matches",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "matches",
+    "vec",
+    "format",
+    "format_args",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "write",
+    "writeln",
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "dbg",
+];
+
+/// The macro invocations whose delimiters enclose byte `at`, innermost first.
+fn enclosing_macro_names(masked: &str, at: usize) -> Vec<String> {
+    let bytes = masked.as_bytes();
+    let mut stack: Vec<Option<String>> = Vec::new();
+    let mut index = 0usize;
+    while index < at.min(bytes.len()) {
+        match bytes[index] {
+            b'(' | b'[' | b'{' => {
+                let before = masked[..index].trim_end();
+                let name = before.strip_suffix('!').and_then(|head| {
+                    // A keyword before `!` is an operator, not a macro name:
+                    // `if !(..)` is a negation. Whitespace before the `!` is
+                    // allowed, so `discard !(..)` is still a macro
+                    // (#13041 review).
+                    let head = head.trim_end();
+                    let start = head
+                        .char_indices()
+                        .rev()
+                        .find(|(_, ch)| !(*ch == '_' || unicode_ident::is_xid_continue(*ch)))
+                        .map_or(0, |(i, ch)| i + ch.len_utf8());
+                    let name = &head[start..];
+                    if name.is_empty() || NON_MACRO_KEYWORDS.contains(&name) {
+                        return None;
+                    }
+                    // A path-qualified macro resolves through its path, not
+                    // its last segment: `crate::dbg!` may be a repository
+                    // macro that discards its tokens. Only the standard
+                    // library's own paths keep the known name; any other
+                    // qualifier is unresolved and read as discarding
+                    // (#13041 review).
+                    let qualifier = macro_path_qualifier(&head[..start]);
+                    if qualifier.is_empty()
+                        || matches!(qualifier.as_str(), "std" | "core" | "alloc")
+                    {
+                        Some(name.to_string())
+                    } else {
+                        Some(format!("{qualifier}::{name}"))
+                    }
+                });
+                stack.push(name);
+            }
+            b')' | b']' | b'}' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    stack.into_iter().rev().flatten().collect()
+}
+
+/// The `a::b` path written before a macro name whose text precedes `head`'s
+/// end, without a leading `::`; empty when the name is not qualified.
+fn macro_path_qualifier(head: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    let mut rest = head.trim_end();
+    while let Some(before) = rest.strip_suffix("::") {
+        let before = before.trim_end();
+        let start = before
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !(*ch == '_' || unicode_ident::is_xid_continue(*ch)))
+            .map_or(0, |(i, ch)| i + ch.len_utf8());
+        let segment = &before[start..];
+        if segment.is_empty() {
+            // A leading `::std::dbg!` names the extern prelude path.
+            break;
+        }
+        segments.push(segment);
+        rest = &before[..start];
+    }
+    segments.reverse();
+    segments.join("::")
+}
+
+/// Whether `at` in a masked body sits in a statement or block that
+/// `#[cfg(any())]` or `#[cfg(false)]` removes, so the call there never runs
+/// (#13041 review). `#[cfg(all())]` keeps its code and is not dead.
+pub(in crate::analysis) fn call_site_in_dead_cfg(masked: &str, at: usize) -> bool {
+    fmt_live::dead_cfg_ranges(masked)
+        .iter()
+        .any(|&(start, end)| start <= at && at < end)
+}
+
+/// Whether the call of `method` at byte `at` of `masked` sits inside a macro
+/// invocation whose tokens are not evaluated (`stringify!`, `concat!`). A
+/// call inside an evaluating macro (`format!`, `vec!`, `matches!`, the
+/// assertion family) is executable. Every enclosing macro is checked, so
+/// `stringify!(assert_eq!(..))` is opaque even though the innermost macro
+/// evaluates (#13041 review).
+pub(in crate::analysis) fn call_site_in_discarded_macro(masked: &str, at: usize) -> bool {
+    enclosing_macro_names(masked, at)
+        .iter()
+        .any(|name| !EVALUATING_MACROS.contains(&name.as_str()))
 }
 
 /// Whether the call of `method` spelled at byte `at` of `text` resolves its
@@ -7055,11 +7475,12 @@ fn method_entry_uses_plain_receiver(
     test: &TestSummary,
     entry: &FunctionSummary,
     self_type: &str,
+    typed_parameters: &BTreeSet<String>,
     index: &RustIndex,
 ) -> bool {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
     let method = entry.name.as_str();
-    if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, index) {
+    if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, &test.file, index) {
         return false;
     }
     let Some(parsed) = crate::analysis::syntax::parse_clean_source_file(&test.body) else {
@@ -7075,36 +7496,70 @@ fn method_entry_uses_plain_receiver(
     else {
         return false;
     };
-    // The legacy receiver reader is not a lexical-scope resolver. Accept only
-    // distinct plain top-level let bindings, with no nested binding patterns.
-    // Read tokens too: assertion macro arguments can hide patterns from AST
-    // descendants, but they must not lend a different receiver's type.
-    let mut bindings = BTreeSet::new();
-    let mut typed_receivers = BTreeSet::new();
+    // The legacy receiver reader is not a lexical-scope resolver. A receiver
+    // is a plain top-level `let` (or an established helper parameter) whose
+    // name no other pattern in the body binds, so a nested `let`, a `for` or
+    // `match` binder or an `if let` cannot stand between that `let` and a
+    // call site (#19134). Read tokens too: assertion macro arguments hide
+    // patterns from AST descendants, so a `let`, `for` or `match` the tree
+    // does not show still refuses.
+    let mut binders: BTreeMap<String, usize> = BTreeMap::new();
+    for pattern in statements
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+    {
+        let Some(name) = pattern.name() else {
+            return false;
+        };
+        *binders
+            .entry(name.text().trim_start_matches("r#").to_string())
+            .or_default() += 1;
+    }
+    // #19010: a helper's parameters the caller established as the impl type.
+    let mut typed_receivers: BTreeSet<String> = typed_parameters.clone();
+    if typed_receivers
+        .iter()
+        .any(|parameter| binders.contains_key(parameter))
+    {
+        return false;
+    }
     // #16976: byte ranges of constructor initializers (`Req::parse("3")`,
     // `Req::parse("3").unwrap()`) whose `Type::` path mention is the
     // receiver's own construction, not a UFCS call of the entry.
     let mut constructor_spans: Vec<std::ops::Range<usize>> = Vec::new();
     let mut lets = 0;
+    let mut fors = 0;
+    let mut matches = 0;
+    for node in statements.syntax().descendants() {
+        if ast::LetExpr::can_cast(node.kind()) {
+            lets += 1;
+        } else if ast::ForExpr::can_cast(node.kind()) {
+            fors += 1;
+        } else if ast::MatchExpr::can_cast(node.kind()) {
+            matches += 1;
+        }
+    }
     for binding in statements
         .syntax()
         .descendants()
         .filter_map(ast::LetStmt::cast)
     {
+        lets += 1;
         if binding.syntax().parent().as_ref() != Some(statements.syntax()) {
-            return false;
+            continue;
         }
         let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
-            return false;
+            continue;
         };
         let Some(name) = pattern.name() else {
             return false;
         };
         if pattern.pat().is_some()
             || pattern.ref_token().is_some()
-            || !bindings.insert(name.text().trim_start_matches("r#").to_string())
+            || binders.get(name.text().trim_start_matches("r#")) != Some(&1)
         {
-            return false;
+            continue;
         }
         let plain_type = match binding.ty() {
             Some(ty) => ty.syntax().text().to_string().trim() == self_type,
@@ -7140,9 +7595,10 @@ fn method_entry_uses_plain_receiver(
         if plain_type {
             typed_receivers.insert(name.text().trim_start_matches("r#").to_string());
         }
-        lets += 1;
     }
     let mut let_tokens = 0;
+    let mut for_tokens = 0;
+    let mut match_tokens = 0;
     let tokens: Vec<_> = statements
         .syntax()
         .descendants_with_tokens()
@@ -7178,14 +7634,15 @@ fn method_entry_uses_plain_receiver(
             }
             has_method_site = true;
         }
-        if token.kind() == SyntaxKind::LET_KW {
-            let_tokens += 1;
+        match token.kind() {
+            SyntaxKind::LET_KW => let_tokens += 1,
+            SyntaxKind::FOR_KW => for_tokens += 1,
+            SyntaxKind::MATCH_KW => match_tokens += 1,
+            _ => {}
         }
         if matches!(
             token.kind(),
-            SyntaxKind::FOR_KW
-                | SyntaxKind::MATCH_KW
-                | SyntaxKind::FN_KW
+            SyntaxKind::FN_KW
                 | SyntaxKind::ASYNC_KW
                 | SyntaxKind::USE_KW
                 | SyntaxKind::CONST_KW
@@ -7203,7 +7660,7 @@ fn method_entry_uses_plain_receiver(
             return false;
         }
     }
-    if lets != let_tokens || !has_method_site {
+    if lets != let_tokens || fors != for_tokens || matches != match_tokens || !has_method_site {
         return false;
     }
     let body = mask_comments_and_strings(&test.body);
@@ -7213,6 +7670,133 @@ fn method_entry_uses_plain_receiver(
         (!before.ends_with("::") && !after.starts_with("::"))
             || constructor_spans.iter().any(|span| span.contains(&at))
     })
+}
+
+/// #19010: the helper-borne form of the #8999 method-entry route. The test
+/// holds no `.method(` site of its own; a same-file assertion helper it calls
+/// does (`fn assert_match(req: &Req, v: u32) { assert!(req.matches(v)) }`),
+/// and the facts pass lent that call to the test with the helper's own line.
+/// Each lent call of `entry` must sit in a hosting helper (see
+/// `helper_transfer::helper_borne`), and that helper's body, not the test's,
+/// must establish the receiver as a value of the entry's impl type by the
+/// same rules as a test body: every `.method(` site on a `let` the helper
+/// binds to the type's constructor or on a parameter declared exactly `T`,
+/// `&T` or `&mut T`, with the entry type bound by an unrenamed import of the
+/// data type and no shadow of it.
+fn helper_borne_method_entry(
+    test: &TestSummary,
+    entry: &MethodEntryHop<'_>,
+    index: &RustIndex,
+) -> bool {
+    let lent: Vec<_> = test
+        .calls
+        .iter()
+        .filter(|call| {
+            call.name == entry.caller.name
+                && !(test.start_line..=test.end_line).contains(&call.line)
+        })
+        .collect();
+    if lent.is_empty() {
+        return false;
+    }
+    let source = index
+        .files()
+        .get(&test.file)
+        .map(|facts| facts.data().source.as_ref());
+    lent.iter().all(|call| {
+        super::helper_transfer::receivers_are_entry_type_for_call(index, test, entry.caller, call)
+            && super::helper_transfer::hosting_helper_for_call(index, test, call).is_some_and(
+                |helper| {
+                    let typed = super::helper_transfer::helper_typed_parameters(
+                        &helper,
+                        entry.caller,
+                        &entry.self_type,
+                        index,
+                    );
+                    method_entry_uses_plain_receiver(
+                        &helper,
+                        entry.caller,
+                        &entry.self_type,
+                        &typed,
+                        index,
+                    ) && entry.identity.binds_inherent_entry_type(
+                        &helper,
+                        index,
+                        &entry.caller.name,
+                    ) && !impl_identity_is_shadowed(
+                        &helper,
+                        entry.caller,
+                        &entry.self_type,
+                        source,
+                        index,
+                    )
+                },
+            )
+            && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
+    })
+}
+
+/// The self type of the one standard `impl FromStr for T` whose `from_str` is
+/// `owner` (#5334), by the `str::parse` dispatch's standard-impl authority.
+pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
+    owner: &'a FunctionSummary,
+    index: &RustIndex,
+) -> Option<&'a str> {
+    parse_dispatch::sole_std_impl_type(owner, index)
+}
+
+/// #5334: whether `test` calls the associated-function `entry` as the spelled
+/// path `Type::name(..)`. The call is read by the shared owner-call identity
+/// ([`super::call_identity::text_calls_only_owner`]: a method site, a bare
+/// call and a path naming another impl all refuse), the type name must bind
+/// to the entry's data type in the test's scope, and the test must not rebind
+/// the type. A private entry is unreachable from an integration test.
+fn test_calls_assoc_entry(
+    test: &TestSummary,
+    entry: &AssocEntryHop<'_>,
+    index: &RustIndex,
+) -> bool {
+    if super::call_identity::is_plain_integration_test(index, test)
+        && super::call_identity::owner_is_private_to_its_crate(index, entry.caller)
+    {
+        return false;
+    }
+    spelled_assoc_call_binds_entry_type(test, entry.caller, &entry.identity, index)
+}
+
+/// #5334: `test` (or a helper read as one) holds a call fact of `entry` whose
+/// spelled path `Type::name(..)` settles on the entry through the shared
+/// owner-call identity, with the type name bound to the entry's data type in
+/// the test's scope and not rebound by the test.
+pub(in crate::analysis::classify) fn spelled_assoc_call_binds_entry_type(
+    test: &TestSummary,
+    entry: &FunctionSummary,
+    identity: &super::call_identity::OwnerCallIdentity,
+    index: &RustIndex,
+) -> bool {
+    let Some(self_type) = impl_self_type_name(&entry.id.0) else {
+        return false;
+    };
+    // The qualifier is the one type segment: `std::path::PathBuf::new()`
+    // beside an import of a workspace `PathBuf` names another function.
+    let spelled = test.calls.iter().any(|call| {
+        call.name == entry.name
+            && (test.start_line..=test.end_line).contains(&call.line)
+            && super::helper_transfer::call_spells_type_path(&call.text, &entry.name, &self_type)
+            && super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
+    });
+    spelled
+        && identity.binds_assoc_entry_type(test, index, &entry.name)
+        && !impl_identity_is_shadowed(
+            test,
+            entry,
+            &self_type,
+            index
+                .files()
+                .get(&test.file)
+                .map(|facts| facts.data().source.as_ref()),
+            index,
+        )
 }
 
 /// #16976: every call line of the test that names `entry` has its receivers
@@ -7230,7 +7814,7 @@ fn method_entry_receivers_typed(
         .peekable();
     lines.peek().is_some()
         && lines.all(|call| {
-            super::helper_transfer::receivers_are_entry_type(index, test, entry, &call.text)
+            super::helper_transfer::receivers_are_entry_type_for_call(index, test, entry, call)
         })
 }
 
@@ -7317,6 +7901,34 @@ pub(in crate::analysis) fn method_call_resolves_to_impl_type_in(
     method_call_resolves_to_impl_in(test, masked_body, method, impl_type, None)
 }
 
+/// Whether the call of `method` at byte `at` of `masked_body` resolves its
+/// receiver to `impl_type` through `impl_trait`. Callers that must couple
+/// execution and receiver at one site use this instead of a whole-body scan,
+/// which can pair an executable site with a different site's receiver
+/// (#13041 review).
+pub(in crate::analysis) fn method_call_site_resolves_to_impl_type_and_trait_in(
+    test: &TestSummary,
+    masked_body: &str,
+    at: usize,
+    method: &str,
+    impl_type: &str,
+    impl_trait: &str,
+) -> bool {
+    if method.is_empty() || impl_type.is_empty() {
+        return false;
+    }
+    call_site_resolves_to_type(
+        masked_body,
+        at,
+        method,
+        impl_type,
+        Some(impl_trait),
+        masked_body,
+        &test.body,
+        true,
+    )
+}
+
 fn method_call_resolves_to_impl_in(
     test: &TestSummary,
     masked_body: &str,
@@ -7350,6 +7962,44 @@ fn method_call_resolves_to_impl_in(
                 false,
             )
     })
+}
+
+/// #19647: whether every method-call spelling of `owner`'s name on the call
+/// line `text` names its receiver as another indexed type that defines a
+/// `self` method of that name (`L.check(10)` beside a test-file `impl L {
+/// fn check(&self, ..) }`, or a second library type's trait impl). Such a
+/// call runs that type's method, never the owner. A receiver the line does
+/// not name, or names as the owner's own self type, is not refused here.
+pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    text: &str,
+) -> bool {
+    let own_type = match &owner.impl_context {
+        FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
+        _ => None,
+    };
+    let rivals = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.id != owner.id && other.name == owner.name && other.item.has_self_param
+        })
+        .filter_map(|other| match &other.impl_context {
+            FunctionImplContext::Impl { self_type } if Some(self_type.as_str()) != own_type => {
+                Some(self_type.as_str())
+            }
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let mut sites = method_call_sites(text, &owner.name).peekable();
+    sites.peek().is_some()
+        && !rivals.is_empty()
+        && sites.all(|at| {
+            rivals.iter().any(|rival| {
+                call_site_resolves_to_type(text, at, &owner.name, rival, None, "", "", false)
+            })
+        })
 }
 
 /// An indexed name is not the receiver authority for an inherent method:
@@ -7433,6 +8083,14 @@ fn inherent_receiver_call_resolves_with(
         return false;
     }
     let factory = |ty: &str, name: &str| {
+        // #17874: an annotation's bare type name is the owner's only when
+        // the test file neither aliases nor renames that spelling. With no
+        // index there is no file to read, and the annotation stands.
+        if ty == root_rebinding::ANNOTATION_REQUEST {
+            return index.is_none_or(|index| {
+                !root_rebinding::file_respells_type(index, &test.file, name, test)
+            });
+        }
         index.is_some_and(|index| {
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
@@ -7666,7 +8324,7 @@ fn helper_borne_call_resolves(
     // file's import to bind that name to the owner's own type (the #8999
     // method-entry authority).
     super::call_identity::inherent_entry_type_identity(index, owner)
-        .is_some_and(|identity| identity.binds_inherent_entry_type(test, index))
+        .is_some_and(|identity| identity.binds_inherent_entry_type(test, index, &owner.name))
 }
 
 /// A helper-name graph supplies candidates, never executable function identity.
@@ -7740,9 +8398,10 @@ fn assertion_calls_resolve(
     let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
         return false;
     };
+    let file_for_block_on = test_module_syntax(index, test);
     let mut matching = syntax
         .descendants()
-        .filter(|node| node_executes_in(node, function.syntax()))
+        .filter(|node| node_executes_in(node, function.syntax(), file_for_block_on.as_ref()))
         .filter_map(ast::MacroCall::cast)
         .filter(|call| {
             let offset = u32::from(call.syntax().text_range().start()) as usize;
@@ -7889,6 +8548,16 @@ pub(in crate::analysis::classify) fn assertion_has_closed_candidate_values(
     }) && candidate_seen
 }
 
+/// Syntax tree of the whole `test` file, for import-aware admission when a
+/// probe parses only the test function body as a fragment.
+pub(super) fn test_module_syntax(index: &RustIndex, test: &TestSummary) -> Option<SyntaxNode> {
+    index
+        .source_syntax
+        .get(index, &test.file)?
+        .tree()
+        .map(|tree| tree.syntax().clone())
+}
+
 /// Walk only syntax executed by the outer function. Item declarations,
 /// closures and async blocks do not execute their bodies by being declared.
 /// Even an invoked nested function stays unresolved here; its body cannot
@@ -7935,7 +8604,9 @@ fn function_calls_resolve(
     let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
         return false;
     };
-    let executable = |node: &SyntaxNode| node_executes_in(node, function.syntax());
+    let file_for_block_on = index.and_then(|index| test_module_syntax(index, test));
+    let executable =
+        |node: &SyntaxNode| node_executes_in(node, function.syntax(), file_for_block_on.as_ref());
     // #17528: a call inside a closure the test binds and then invokes by name
     // runs too. Only plain calls take this wider scope; assertion operands
     // keep the strict boundary below.
@@ -7953,6 +8624,7 @@ fn function_calls_resolve(
             node,
             function.syntax(),
             &callee_runs,
+            file_for_block_on.as_ref(),
         )
     };
     let binding_admitted = |call: &ast::MacroCall| {
@@ -7999,20 +8671,43 @@ fn function_calls_resolve(
                     &|call| executable(call.syntax()) && binding_admitted(call),
                     resolves,
                     &callee_runs,
+                    file_for_block_on.as_ref(),
                 )
         })
 }
 
 /// Both source and synthetic assertion trees obey the same execution boundary.
 /// Constructing an unpolled future does not execute calls in its body.
-pub(super) fn node_executes_in(node: &SyntaxNode, function: &SyntaxNode) -> bool {
+pub(super) fn node_executes_in(
+    node: &SyntaxNode,
+    function: &SyntaxNode,
+    file_for_block_on: Option<&SyntaxNode>,
+) -> bool {
+    let function_body = ast::Fn::cast(function.clone());
+    let admits_async_block = |block: &ast::BlockExpr| {
+        function_body.as_ref().is_some_and(|body| {
+            if let Some(file) = file_for_block_on {
+                crate::analysis::syntax::block_expr_scope_executes(block, body, file)
+            } else if let Some(file) = function.ancestors().last() {
+                crate::analysis::syntax::block_expr_scope_executes(block, body, &file)
+            } else {
+                false
+            }
+        })
+    };
     node.ancestors()
         .skip(1)
         .take_while(|scope| scope != function)
         .all(|scope| {
-            !ast::Item::can_cast(scope.kind())
-                && !ast::ClosureExpr::can_cast(scope.kind())
-                && ast::BlockExpr::cast(scope).is_none_or(|block| block.async_token().is_none())
+            if ast::Item::can_cast(scope.kind()) || ast::ClosureExpr::can_cast(scope.kind()) {
+                return false;
+            }
+            if let Some(block) = ast::BlockExpr::cast(scope)
+                && block.async_token().is_some()
+            {
+                return admits_async_block(&block);
+            }
+            true
         })
 }
 
@@ -8111,6 +8806,9 @@ fn deref_wrapper_call_resolves(
         return false;
     };
     let constructor = |ty: &str, name: &str| {
+        if ty == root_rebinding::ANNOTATION_REQUEST {
+            return !root_rebinding::file_respells_type(index, &test.file, name, test);
+        }
         ty.is_empty()
             && name == wrapper
             && !free_function_declared(index, &test.file, wrapper)
@@ -8291,7 +8989,7 @@ fn assertion_arguments_resolve_with(
             }
         } else if syntax
             .descendants()
-            .filter(|node| node_executes_in(node, wrapper.syntax()))
+            .filter(|node| node_executes_in(node, wrapper.syntax(), None))
             .any(|node| resolves(node, Some(call.syntax())))
         {
             return true;
@@ -8447,6 +9145,10 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
 fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+    // #17874: the file root's own imports, which no inline `mod` holds.
+    if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
+        return true;
+    }
     match parent_tuple_import::test_function_node(index, test) {
         Err(()) => true,
         Ok(None) => false,
@@ -8609,7 +9311,8 @@ fn visible_receiver_binding_names_type(
                         &annotation.syntax().text().to_string(),
                     )
                     .as_deref()
-                        == Some(impl_type);
+                        == Some(impl_type)
+                        && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }
                 return binding.initializer().is_some_and(|initializer| {
                     let text = mask_comments_and_strings(&initializer.syntax().text().to_string());
@@ -8659,7 +9362,7 @@ fn tuple_binding_names_type(
                 unqualified_annotation_type_name(&element.syntax().text().to_string()).as_deref()
                     == Some(impl_type)
             },
-        );
+        ) && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
     }
     let Some(head) = binding
         .initializer()
@@ -8994,7 +9697,7 @@ pub(in crate::analysis) fn owner_call_is_direct(
     let same_name_ids: Vec<&str> = index
         .functions()
         .iter()
-        .filter(|function| function.name == owner.name)
+        .filter(|function| unraw_identifier(&function.name) == unraw_identifier(&owner.name))
         .map(|function| function.id.0.as_str())
         .collect();
     owner_call_relation_reason(
@@ -9177,6 +9880,7 @@ pub(in crate::analysis) fn test_dispatches_trait_impl(
     let FunctionContainer::TraitImpl {
         trait_path,
         self_ty,
+        ..
     } = &owner.item.container
     else {
         return false;
@@ -9329,6 +10033,11 @@ fn impl_identity_is_shadowed(
             || super::owner_pin::file_renames_to(source, raw_impl_type.as_str())
     }) || super::owner_pin::parent_chain_shadows_type(test, impl_type, owner_scope, index)
     {
+        return true;
+    }
+    // #19619: a qualified call `Type::name(..)` whose type the test's own
+    // file declares and brings into scope runs that type, not the owner's.
+    if super::call_identity::qualified_calls_bind_test_file_type(index, test, owner, impl_type) {
         return true;
     }
     // #7053: a trait-impl owner is also shadowed by a same-named `trait`
@@ -9582,6 +10291,14 @@ fn owner_call_relation_reason_gated(
     if impl_identity_is_shadowed(test, owner, &impl_type, test_source, index) {
         return RelationReason::WeakTokenSubstring;
     }
+    // #19641: `demo::b::C::check(..)` names another type `C`'s impl when a
+    // module other than the owner's defines it, so the test never runs the
+    // owner.
+    if indexed_same_name_count > 1
+        && super::call_identity::every_type_path_call_names_a_rival_impl(index, owner, test)
+    {
+        return RelationReason::WeakTokenSubstring;
+    }
     // #14074: one type implementing a generic trait twice (`From<u32>` and
     // `From<&str>`) shares a self type and a method name across both impls,
     // so nothing below tells them apart. A test whose every call passes a
@@ -9650,6 +10367,9 @@ fn owner_call_relation_reason_gated(
                 test, owner_name, &impl_type, trait_name, index,
             )
         })
+        // #19634: `use demo::C as D; D::check(..)` names the owner's type
+        // through a renaming import whose spelled path settles on it.
+        || super::call_identity::renamed_type_call_names_owner(index, owner, test)
     {
         RelationReason::DirectOwnerCall
     } else {
@@ -10112,6 +10832,10 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
     }
 }
 
+/// How far [`primitive_name_in_type_position`] looks back for a `//` on the
+/// name's line (#20012).
+const LINE_COMMENT_LOOKBACK: usize = 1024;
+
 /// Whether an unqualified primitive-type spelling (`f32`) whose preceding
 /// text ends at `before` (whitespace skipped) and which ends at `after`
 /// stands where only a type can: a return type (`-> f32`), a cast target
@@ -10154,11 +10878,20 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
     if next_at.is_some_and(|at| matches!(bytes.get(at..at + 2), Some(b"/*" | b"//"))) {
         return false;
     }
-    let head_line = head
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |newline| newline + 1);
-    if head[head_line..].windows(2).any(|pair| pair == b"//") {
+    // Look back over the name's own line for a `//`, at most
+    // `LINE_COMMENT_LOOKBACK` bytes: an unbounded scan made a one-line file
+    // quadratic in its length (#20012). A line longer than that keeps the
+    // naming, as a comment would.
+    let window_start = before
+        .min(bytes.len())
+        .saturating_sub(LINE_COMMENT_LOOKBACK);
+    let window = &head[window_start..];
+    let line_start = window.iter().rposition(|byte| *byte == b'\n');
+    if line_start.is_none() && window_start > 0 {
+        return false;
+    }
+    let line = &window[line_start.map_or(0, |newline| newline + 1)..];
+    if line.windows(2).any(|pair| pair == b"//") {
         return false;
     }
     // `f32::` reads as a path through the type only when a plain segment

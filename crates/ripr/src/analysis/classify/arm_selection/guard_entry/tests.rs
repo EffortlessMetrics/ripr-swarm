@@ -300,17 +300,17 @@ fn unentered_inputs_reads_a_let_bound_name_only_when_it_is_used_as_nothing_else(
 }
 
 #[test]
-fn let_bound_integer_refuses_a_test_with_a_nested_fn() -> Result<(), String> {
+fn let_bound_literal_refuses_a_test_with_a_nested_fn() -> Result<(), String> {
     let facts = facts_for("#[test]\nfn t() {\n    let n = 3;\n    fn n() {}\n    drop(n);\n}\n");
     let test = facts.tests.first().ok_or("test missing")?;
     let masked = mask_comments_and_strings(&test.body);
-    assert_eq!(let_bound_integer(test, &masked, "n"), None);
+    assert_eq!(let_bound_literal(test, &masked, "n"), None);
     let facts = facts_for("#[test]\nfn t() {\n    let n = 3;\n    drop(n);\n}\n");
     let test = facts.tests.first().ok_or("test missing")?;
     let masked = mask_comments_and_strings(&test.body);
-    assert_eq!(let_bound_integer(test, &masked, "n"), Some(3));
-    assert_eq!(let_bound_integer(test, &masked, "not an identifier"), None);
-    assert_eq!(let_bound_integer(test, &masked, "absent"), None);
+    assert_eq!(let_bound_literal(test, &masked, "n"), Some("3"));
+    assert_eq!(let_bound_literal(test, &masked, "not an identifier"), None);
+    assert_eq!(let_bound_literal(test, &masked, "absent"), None);
     Ok(())
 }
 
@@ -405,5 +405,179 @@ fn named_integer_bound_reads_one_file_level_integer_const_and_refuses_the_rest()
         named_bound(&[("src/lib.rs", &nested)], "src/lib.rs", "LIMIT")?,
         None
     );
+    Ok(())
+}
+
+#[test]
+fn float_value_reads_literals_as_the_compiler_rounds_them() {
+    assert_eq!(float_value("0.5", false), Some(0.5));
+    assert_eq!(float_value("-2.5e3", false), Some(-2500.0));
+    assert_eq!(float_value("1_000.25", false), Some(1000.25));
+    assert_eq!(float_value("0.2_f64", false), Some(0.2));
+    assert_eq!(float_value("0.1f32", true), Some(f64::from(0.1_f32)));
+    // A suffix of the other float type does not type-check.
+    assert_eq!(float_value("0.1f32", false), None);
+    assert_eq!(float_value("0.1f64", true), None);
+    for unread in ["rate", "1e400", "0x10", "f64::MAX", "1.0 + x", "", "-"] {
+        assert_eq!(float_value(unread, false), None, "{unread}");
+    }
+}
+
+#[test]
+fn negated_comparison_holds_exactly_when_the_original_does_not() {
+    for comparison in [
+        Comparison::Less,
+        Comparison::LessEqual,
+        Comparison::Greater,
+        Comparison::GreaterEqual,
+        Comparison::Equal,
+        Comparison::NotEqual,
+    ] {
+        for value in [9, 10, 11] {
+            assert_ne!(
+                comparison.holds(value, 10),
+                comparison.negated().holds(value, 10),
+                "{comparison:?} at {value}"
+            );
+        }
+    }
+}
+
+/// The seam-view guard of line `line` of the `add` owner in `source`.
+fn branch_guard_of(source: &str, line: usize) -> Option<GuardEntry> {
+    let facts = facts_for(source);
+    let owner = facts.functions.iter().find(|f| f.name == "add")?;
+    GuardEntry::establish_enclosing_branch(&probe_at(line), owner, |_| None)
+}
+
+#[test]
+fn establish_enclosing_branch_reads_then_and_plain_else_blocks() -> Result<(), String> {
+    let source = "pub fn add(x: f64) -> f64 {\n    if x > 0.5 {\n        0.6\n    } else {\n        x\n    }\n}\n";
+    let then_guard = branch_guard_of(source, 3).ok_or("then block unread")?;
+    assert_eq!(then_guard.block(), "if x > 0.5");
+    assert_eq!(
+        inputs_of(&then_guard, "    add(0.2);"),
+        Some(vec!["0.2".to_string()])
+    );
+    assert_eq!(inputs_of(&then_guard, "    add(0.75);"), None);
+    let else_guard = branch_guard_of(source, 5).ok_or("else block unread")?;
+    assert_eq!(else_guard.block(), "else of if x > 0.5");
+    assert_eq!(
+        inputs_of(&else_guard, "    add(0.75);"),
+        Some(vec!["0.75".to_string()])
+    );
+    // `0.5 > 0.5` is false, so the boundary value runs the `else` block.
+    assert_eq!(inputs_of(&else_guard, "    add(0.5);"), None);
+    // The changed-side-effect reading keeps refusing float guards.
+    let facts = facts_for(source);
+    let owner = facts
+        .functions
+        .iter()
+        .find(|f| f.name == "add")
+        .ok_or("owner missing")?;
+    assert!(GuardEntry::establish(&probe_at(3), owner, |_| None).is_none());
+    Ok(())
+}
+
+#[test]
+fn establish_enclosing_branch_refuses_chained_and_unreadable_else_blocks() {
+    for (source, line) in [
+        // The final `else` of an `else if` chain.
+        (
+            "pub fn add(x: u32) -> u32 {\n    if x > 9 {\n        9\n    } else if x > 5 {\n        5\n    } else {\n        x\n    }\n}\n",
+            7,
+        ),
+        // A `let ... else` block.
+        (
+            "pub fn add(x: Option<u32>) -> u32 {\n    let Some(v) = x else {\n        return 0;\n    };\n    v\n}\n",
+            3,
+        ),
+        // A compound condition.
+        (
+            "pub fn add(x: u32, y: bool) -> u32 {\n    if x > 9 && y {\n        9\n    } else {\n        x\n    }\n}\n",
+            5,
+        ),
+        // A float compared with a named bound.
+        (
+            "const LIMIT: f64 = 0.5;\npub fn add(x: f64) -> f64 {\n    if x > LIMIT {\n        0.6\n    } else {\n        x\n    }\n}\n",
+            4,
+        ),
+    ] {
+        assert!(branch_guard_of(source, line).is_none(), "{source}");
+    }
+}
+
+#[test]
+fn a_same_line_statement_before_the_if_is_read_as_a_possible_rebinding() {
+    // `let x = 9; if x > 5 {` shadows the parameter before the guard reads
+    // it, so the guard is not the caller's value (#18656 review).
+    let shadowed = "pub fn add(x: u32) -> u32 {\n    let x = 9; if x > 5 {\n        6\n    } else {\n        x\n    }\n}\n";
+    assert!(branch_guard_of(shadowed, 3).is_none());
+    assert!(guard_of(shadowed, 3).is_none());
+    // `let x = if x > 5 {` binds only after the condition, but the prelude
+    // scan reads it as a rebinding too: refused, which keeps the previous
+    // reading rather than guessing.
+    let bound = "pub fn add(x: u32) -> u32 {\n    let x = if x > 5 {\n        6\n    } else {\n        x\n    };\n    x\n}\n";
+    assert!(branch_guard_of(bound, 3).is_none());
+    // A same-line statement that does not mention the parameter still reads.
+    let other = "pub fn add(x: u32) -> u32 {\n    let y = 9; if x > 5 {\n        y\n    } else {\n        x\n    }\n}\n";
+    assert!(branch_guard_of(other, 3).is_some());
+}
+
+#[test]
+fn closest_early_return_reads_only_a_statement_if_whose_block_returns() {
+    // `segment` is the text of a block from its `{` to the seam's line.
+    let read = |segment: &str| closest_early_return(segment).map(|(condition, _)| condition);
+    assert_eq!(
+        read("\n    if x >= 10 {\n        return 3;\n    }\n"),
+        Some("x >= 10".to_string())
+    );
+    // A `return` without a semicolon, after another statement.
+    assert_eq!(
+        read("\n    let y = 1;\n    if x > 2 { log(); return y }\n"),
+        Some("x > 2".to_string())
+    );
+    // The closest qualifying `if` wins; a later non-returning `if` is skipped.
+    assert_eq!(
+        read("\n    if x > 9 {\n        return 1;\n    }\n    if x > 5 {\n        t = 2;\n    }\n"),
+        Some("x > 9".to_string())
+    );
+    for segment in [
+        // No `return` at the block's end.
+        "\n    if x > 9 {\n        t = 2;\n    }\n",
+        "\n    if x > 9 {\n        return_value(1);\n    }\n",
+        // A nested block may leave before the `return`.
+        "\n    if x > 9 {\n        if y { stop(); }\n        return 1;\n    }\n",
+        // An `else if` depends on an earlier condition too.
+        "\n    if y {\n        go();\n    } else if x > 9 {\n        return 1;\n    }\n",
+        // A `let` value, not a statement.
+        "\n    let t = if x > 9 { return 1; } else { 2 };\n",
+        // A closure argument is not at the block's top level.
+        "\n    run(|| { if x > 9 { return 1; } });\n",
+    ] {
+        assert_eq!(read(segment), None, "{segment}");
+    }
+}
+
+#[test]
+fn an_early_return_guard_reads_the_condition_negated() -> Result<(), String> {
+    let source =
+        "pub fn tier(x: u32) -> u32 {\n    if x >= 10 {\n        return 3;\n    }\n    1\n}\n";
+    let facts = facts_for(source);
+    let owner = facts
+        .functions
+        .first()
+        .ok_or("expected the owner function")?;
+    let guard = GuardEntry::establish_after_early_return(&probe_at(5), owner, |_| None)
+        .ok_or("expected the early-return guard")?;
+    assert!(guard.follows_early_return());
+    assert_eq!(guard.block(), "if x >= 10");
+    // Inputs that take the return leave the tail unrun.
+    assert_eq!(
+        inputs_of(&guard, "    tier(10);\n    tier(12);"),
+        Some(vec!["10".to_string(), "12".to_string()])
+    );
+    // One input that falls through runs the tail.
+    assert_eq!(inputs_of(&guard, "    tier(12);\n    tier(9);"), None);
     Ok(())
 }

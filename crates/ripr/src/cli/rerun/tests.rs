@@ -7,9 +7,8 @@ use super::{
     add_cache_stats, apply_before, cache_from, compare_selector_scoped_seams,
     entry_matches_selected_gap, graph_provenance_unavailable_fields, input_fingerprint_changes,
     normalize_changed_test, parity_mismatch_fields, parse_options, render_human,
-    rerun_changed_test, rerun_gap, resolve_gap_records, resolve_output_path,
-    route_from_gap_records, same_root, scopes_from_gap_records, seam_from,
-    seam_matches_resolved_scope, write_text_file,
+    rerun_changed_test, rerun_gap, resolve_gap_records, route_from_gap_records, same_root,
+    scopes_from_gap_records, seam_from, seam_matches_resolved_scope, write_text_file,
 };
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::classify_seam;
@@ -32,6 +31,7 @@ use crate::domain::{
 use crate::output::gap_decision_ledger::{GapAnchor, GapRecord};
 #[cfg(feature = "lang-typescript")]
 use crate::output::typescript_packet_projection::typescript_canonical_gap_id;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -569,7 +569,7 @@ fn write_gap_ledger(path: &Path, root: &Path, records: &[LedgerRecord<'_>]) -> R
         })
         .collect::<Vec<_>>();
     let ledger = serde_json::json!({
-        "schema_version": "ripr-gap-decision-ledger-v1",
+        "schema_version": "0.1",
         "root": root.to_string_lossy(),
         "records": records,
     });
@@ -1292,7 +1292,7 @@ fn failed_evidence_warm_refuses_scoped_gap_rerun() -> Result<(), String> {
     };
     let ledger_for = |root: &Path, seam_id: &str| -> Result<PathBuf, String> {
         let ledger = serde_json::json!({
-            "schema_version": "ripr-gap-decision-ledger-v1",
+            "schema_version": "0.1",
             "root": root.to_string_lossy(),
             "records": [{
                 "canonical_gap_id": "gap:discount",
@@ -1937,6 +1937,7 @@ fn error_variant_entry() -> ClassifiedSeam {
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     let class = classify_seam(&seam, &evidence);
@@ -2206,21 +2207,6 @@ fn normalize_changed_test_refuses_absolute_paths_outside_the_root() -> Result<()
     assert_eq!(
         normalize_changed_test(&root, Path::new("tests/a.rs"))?,
         PathBuf::from("tests/a.rs")
-    );
-    Ok(())
-}
-
-#[test]
-fn resolve_output_path_joins_relative_and_keeps_absolute() -> Result<(), String> {
-    let root = unique_temp_root("out-root")?;
-    assert_eq!(
-        resolve_output_path(&root, Path::new("target/r.json")),
-        root.join("target/r.json")
-    );
-    let absolute = root.join("elsewhere.json");
-    assert_eq!(
-        resolve_output_path(Path::new("/ignored"), &absolute),
-        absolute
     );
     Ok(())
 }
