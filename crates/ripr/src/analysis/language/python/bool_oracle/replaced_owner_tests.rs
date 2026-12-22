@@ -216,12 +216,32 @@ fn a_comprehension_target_is_a_write() -> Result<(), String> {
         "\n\n{0 for Shop.is_open, _ in [(None, 1)]}\n",
         "\n\ndef patch():\n    return {0: 0 for _ in [1] for Shop.is_open in [None]}\n",
         "\n\nlist(0 for Shop.is_open in [None])\n",
+        // In a lambda default and in a parameter annotation.
+        "\n\nkeep = lambda rows=[0 for Shop.is_open in [None]]: rows\n",
+        "\n\ndef late(row: [0 for Shop.is_open in [None]] = 1):\n    return row\n",
     ] {
         assert!(replaced(&format!("{CLASS}{tail}"), &[], true)?, "{tail}");
     }
     // A comprehension over plain names writes nothing.
     let plain = format!("{CLASS}\n\nROWS = [row for row in range(3)]\n");
     assert!(!replaced(&plain, &[], true)?);
+    // The method's name as adjacent literals in a parameter annotation, an
+    // `except` type and a `case` guard is text; a bytes literal is not.
+    for tail in [
+        "\n\ndef late(name: \"is_\" \"open\" = 1):\n    return name\n",
+        "\n\ntry:\n    pass\nexcept (\"is_\" \"open\"):\n    pass\n",
+        "\n\nmatch 1:\n    case 1 if \"is_\" \"open\":\n        pass\n",
+    ] {
+        assert!(replaced(&format!("{CLASS}{tail}"), &[], true)?, "{tail}");
+    }
+    for tail in [
+        "\n\nNAME = b\"is_open\"\n",
+        "\n\nNAME = br\"is_open\"\n",
+        "\n\nNAME = Rb'is_open'\n",
+        "\n\ndef late(name: \"is_\" \"closed\" = 1):\n    return name\n",
+    ] {
+        assert!(!replaced(&format!("{CLASS}{tail}"), &[], true)?, "{tail}");
+    }
     Ok(())
 }
 
@@ -305,6 +325,11 @@ fn a_class_handed_to_a_workspace_call_is_replaced() -> Result<(), String> {
         (
             "from .hook import apply\n\n\n",
             "\n\nmatch 1:\n    case 1 if apply(Shop):\n        pass\n",
+        ),
+        // In the default of a lambda that is itself the argument.
+        (
+            "from .hook import apply\n\n\n",
+            "\n\napply(lambda found=Shop: found)\n",
         ),
         // In a parameter annotation, and in a lambda default inside a guard.
         (

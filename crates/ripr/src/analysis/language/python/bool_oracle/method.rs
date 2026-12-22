@@ -50,9 +50,7 @@
 //! package `__init__.py` files, or through an expression that only evaluates
 //! to the class (`[P][0].at = ..`, `type(p).at = ..`).
 
-use super::super::module_constants::{
-    visit_exprs_in_statements, visit_statements, walk_arguments, walk_expr,
-};
+use super::super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::super::oracles::is_literal_constructor_call;
 use super::super::{
     PythonAssertion, PythonBareBoolCall, PythonBoolReceiver, PythonOwner, PythonTest,
@@ -190,7 +188,14 @@ fn replaces_method(
 fn spells_method_as_text(source: &str, body: &[Stmt], method: &str) -> bool {
     if ['"', '\''].iter().any(|quote| {
         source.match_indices(method).any(|(at, _)| {
-            source[..at].ends_with(*quote) && source[at + method.len()..].starts_with(*quote)
+            // A bytes literal (`b".."`, `rb".."`, `br".."`) is not text.
+            let bytes = source[..at].strip_suffix(*quote).is_some_and(|before| {
+                let before = before.to_ascii_lowercase();
+                before.ends_with('b') || before.ends_with("br")
+            });
+            !bytes
+                && source[..at].ends_with(*quote)
+                && source[at + method.len()..].starts_with(*quote)
         })
     }) {
         return true;
@@ -203,13 +208,7 @@ fn spells_method_as_text(source: &str, body: &[Stmt], method: &str) -> bool {
         )
     };
     let mut found = false;
-    visit_exprs_in_statements(body, &mut |expr| {
-        found |= is_text(expr);
-        // The shared walk does not enter a lambda's default values.
-        if let Expr::Lambda(lambda) = expr {
-            walk_arguments(&lambda.args, &mut |inner| found |= is_text(inner));
-        }
-    });
+    every_expr(body, &mut |expr| found |= is_text(expr));
     found
 }
 
@@ -292,7 +291,7 @@ fn hands_class_to_workspace_call<'a>(
             .iter()
             .chain(call.keywords.iter().map(|keyword| &keyword.value));
         for argument in arguments {
-            walk_expr(argument, &mut |inner| {
+            deep_expr(argument, &mut |inner| {
                 // `Cls` or a path that ends in it (`shop.Cls`).
                 found |= match inner {
                     Expr::Name(name) => names.iter().any(|class| class == name.id.as_str()),
@@ -314,60 +313,65 @@ fn hands_class_to_workspace_call<'a>(
 /// not enter: a lambda's default values, parameter annotations, an `except`
 /// clause's type and a `case` guard.
 fn every_expr(body: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
-    fn deep(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
-        walk_expr(expr, &mut |inner| {
-            visit(inner);
-            if let Expr::Lambda(lambda) = inner {
-                arguments(&lambda.args, visit);
-            }
-        });
-    }
-    fn arguments(args: &ast::Arguments, visit: &mut dyn FnMut(&Expr)) {
-        for arg in args
-            .posonlyargs
-            .iter()
-            .chain(&args.args)
-            .chain(&args.kwonlyargs)
-        {
-            if let Some(default) = arg.default.as_deref() {
-                deep(default, visit);
-            }
-            if let Some(annotation) = arg.def.annotation.as_deref() {
-                deep(annotation, visit);
-            }
-        }
-        for arg in args.vararg.iter().chain(&args.kwarg) {
-            if let Some(annotation) = arg.annotation.as_deref() {
-                deep(annotation, visit);
-            }
-        }
-    }
     visit_exprs_in_statements(body, &mut |expr| {
         visit(expr);
         if let Expr::Lambda(lambda) = expr {
-            arguments(&lambda.args, visit);
+            argument_exprs(&lambda.args, visit);
         }
     });
     visit_statements(body, &mut |stmt| match stmt {
-        Stmt::FunctionDef(function) => arguments(&function.args, visit),
-        Stmt::AsyncFunctionDef(function) => arguments(&function.args, visit),
+        Stmt::FunctionDef(function) => argument_exprs(&function.args, visit),
+        Stmt::AsyncFunctionDef(function) => argument_exprs(&function.args, visit),
         Stmt::Try(ast::StmtTry { handlers, .. })
         | Stmt::TryStar(ast::StmtTryStar { handlers, .. }) => {
             for ast::ExceptHandler::ExceptHandler(handler) in handlers {
                 if let Some(kind) = &handler.type_ {
-                    deep(kind, visit);
+                    deep_expr(kind, visit);
                 }
             }
         }
         Stmt::Match(stmt) => {
             for case in &stmt.cases {
                 if let Some(guard) = &case.guard {
-                    deep(guard, visit);
+                    deep_expr(guard, visit);
                 }
             }
         }
         _ => {}
     });
+}
+
+/// `expr` and everything under it, lambda default values included.
+fn deep_expr(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    walk_expr(expr, &mut |inner| {
+        visit(inner);
+        if let Expr::Lambda(lambda) = inner {
+            argument_exprs(&lambda.args, visit);
+        }
+    });
+}
+
+/// The default values and annotations of a parameter list, each read with
+/// [`deep_expr`].
+fn argument_exprs(args: &ast::Arguments, visit: &mut dyn FnMut(&Expr)) {
+    for arg in args
+        .posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+    {
+        if let Some(default) = arg.default.as_deref() {
+            deep_expr(default, visit);
+        }
+        if let Some(annotation) = arg.def.annotation.as_deref() {
+            deep_expr(annotation, visit);
+        }
+    }
+    for arg in args.vararg.iter().chain(&args.kwarg) {
+        if let Some(annotation) = arg.annotation.as_deref() {
+            deep_expr(annotation, visit);
+        }
+    }
 }
 
 fn source_words(source: &str) -> impl Iterator<Item = &str> {
@@ -1436,7 +1440,7 @@ fn comprehension_writes_attribute(
     hit: &dyn Fn(&ast::ExprAttribute) -> bool,
 ) -> bool {
     let mut found = false;
-    visit_exprs_in_statements(body, &mut |expr| {
+    every_expr(body, &mut |expr| {
         let generators = match expr {
             Expr::ListComp(comp) => &comp.generators,
             Expr::SetComp(comp) => &comp.generators,
