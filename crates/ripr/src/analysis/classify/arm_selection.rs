@@ -3089,7 +3089,7 @@ fn is_identifier(text: &str) -> bool {
 /// names makes a known variant name ambiguous.
 const PARENT_MODULE_GLOB: bool = true;
 
-/// A proven parent module: the file that holds it, its own binding items,
+/// An established parent module: the file that holds it, its own binding items,
 /// and the scopes above it in that same file (immediate parent first).
 #[derive(Clone)]
 struct MountedModule {
