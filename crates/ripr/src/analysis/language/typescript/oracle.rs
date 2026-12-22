@@ -5592,9 +5592,10 @@ pub(crate) fn mock_paths_from_candidates(
 ) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     for candidate in candidates {
-        for path in &candidate.test.mocks_in_file {
+        for mock in &candidate.test.mocks_in_file {
+            let path = mock.specifier();
             if !paths.iter().any(|existing| existing == path) {
-                paths.push(path.clone());
+                paths.push(path.to_string());
             }
         }
     }

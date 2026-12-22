@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- A Python class whose base holds only plain helper methods (no decorators, no dunder methods, nothing else in the module naming them) now keeps credit for a test that builds it on a changed constructor guard's boundary. The constructor calls are read as they are for a class with no base, so `Config(retries=0)` reads `exposed` again, and off-boundary builds still name the unmatched input (#19864).

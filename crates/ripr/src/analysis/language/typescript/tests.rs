@@ -14,6 +14,13 @@ fn changed(path: &str) -> ChangedFile {
     }
 }
 
+fn mock_specifiers(mocks: &Shared<TypeScriptMockRegistration>) -> Vec<String> {
+    mocks
+        .iter()
+        .map(|mock| mock.specifier().to_string())
+        .collect()
+}
+
 pub(super) fn test_owner(name: &str, file: &str) -> TypeScriptOwner {
     TypeScriptOwner {
         name: name.to_string(),
@@ -8043,9 +8050,11 @@ test("alpha", () => {
     let tests = extract_tests(Path::new("tests/lib.test.ts"), source);
     assert_eq!(tests.len(), 1);
     assert_eq!(
-        tests[0].mocks_in_file,
+        mock_specifiers(&tests[0].mocks_in_file),
         vec!["./api".to_string(), "./logger".to_string()]
     );
+    assert_eq!(tests[0].mocks_in_file[0].line, 3);
+    assert_eq!(tests[0].mocks_in_file[1].line, 4);
 }
 
 #[test]
@@ -8058,7 +8067,11 @@ test("alpha", () => {
 "#;
     let tests = extract_tests(Path::new("tests/lib.test.ts"), source);
     assert_eq!(tests.len(), 1);
-    assert_eq!(tests[0].mocks_in_file, vec!["./repository".to_string()]);
+    assert_eq!(
+        mock_specifiers(&tests[0].mocks_in_file),
+        vec!["./repository".to_string()]
+    );
+    assert_eq!(tests[0].mocks_in_file[0].line, 2);
 }
 
 #[test]
@@ -8078,7 +8091,7 @@ test("alpha", () => {
     let tests = extract_tests(Path::new("tests/lib.test.ts"), source);
     assert_eq!(tests.len(), 1);
     assert_eq!(
-        tests[0].mocks_in_file,
+        mock_specifiers(&tests[0].mocks_in_file),
         vec!["./repository".to_string(), "./service".to_string()]
     );
 }
@@ -8126,7 +8139,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             file: PathBuf::from("tests/lib.test.ts"),
             line: 1,
             body_text: "applyDiscount(1, 2)".to_string(),
-            mocks_in_file: vec!["./api".to_string()].into(),
+            mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
             imports_in_file: vec![TypeScriptImport {
                 source: "../src/lib".to_string(),
                 imported: Some("applyDiscount".to_string()),
@@ -8142,7 +8155,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
             file: PathBuf::from("tests/lib.test.ts"),
             line: 2,
             body_text: "applyDiscount(3, 4)".to_string(),
-            mocks_in_file: vec!["./api".to_string()].into(),
+            mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
             imports_in_file: vec![TypeScriptImport {
                 source: "../src/lib".to_string(),
                 imported: Some("applyDiscount".to_string()),
@@ -8293,9 +8306,10 @@ fn owner_line_context_enumerates_relation_index_once_for_named_limitations() -> 
 fn reference_mock_paths(candidates: &[TypeScriptRelatedCandidate<'_>]) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     for candidate in candidates {
-        for path in &candidate.test.mocks_in_file {
+        for mock in &candidate.test.mocks_in_file {
+            let path = mock.specifier();
             if !paths.iter().any(|existing| existing == path) {
-                paths.push(path.clone());
+                paths.push(path.to_string());
             }
         }
     }
@@ -8334,7 +8348,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         body_text: "applyDiscount(1, 2)".to_string(),
         mocks_in_file: mocks
             .iter()
-            .map(|path| path.to_string())
+            .map(|path| TypeScriptMockRegistration::for_test_specifier(*path))
             .collect::<Vec<_>>()
             .into(),
         imports_in_file: vec![TypeScriptImport {
@@ -8445,7 +8459,7 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
         file: PathBuf::from("tests/other.test.ts"),
         line: 1,
         body_text: "otherHelper()".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
     let paths = collect_related_mock_paths(
@@ -8489,7 +8503,7 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
         file: PathBuf::from("tests/cart.test.ts"),
         line: 1,
         body_text: "expect(order.applyDiscount(50)).toBe(40);".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
     let paths = collect_related_mock_paths(
@@ -8534,7 +8548,7 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
         body_text: "applyDiscount(50, 100)".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./api")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
     let finding = classify_change(
@@ -8620,7 +8634,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         file: pkg_b.join("tests").join("work.test.ts"),
         line: 1,
         body_text: "doWork();".to_string(),
-        mocks_in_file: vec!["./work".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::for_test_specifier("./work")].into(),
         ..fixture_with_assertions(Vec::new())
     }];
 
@@ -8738,7 +8752,12 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
         body_text: "applyDiscount(50, 100)".to_string(),
-        mocks_in_file: vec!["./api".to_string()].into(),
+        mocks_in_file: vec![TypeScriptMockRegistration::new(
+            "./api",
+            PathBuf::from("tests/lib.test.ts"),
+            3,
+        )]
+        .into(),
         ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
@@ -8779,7 +8798,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
     );
     assert_evidence_contains(
         &finding,
-        "typescript_limitation_sample: typescript_mock_only_observer at src/lib.ts:2",
+        "typescript_limitation_sample: typescript_mock_only_observer at tests/lib.test.ts:3",
     );
     assert_evidence_contains(
         &finding,
@@ -17158,7 +17177,7 @@ describe("pricing", () => {
         tests.iter().all(|test| test
             .mocks_in_file
             .iter()
-            .any(|mock| mock == "../src/pricing")),
+            .any(|mock| mock.specifier() == "../src/pricing")),
         "doMock and describe-nested vi.mock must be collected into every test, got {:?}",
         tests
             .iter()
@@ -22563,6 +22582,7 @@ mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
 mod default_object_member_tests;
+mod default_parameter_witness_tests;
 mod derived_operand_tests;
 mod direct_comparison_tests;
 mod directory_specifier_tests;
@@ -22598,6 +22618,7 @@ mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
+mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
@@ -22631,6 +22652,7 @@ mod private_method_owner_tests;
 mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
+mod registration_table_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;

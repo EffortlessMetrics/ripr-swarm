@@ -40,6 +40,7 @@ use crate::domain::{
     Confidence, FlowSinkFact, FlowSinkKind, MissingDiscriminatorFact, OracleKind, ValueContext,
     ValueFact,
 };
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn stage(state: StageState, summary: &str) -> StageEvidence {
@@ -112,6 +113,7 @@ fn sample_classified(activate_state: StageState, class: SeamGripClass) -> Classi
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -179,6 +181,7 @@ fn sample_cross_language_surface_classified(
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -252,6 +255,7 @@ fn sample_call_presence_classified() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::ActivationUnknown,
