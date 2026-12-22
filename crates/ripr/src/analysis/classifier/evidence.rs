@@ -2119,6 +2119,20 @@ impl ClassifiedProbeEvidence {
                             )
                         })
                 },
+                asserted_operand_separates_change: &|test, assertion| {
+                    context
+                        .owner_fn
+                        .zip(context.probe.before.as_deref())
+                        .is_some_and(|(owner, before)| {
+                            crate::analysis::test_grip_evidence::asserted_operand_separates_change(
+                                owner,
+                                before,
+                                &context.probe.expression,
+                                test,
+                                &assertion.text,
+                            )
+                        })
+                },
                 expected_reaches_owner: &expected_reaches_owner,
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
@@ -2638,6 +2652,21 @@ impl ClassifiedProbeEvidence {
                                 && !cross_package_defeats(test, &owner.name)
                         })
                         && (owner_pin_admits(test, assertion)
+                            // #18183: a boolean sign test whose both-versions
+                            // fold differs pins the boundary call as reveal
+                            // reads it.
+                            || context
+                                .owner_fn
+                                .zip(context.probe.before.as_deref())
+                                .is_some_and(|(owner, before)| {
+                                    crate::analysis::test_grip_evidence::asserted_operand_separates_change(
+                                        owner,
+                                        before,
+                                        &context.probe.expression,
+                                        test,
+                                        &assertion.text,
+                                    )
+                                })
                             // #14701: `assert!(owner(..).field)` on the field
                             // a predicate sets pins it as reveal reads it.
                             || pairing_bool_field.zip(context.owner_fn).is_some_and(

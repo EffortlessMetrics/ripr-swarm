@@ -1931,6 +1931,63 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
     }
 }
 
+/// Whether `candidate` may start a repair for `method_owner`. A textual
+/// method call can relate another class's method of the same name, so a
+/// syntactic or import-alias relation counts only when the test calls the
+/// method on a receiver bound to the owner's class (#11058, #18811).
+/// Protocol and constructor relations have their own identity checks.
+fn candidate_runs_method_owner(
+    candidate: &PythonRelatedCandidate<'_>,
+    method_owner: Option<&PythonOwner>,
+) -> bool {
+    let Some(owner) = method_owner.filter(|_| {
+        matches!(
+            candidate.relation,
+            PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
+        )
+    }) else {
+        return true;
+    };
+    // A module whose bindings cannot be enumerated (a star import, a
+    // `globals()` write) may rebind the owner class out of sight, so it gets
+    // no runnable repair target (#18806 review).
+    !candidate.test.constant_rebinding.module_opaque
+        && owner
+            .qualified_name
+            .rsplit_once('.')
+            .is_some_and(|(class, method)| {
+                repair_receiver::test_calls_method_on_repair_bound_receiver(
+                    candidate.test,
+                    owner,
+                    class,
+                    method,
+                )
+            })
+}
+
+/// Whether `owner` is a method whose oracle-eligible related tests all fail
+/// the bound-receiver filter of the repair placement: each one calls a
+/// method of that name on a receiver ripr cannot tie to the owner's class.
+/// No such test can be named as the one to strengthen (#19943). Wording
+/// only: the relations, the class and the placement are unchanged.
+pub(super) fn python_method_owner_has_no_bound_test(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    ) {
+        return false;
+    }
+    let mut eligible = related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .peekable();
+    eligible.peek().is_some()
+        && eligible.all(|candidate| !candidate_runs_method_owner(candidate, Some(owner)))
+}
+
 /// `raised_chain` is the changed raise's builtin class and its ancestors
 /// ([`super::exception_variant::raised_builtin_chain`]), when known.
 pub(super) fn python_repair_placement(
@@ -2013,31 +2070,7 @@ fn repair_placement_from(
         // have their own identity checks. Declared and derived receivers may
         // start a repair here that they could not support as `exposed`
         // evidence (`repair_receiver.rs`, #18811).
-        .filter(|candidate| {
-            let Some(owner) = method_owner.filter(|_| {
-                matches!(
-                    candidate.relation,
-                    PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
-                )
-            }) else {
-                return true;
-            };
-            // A module whose bindings cannot be enumerated (a star import, a
-            // `globals()` write) may rebind the owner class out of sight, so
-            // it gets no runnable repair target (#18806 review).
-            !candidate.test.constant_rebinding.module_opaque
-                && owner
-                    .qualified_name
-                    .rsplit_once('.')
-                    .is_some_and(|(class, method)| {
-                        repair_receiver::test_calls_method_on_repair_bound_receiver(
-                            candidate.test,
-                            owner,
-                            class,
-                            method,
-                        )
-                    })
-        })
+        .filter(|candidate| candidate_runs_method_owner(candidate, method_owner))
         .filter_map(|candidate| {
             verify_command_for_test_on(candidate.test, windows).map(|command| (candidate, command))
         })

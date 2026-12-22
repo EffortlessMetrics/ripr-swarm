@@ -811,3 +811,29 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_same_method_other_class (50)
+
+Reason:
+RIPR-SPEC-0028: the next step names the changed method when no related test is bound to its class (#19943)
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_adversarial_same_method_other_class (51)
+
+Reason:
+RIPR-SPEC-0238: neutral next-step wording when the related call cannot be tied to the class (#19943)
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

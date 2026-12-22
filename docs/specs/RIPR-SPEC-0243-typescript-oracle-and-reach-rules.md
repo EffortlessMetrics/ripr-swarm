@@ -1085,7 +1085,9 @@ ladder's reading.
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
-argument does not (amended 2026-12-10, #18869). The thrown callback of
+argument does not (amended 2026-12-10, #18869; a built-in error instance
+payload such as `new TypeError('...')` follows the same rule, pinned
+2026-12-20, #18876). The thrown callback of
 `assert.throws(() => parseStrict(''), { message: 'invalid media type' })`
 runs `parseStrict`; a separate `assert.strictEqual(parse('Text/HTML'), ...)`
 in the same test relates the test to `parse`, but the payload never reaches
@@ -1299,7 +1301,8 @@ no literal at all (a forwarded error, a message read from a name, or an
 argument passed through a call ripr cannot prove non-throwing) lets the
 test pass on both versions without reaching the changed line, so it reads
 `broad_error` / weak, as does an owner ripr cannot read (amended
-2026-12-10, #18868; helper calls amended 2026-12-20, #18995). Another site is ruled out only when it throws a
+2026-12-10, #18868; helper calls amended 2026-12-20, #18995; the built-in
+error instance form is pinned by #18876). Another site is ruled out only when it throws a
 primitive or a built-in error class and ripr reads every
 argument as a literal, a number or a flat `+` chain: a user class or
 factory may build any message from a literal argument, and an
@@ -3097,7 +3100,10 @@ its activating set only where the earlier chain is read exactly (#17589).
 Walking back from the appended call: a `trim` step keeps the set unless a
 needle holds whitespace; a replace whose pattern matches a needle may remove
 it and stops the widening; a case change keeps only needles already in its
-case and folds the comparison (none left means never activated); an earlier
+case and folds the comparison (none left means never activated; a folded
+comparison reads no text whose characters' lowercase and uppercase forms do
+not map back onto each other, such as KELVIN SIGN `K`, which `toUpperCase`
+keeps although it lowercases to `k`, #20052); an earlier
 replace adds its pattern needles only when its replacement is a plain string
 without `$`, or an arrow function whose body is a plain string (where a `$` is
 literal text, #19614), that holds a current needle, compared case-sensitively unless the
@@ -3121,7 +3127,12 @@ disagrees with the chain's folded state, the widening fails closed (#19614). A p
 base `(s + "text")` or `("text" + s)` that joins a
 plain string to the name puts that text in every result, so when the text
 holds a needle every input activates the call; a text that holds none adds
-nothing, and with a longer needle the join keeps the plain reading. So `s.replace(/&/g, "&amp;")` gaining
+nothing, and with a longer needle the join keeps the plain reading, except
+for a suffix join `(s + "text")` reached through only trims and case changes:
+the result then holds a longer needle exactly when the input does or ends in
+the needle's head while `text` starts with the rest, so a literal input ending
+in such a head activates the call (`(s + "b")` gaining `.replace(/ab/g, "X")`
+is activated by `"a"`, not by `"A"` or `"a-"`; #20047). So `s.replace(/&/g, "&amp;")` gaining
 `.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
 witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
 `.replace(/A/g, "x")` is never activated. A base that is not a name or member

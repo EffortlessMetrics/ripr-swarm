@@ -125,7 +125,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// its class is rewritten outside the class body
 /// (`repair_blocked_by_class_rewrite`, #19942); without it a rewritten class
 /// would keep a repair card it cannot observe.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "44";
+/// `45`: each test records the source of the same-module and same-class
+/// helpers it calls (`replacing_helpers`, #19495); `44` entries lack them, so
+/// a helper that replaces the owner method on its receiver is not read.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
