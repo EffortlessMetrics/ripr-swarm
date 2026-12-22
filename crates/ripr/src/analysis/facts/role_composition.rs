@@ -1416,6 +1416,69 @@ fn resolved_module_edges(
         }
     }
 
+    // #20044: `include!` pastes a fragment's text into its including unit,
+    // so a block-level `#[path] mod` in a fragment that is not an indexed
+    // Rust file (`include!("frag.inc")`) loads its target just like one
+    // written in the includer: the target is compiled, but libtest never
+    // runs its tests. The index holds no declaration facts for such a
+    // fragment, so read them here and give each target a block-level edge
+    // from the includer. A literal outside inline modules resolves beside
+    // the fragment, one inside them below the includer's module directory.
+    let mut fragment_crate_roots = CrateRoots::default();
+    for (includer, line, fragment) in unindexed_include_fragments(index) {
+        let Some(source) = read_fragment(workspace_root, &fragment) else {
+            continue;
+        };
+        let Some(declarations) = crate::analysis::syntax::block_module_declarations(&source) else {
+            continue;
+        };
+        for declaration in declarations {
+            let ModulePathTarget::Literal(literal) = &declaration.path_target else {
+                continue;
+            };
+            let targets: Vec<PathBuf> = if declaration.block_inline.is_empty() {
+                resolve_relative(&directory_of(&fragment), literal)
+                    .into_iter()
+                    .collect()
+            } else {
+                // An includer that declares no module of its own has no
+                // anchors yet: it owns its directory when it is a crate root
+                // or a `mod.rs`/`lib.rs`/`main.rs`, else its stem directory.
+                let mut own_directory = || {
+                    let file_name = includer.file_name().and_then(|name| name.to_str());
+                    if matches!(file_name, Some("mod.rs" | "lib.rs" | "main.rs"))
+                        || fragment_crate_roots.is_crate_root(workspace_root, &includer)
+                    {
+                        directory_of(&includer)
+                    } else {
+                        ordinary_module_directory(&includer)
+                    }
+                };
+                let directories = resolver
+                    .directory_anchors
+                    .get(&includer)
+                    .cloned()
+                    .unwrap_or_else(|| BTreeSet::from([own_directory()]));
+                directories
+                    .iter()
+                    .filter_map(|directory| nested_block_target(directory, &declaration))
+                    .collect()
+            };
+            for child in targets {
+                if !index.files.contains_key(&child) {
+                    continue;
+                }
+                candidates.entry(child).or_default().insert((
+                    includer.clone(),
+                    line,
+                    format!("mod {};", declaration.name),
+                    declaration.requires_test,
+                    true,
+                ));
+            }
+        }
+    }
+
     // A block-level loader adds no parent to a file libtest runs anyway
     // (#19985): the file then reads as it does without the block. That is
     // granted only where the run is certain. Either an item-level
@@ -1552,6 +1615,37 @@ fn resolved_module_edges(
         }
     }
     edges
+}
+
+/// Fragment bytes read for #20044, the include pass's own size bound.
+const MAX_UNINDEXED_FRAGMENT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// `(includer, include! line, fragment)` for every file-level literal
+/// `include!` whose target exists inside the repository but is not an
+/// indexed Rust file (#20044).
+fn unindexed_include_fragments(index: &RustIndex) -> Vec<(PathBuf, usize, PathBuf)> {
+    index
+        .include_limitations
+        .iter()
+        .filter(|limitation| limitation.reason_code == "rust_include_target_not_indexed")
+        .flat_map(|limitation| {
+            super::literal_include_fragments(index, limitation)
+                .into_iter()
+                .flatten()
+                .map(|fragment| (limitation.parent.clone(), limitation.line, fragment))
+        })
+        .collect()
+}
+
+/// The text of an unindexed `include!` fragment, or `None` when it cannot be
+/// read, is too large or is not UTF-8.
+fn read_fragment(workspace_root: &Path, fragment: &Path) -> Option<String> {
+    let path = workspace_root.join(fragment);
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_UNINDEXED_FRAGMENT_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
 }
 
 /// The module name of a `mod <name>;` declaration text.

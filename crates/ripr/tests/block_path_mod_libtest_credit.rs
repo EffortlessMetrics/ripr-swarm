@@ -526,3 +526,54 @@ fn block_inside_an_inline_module_of_an_included_fragment_is_withheld() -> Result
     }
     Ok(())
 }
+
+/// #20044: a block-level `#[path] mod` in an `include!`d fragment that is not
+/// an indexed Rust file loads its target like one written in the includer,
+/// so libtest never runs the target's tests. `cargo test` runs only `weak`.
+#[test]
+fn block_in_an_unindexed_included_fragment_is_withheld() -> Result<(), String> {
+    assert_withheld(&[
+        ("tests/b.rs", &format!("include!(\"frag.inc\");\n{WEAK}")),
+        ("tests/frag.inc", &block("h/c.rs", "cc")),
+        ("tests/h/c.rs", STRONG),
+    ])
+}
+
+/// #20044 control: an item-level `#[path] mod` in the same fragment is a
+/// module of the test target, whose tests `cargo test` runs.
+#[test]
+fn item_level_path_mod_in_an_unindexed_included_fragment_keeps_credit() -> Result<(), String> {
+    assert_credited(&[
+        ("tests/b.rs", &format!("include!(\"frag.inc\");\n{WEAK}")),
+        ("tests/frag.inc", &item("h/c.rs", "cc")),
+        ("tests/h/c.rs", STRONG),
+    ])
+}
+
+/// #20044: an explicit `[[test]]` named `b` with another path shadows
+/// `tests/b.rs`, so nothing builds the block inside the inline module of its
+/// unindexed fragment. A mention of the name elsewhere (`mod x {}`, or the
+/// string `"x.rs"`) must not keep the target's tests credited.
+#[test]
+fn nested_block_in_an_unindexed_fragment_of_a_shadowed_root_is_withheld() -> Result<(), String> {
+    for other in ["mod x {}\n", "const NAME: &str = \"x.rs\";\n"] {
+        let repo = repo(&[
+            ("tests/b.rs", "include!(\"frag.inc\");\n"),
+            (
+                "tests/frag.inc",
+                "mod m {\n    fn f() {\n        #[path = \"x.rs\"]\n        mod y;\n    }\n}\n",
+            ),
+            ("tests/m/x.rs", STRONG),
+            ("tests/other.rs", &format!("{other}{WEAK}")),
+        ])?;
+        std::fs::write(
+            repo.root.join("Cargo.toml"),
+            "[package]\nname = \"pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[test]]\nname = \"b\"\npath = \"tests/other.rs\"\n\n[workspace]\n",
+        )
+        .map_err(|error| format!("manifest: {error}"))?;
+        let finding = gate_finding(&repo)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{other}");
+        assert_no_related_oracle(&finding);
+    }
+    Ok(())
+}
