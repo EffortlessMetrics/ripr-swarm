@@ -763,7 +763,6 @@ impl ClassifiedProbeEvidence {
             &activation,
             gathered.unresolved_boundary.as_deref(),
             OwnerInputs {
-                index: Some(context.index),
                 integer_names_rebound: context.probe.family == ProbeFamily::ReturnValue
                     && context.owner_fn.is_some_and(|owner| {
                         crate::analysis::classify::owner_uses_rebound_integer_name(

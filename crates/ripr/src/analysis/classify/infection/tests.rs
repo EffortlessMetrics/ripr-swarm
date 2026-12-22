@@ -444,7 +444,6 @@ fn an_rstest_fixture_input_reads_unknown_through_the_owner_reading() {
             activation,
             None,
             OwnerInputs {
-                index: None,
                 integer_names_rebound: false,
                 owner: Some(&owner),
                 literal_length_boundary: None,
@@ -758,7 +757,6 @@ fn local_predicate_evidence(
         &activation,
         None,
         OwnerInputs {
-            index: None,
             integer_names_rebound: false,
             owner: Some(&owner),
             literal_length_boundary: None,
@@ -812,7 +810,6 @@ fn added_string_arm_evidence_with(
         &activation,
         None,
         OwnerInputs {
-            index: None,
             integer_names_rebound: false,
             owner: Some(&owner),
             literal_length_boundary: None,

@@ -716,7 +716,6 @@ pub(in crate::analysis) struct InputAssertionRebinding {
 /// travel together: both come from the owner's own source.
 #[derive(Clone, Copy)]
 pub(in crate::analysis) struct OwnerInputs<'a> {
-    pub(in crate::analysis) index: Option<&'a crate::analysis::rust_index::RustIndex>,
     pub(in crate::analysis) integer_names_rebound: bool,
     pub(in crate::analysis) owner: Option<&'a FunctionSummary>,
     pub(in crate::analysis) literal_length_boundary:
@@ -1016,7 +1015,6 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     assertion_rebinding: InputAssertionRebinding,
 ) -> StageEvidence {
     let OwnerInputs {
-        index,
         integer_names_rebound,
         owner,
         literal_length_boundary,
@@ -1401,7 +1399,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             constructors: receiver_constructors,
                         },
                         !integer_names_rebound,
-                        index,
+                        Some(index),
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer
@@ -1414,7 +1412,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             || file.source(),
                             file.changed_lines,
                             !integer_names_rebound,
-                            index,
+                            Some(index),
                         )
                     })
                 })
