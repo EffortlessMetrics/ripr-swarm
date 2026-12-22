@@ -536,7 +536,14 @@ wrong credits.
    every later invocation; an exit some path can skip (one branch, a closure or
    nested function) does not count. Helpers are read beside the test, in its
    body, and in an enclosing module imported by `use super::*` or `use
-   super::name`, never from another file. A macro operand calling one refuses its own assertion. An asserted operand that discards the owner's value (`*
+   super::name`, never from another file. A macro operand calling one refuses its own assertion.
+   The same hand-off through a callable argument refuses: a same-file wrapper whose
+   fn-pointer (`fn(..) -> ..`) or generic `Fn`/`FnMut`/`FnOnce` parameter it calls
+   whenever it runs (`fn run(p: fn() -> u32) -> u32 { p() }`), given an exiting helper
+   in that position (`run(halt_u)`, a cast or qualified spelling included), ends the
+   run before any later invocation; a wrapper that never calls that position, calls
+   it on one branch only, or receives a quiet helper keeps the credit, and every
+   same-named definition must agree on the position (#19988). An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
    on the call or a name bound to it) is no boundary observation. A table cell
    reads like a plain literal: a cell both versions return alike (`[(0, 0)]`
