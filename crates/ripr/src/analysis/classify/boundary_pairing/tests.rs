@@ -2694,8 +2694,9 @@ fn adaptor_tail_return_probe_pairs_as_its_closure_predicate() {
         adaptor_tail_return_pairing_probe(&probe, &owner)
     };
     let tail = "xs.iter().filter(|&&x| x > 0).count()";
-    let Some(view) = view_for(tail, tail) else {
-        assert!(false, "comparison tail re-reads as its predicate");
+    let view = view_for(tail, tail);
+    assert!(view.is_some(), "comparison tail re-reads as its predicate");
+    let Some(view) = view else {
         return;
     };
     assert_eq!(view.family, ProbeFamily::Predicate);
