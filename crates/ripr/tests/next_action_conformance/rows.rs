@@ -1559,6 +1559,155 @@ pub fn terminal_idempotency(fixture: &BoundaryFixture) -> RowReport {
     )
 }
 
+/// Slice 4, discriminator 5 (artifact producer): deleting the attempt
+/// manifest must leave the consumer naming the missing artifact instead of
+/// fabricating state, and the governed action must refuse without creating
+/// a replacement attempt.
+pub fn control_missing_artifact(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "control_missing_artifact",
+            "control: artifact producer",
+            "ripr status --json",
+            true,
+            true,
+            result,
+            reason,
+            "missing manifest named; no state fabricated; continue refuses",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let repair = match run_ripr(&fixture.root, &["repair", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let ids = attempt_ids(&fixture.root);
+    if !repair.status.success() || ids.len() != 1 {
+        return fail(
+            RowResult::InstrumentFailure,
+            "repair did not create exactly one attempt for the artifact control",
+            "attempt setup failed",
+            "",
+        );
+    }
+    let attempt_id = ids[0].clone();
+    let manifest = fixture
+        .root
+        .join("target/ripr/repair-attempts")
+        .join(&attempt_id)
+        .join("attempt.json");
+    if std::fs::remove_file(&manifest).is_err() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "could not delete the attempt manifest for the artifact control",
+            "manifest delete failed",
+            &attempt_id,
+        );
+    }
+    let status = match run_ripr(
+        &fixture.root,
+        &[
+            "status",
+            "--root",
+            &root_arg,
+            "--attempt",
+            &attempt_id,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "status spawn failed",
+                &attempt_id,
+            );
+        }
+    };
+    if !status.status.success() {
+        return fail(
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&status.stderr),
+            "status refused the missing manifest",
+            &attempt_id,
+        );
+    }
+    let status_json = match parse_json_output(&status) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "status invalid",
+                &attempt_id,
+            );
+        }
+    };
+    let attempt = &status_json["attempt"];
+    if !attempt["state"].is_null() || !attempt["seam_id"].is_null() {
+        return fail(
+            RowResult::WrongSubject,
+            "status fabricated attempt state after its manifest was deleted",
+            "state fabricated without manifest",
+            &attempt_id,
+        );
+    }
+    let names_manifest = [
+        &attempt["unreadable_reason"],
+        &attempt["baseline_unavailable_reason"],
+    ]
+    .iter()
+    .any(|field| {
+        field
+            .as_str()
+            .is_some_and(|text| text.contains("attempt.json"))
+    });
+    if attempt["status_class"] != "corrupt_or_unavailable" || !names_manifest {
+        return fail(
+            RowResult::WrongSubject,
+            "status did not name the missing attempt manifest as corrupt_or_unavailable",
+            "missing manifest not named",
+            &attempt_id,
+        );
+    }
+    let continued = match run_ripr(&fixture.root, &["continue", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "continue spawn failed",
+                &attempt_id,
+            );
+        }
+    };
+    if continued.status.success() || attempt_ids(&fixture.root) != ids {
+        return fail(
+            RowResult::WrongSubject,
+            "continue advanced or replaced an attempt whose manifest was deleted",
+            "continue did not refuse the missing manifest",
+            &attempt_id,
+        );
+    }
+    row!(
+        "control_missing_artifact",
+        "control: artifact producer",
+        "ripr status --json",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "status named the missing attempt.json as corrupt_or_unavailable with no fabricated state; continue refused without creating an attempt",
+        "missing manifest named; no state fabricated; continue refuses",
+        "manifest named, continue refused, attempt set unchanged",
+        &attempt_id,
+        &root_arg,
+    )
+}
+
 /// Minimal JSON-RPC driver for `ripr mcp --stdio` (#6307 slice 2). One
 /// request is in flight at a time; replies are matched by `id`.
 struct McpSession {
