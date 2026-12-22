@@ -154,7 +154,7 @@ enum Sink {
     Payload,
 }
 
-/// The column of a proven read when an overwrite follows on the same line.
+/// The column of a confirmed read when an overwrite follows on the same line.
 /// Boundary pairing already accepts a byte-column cutoff for helper calls.
 /// Reuse the owner-value proof before narrowing its ordinary assertion scan.
 pub(super) fn initial_boolean_read_column(
@@ -172,8 +172,12 @@ pub(super) fn initial_boolean_read_column(
     }
     // Byte columns are meaningful only in the original, unwrapped source.
     let tree = parse_clean_source_file_memoized(&test.body)?.tree();
-    let call =
-        super::builder_override::assertion_macro_at_line(&tree, &test.body, test, assertion)?;
+    let call = super::builder_override::assertion_macro_at_line(
+        &tree,
+        &crate::analysis::syntax::ra::LineIndex::new(&test.body),
+        test,
+        assertion,
+    )?;
     let end = usize::from(call.syntax().text_range().end());
     let start = usize::from(call.path()?.syntax().text_range().start());
     if test.body.get(start..end)?.contains('\n') {
@@ -219,7 +223,7 @@ fn initial_boolean_at_call(
     let ast::Expr::CallExpr(initializer) = binding.initializer()? else {
         return None;
     };
-    if initializer.expr()?.syntax().text().to_string() != owner
+    if initializer.expr()?.syntax().text() != owner
         || !initializer
             .arg_list()?
             .args()
@@ -1770,7 +1774,7 @@ impl Reader<'_> {
             && let Some(assertion) = self.assertion
             && let Some(call) = super::builder_override::assertion_macro_at_line(
                 &parse.tree(),
-                &self.test.body,
+                &crate::analysis::syntax::ra::LineIndex::new(&self.test.body),
                 self.test,
                 assertion,
             )

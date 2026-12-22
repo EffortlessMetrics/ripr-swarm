@@ -490,12 +490,15 @@ fn repo_exact_boolean_read_before_a_later_write_keeps_the_owner_value() -> Resul
 fn repo_mutable_read_with_an_expected_panic_or_hoisted_import_keeps_its_grade() -> Result<(), String>
 {
     let body = "let mut got = over(10); assert_eq!(got, true); got = false; let _ = got;";
-    for (attr, sibling, tail) in [
-        ("#[should_panic]", "", r#"panic!("finished");"#),
+    // An expected-panic test now earns no oracle at all on this reading,
+    // with or without the later write; the early read must not raise it.
+    for (attr, sibling, tail, grade) in [
+        ("#[should_panic]", "", r#"panic!("finished");"#, "none"),
         (
             "",
             "mod other { pub fn over(_: u32) -> bool { true } }",
             "use other::over;",
+            "weak",
         ),
     ] {
         let scratch = subject_with_setup(body, "")?;
@@ -505,7 +508,7 @@ fn repo_mutable_read_with_an_expected_panic_or_hoisted_import_keeps_its_grade() 
             .replace("#[test]", &format!("{sibling}\n#[test]\n{attr}"))
             .replace(body, &format!("{body} {tail}"));
         std::fs::write(path, source).map_err(|err| err.to_string())?;
-        assert_replace_grades(&scratch.0, &[("t", "weak")])?;
+        assert_replace_grades(&scratch.0, &[("t", grade)])?;
     }
     Ok(())
 }
