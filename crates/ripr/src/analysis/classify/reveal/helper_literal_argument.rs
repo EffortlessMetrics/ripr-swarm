@@ -74,17 +74,20 @@ pub(super) fn helper_parameter_bound_to_literals(
         })
 }
 
+/// A same-file helper's body text and, for every parameter, the argument
+/// every call in a test passes at that parameter's position.
+pub(super) type HelperParameters = (String, Vec<(String, Vec<String>)>);
+
 /// The one same-file helper that holds `assertion` and that `test_body`
-/// calls: its body text and, for every parameter, the argument every call
-/// in the test passes at that parameter's position. `None` when there is
-/// not exactly one such helper with one body, when a parameter cannot be
-/// placed or is named outside the assertion, or when a call has a
-/// different arity (#20024).
+/// calls, as [`HelperParameters`]. `None` when there is not exactly one
+/// such helper with one body, when a parameter cannot be placed or is
+/// named outside the assertion, or when a call has a different arity
+/// (#20024).
 pub(super) fn same_file_helper_parameters(
     assertion: &str,
     test_body: &str,
     callee_bodies: &dyn Fn(&str) -> Vec<String>,
-) -> Option<(String, Vec<(String, Vec<String>)>)> {
+) -> Option<HelperParameters> {
     let assertion = assertion.trim();
     if assertion.is_empty() {
         return None;

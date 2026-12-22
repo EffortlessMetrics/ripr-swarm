@@ -55,9 +55,11 @@ fn literal_values_and_fresh_literal_locals_are_owner_independent() {
 /// stands in for the same-file callee resolver.
 fn via_helper(helper: &str, test_body: &str, assertion: &str) -> bool {
     compares_only_owner_independent_values_via_helper(assertion, test_body, &|name| {
-        (name == "check")
-            .then(|| vec![helper.to_string()])
-            .unwrap_or_default()
+        if name == "check" {
+            vec![helper.to_string()]
+        } else {
+            Vec::new()
+        }
     })
 }
 
