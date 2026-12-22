@@ -3156,7 +3156,20 @@ fn mounted_parent_by_search(
         });
     }
     let target = normalize_path(file);
-    let mut matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let own_name = {
+        let stem = file.file_stem().and_then(|stem| stem.to_str());
+        match stem {
+            Some("mod") => file
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str())
+                .map(str::to_string),
+            Some(stem) => Some(stem.to_string()),
+            None => None,
+        }
+    };
+    let mut own_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let mut other_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     for (candidate_path, facts) in index.files().iter() {
         // Cheap prefilter only: the declaration name comes from the parsed
         // declaration below, not the test file's stem, so a
@@ -3183,8 +3196,9 @@ fn mounted_parent_by_search(
             for inline in &declaration.inline_names {
                 directory.push(inline);
             }
+            let is_own = own_name.as_deref() == Some(name);
             let mut children = match &declaration.path_literal {
-                Some(literal) => vec![
+                Some(literal) if is_own => vec![
                     normalize_path(&directory.join(literal)),
                     normalize_path(
                         &candidate_path
@@ -3193,6 +3207,10 @@ fn mounted_parent_by_search(
                             .unwrap_or_default(),
                     ),
                 ],
+                // A declaration of another name is only a fallback, and
+                // rustc does not resolve its `#[path]` against the
+                // declaring file's parent, so that location is not read.
+                Some(literal) => vec![normalize_path(&directory.join(literal))],
                 None => vec![
                     normalize_path(&directory.join(format!("{name}.rs"))),
                     normalize_path(&directory.join(name).join("mod.rs")),
@@ -3201,10 +3219,22 @@ fn mounted_parent_by_search(
             children.sort();
             children.dedup();
             if children.contains(&target) {
-                matches.push((candidate_path.clone(), declaration.scopes));
+                if is_own {
+                    own_matches.push((candidate_path.clone(), declaration.scopes));
+                } else {
+                    other_matches.push((candidate_path.clone(), declaration.scopes));
+                }
             }
         }
     }
+    // Own-name declarations win; another name is read only when no
+    // own-name declaration names this file, so an unrelated remap cannot
+    // make the real parent ambiguous.
+    let matches = if own_matches.is_empty() {
+        &other_matches
+    } else {
+        &own_matches
+    };
     let found = match matches.as_slice() {
         [single] => Some(single.clone()),
         _ => None,

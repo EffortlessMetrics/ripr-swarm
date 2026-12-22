@@ -590,7 +590,12 @@ implies but does not spell out:
   the `#[path]` literal and the module name from the parsed declaration
   (#20074): a doc comment mentioning `#[path = ".."]` is not a path
   attribute, `#[path = "tz.rs"] mod tests;` names `tz.rs` under the name
-  `tests` (not the file stem), and `mod r#tests;` binds `tests`.
+  `tests` (not the file stem), and `mod r#tests;` binds `tests`. A
+  declaration whose name matches the file is preferred; a declaration
+  of another name is read only when no own-name declaration names the
+  file, and its `#[path]` is not resolved against the declaring file's
+  parent. Raw-string `#[path]` literals (`r".."`, `r#".."#`) read their
+  inner text.
   `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
   that itself globs `super::*` is read up the chain (at most four modules).

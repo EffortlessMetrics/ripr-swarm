@@ -506,7 +506,11 @@ fn parsed_path_literal(module: &ast::Module) -> Option<String> {
             };
             if token.kind() == SyntaxKind::STRING {
                 let text = token.text();
-                return Some(text.trim_matches('"').to_string());
+                let start = text.find('"')?;
+                let end = text.rfind('"')?;
+                if end > start {
+                    return Some(text[start + 1..end].to_string());
+                }
             }
         }
     }

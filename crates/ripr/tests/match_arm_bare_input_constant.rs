@@ -781,6 +781,43 @@ fn a_raw_named_inline_parent_declaration_is_found() -> Result<(), String> {
     )
 }
 
+#[test]
+fn a_raw_string_path_inline_parent_is_found() -> Result<(), String> {
+    assert_not_exposed(
+        "raw-string path remap",
+        &inline_mounted_classes(
+            &["#[path = r\"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn an_other_name_path_decoy_does_not_hide_the_own_parent() -> Result<(), String> {
+    // The real mount is `mod tests;` inside `outer`; an unrelated
+    // `#[path]` declaration of another name whose literal would name the
+    // same file from the declaring file's parent must not make it
+    // ambiguous.
+    let lib = "pub mod consts;\npub mod outer {\n    use crate::consts::Beta;\n    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n    pub fn pick(k: Kind) -> u32 {\n        match k {\n            Kind::Alpha => 1,\n            Kind::Beta => 7,\n        }\n    }\n    #[cfg(test)]\n    mod tests;\n}\nmod other {\n    #[path = \"outer/tests.rs\"]\n    mod helper;\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n         match k {\n            Kind::Alpha => 1,\n-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n        }\n    }\n";
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[
+            ("src/consts.rs", consts),
+            ("src/outer/tests.rs", tests),
+            ("src/other/outer/tests.rs", "pub fn h() {}\n"),
+        ],
+    )?;
+    assert_not_exposed("other-name path decoy", &classes)
+}
+
 /// #19659 review: importing the library root itself (`use ::core;`) does not
 /// rebind it, so a glob rooted there stays exempt.
 #[test]
