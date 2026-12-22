@@ -2682,7 +2682,16 @@ pub(super) fn collect_exported_mixin_tests(
         );
         // The runner reaches the test through this class and its bases too.
         let run_unread = classes.mro(name, &mut Vec::new()).is_none_or(|mro| {
-            if classes.overrides_the_runner(&mro) {
+            if classes.overrides_the_runner(&mro)
+                || names_a_local_class(
+                    &mro,
+                    &super::fixture_substitution::patching_classes(
+                        source,
+                        statements,
+                        import_context.body,
+                    ),
+                )
+            {
                 overriding.push(name.to_string());
             }
             mro.iter().any(|entry| {
@@ -2780,6 +2789,14 @@ pub(super) fn imported_mixin_uses(
                             );
                         let run_unread = unread_base
                             || scope.overrides_the_runner(&mro)
+                            || names_a_local_class(
+                                &mro,
+                                &super::fixture_substitution::patching_classes(
+                                    source,
+                                    statements,
+                                    &module_imports,
+                                ),
+                            )
                             || scope.may_change_the_run(&mro, statements, source, &module_imports);
                         uses.push(super::imported_mixins::PythonImportedMixinUse {
                             case_first,
@@ -2827,6 +2844,12 @@ pub(super) fn imported_mixin_uses(
         }
     }
     uses
+}
+
+/// Whether a local class of `mro` is one of `names`.
+fn names_a_local_class(mro: &[MroEntry<'_>], names: &[String]) -> bool {
+    mro.iter()
+        .any(|entry| matches!(entry, MroEntry::Local(key) if names.iter().any(|name| name == key)))
 }
 
 /// Whether `class` lists a unittest case class before `mixin`, so `TestCase`

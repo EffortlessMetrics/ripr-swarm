@@ -218,6 +218,9 @@ Test discovery:
   module, a module-level statement or function names it (`CacheTest.test_x =
   None`), or the test reads through `self` a member that either class computes
   at run time (`want = size(1)`).
+  A substitution in the consumer's module (a patch started in its setup
+  hooks, `setUpModule` or top-level code, or `tests.size = ...`) is read as if
+  the test were written there.
   Such a test never supplies a repair placement: it is edited in one module
   and run through another, and a placement names one file for both. When it
   is the first runnable related test, the placement is withheld rather than

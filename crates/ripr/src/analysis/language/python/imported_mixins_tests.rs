@@ -642,6 +642,115 @@ fn a_consumer_or_mixin_that_may_change_the_run_earns_no_credit() -> Result<(), S
     Ok(())
 }
 
+/// A consumer module that puts a stand-in for the owner in the mixin's module
+/// earns no credit, as when test and stand-in share one file: the inherited
+/// test then passes on any edit. The patch may be started in a value the hook
+/// stores, so where the hook stores it does not matter.
+#[test]
+fn a_consumer_module_that_patches_the_owner_earns_no_credit() -> Result<(), String> {
+    const PATCH: &str = "patch(\"tests.size\", return_value=\"1 Byte\").start()";
+    let importing = |text: &str| {
+        text.replace(
+            "import unittest\n",
+            "import unittest\nfrom unittest.mock import patch\n",
+        )
+    };
+    let body = |text: String| importing(&SIZE_CONSUMER.replace("    pass\n", &text));
+    let before = |text: String| {
+        importing(SIZE_CONSUMER).replace("\n\nclass ", &format!("\n{text}\n\nclass "))
+    };
+    let mixin_hook = format!(
+        "from unittest.mock import patch\n{SIZE_MIXIN}\n    def setUp(self):\n        self.p = {PATCH}\n"
+    );
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "setUp attribute",
+            SIZE_MIXIN.to_string(),
+            body(format!("    def setUp(self):\n        self.p = {PATCH}\n")),
+        ),
+        (
+            "setUp local",
+            SIZE_MIXIN.to_string(),
+            body(format!("    def setUp(self):\n        started = {PATCH}\n")),
+        ),
+        (
+            "setUpClass attribute",
+            SIZE_MIXIN.to_string(),
+            body(format!(
+                "    @classmethod\n    def setUpClass(cls):\n        cls.p = {PATCH}\n"
+            )),
+        ),
+        (
+            "setUpModule local",
+            SIZE_MIXIN.to_string(),
+            before(format!("\ndef setUpModule():\n    p = {PATCH}\n")),
+        ),
+        (
+            "module statement",
+            SIZE_MIXIN.to_string(),
+            before(format!("{PATCH}\n")),
+        ),
+        (
+            "module assignment",
+            SIZE_MIXIN.to_string(),
+            before(format!("started = {PATCH}\n")),
+        ),
+        (
+            "module attribute write",
+            SIZE_MIXIN.to_string(),
+            before("import tests\ntests.size = lambda value: \"1 Byte\"\n".to_string()),
+        ),
+        (
+            "local base setUp",
+            SIZE_MIXIN.to_string(),
+            importing(SIZE_CONSUMER).replace(
+                "class SizeTest(unittest.TestCase, ",
+                &format!("class Base(unittest.TestCase):\n    def setUp(self):\n        self.p = {PATCH}\n\n\nclass SizeTest(Base, "),
+            ),
+        ),
+        (
+            "mixin setUp",
+            mixin_hook,
+            SIZE_CONSUMER.replace("unittest.TestCase, SizeMixin", "SizeMixin, unittest.TestCase"),
+        ),
+    ];
+    let read = |label: &str, mixin: &str, consumer: &str| {
+        analyze_one_line(
+            &format!("mixin-patch-{}", label.replace(' ', "-")),
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/sizes.py", SIZES_PY),
+                ("tests/__init__.py", mixin),
+                ("tests/test_sizes.py", consumer),
+            ],
+            "pkg/sizes.py",
+            3,
+        )
+    };
+    for (label, mixin, consumer) in rows {
+        let finding = read(label, &mixin, &consumer)?;
+        if finding.class != ExposureClass::StaticUnknown {
+            return Err(format!(
+                "{label}: the stand-in answers, got {:?}: {:?}",
+                finding.class, finding.evidence
+            ));
+        }
+    }
+    // An object the hook builds replaces nothing.
+    let object = read(
+        "object",
+        SIZE_MIXIN,
+        &body("    def setUp(self):\n        self.box = dict(size=1)\n".to_string()),
+    )?;
+    if object.class != ExposureClass::Exposed {
+        return Err(format!(
+            "a stored object keeps the credit, got {:?}: {:?}",
+            object.class, object.evidence
+        ));
+    }
+    Ok(())
+}
+
 /// Hooks that only store values, a parent call, teardown, helpers and a
 /// `unittest.main()` guard leave the inherited assertion in place.
 #[test]

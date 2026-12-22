@@ -13,6 +13,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_consumer_in_a_module_no_runner_collects_earns_no_credit",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_skipped_or_plain_consumer_earns_no_credit",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_consumer_or_mixin_that_may_change_the_run_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_consumer_module_that_patches_the_owner_earns_no_credit",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::ordinary_consumer_members_keep_the_inherited_credit",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_mixin_after_testcase_cannot_override_the_runner",
 ]
