@@ -230,20 +230,13 @@ fn a_statement_ends_the_guard_sequence_and_the_rest_is_opaque() {
 /// at `f32` do not discriminate, because the spelled `f64` may be `f32`.
 #[test]
 fn float_literals_that_collapse_at_f32_do_not_discriminate_int_guard() {
-    let collapsed = change(
-        "n: u32) -> f64",
-        "n == 0",
-        ("1.0", "1.00000001"),
-        "g(n)",
-    );
+    let collapsed = change("n: u32) -> f64", "n == 0", ("1.0", "1.00000001"), "g(n)");
     assert!(collapsed.is_some_and(|change| {
         !change.pin_discriminates("f", "f(0)", "1.0")
             && !change.pin_discriminates("f", "f(0)", "1.00000001")
     }));
     let separated = change("n: u32) -> f64", "n == 0", ("1.0", "1.000001"), "g(n)");
-    assert!(
-        separated.is_some_and(|change| change.pin_discriminates("f", "f(0)", "1.0"))
-    );
+    assert!(separated.is_some_and(|change| change.pin_discriminates("f", "f(0)", "1.0")));
 }
 
 /// The diff must change exactly one guard's returned literal: the same

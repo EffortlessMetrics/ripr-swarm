@@ -73,7 +73,8 @@ fn float_literals_that_collapse_at_f32_do_not_discriminate() {
             "pub fn normalized(a: &str, b: &str) -> f64 {{\n    if a.is_empty() && b.is_empty() {{\n        return {early};\n    }}\n    1.0 - (dist(a, b) as f64) / (a.len().max(b.len()) as f64)\n}}\n"
         )
     };
-    let collapsed = ClosedChange::read(&owner("1.00000001"), "normalized", 2, "        return 1.0;");
+    let collapsed =
+        ClosedChange::read(&owner("1.00000001"), "normalized", 2, "        return 1.0;");
     assert!(collapsed.is_some(), "premise: both versions read as `&str`");
     assert!(collapsed.is_some_and(|change| {
         !change.pin_discriminates("normalized", "normalized(\"\", \"\")", "1.0")
