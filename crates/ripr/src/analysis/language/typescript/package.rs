@@ -970,7 +970,7 @@ pub(crate) fn unrecognized_runner_for_owner(
         workspace_root.join(owner_file)
     };
     let pkg_root = find_nearest_package_json(absolute.parent()?, workspace_root)?;
-    let text = read_config_capped(&pkg_root.join("package.json")).ok()?;
+    let text = read_config_capped(workspace_root, &pkg_root.join("package.json")).ok()?;
     let runner = unrecognized_runner_in_manifest(&text)?;
     let mut roots = vec![pkg_root.clone()];
     for root in [
@@ -989,7 +989,7 @@ pub(crate) fn unrecognized_runner_for_owner(
             return None;
         }
         if root != &pkg_root
-            && let Ok(root_text) = read_config_capped(&root.join("package.json"))
+            && let Ok(root_text) = read_config_capped(workspace_root, &root.join("package.json"))
             && let Some(root_facts) = parse_manifest_facts(&root_text)
             && manifest_names_recognized_runner(&root_text, &root_facts)
         {
