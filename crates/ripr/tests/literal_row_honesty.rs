@@ -381,6 +381,14 @@ const ASSOC_GUARDED: &str = "    struct H;\n    impl H {\n        fn f(x: u32) {
 const MODULE_EXIT: &str =
     "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n";
 const MODULE_CHAIN_EXIT: &str = "    mod m {\n        pub fn inner() {\n            std::process::exit(0)\n        }\n        pub fn outer() {\n            inner();\n        }\n    }\n";
+/// #19988: an exiting helper reached through a nested inline module
+/// (`k::inner()` from `m::outer`), and a module renamed by `use m as mm;`.
+const NESTED_MODULE_EXIT: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n        }\n        pub fn outer() {\n            k::inner();\n        }\n    }\n";
+const RENAMED_MODULE_EXIT: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
+/// Controls: the nested module's other function is quiet, and the renamed
+/// module's called function is quiet.
+const NESTED_MODULE_QUIET: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n            pub fn quiet() {}\n        }\n        pub fn outer() {\n            k::quiet();\n        }\n    }\n";
+const RENAMED_MODULE_QUIET: &str = "    mod m {\n        pub fn f() {}\n        pub fn g() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
 const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
 const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
 const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
@@ -507,6 +515,16 @@ fn residual_refusals() -> Vec<Case> {
             "c: helper reached through a module chain",
             MODULE_CHAIN_EXIT,
             "m::outer();",
+        ),
+        after_halt(
+            "c: helper reached through a nested module",
+            NESTED_MODULE_EXIT,
+            "m::outer();",
+        ),
+        after_halt(
+            "c: helper through a renamed module",
+            RENAMED_MODULE_EXIT,
+            "mm::f();",
         ),
         case_with_top(
             "c: helper imported from a sibling module",
@@ -670,6 +688,16 @@ fn residual_controls() -> Vec<Case> {
             "H::f(0);",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
+        after_halt(
+            "nested module helper that calls a quiet sibling",
+            NESTED_MODULE_QUIET,
+            "m::outer();",
+        ),
+        after_halt(
+            "quiet function of a renamed module",
+            RENAMED_MODULE_QUIET,
+            "mm::f();",
+        ),
         after_halt(
             "function-pointer alias of a quiet helper",
             QUIET,

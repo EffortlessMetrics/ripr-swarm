@@ -4416,7 +4416,9 @@ assertions. This repair shares the existing callback without that larger migrati
     it is read first), `Some(1).map(f)` and `Ok(1).and_then(f)` for an
     exiting `f` (an iterator adaptor is lazy and is not read), an associated
     function `H::f()` of an inherent `impl`, a function of an inline module
-    (`m::f()`, `m::outer()` through `m::inner()`), a helper imported by
+    (`m::f()`, `m::outer()` through `m::inner()`, `m::outer()` through a
+    nested module's `k::inner()`, `mm::f()` after `use m as mm;`), a helper
+    imported by
     `use super::h::f` or `use m::f`, a function-pointer alias bound once by
     `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
     (`let r: Result<(), &str> = Err("x"); r?;`). After a root `panic!`,
@@ -4442,7 +4444,8 @@ assertions. This repair shares the existing callback without that larger migrati
     (`n::f()` next to an exiting `m::f`), an associated function that exits
     only on a branch, a function-pointer alias of a quiet helper, a labeled
     loop that breaks before its exit, `x && finish()` called with `false`, and
-    a lazy iterator adaptor.
+    a lazy iterator adaptor, a nested module's quiet function called next to
+    an exiting sibling, and a renamed module's quiet function (#19988).
     Residual limits that remain, each a missed refusal rather than a
     downgrade: the return-value family still credits a boundary literal
     pinned in an assertion that only a branch, a `match` arm, a loop or a
