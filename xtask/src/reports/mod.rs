@@ -20,6 +20,7 @@ mod first_pr;
 mod fixture_workspace;
 mod fixtures;
 mod fv_scoreboard;
+mod github_release_notes;
 mod index;
 mod issue_intake;
 mod issue_lifecycle;
@@ -160,6 +161,7 @@ pub(crate) use fixtures::{
     ripr_fixture_binary, run_fixture_check, yes_no,
 };
 pub(crate) use fv_scoreboard::fv_scoreboard;
+pub(crate) use github_release_notes::github_release_notes;
 pub(crate) use index::{reports, reports_index};
 pub(crate) use issue_intake::issue_intake;
 pub(crate) use issue_lifecycle::{

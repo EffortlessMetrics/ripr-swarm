@@ -240,6 +240,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::ReleaseBindServerDescriptor(args) => {
             super::reports::release_server::release_bind_server_descriptor(&args)
         }
+        XtaskCommand::GithubReleaseNotes(args) => super::reports::github_release_notes(&args),
         XtaskCommand::ReleaseUploadVsix(args) => {
             super::reports::release_vsix::release_upload_vsix(&args)
         }
