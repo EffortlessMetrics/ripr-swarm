@@ -1640,7 +1640,7 @@ pub(crate) fn expect_assertion_from_expression(
             .is_some_and(is_scalar_literal_argument)
     {
         // RIPR-SPEC-0250 rule 4: a scalar literal is not an object subset.
-        // Outside the proven Vitest case, keep the runner-dependent
+        // Outside the confirmed Vitest case, keep the runner-dependent
         // meaning unresolved (#11256).
         (OracleKind::Unknown, OracleStrength::Unknown)
     } else if inline_snapshot_is_literal(matcher, outer_call) {

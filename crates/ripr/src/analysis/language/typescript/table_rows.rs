@@ -392,7 +392,7 @@ pub(crate) fn table_row_assertions(
     }
     let Some(rows) = literal_table_rows(each_call, source) else {
         // RIPR-SPEC-0250 rule 4: a positional array cell is normally
-        // unresolved. Admit it only for a proven Vitest string comparison.
+        // unresolved. Admit it only for a confirmed Vitest string comparison.
         if bindings.vitest_string_equality()
             && call_text.contains("toMatchObject")
             && let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice()
