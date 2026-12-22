@@ -9,6 +9,7 @@ Created: 2026-06-14
 Linked issues:
 
 - #1168
+- #18694 (an error built in a closure or `async` block, Part C closure payloads)
 - #6695 (`ok_or(Variant)?` propagation, Part C)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
 - #18664 (`Err(..)` payload shape independent of the error type's name)
@@ -261,6 +262,29 @@ payload are not credited, and the shared `oracle_kind_matches_seam_kind` is
 unchanged. The effect can only move a seam toward gripped, which removes
 repair candidates and never adds one.
 
+#### Part C closure payloads — an error built in a closure or `async` block (#18694)
+
+An `error_path` change whose error construction sits inside a closure or
+`async` block of the owner builds that body's value, not the owner's. The
+owner may never run the body (an uncalled `let _retry = || { .. }`), and
+when it does the value leaves through the body's caller. #6904 already skips
+a one-line `return Err(..)` there; the payload line of a `return Err(..)` that
+rustfmt split over several lines, a tail `Err(..)` of an inline closure and
+an `Ok(Err(..))` payload reached the error sink anyway, so an exact pin on
+the owner's own `return Err(E::Code(8))` credited the unrelated change.
+
+The innermost function-like node (`fn`, closure, `async` block) that the
+bounded parser finds around the changed expression decides. A closure or
+`async` block that is not a call argument gives the probe an unknown sink, so
+propagation reads `unknown` and the finding `propagation_unknown`. A nested
+`fn` keeps its existing reading. A closure or `async` block handed straight to
+a call (`.map_err(|_| E::X)?`, `.ok_or_else(|| ..)`, `spawn(async { .. })`)
+keeps the existing reading, because which calls run their argument is not
+resolved; that is a known limit, not a credit rule. An owner body the parser
+refuses keeps the existing reading. Fixture:
+`err_uncalled_closure_payload_control` in the evidence-promotion honesty
+corpus.
+
 ### Part D — a pin of the removed variant on the changed arm (#12110)
 
 An `error_path` change that replaces one error variant with another on a whole
@@ -309,6 +333,84 @@ goes red on the edit reads `exposed`, and `is_err()` or a sibling-variant pin
 stays below it. The argument of an `Ok(..)` payload, of a two-argument call,
 of a callee merely ending in `Err` (`MyErr(..)`) and of another enum's `Err`
 variant (`Outcome::Err(..)`) gets no payload shape of its own.
+
+### Part G — a pin of the removed variant at a swapped exit (#18663)
+
+An `error_path` change that swaps one error variant of an enum for another at
+an exit (`return Err(PayError::Other);` becomes `return Err(PayError::Code(8));`)
+is also seen by an exact assertion that pins the *removed* variant of the same
+enum: `assert_eq!(pay(0), Err(PayError::Other))`,
+`assert!(matches!(pay(0), Err(PayError::Other)))` and
+`assert_eq!(pay(0).unwrap_err(), PayError::Other)` pass on the old owner and
+fail on the new one. Part B bound only the new variant, so such a pin read as a
+sibling pin. It now reads like a pin of the new variant when all of these hold:
+
+- the paired old line is itself an exact construction (read by the same
+  `changed_error_variant` owner) with the same enum qualifier and a different
+  variant, and the changed line is the owner's only changed line (one replaced
+  line, nothing else added or removed inside it);
+- both names are positively declared variants: the owner's own file declares
+  exactly one `enum <Qualifier>` and no other item, import, glob import or
+  item macro that may rebind that name (the `declared_enum_variants` reading),
+  both the removed and the new name are variants of that enum, and the file
+  holds no `const` of either name (an associated const aliasing a variant is
+  not a different variant). An enum declared in another file earns no credit;
+- both lines are exactly one `return Err(..);` statement (no `?`, no block);
+- the changed line is the first and only statement of an `if <parameter> <op>
+  <integer>` block (the same readable guard as RIPR-SPEC-0263: an immutable
+  integer parameter against an integer literal or a resolved integer `const`)
+  and that `if` is the first statement of the owner's body: between the body's
+  opening `{` and the `if` there is only whitespace and comments (masked text),
+  however the lines break. Any earlier statement, even a harmless `let`, means
+  no credit (deliberate narrowing: such a statement could rebind the input or
+  panic, abort or return before the guard);
+- the owner is a free or inherent function whose name
+  no other indexed function shares, in a workspace the index read completely;
+- every owner call in the pinning test is a readable direct call whose integer
+  literal argument makes the guard true: with
+  the guard as the owner's first statement, such an input runs the changed
+  line first and returns its value, so the pin that passes on the old owner
+  (`Err(PayError::Other)`) fails on the new one (`Err(PayError::Code(8))`);
+- the pinning test holds no inequality or negation naming the removed variant
+  (`assert_ne!`, `!matches!`, `assert!(!..)` over `Enum::Removed`);
+- the assertion is an exact error-variant oracle, one operand of which is
+  exactly the bare owner call (optionally followed by `.unwrap_err()`) and the
+  other of which spells the removed variant as `Enum::Variant` without an
+  or-pattern or guard, with no foreign import, same-named function in the
+  test's package or local shadow;
+- the expected operand is the variant and nothing else (`Err(E::Code(8))`,
+  not `Err(E::Code(8)).or(Ok(1))`);
+- the pin's payload cannot disagree with the removed exit's: a unit pin of a
+  unit exit, or, when the removed payload is spelled from integer literals
+  only, a wildcard-only payload (`Code(_)`, `Code(..)`) or that payload itself
+  (`Code(8)` for a removed `Code(8)`). A different value, a name or an expression may
+  fail on the old exit too and is not read, and neither is a payload that
+  holds a string, a char or a comment;
+- the test's body is exactly that one `assert!` or `assert_eq!` statement and
+  nothing else, since any other statement (a second assertion, a `panic!`, an
+  `unwrap()`, a helper call) may fail on the old owner too, and no indexed
+  function is named `Err` or `Ok`.
+
+Known limits, each needing a test that already fails on the old owner or an
+equality the diff itself rewrites: a guard bound read from a `const` that the
+same diff changes, and a hand-written `PartialEq` the same diff makes always
+true, are not detected.
+
+Unknown or undecidable is no credit. An opaque guard (`if flag`, `if a == 0 &&
+b`), an input that misses the guard, a guard that is not the owner's first
+statement and a variant name that is not a declared variant are not credited, even when the owner's other routes (a callee, a `const`, a
+type alias, an `impl From`, a macro, a fn item passed by name) may yield the
+removed variant: the credit does not search for the removed variant elsewhere;
+it needs the input to reach the changed line as the owner's first action. A pin of any third
+variant, a negative assertion naming the removed variant (`assert_ne!`,
+`!matches!`: it passes on the new owner), an old line of another enum or that
+is not an exact construction, a payload-only edit of one variant, and a pin
+whose owner call is only a piece of a larger expression stay below `exposed`
+exactly as before. A credited pin clears the new variant's obsolete
+missing-discriminator fact (as Part D). The guarded `match` form and repo mode
+(which reads only the current source and has no old text) are unchanged. The same line's `return_value` finding reads the same pin under the same
+conditions, so the swap reads `exposed` on every finding of the line, as a
+pin of the new variant does (#20036).
 
 ## Non-Goals
 
@@ -429,6 +531,25 @@ Tests in `crates/ripr/src/analysis/extract/oracles/` and
 | `error_path_removed_variant_remapped_not_credited` (fixture) | Part D remapped-result negative |
 | `error_path_removed_variant_diagnostic_not_credited` (fixture) | Part D diagnostic-text negative |
 | `error_path_removed_variant_shadowed_not_credited` (fixture) | Part D shadowed-owner negative |
+| `an_error_built_in_a_closure_or_async_block_is_not_the_owners` | Part C closure payload positives |
+| `an_error_built_in_the_owner_or_a_nested_fn_keeps_the_existing_reading` | Part C closure payload owner, call-argument and nested-fn controls |
+| `closure_error_path_has_no_owner_sink_and_unknown_propagation` | Part C closure payload production sink and propagation |
+| `err_uncalled_closure_payload_control` (fixture) | Part C closure payload honesty corpus row |
+| `issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one` | Part G |
+| `issue_18663_pin_of_a_third_variant_stays_below_exposed` | Part G |
+| `issue_18663_negative_assertion_on_the_removed_variant_keeps_its_reading` | Part G |
+| `issue_18663_removed_variant_still_returned_by_another_exit_stays_below_exposed` | Part G |
+| `issue_18663_removed_variant_still_produced_by_a_called_helper_stays_below_exposed` | Part G |
+| `issue_18663_removed_line_of_another_enum_is_not_the_old_variant` | Part G |
+| `issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed` | Part G |
+| `issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin` | Part G |
+| `issue_18663_removed_variant_reaching_the_pin_through_another_route_stays_below_exposed` | Part G |
+| `issue_18663_pin_where_an_opaque_guard_leaves_the_exit_untaken_stays_below_exposed` | Part G |
+| `issue_18663_pin_is_credited_only_when_the_exit_is_first_and_the_input_enters_it` | Part G |
+| `issue_18663_a_statement_before_the_guard_stays_below_exposed` | Part G |
+| `issue_18663_a_guard_that_is_the_first_statement_of_a_multi_line_owner_is_credited` | Part G |
+| `issue_18663_a_different_variant_that_is_only_a_name_stays_below_exposed` | Part G |
+| `issue_18663_an_inequality_on_the_removed_variant_in_the_same_test_stays_below_exposed` | Part G |
 
 ## Acceptance Examples
 
@@ -464,6 +585,12 @@ Evidence
      - related test tests/errors.rs:4 uses strong exact error variant oracle: assert_eq!(err, CalcError::Negative);
    ```
 
+2. (#18663) After a swap `return Err(PayError::Other);` ->
+   `return Err(PayError::Code(8));` in `pay`, `assert_eq!(pay(0), Err(PayError::Other))`
+   reads `exposed` like `assert_eq!(pay(0), Err(PayError::Code(8)))`, while
+   `assert_eq!(pay(0), Err(PayError::Limit))` (a third variant) and
+   `assert_ne!(pay(0), Err(PayError::Other))` stay below `exposed`.
+
 ## Implementation Mapping
 
 | Behavior | Code location |
@@ -479,7 +606,9 @@ Evidence
 | Part C `question_mark_error_variant` | `crates/ripr/src/analysis/classify/text/error_variant.rs` |
 | Part C owner-enclosure gate and error sink | `crates/ripr/src/analysis/classify/flow.rs` |
 | Part C ReturnExpr enclosure for ErrorPath shapes (#6904) | `crates/ripr/src/analysis/syntax/ra.rs` |
+| Part C closure/`async` block enclosure for the error sink (#18694) | `crates/ripr/src/analysis/classify/flow/deferred_body.rs` |
 | Part C established witness edge, FFI word check | `crates/ripr/src/analysis/classify/propagation_witness.rs` |
+| Part G removed-variant exit pin | `crates/ripr/src/analysis/classify/reveal.rs`, `crates/ripr/src/analysis/classifier/evidence.rs`, `crates/ripr/src/analysis/classify/arm_selection/guard_entry.rs` |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |
 

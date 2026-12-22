@@ -5,6 +5,7 @@ mod constant_return;
 pub(crate) mod external_docs;
 mod fn_cfg_gates;
 pub(crate) mod fn_signature;
+mod generated_owner_macros;
 pub(crate) mod lexical;
 mod library_modules;
 mod local_assertion_macros;
@@ -15,19 +16,25 @@ mod module_ancestors;
 mod module_tree;
 mod mut_parameter;
 mod name_scope;
+pub(crate) mod native_host_items;
 mod nesting;
 mod owner_pin;
 mod parent_module_cfg_gate;
 mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
+pub(crate) mod renamed_import;
+mod tolerance_macro;
+mod top_level_loads;
 pub(crate) use bolero::bolero_profiles;
 pub(crate) use proptest::proptest_expansions;
 pub(crate) mod run_memo;
 mod source_snapshot;
 pub(crate) use constant_return::returns_only_a_literal;
 pub(crate) use fn_cfg_gates::unestablished_cfg_gates_of_fn;
-pub(crate) use module_ancestors::{declares_module_named, enclosing_module_files};
+pub(crate) use module_ancestors::{
+    declares_module_named, enclosing_module_files, enclosing_module_files_where,
+};
 pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 #[cfg(test)]
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
@@ -36,10 +43,12 @@ pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
+pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
 #[cfg(test)]
 pub(crate) use owner_pin::take_binding_free_index_count;
+pub(crate) use owner_pin::unraw as unraw_identifier;
 pub(crate) use owner_pin::{
     AssertionContextRefusal, HelperLoan, MacroBindingCandidates, MacroBindingKind,
     MacroBindingSite, OwnerPinAssertions, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome,
@@ -50,13 +59,13 @@ pub(crate) use owner_pin::{
     opaque_row_names, owner_pin_assertions, owner_pin_assertions_with_default_features,
     owner_reference_count, qualified_matches_paths, returns_leave_the_function,
     skipping_table_column, source_binds_value_name, source_declares_value_name,
-    source_imported_claims_macros, standard_derive_names, supported_targeted_item_context,
-    trusted_macro_binding_site_sets, trusted_macro_binding_sites,
+    source_imported_claims_macros, standard_derive_names, supported_entry_item_context,
+    supported_targeted_item_context, trusted_macro_binding_site_sets, trusted_macro_binding_sites,
     trusted_macro_binding_sites_in_context, use_rebinds_crate_name,
 };
 pub(crate) use owner_pin::{
-    ClaimsMacroKind, claims_macro_names, claims_payload_variant, decimal_u8,
-    is_test_scoped_trusted_macro, literal_check_syntax, literal_owner_syntax,
+    ClaimsMacroKind, block_expr_scope_executes, claims_macro_names, claims_payload_variant,
+    decimal_u8, is_test_scoped_trusted_macro, literal_check_syntax, literal_owner_syntax,
 };
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
@@ -65,6 +74,9 @@ pub(crate) mod ra;
 
 pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
+};
+pub(crate) use generated_owner_macros::{
+    ExpandedOwnerMacro, expand_owner_macro_at, expand_owner_macro_with_invocation,
 };
 pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{
@@ -99,15 +111,18 @@ pub(crate) use ra::production_owner_module_path;
 pub(crate) use ra::rust_include_directives;
 pub(crate) use ra::{
     EnclosingScopeKind, ForwardedCallbackParam, GovernedCfgTestModule, InvokedCallbackParam,
-    ModuleItemScopes, call_making_closure_positions, closure_argument_positions,
-    closure_argument_positions_many, enclosing_scopes, fn_name_binding_count,
-    forwarded_callback_params, governed_cfg_test_modules, has_test_attribute,
-    inline_unit_module_layout, invoked_callback_params, invoked_callback_params_many,
-    macro_call_columns, module_item_scopes, module_path_targets, param_never_mentioned,
+    LendableNames, ModuleItemScopes, block_module_declarations, call_making_closure_positions,
+    closure_argument_positions, closure_argument_positions_many, enclosing_scopes,
+    fn_name_binding_count, forwarded_callback_params, governed_cfg_test_modules,
+    has_test_attribute, inline_unit_module_layout, invoked_callback_params,
+    invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
+    module_path_targets, opaque_callable_param_names, param_never_mentioned,
     passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions,
+    unconditionally_invoked_param_positions, visible_module_static_names,
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{
     ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
 };
+pub(crate) use tolerance_macro::{ToleranceCall, ToleranceOperand};
+pub(crate) use top_level_loads::rust_unconditional_top_level_loads;

@@ -245,3 +245,26 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — inherent_receiver_helper_scope_shadow (22)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_helper_scope_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — inherent_receiver_helper_scope_shadow (23)
+
+Reason:
+RIPR-SPEC-0114: #18998 the reaching test lives in the owner's own file, so the next step names the direct-test route instead of saying tests through the public API cannot close the limitation; class unchanged
+
+Command:
+`cargo xtask goldens bless inherent_receiver_helper_scope_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
