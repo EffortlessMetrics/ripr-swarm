@@ -760,9 +760,8 @@ impl ArmSelector {
                         if component.projection.is_some() || component.reference.is_some() {
                             None
                         } else {
-                            parameter_declaration(owner, name).and_then(|decl| {
-                                if decl.qualified { None } else { decl.type_name }
-                            })
+                            parameter_declaration(owner, name)
+                                .and_then(|decl| if decl.qualified { None } else { decl.type_name })
                         },
                     );
                     // #19663: a deref or borrow component reads its
@@ -1015,11 +1014,7 @@ impl ArmSelector {
                 if file != self.owner_file {
                     for (index, type_name) in self.tuple_types.iter().enumerate() {
                         if let Some(type_name) = type_name
-                            && test_file_may_rebind(
-                                &facts.source,
-                                type_name,
-                                &self.local_roots,
-                            )
+                            && test_file_may_rebind(&facts.source, type_name, &self.local_roots)
                         {
                             self.tuple_inputs_trusted[index] = false;
                         }

@@ -775,12 +775,8 @@ fn a_qualified_component_type_keeps_the_untyped_reading() -> Result<(), String> 
         "use demo::f;\n#[test]\nfn picks() {\n    assert_eq!(f(demo::remote::Kind::Beta, 0), 7);\n}\n",
         "use demo::f;\nuse demo::remote::Kind;\n#[test]\nfn picks() {\n    assert_eq!(f(Kind::Beta, 0), 7);\n}\n",
     ] {
-        let classes = changed_arm_classes(
-            QUALIFIED_COMPONENT_LIB,
-            QUALIFIED_COMPONENT_DIFF,
-            14,
-            test,
-        )?;
+        let classes =
+            changed_arm_classes(QUALIFIED_COMPONENT_LIB, QUALIFIED_COMPONENT_DIFF, 14, test)?;
         if classes.iter().any(|class| class == "exposed") {
             return Err(format!(
                 "{test} credited the changed tuple arm: {classes:?}"
