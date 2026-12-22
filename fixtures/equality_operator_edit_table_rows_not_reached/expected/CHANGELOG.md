@@ -14,3 +14,15 @@ Updated:
 - `expected/human-full.txt`
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — equality_operator_edit_table_rows_not_reached (2)
+
+Reason:
+RIPR-SPEC-0186: take main's current annotation title (#18641)
+
+Command:
+`cargo xtask goldens bless equality_operator_edit_table_rows_not_reached --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/github.txt`
