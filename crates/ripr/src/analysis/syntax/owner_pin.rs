@@ -6383,8 +6383,11 @@ impl StdProcessNames {
                 // as exiting while its body is read. A bare call inside an
                 // `impl` or `trait` names a free function, not the method,
                 // and a nested item of the same name shadows it, so neither
-                // is read as recursion.
-                if recursion_names_itself(scope, name, function) {
+                // is read as recursion. The body must also call a real exit
+                // somewhere: a function that only calls itself stays quiet.
+                if recursion_names_itself(scope, name, function)
+                    && self.calls_an_exit(function, &known)
+                {
                     known.insert(name.clone());
                 }
                 if !self.exits_at_top_level(function, &known) {
@@ -6401,6 +6404,29 @@ impl StdProcessNames {
             }
         }
         std::rc::Rc::new(exiting)
+    }
+
+    /// #19988: whether `function`'s body calls a process exit or one of
+    /// `known` anywhere. A helper that only calls itself (`fn f() { f(); }`)
+    /// is not read as exiting: the recursion reading needs a real exit on
+    /// some path.
+    fn calls_an_exit(&self, function: &ast::Fn, known: &BTreeSet<String>) -> bool {
+        function.body().is_some_and(|body| {
+            body.syntax()
+                .descendants()
+                .filter_map(ast::CallExpr::cast)
+                .filter_map(|call| call.expr())
+                .any(|callee| {
+                    let path: String = callee
+                        .syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect();
+                    let path = path.strip_prefix("::").unwrap_or(&path);
+                    self.diverges(path) || known.contains(path)
+                })
+        })
     }
 
     /// Whether `function` always ends in a process exit, or a call of one of
