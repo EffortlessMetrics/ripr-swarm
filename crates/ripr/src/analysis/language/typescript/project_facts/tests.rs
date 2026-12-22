@@ -218,7 +218,10 @@ fn missing_and_ambiguous_inputs_cannot_select_a_runner() -> Result<(), String> {
             .iter()
             .any(|s| s == "package_manager_ambiguous")
     );
-    assert!(project(&root, &["../escape.js"]).is_err());
+    assert_eq!(
+        project(&root, &["../escape.js"]),
+        Err("invalid project path \"../escape.js\". Supply a repository-relative file".into())
+    );
     Ok(())
 }
 
@@ -305,9 +308,15 @@ fn cannot_discover_a_package_through_a_link() -> Result<(), String> {
     let outside = ts_unique_tempdir("node-links-target")?;
     write(&outside, "package.json", VITEST)?;
     std::os::unix::fs::symlink(&outside, root.join("alias")).map_err(|e| e.to_string())?;
-    assert!(project(&root, &["alias/example.test.ts"]).is_err());
+    assert_eq!(
+        project(&root, &["alias/example.test.ts"]),
+        Err("cannot inspect project directory for \"alias/example.test.ts\". Supply a real directory".into())
+    );
     std::os::unix::fs::symlink(outside.join("package.json"), root.join("package.json"))
         .map_err(|e| e.to_string())?;
-    assert!(project(&root, &["example.test.ts"]).is_err());
+    assert_eq!(
+        project(&root, &["example.test.ts"]),
+        Err("invalid project input package.json. Supply a regular file".into())
+    );
     Ok(())
 }
