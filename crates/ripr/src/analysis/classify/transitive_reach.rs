@@ -1196,6 +1196,76 @@ const PRIMITIVE_TYPES: &[&str] = &[
 
 /// Trait methods Rust calls through syntax, macros or scope rather than by
 /// name, so a test reaches them with no call fact (#6297 review).
+/// #20090: the base type names formatted by the `fmt` methods on the
+/// owner's name path, when `fmt` is the only implicit-dispatch method there
+/// and every indexed `fmt` is a trait impl for a named, non-generic type.
+/// Anything else (another implicit method, a trait default `fmt`, an unknown
+/// container, a blanket `impl<T> Display for T`) returns `None`.
+fn fmt_only_dispatch_types(
+    graph: &ReachGraph<'_>,
+    owner_name: &str,
+    reaching: &HashSet<&str>,
+) -> Option<Vec<String>> {
+    let only_fmt = std::iter::once(owner_name)
+        .chain(reaching.iter().copied())
+        .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
+        .all(|name| name == "fmt");
+    if !only_fmt {
+        return None;
+    }
+    let mut types = Vec::new();
+    for function in graph.by_name.get("fmt")? {
+        let FunctionContainer::TraitImpl {
+            self_ty,
+            impl_generics,
+            ..
+        } = &function.item.container
+        else {
+            return None;
+        };
+        let base = self_ty
+            .trim_start_matches('&')
+            .trim()
+            .split(['<', ' '])
+            .next()
+            .unwrap_or("")
+            .rsplit("::")
+            .next()
+            .unwrap_or("");
+        let generic_self = impl_generics.as_deref().is_some_and(|generics| {
+            generics
+                .trim_matches(['<', '>'])
+                .split(',')
+                .any(|param| param.trim().split([':', ' ']).next() == Some(base))
+        });
+        if base.is_empty()
+            || generic_self
+            || !base
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return None;
+        }
+        if !types.iter().any(|known| known == base) {
+            types.push(base.to_string());
+        }
+    }
+    Some(types)
+}
+
+/// Whether `body` contains `word` as a whole identifier.
+fn names_word(body: &str, word: &str) -> bool {
+    let bytes = body.as_bytes();
+    body.match_indices(word).any(|(at, _)| {
+        let end = at + word.len();
+        (at == 0 || !is_ident(bytes[at - 1])) && bytes.get(end).is_none_or(|&byte| !is_ident(byte))
+    })
+}
+
+fn is_ident(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
 pub(super) const IMPLICIT_DISPATCH_METHODS: &[&str] = &[
     "fmt",
     "eq",
@@ -1293,6 +1363,12 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// The owner is, or is reached from, a trait method the language calls
     /// without naming it, so any test may run it.
     implicit_dispatch: bool,
+    /// #20090: when every implicit-dispatch method on the owner's name path
+    /// is a formatting `fmt` of a trait impl, the base names of the types
+    /// those impls format. Formatting runs such a `fmt` only on a value of
+    /// one of them, so a test that names none of them and calls no indexed
+    /// function cannot get one. `None` keeps the blanket reading.
+    fmt_dispatch_types: Option<Vec<String>>,
     /// The owner is, or is reached from, a method of some trait impl or
     /// trait, or a function of unknown container. Code ripr does not index
     /// (std or a dependency, called by a lower-case name) reaches crate code
@@ -1814,7 +1890,10 @@ impl OwnerReach<'_, '_> {
     /// trait method leads to the owner rule it out. Macro bodies are the
     /// caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
-        if self.implicit_dispatch || self.path_untraced {
+        if self.path_untraced {
+            return true;
+        }
+        if self.implicit_dispatch && self.fmt_dispatch_may_run(test) {
             return true;
         }
         let owner_name = self.owner_name.as_str();
@@ -1833,6 +1912,34 @@ impl OwnerReach<'_, '_> {
                 self.graph.is_test_name(name),
             )
         })
+    }
+
+    /// Whether implicit dispatch may run the owner under `test`. Formatting
+    /// (#20090) runs a crate `fmt` only on a value of a type it formats: the
+    /// test must name such a type, call a function the index holds (a
+    /// production function or a test helper, which may return one), or invoke
+    /// a macro ripr cannot read. `assert_eq!("123",
+    /// format!("{}", 123u64))` does none of these. Any other implicit-dispatch
+    /// method keeps the blanket reading.
+    fn fmt_dispatch_may_run(&self, test: &TestFact) -> bool {
+        let Some(types) = &self.fmt_dispatch_types else {
+            return true;
+        };
+        let body = test.body.as_str();
+        types.iter().any(|name| names_word(body, name))
+            || test.calls.iter().any(|call| {
+                let name = call.name.as_str();
+                // The test's own signature line is a call fact of its name.
+                name != test.name
+                    && (self.graph.by_name.contains_key(name)
+                        || self.graph.is_test_name(name)
+                        || self
+                            .index
+                            .functions()
+                            .iter()
+                            .any(|function| function.name == name))
+            })
+            || super::reach::invokes_opaque_macro(body)
     }
 
     /// Whether `test` names a call path to the owner (#18943): it calls the
@@ -2756,6 +2863,9 @@ impl<'a> TransitiveReachIndex<'a> {
                     })
                 })
             });
+        let fmt_dispatch_types = implicit_dispatch
+            .then(|| fmt_only_dispatch_types(graph, owner_name, &reaching))
+            .flatten();
         let trait_dispatch_reachable = std::iter::once(owner_name)
             .chain(reaching.iter().copied())
             .any(|name| {
@@ -2779,6 +2889,7 @@ impl<'a> TransitiveReachIndex<'a> {
             owner_name: owner_name.to_string(),
             reaching,
             implicit_dispatch,
+            fmt_dispatch_types,
             trait_dispatch_reachable,
             // A macro body naming the owner, or any function on a path to it
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from

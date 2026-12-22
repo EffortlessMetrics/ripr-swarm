@@ -23186,6 +23186,8 @@ tests = [
   "crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/tests.rs::a_macro_argument_hop_carries_no_formatting_reach",
   "crates/ripr/src/analysis/classify/propagation_witness/tests.rs::fmt_owner_tail_line_reads_only_a_write_into_the_formatter_parameter",
   "crates/ripr/src/analysis/classify/propagation_witness/tests.rs::format_tail_witness_completes_a_fmt_write_tail_and_refuses_a_rebound_write",
+  "crates/ripr/tests/fmt_implicit_dispatch_proximity.rs::a_same_file_test_formatting_a_plain_number_does_not_supply_the_oracle",
+  "crates/ripr/tests/fmt_implicit_dispatch_proximity.rs::a_same_file_test_formatting_the_type_keeps_its_credit",
 ]
 fixtures = [
   "fixtures/rust-verdict-corpus/cases/idiom-display-string-pin.json",

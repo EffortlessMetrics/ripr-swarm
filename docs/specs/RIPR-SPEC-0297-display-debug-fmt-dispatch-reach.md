@@ -225,6 +225,17 @@ re-exported type is not credited). A same-named type with the same `Display`
 impl in another package makes the formatted type declared twice, so no test
 relates in either package.
 
+Implicit dispatch is not reach for every test (#20090). An owner whose only
+path to a test runs through a trait `fmt` impl (`Display::fmt` calling a
+changed helper) is reached only through formatting. Such a test may supply the
+oracle only when it can run that `fmt`: it names one of the impl self types,
+calls an indexed function, test helper or another test, or invokes an opaque
+macro. A same-file test that only formats a plain number names none of these
+and calls nothing the workspace defines, so its assertion is not credited. A
+generic or non-identifier self type, a non-`fmt` implicit method on the path,
+or a `fmt` that is not a trait impl keeps the earlier behavior. The rule only
+removes credit; it never raises a class.
+
 ## Required Evidence
 
 - Positive: Debug and Display via `format!`, `write!`, `println!`,
@@ -283,6 +294,9 @@ relates in either package.
   module, one test per dead-code shape and its live counterpart.
 - `crates/ripr/tests/fmt_body_dead_flow.rs`: public-API controls for dead
   control flow inside the `fmt` body, direct and helper-entry routes.
+- `crates/ripr/tests/fmt_implicit_dispatch_proximity.rs`: a same-file test
+  that cannot run the `fmt` impl supplies no oracle; one that formats the type
+  keeps its credit.
 - `crates/ripr/tests/fmt_helper_entry_package_scope.rs`: multi-package
   workspaces for the in-package rule.
 - `crates/ripr/tests/fmt_helper_entry_dispatch.rs`: public-API controls for
@@ -312,6 +326,8 @@ relates in either package.
   `calls_owner` and `owner_call_relation_reason` wiring.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:
   `assertion_pins_display_string`.
+- `crates/ripr/src/analysis/classify/transitive_reach.rs`:
+  `fmt_only_dispatch_types` and `OwnerReach::fmt_dispatch_may_run`.
 - `crates/ripr/src/analysis/classify/propagation_witness.rs`:
   `format_tail_witness` reads the `write!(f, ..)` tail of a `fmt` owner.
 - `crates/ripr/src/analysis/classifier/evidence.rs`: admits the Display
