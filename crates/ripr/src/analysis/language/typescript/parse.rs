@@ -378,6 +378,8 @@ where
     }
     crate::analysis::work_counts::record_typescript_parse_job();
     #[cfg(test)]
+    let job_sink = parse_job_sink::record();
+    #[cfg(test)]
     let injection_owner = std::thread::current().id();
     // #13908: a parse requested from inside a parse worker (a literal mask or
     // a re-parse of a rewritten source while facts are derived) already runs
@@ -397,6 +399,8 @@ where
     let owned_source = source.to_string();
     let (reply, outcome) = std::sync::mpsc::channel();
     let job: WorkerJob = Box::new(move |retired: &std::sync::Mutex<bool>| {
+        #[cfg(test)]
+        let _sink = parse_job_sink::enter(job_sink);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, &owned_file);
@@ -541,6 +545,59 @@ fn retire(retired: &std::sync::Mutex<bool>) {
 #[cfg(test)]
 #[path = "parse/injected_worker_panic_tests.rs"]
 pub(crate) mod injected_worker_panic;
+
+/// Test-only count of the parse jobs one test thread caused, including the
+/// parses its worker runs inline. The production counter
+/// (`work_counts::record_typescript_parse_job`) is process-wide, so under
+/// `cargo test` parallel test threads inflate any delta read from it
+/// (#19665). A sink installed by [`parse_job_sink::count`] is bumped at the
+/// same site and carried onto the worker for the job's duration.
+#[cfg(test)]
+pub(crate) mod parse_job_sink {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    type Sink = Option<Arc<AtomicU64>>;
+
+    thread_local! {
+        static SINK: RefCell<Sink> = const { RefCell::new(None) };
+    }
+
+    /// Bump this thread's sink, if any, and return it for the worker.
+    pub(crate) fn record() -> Sink {
+        let sink = SINK.with(|slot| slot.borrow().clone());
+        if let Some(counter) = &sink {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        sink
+    }
+
+    /// Restores the thread's previous sink when dropped.
+    pub(crate) struct Entered(Sink);
+
+    impl Drop for Entered {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            SINK.with(|slot| *slot.borrow_mut() = previous);
+        }
+    }
+
+    /// Install `sink` on this thread (a parse worker running a job).
+    pub(crate) fn enter(sink: Sink) -> Entered {
+        Entered(SINK.with(|slot| slot.replace(sink)))
+    }
+
+    /// Run `f` with a fresh sink and return its result with the parse jobs it
+    /// caused on this thread and on the workers it used.
+    pub(crate) fn count<R>(f: impl FnOnce() -> R) -> (R, u64) {
+        let counter = Arc::new(AtomicU64::new(0));
+        let entered = enter(Some(Arc::clone(&counter)));
+        let value = f();
+        drop(entered);
+        (value, counter.load(Ordering::Relaxed))
+    }
+}
 
 /// Typed `expression_nesting_budget` static-limit reason for a source whose
 /// estimated nesting depth is over [`PARSE_NESTING_BUDGET`].
