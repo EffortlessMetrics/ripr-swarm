@@ -2,9 +2,15 @@
 //! library only when `NAME` is that library's crate name (#20017). Cargo
 //! resolves an import root by extern crate name: with `[lib] name = "svlib"`
 //! the package name `sv` is no crate name of the package, and a dev-dependency
-//! keyed `sv` (`package = "other"`) binds it to another crate. The test below
-//! then calls `other::Version::check`, never the owner's private `dot`, and
+//! keyed `sv` (`package = "other"`) binds it to another crate. In the issue's
+//! repro, `other` lies outside the analysed root and has its own `Version`, so
+//! the test calls `other::Version::check`, never the owner's private `dot`, and
 //! `cargo test` passes on both versions of the edit.
+//!
+//! This fixture is analysed statically and never compiled. Its `other` crate
+//! sits inside the root and stays empty, because a second `Version` in the
+//! analysed root would refuse the relation for another reason, on main as
+//! well. The test would then no longer separate the fix from main.
 //!
 //! The twin drops the rename (`[lib] name` and the dev-dependency) so `sv` is
 //! the library again, and the receiver-method entry relates the test.
