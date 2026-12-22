@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript/JavaScript preview no longer credits a node:assert or AVA `{ message }` payload on a message-only throw change when another may-throw helper call in the owner can still throw the pinned message (#18995)
