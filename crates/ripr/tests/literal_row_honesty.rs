@@ -978,6 +978,13 @@ fn residual_controls() -> Vec<Case> {
             "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        let s: Result<(), &str> = Ok(());\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
         control(
+            "alias supplied by an inner const shadows the Err binding",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        {\n            const r: Result<(), &str> = Ok(());\n            let s = r;\n            s?;\n        }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
             "aliased Err questioned only on a branch before the pins",
             &OVER,
             BOTH,

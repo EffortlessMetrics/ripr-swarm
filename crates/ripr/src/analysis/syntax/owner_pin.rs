@@ -6183,13 +6183,24 @@ fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
 
 /// Whether `name` is bound once, immutably, to an always-failing value or to
 /// another name that is (see [`bound_always_fails`]). A name bound twice, a
-/// mutable or `ref` binding, a `let else`, or an alias cycle is not read.
+/// mutable or `ref` binding, a `let else`, an alias cycle, or a `const` /
+/// `static` item of the same name (which the pattern count does not see, so
+/// an inner item could be the binding an alias actually reads) is not read.
 fn name_bound_always_fails(
     name: &str,
     function: &ast::Fn,
     seen: &mut std::collections::BTreeSet<String>,
 ) -> bool {
     if !seen.insert(name.to_string()) {
+        return false;
+    }
+    let item_competes = function.syntax().descendants().any(|node| {
+        ast::Const::cast(node.clone())
+            .is_some_and(|item| item.name().is_some_and(|bound| bound.text() == name))
+            || ast::Static::cast(node)
+                .is_some_and(|item| item.name().is_some_and(|bound| bound.text() == name))
+    });
+    if item_competes {
         return false;
     }
     let patterns = function

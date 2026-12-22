@@ -538,9 +538,11 @@ wrong credits.
    to an always-failing value (`let r: Result<(), &str> = Err("x"); r?;`) always
    leaves the test too, and so does a `?` on an alias of such a name through
    single immutable `let` bindings, parenthesized or not (`let s = r; s?;`,
-   #19988); a name bound twice, a mutable or `ref` binding, or a `let else` is
-   not read, so an alias reassigned or shadowed to a succeeding value, or
-   questioned only on a branch, keeps its later pins. Helpers are read beside the test, in its
+   #19988); a name bound twice, a mutable or `ref` binding, a `let else`, or a
+   `const` / `static` item of the same name anywhere in the function (an inner
+   item can be the binding an alias actually reads) is not read, so an alias
+   reassigned or shadowed to a succeeding value, or questioned only on a
+   branch, keeps its later pins. Helpers are read beside the test, in its
    body, and in an enclosing module imported by `use super::*` or `use
    super::name`, never from another file. A macro operand calling one refuses its own assertion. An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
