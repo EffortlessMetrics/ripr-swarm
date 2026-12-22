@@ -904,9 +904,15 @@ pub fn g(k: Kind) -> u32 { match &k { Kind::Beta => 7, .. } }    // `&p`, p: T
 - The existing refusals (a guarded changed arm, a parameter that may be
   rebound or reassigned, a `mut` parameter, a result consumed after the
   match) apply unchanged. Method owners reading `*self` are unchanged.
-- A tuple scrutinee with a `*p` component (`match (*k, n)`) is not read: a
-  tuple input component is judged without a scrutinee type, so it would
-  lower credit for qualified variants the token route credits today.
+- A tuple scrutinee may carry one deref or borrow component
+  (`match (*k, n)`, `match (&k, n)`): that component reads under the same
+  closed forms above (a shared-reference parameter and an argument that is
+  exactly `&<expr>` for a deref; a by-value parameter whose arms do not see
+  through the borrow for a borrow), and its input is judged like any other
+  tuple component - without a scrutinee type, so only literal and prelude
+  variant components select, exactly as a plain tuple component does. A
+  second reference component, a projection behind one, or a name another
+  component uses leaves the scrutinee unread.
 
 A test that fed `f(&Beta)` with `const Beta: Kind = Kind::Alpha;` therefore
 no longer reads `exposed` for a changed `Kind::Beta` arm, and a wildcard arm
