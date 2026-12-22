@@ -1665,10 +1665,15 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
         "use super::weight;",
         "use super::weight;\n    use std as pretty_assertions;",
     );
-    // A check helper is not the test's own body.
-    let helper = format!(
-        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    fn check(value: i32) {{\n        pretty_assertions::assert_eq!(value, 12);\n    }}\n    #[test]\n    fn checks() {{\n        check(weight(4));\n    }}\n}}\n"
-    );
+    // A check helper is not the test's own body: the std or imported spelling
+    // of this helper lends its pin to the test, the path spelling does not.
+    let helper_calling = |macro_path: &str| {
+        format!(
+            "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    fn check(input: i32, want: i32) {{\n        {macro_path}!(weight(input), want);\n    }}\n    #[test]\n    fn checks() {{\n        check(4, 12);\n    }}\n}}\n"
+        )
+    };
+    let helper = helper_calling("pretty_assertions::assert_eq");
+    let std_helper = helper_calling("assert_eq");
     let registry = "pretty_assertions = \"1\"";
     let renamed = "pretty_assertions = { package = \"fake-assertions\", path = \"../fake\" }";
     for (case, source, dependency, exposed) in [
@@ -1685,6 +1690,7 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
         ("wrapped_registry", &wrapped, registry, false),
         ("qualified_glob_import", &globbed, registry, false),
         ("qualified_aliased_root", &aliased, registry, false),
+        ("std_check_helper", &std_helper, registry, true),
         ("qualified_check_helper", &helper, registry, false),
         (
             "unverified_call_in_another_test",
