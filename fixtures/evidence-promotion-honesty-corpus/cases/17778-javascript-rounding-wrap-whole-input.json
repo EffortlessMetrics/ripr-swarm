@@ -1,0 +1,24 @@
+{
+  "id": "javascript_rounding_wrap_whole_input",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_rounding_wrap_whole_input",
+  "vector": "rounding_call_wrapped_around_a_whole_tested_value",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

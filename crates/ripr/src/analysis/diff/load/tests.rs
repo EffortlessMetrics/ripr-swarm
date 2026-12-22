@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
 use std::fs;
 use std::process::Command;
@@ -250,6 +251,22 @@ fn utf16_diff_that_cannot_decode_exactly_fails_closed() -> std::io::Result<()> {
         );
         assert!(message.contains("git diff --output=<file>"), "{message}");
     }
+    Ok(())
+}
+
+#[test]
+fn utf16_byte_order_mark_with_no_text_fails_closed() -> std::io::Result<()> {
+    // #17739: a bare mark is not a diff and must not decode to an empty one.
+    for bom in [vec![0xFF, 0xFE], vec![0xFE, 0xFF]] {
+        let Err(message) = decode_diff_text("diff file change.diff", bom) else {
+            return Err(std::io::Error::other("a bare mark must fail closed"));
+        };
+        assert!(message.contains("byte-order mark"), "{message}");
+    }
+    // Control: a mark followed by text still decodes.
+    let text = decode_diff_text("diff file change.diff", vec![0xFF, 0xFE, b'a', 0])
+        .map_err(std::io::Error::other)?;
+    assert_eq!(text, "a");
     Ok(())
 }
 
@@ -1143,7 +1160,7 @@ fn worktree_origin_cache_serves_the_second_save_after_one_probe() -> std::io::Re
     assert_eq!(first.effective_base.as_deref(), Some("base"));
     assert!(!first.text.is_empty(), "the worktree edit must appear");
 
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
     let second = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
@@ -1160,7 +1177,7 @@ fn worktree_origin_cache_serves_the_second_save_after_one_probe() -> std::io::Re
         "a cache hit must carry the same diff origin"
     );
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, Some("base")),
         hits_before + 1,
         "the second save must be served from the validated origin cache"
     );
@@ -1186,7 +1203,7 @@ fn worktree_origin_cache_misses_when_head_advances() -> std::io::Result<()> {
     run_git_checked(&dir, &["add", "."])?;
     run_git_checked(&dir, &["commit", "-m", "second"])?;
 
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
     let second = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert!(
@@ -1195,7 +1212,7 @@ fn worktree_origin_cache_misses_when_head_advances() -> std::io::Result<()> {
         second.text
     );
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, Some("base")),
         hits_before,
         "a HEAD move must miss the cache and re-resolve"
     );
@@ -1224,11 +1241,11 @@ fn worktree_origin_cache_misses_when_the_base_ref_moves() -> std::io::Result<()>
     // base commit and refuse the stale entry.
     run_git_checked(&dir, &["branch", "-f", "base", "HEAD"])?;
 
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
     let second = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, Some("base")),
         hits_before,
         "a base-ref move must miss the cache and re-resolve"
     );
@@ -1266,12 +1283,12 @@ fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes(
     // The selection is unchanged: the second save is served from the
     // re-validated selection (name + commit + HEAD), one for-each-ref and
     // one rev-parse instead of the five-spawn full resolution (#10095).
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     let second = load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(second.text, first.text);
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before + 1,
         "an unchanged default-base selection must be served from the cache"
     );
@@ -1284,11 +1301,11 @@ fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes(
         &dir,
         &["update-ref", "refs/remotes/origin/main", base_tip.as_str()],
     )?;
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     let third = load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before,
         "a new higher-priority candidate ref must miss the cache even though no cached \
              ref moved (#10095)"
@@ -1307,12 +1324,12 @@ fn worktree_origin_cache_serves_a_default_base_load_until_the_selection_changes(
 
     // The selection is stable again under the new name: the next save
     // hits, proving the re-stored entry validates on the selection.
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     let fourth = load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(fourth.effective_base.as_deref(), Some("origin/main"));
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before + 1,
         "a stable selection under the new name must be served from the cache"
     );
@@ -1361,11 +1378,11 @@ fn worktree_origin_cache_default_base_honors_the_origin_head_symref() -> std::io
     );
 
     // Same selection: served from cache.
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before + 1,
         "an unchanged symref selection must be served from the cache"
     );
@@ -1388,16 +1405,69 @@ fn worktree_origin_cache_default_base_honors_the_origin_head_symref() -> std::io
             "refs/remotes/origin/other",
         ],
     )?;
-    let hits_before = worktree_origin_cache_hits();
+    let hits_before = worktree_origin_cache_hits(&dir, None);
     let third = load_worktree_diff_with_effective_base_core(&dir, None, None)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     assert_eq!(
-        worktree_origin_cache_hits(),
+        worktree_origin_cache_hits(&dir, None),
         hits_before,
         "retargeting origin/HEAD moves the selection; the cache must miss"
     );
     assert_eq!(third.effective_base.as_deref(), Some("origin/other"));
     ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn worktree_origin_cache_hits_are_attributed_to_the_cache_slot() -> std::io::Result<()> {
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let first_dir = unique_fixture_root("worktree-origin-cache-slot-first")?;
+    let second_dir = unique_fixture_root("worktree-origin-cache-slot-second")?;
+    for dir in [&first_dir, &second_dir] {
+        ignore_remove_dir_all(dir);
+        init_git_repo(dir, "main")?;
+        run_git_checked(dir, &["branch", "base"])?;
+        fs::write(dir.join("README"), "edited in the worktree\n")?;
+    }
+
+    // Both roots miss on the first load and are served from the validated
+    // cache on the second.
+    for dir in [&first_dir, &second_dir] {
+        load_worktree_diff_with_effective_base_core(dir, Some("base"), None)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+    }
+    for dir in [&first_dir, &second_dir] {
+        load_worktree_diff_with_effective_base_core(dir, Some("base"), None)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+    }
+    assert_eq!(
+        worktree_origin_cache_hits(&first_dir, Some("base")),
+        1,
+        "the first root has one verified serve of its own"
+    );
+    assert_eq!(
+        worktree_origin_cache_hits(&second_dir, Some("base")),
+        1,
+        "the second root has one verified serve of its own"
+    );
+
+    // A further verified serve on the second root must not move the number
+    // the first root reports. A process-global total reads two for the first
+    // root here, because it counts the second root's serve as well.
+    load_worktree_diff_with_effective_base_core(&second_dir, Some("base"), None)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    assert_eq!(
+        worktree_origin_cache_hits(&first_dir, Some("base")),
+        1,
+        "a verified serve on another root must not move this root's hit count"
+    );
+    assert_eq!(
+        worktree_origin_cache_hits(&second_dir, Some("base")),
+        2,
+        "the second root's own verified serves are counted for that root"
+    );
+    ignore_remove_dir_all(&first_dir);
+    ignore_remove_dir_all(&second_dir);
     Ok(())
 }
 
@@ -1906,6 +1976,59 @@ fn default_base_failure_names_the_branches_that_would_work() -> std::io::Result<
         "an unrelated branch must not be offered as a base, got: {err}"
     );
     ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+/// A clone whose remote is not called `origin` gets no default base, and the
+/// failure offers the remote's default branch as the example `--base` rather
+/// than whichever branch sorts first (`upstream/base` before `upstream/main`).
+#[test]
+fn default_base_failure_example_prefers_the_remote_default_branch() -> std::io::Result<()> {
+    let origin = unique_fixture_root("remote-default-origin")?;
+    init_git_repo(&origin, "main")?;
+    run_git_checked(&origin, &["branch", "base"])?;
+    run_git_checked(&origin, &["branch", "a-release"])?;
+    let origin_url = format!("file://{}", origin.display());
+    let dir = unique_fixture_path("remote-default-clone");
+    let dir_arg = dir.to_string_lossy().to_string();
+    run_git_checked(
+        dir.parent().unwrap_or(Path::new(".")),
+        &["clone", "-q", "-o", "upstream", &origin_url, &dir_arg],
+    )?;
+    run_git_checked(&dir, &["checkout", "-q", "-b", "feat"])?;
+    run_git_checked(&dir, &["branch", "-q", "-D", "main"])?;
+    run_git_checked(
+        &dir,
+        &["rev-parse", "--verify", "refs/remotes/upstream/HEAD"],
+    )?;
+
+    let err = resolve_default_base(&dir, None).expect_err("no origin and no local main");
+    assert!(
+        err.contains("Other branches here: `upstream/main`, ")
+            && err.contains("for example `--base upstream/main`")
+            && err.contains("`upstream/base`"),
+        "the remote's default branch leads the list and the example, got: {err}"
+    );
+
+    // Without the remote's HEAD pointer, a `main`/`master` still leads.
+    run_git_checked(&dir, &["remote", "set-head", "upstream", "-d"])?;
+    let err = resolve_default_base(&dir, None).expect_err("no default candidate");
+    assert!(
+        err.contains("for example `--base upstream/main`"),
+        "a main branch is the example ahead of earlier-sorting names, got: {err}"
+    );
+
+    // A local branch that only ends in `/main` is not a default branch: Git
+    // lists local refs first, so a suffix match would make it the example.
+    run_git_checked(&dir, &["branch", "-q", "feature/main", "upstream/main"])?;
+    let err = resolve_default_base(&dir, None).expect_err("no default candidate");
+    assert!(
+        err.contains("for example `--base upstream/main`") && err.contains("`feature/main`"),
+        "`feature/main` is listed but never leads, got: {err}"
+    );
+
+    ignore_remove_dir_all(&dir);
+    ignore_remove_dir_all(&origin);
     Ok(())
 }
 
@@ -3782,7 +3905,8 @@ fn working_tree_probe_error_warning_names_both_failure_arms() {
 }
 
 #[test]
-fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io::Result<()> {
+fn git_operation_probe_detects_rebase_merge_cherry_pick_and_revert_markers() -> std::io::Result<()>
+{
     let dir = unique_fixture_root("git-operation-markers")?;
     ignore_remove_dir_all(&dir);
     init_git_repo(&dir, "main")?;
@@ -3792,6 +3916,7 @@ fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io
         ("rebase-apply", GitOperation::RebaseApply),
         ("MERGE_HEAD", GitOperation::Merge),
         ("CHERRY_PICK_HEAD", GitOperation::CherryPick),
+        ("REVERT_HEAD", GitOperation::Revert),
     ] {
         let marker_path = git_marker_path(&dir, marker)?;
         if marker.ends_with("-merge") || marker.ends_with("-apply") {
@@ -3819,6 +3944,231 @@ fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io
     Ok(())
 }
 
+/// Run git allowing a nonzero exit; the caller asserts the expected outcome.
+fn git_status_code(dir: &Path, args: &[&str]) -> std::io::Result<Option<i32>> {
+    Ok(Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_EDITOR", "true")
+        .output()?
+        .status
+        .code())
+}
+
+/// Whether the installed Git can create a reftable repository (Git >= 2.45).
+/// The gate is explicit: an unsupported Git prints the reason, and on a hosted
+/// Linux runner (whose Git is >= 2.45) or with `RIPR_REQUIRE_REFTABLE=1` the
+/// absence is a failure instead of a skip, so the required lane cannot pass
+/// these tests by skipping them (#18030).
+fn reftable_git_supported(probe: &Path) -> std::io::Result<bool> {
+    fs::create_dir_all(probe)?;
+    let code = git_status_code(probe, &["init", "-q", "--ref-format=reftable"])?;
+    if code == Some(0) {
+        return Ok(true);
+    }
+    let version = run_git_checked(probe, &["--version"]).unwrap_or_default();
+    assert!(
+        !reftable_required(),
+        "reftable is required here (hosted Linux runner or RIPR_REQUIRE_REFTABLE) but `{version}` cannot init --ref-format=reftable"
+    );
+    eprintln!("SKIPPED reftable operation-marker test: `{version}` lacks reftable (needs >= 2.45)");
+    Ok(false)
+}
+
+/// Whether a missing reftable Git must fail rather than skip.
+fn reftable_required() -> bool {
+    std::env::var_os("RIPR_REQUIRE_REFTABLE").is_some()
+        || (cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some())
+}
+
+/// A repository whose `side` and `main` branches both rewrite `f`, so each
+/// operation below stops in a real conflict.
+fn operation_conflict_repo(name: &str, reftable: bool) -> std::io::Result<PathBuf> {
+    let dir = unique_fixture_root(name)?;
+    // `files` is the default; `--ref-format` only exists on Git >= 2.45.
+    let mut init = vec!["init", "-q", "--initial-branch=main"];
+    if reftable {
+        init.push("--ref-format=reftable");
+    }
+    run_git_checked(&dir, &init)?;
+    run_git_checked(&dir, &["config", "user.email", "test@example.com"])?;
+    run_git_checked(&dir, &["config", "user.name", "Test"])?;
+    run_git_checked(&dir, &["config", "commit.gpgsign", "false"])?;
+    for (branch, text) in [("base", "a\n"), ("side", "b\n"), ("main", "c\n")] {
+        if branch == "side" {
+            run_git_checked(&dir, &["checkout", "-q", "-b", "side", "HEAD"])?;
+        }
+        if branch == "main" {
+            run_git_checked(&dir, &["checkout", "-q", "main"])?;
+        }
+        fs::write(dir.join("f"), text)?;
+        run_git_checked(&dir, &["add", "f"])?;
+        run_git_checked(&dir, &["commit", "-q", "-m", branch])?;
+    }
+    Ok(dir)
+}
+
+fn assert_operation_detected(
+    reftable: bool,
+    operation: &str,
+    expected: GitOperation,
+) -> std::io::Result<()> {
+    let dir = operation_conflict_repo(&format!("git-op-{operation}-{reftable}"), reftable)?;
+    let backend = run_git_checked(&dir, &["rev-parse", "--show-ref-format"]).unwrap_or_default();
+    if reftable {
+        assert_eq!(backend, "reftable");
+    }
+    assert_eq!(git_operation_in_progress(&dir, None), None, "clean repo");
+    let stopped = match operation {
+        "merge" => git_status_code(&dir, &["merge", "side"])?,
+        "cherry-pick" => git_status_code(&dir, &["cherry-pick", "side"])?,
+        "revert" => git_status_code(&dir, &["revert", "HEAD~1"])?,
+        _ => {
+            run_git_checked(&dir, &["checkout", "-q", "side"])?;
+            git_status_code(&dir, &["rebase", "main"])?
+        }
+    };
+    assert_eq!(stopped, Some(1), "{operation} must stop on a conflict");
+    assert_eq!(git_operation_in_progress(&dir, None), Some(expected));
+    let advisory = git_operation_advisory(&dir, None).unwrap_or_default();
+    assert!(advisory.contains(&format!("mid-{operation}")), "{advisory}");
+    let abort = if operation == "rebase" {
+        "rebase"
+    } else {
+        operation
+    };
+    run_git_checked(&dir, &[abort, "--abort"])?;
+    assert_eq!(git_operation_in_progress(&dir, None), None, "after abort");
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+const OPERATIONS: [(&str, GitOperation); 4] = [
+    ("rebase", GitOperation::RebaseMerge),
+    ("merge", GitOperation::Merge),
+    ("cherry-pick", GitOperation::CherryPick),
+    ("revert", GitOperation::Revert),
+];
+
+#[test]
+fn git_operation_probe_detects_real_conflicted_operations_under_files_backend()
+-> std::io::Result<()> {
+    for (operation, expected) in OPERATIONS {
+        assert_operation_detected(false, operation, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn git_operation_probe_detects_real_conflicted_operations_under_reftable_backend()
+-> std::io::Result<()> {
+    let probe = unique_fixture_root("git-op-reftable-gate")?;
+    let supported = reftable_git_supported(&probe)?;
+    ignore_remove_dir_all(&probe);
+    if !supported {
+        return Ok(());
+    }
+    for (operation, expected) in OPERATIONS {
+        assert_operation_detected(true, operation, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn git_operation_probe_is_silent_for_an_unrelated_conflict_free_repo() -> std::io::Result<()> {
+    let dir = operation_conflict_repo("git-op-control", false)?;
+    run_git_checked(&dir, &["checkout", "-q", "side"])?;
+    run_git_checked(&dir, &["checkout", "-q", "main"])?;
+    assert_eq!(git_operation_in_progress(&dir, None), None);
+    assert_eq!(git_operation_advisory(&dir, None), None);
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn git_operation_probe_tells_git_am_from_an_apply_backend_rebase() -> std::io::Result<()> {
+    // `git am` and `git rebase --apply` share `rebase-apply`; Git's own status
+    // tells them apart by the `applying` / `rebasing` file inside it. Naming
+    // an `am` a rebase sends the user to `git rebase --continue`, which Git
+    // refuses while an `am` is in progress.
+    let dir = unique_fixture_root("git-operation-am")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    let rebase_apply = git_marker_path(&dir, "rebase-apply")?;
+    fs::create_dir_all(&rebase_apply)?;
+
+    fs::write(rebase_apply.join("applying"), "")?;
+    assert_eq!(
+        git_operation_in_progress(&dir, None),
+        Some(GitOperation::Am)
+    );
+    let advisory = git_operation_advisory(&dir, None).unwrap_or_default();
+    assert!(advisory.contains("mid-am"), "{advisory}");
+    assert!(advisory.contains("`git am --continue`"), "{advisory}");
+    assert!(advisory.contains("`git am --abort`"), "{advisory}");
+    assert!(!advisory.contains("rebase"), "{advisory}");
+
+    fs::remove_file(rebase_apply.join("applying"))?;
+    fs::write(rebase_apply.join("rebasing"), "")?;
+    assert_eq!(
+        git_operation_in_progress(&dir, None),
+        Some(GitOperation::RebaseApply)
+    );
+    let advisory = git_operation_advisory(&dir, None).unwrap_or_default();
+    assert!(advisory.contains("`git rebase --continue`"), "{advisory}");
+
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn git_operation_names_and_commands_match_each_operation() {
+    for (operation, name, finish, abort) in [
+        (
+            GitOperation::RebaseMerge,
+            "rebase",
+            "git rebase --continue",
+            "git rebase --abort",
+        ),
+        (
+            GitOperation::RebaseApply,
+            "rebase",
+            "git rebase --continue",
+            "git rebase --abort",
+        ),
+        (
+            GitOperation::Am,
+            "am",
+            "git am --continue",
+            "git am --abort",
+        ),
+        (
+            GitOperation::Merge,
+            "merge",
+            "git merge --continue",
+            "git merge --abort",
+        ),
+        (
+            GitOperation::CherryPick,
+            "cherry-pick",
+            "git cherry-pick --continue",
+            "git cherry-pick --abort",
+        ),
+        (
+            GitOperation::Revert,
+            "revert",
+            "git revert --continue",
+            "git revert --abort",
+        ),
+    ] {
+        assert_eq!(operation.name_and_commands(), (name, finish, abort));
+        assert!(git_operation_warning(operation).contains(&format!("mid-{name};")));
+    }
+}
+
 #[test]
 fn git_operation_warning_qualifies_head_and_conflict_markers() {
     let rebase_warning = git_operation_warning(GitOperation::RebaseMerge);
@@ -3831,9 +4181,21 @@ fn git_operation_warning_qualifies_head_and_conflict_markers() {
     assert!(merge_warning.contains("mid-merge"));
     assert!(!merge_warning.contains("ephemeral replay commit"));
 
+    let revert_warning = git_operation_warning(GitOperation::Revert);
+    assert!(revert_warning.contains("mid-revert"));
+    assert!(!revert_warning.contains("ephemeral replay commit"));
+
     let cherry_pick_warning = git_operation_warning(GitOperation::CherryPick);
     assert!(cherry_pick_warning.contains("mid-cherry-pick"));
     assert!(!cherry_pick_warning.contains("ephemeral replay commit"));
+
+    let revert_warning = git_operation_warning(GitOperation::Revert);
+    assert!(revert_warning.contains("mid-revert"));
+    assert!(!revert_warning.contains("ephemeral replay commit"));
+
+    let am_warning = git_operation_warning(GitOperation::Am);
+    assert!(am_warning.contains("mid-am"));
+    assert!(am_warning.contains("ephemeral replay commit"));
 }
 
 fn git_marker_path(dir: &Path, marker: &str) -> std::io::Result<PathBuf> {

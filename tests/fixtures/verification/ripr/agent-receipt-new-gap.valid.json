@@ -1,0 +1,72 @@
+{
+  "analysis_outcome": null,
+  "analysis_outcome_error": "Analysis outcome artifact /workspace/repo/target/ripr/workflow/analysis-outcome.json is unavailable: No such file or directory (os error 2).",
+  "analysis_outcome_status": "missing",
+  "inputs": {
+    "after": "target/ripr/workflow/after.repo-exposure.json",
+    "agent_verify_json": "target/ripr/workflow/agent-verify.json",
+    "before": "target/ripr/workflow/before.repo-exposure.json"
+  },
+  "provenance": {
+    "after_artifact": {
+      "path": "target/ripr/workflow/after.repo-exposure.json",
+      "sha256": "sha256:e821c77a34cd8f009049b69bb11ce938fe0ba327457185d92e08e3a3dcc5c8f7"
+    },
+    "after_class": "weakly_gripped",
+    "before_artifact": {
+      "path": "target/ripr/workflow/before.repo-exposure.json",
+      "sha256": "sha256:c1843f56bb9866906d84ebf0565c235e360f81c9ae3e6bf5b59f583f1eea4f46"
+    },
+    "before_class": null,
+    "command_template_version": "0.1",
+    "config_fingerprint": null,
+    "generated_at": "unix_ms:1796822057229",
+    "limits": {
+      "runtime_adequacy_claim": false,
+      "runtime_mutation_execution": false,
+      "static_artifact_relationship": true
+    },
+    "movement": "new",
+    "repo_root": ".",
+    "ripr_version": "0.11.0",
+    "seam_id": "d08d21f89dd92631",
+    "verify_artifact": {
+      "path": "target/ripr/workflow/agent-verify.json",
+      "sha256": "sha256:ea897124b49717022a79593018c34fc6b71b5b8b15e5471123a07e76df53bd9f"
+    },
+    "workflow_artifact": null
+  },
+  "schema_version": "0.5",
+  "seam": {
+    "after": null,
+    "before": null,
+    "change": "new",
+    "evidence_delta": [],
+    "file": "src/lib.rs",
+    "grip_class": "weakly_gripped",
+    "guidance_note": null,
+    "line": 14,
+    "seam_id": "d08d21f89dd92631",
+    "seam_kind": "return_value"
+  },
+  "status": "incomplete",
+  "summary": {
+    "next_action": {
+      "kind": "new_gap",
+      "recommended_action": "This receipt is not review evidence because its status is `incomplete` (Analysis outcome artifact /workspace/repo/target/ripr/workflow/analysis-outcome.json is unavailable: No such file or directory (os error 2)); do not include it in review. Regenerate the analysis outcome for this workspace with `ripr check --format json`, written beside the agent verify JSON, then rerun agent verify and agent receipt; in the repair loop, start a new attempt with `ripr agent repair --seam-id <seam-id> --phase before` and run the after-phase command it prints.",
+      "summary": "A new static seam gap is present."
+    },
+    "next_recommendation": "This receipt is not review evidence because its status is `incomplete` (Analysis outcome artifact /workspace/repo/target/ripr/workflow/analysis-outcome.json is unavailable: No such file or directory (os error 2)); do not include it in review. Regenerate the analysis outcome for this workspace with `ripr check --format json`, written beside the agent verify JSON, then rerun agent verify and agent receipt; in the repair loop, start a new attempt with `ripr agent repair --seam-id <seam-id> --phase before` and run the after-phase command it prints.",
+    "receipt_state": "receipt_missing",
+    "remaining_gap": "A new static seam gap is present in the after snapshot."
+  },
+  "test_changed": null,
+  "tool": "ripr",
+  "verification": {
+    "commands_run": [],
+    "non_claims": [
+      "static_only_assurance"
+    ],
+    "status": "verification_not_run"
+  }
+}

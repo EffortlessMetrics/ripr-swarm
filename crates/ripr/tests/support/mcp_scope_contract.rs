@@ -61,7 +61,11 @@ fn status_and_refresh_advertise_committed_scope_variants() -> Result<(), String>
                 },
                 "required": ["files", "total", "more", "languages_analyzed", "remedy"],
                 "additionalProperties": false
-            }
+            },
+            "stale": { "const": true },
+            "freshness_state": { "const": "stale_after_failed_attempt" },
+            "retained_from": { "const": "last_good" },
+            "failed_request_base": { "type": "string" }
         },
         "required": ["analyzed", "uncommitted_edits", "note"],
         "additionalProperties": false
