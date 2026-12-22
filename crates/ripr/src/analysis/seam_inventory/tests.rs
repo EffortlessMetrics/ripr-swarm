@@ -9233,7 +9233,6 @@ fn pilot_seam_budget_default_constant_is_smaller_than_repo_exposure_cap() {
 
 #[test]
 fn canonical_snapshot_guard_disables_pilot_and_inventory_limits() -> Result<(), String> {
-    let _lock = hold_seam_limit_mutators();
     let _guard = PilotCanonicalSnapshotSeamLimits::enter()?;
     assert_eq!(pilot_seam_budget()?, None);
     assert_eq!(repo_exposure_seam_limit()?, None);
