@@ -534,7 +534,13 @@ wrong credits.
    value or method so named) a same-file function that exits the process at its
    top level, directly or by a top-level call of another such function, refuses
    every later invocation; an exit some path can skip (one branch, a closure or
-   nested function) does not count. Helpers are read beside the test, in its
+   nested function) does not count. A root `?` on a name bound once, immutably,
+   to an always-failing value (`let r: Result<(), &str> = Err("x"); r?;`) always
+   leaves the test too, and so does a `?` on an alias of such a name through
+   single immutable `let` bindings, parenthesized or not (`let s = r; s?;`,
+   #19988); a name bound twice, a mutable or `ref` binding, or a `let else` is
+   not read, so an alias reassigned or shadowed to a succeeding value, or
+   questioned only on a branch, keeps its later pins. Helpers are read beside the test, in its
    body, and in an enclosing module imported by `use super::*` or `use
    super::name`, never from another file. A macro operand calling one refuses its own assertion. An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,

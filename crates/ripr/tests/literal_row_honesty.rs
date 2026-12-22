@@ -704,6 +704,37 @@ fn residual_refusals() -> Vec<Case> {
             "",
             "        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
+        // #19988: an alias of an always-Err value questioned before the pins.
+        case(
+            "c: aliased Err question mark before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: typed alias of an Err value questioned before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s: Result<(), &str> = r;\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: two-hop alias of an Err value questioned before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        let t = s;\n        t?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: parenthesized alias of an Err value questioned before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = (r);\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: aliased Err question mark between pins",
+            &OVER,
+            "",
+            "        assert_eq!(over(9), false);\n        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        s?;\n        assert_eq!(over(10), true);",
+        ),
     ]
 }
 
@@ -923,6 +954,35 @@ fn residual_controls() -> Vec<Case> {
             BOTH,
             "",
             "        let r: Result<(), &str> = Ok(());\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        // #19988: aliases that do not always fail keep credit.
+        control(
+            "alias of an Ok value questioned before the pins",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Ok(());\n        let s = r;\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "mutable alias of an Err value reassigned to Ok",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let mut s = r;\n        s = Ok(());\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "shadowed alias of an Err value questioned after rebinding to Ok",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        let s: Result<(), &str> = Ok(());\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "aliased Err questioned only on a branch before the pins",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        if over(9) {\n            s?;\n        }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
     ]
 }
