@@ -349,7 +349,37 @@ enum MatchResult {
     None,
 }
 
+/// The subject the workspace canonical delta must describe (#18061): the
+/// PR guidance producer subject the current gate decision recorded, else the
+/// checkout's `HEAD` with no base claim.
+fn baseline_causal_subject(
+    root: &std::path::Path,
+    current_gate_decision_json: Result<&String, &String>,
+) -> Option<crate::app::causal_projection::CausalDeltaSubject> {
+    let recorded = current_gate_decision_json
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| {
+            let producer = value
+                .get("subject")?
+                .get("inputs")?
+                .get("pr_guidance")?
+                .get("producer_subject")?;
+            let base = producer.get("base_sha")?.as_str()?.trim();
+            let head = producer.get("head_sha")?.as_str()?.trim();
+            (!base.is_empty() && !head.is_empty()).then(|| {
+                crate::app::causal_projection::CausalDeltaSubject::new(
+                    head.to_string(),
+                    Some(base.to_string()),
+                )
+            })
+        });
+    recorded.or_else(|| crate::app::causal_projection::CausalDeltaSubject::checkout_head(root))
+}
+
 pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> BaselineDeltaReport {
+    let root = std::path::Path::new(&input.root);
+    let causal_subject = baseline_causal_subject(root, input.current_gate_decision_json.as_ref());
     let baseline = parse_baseline_records(&input.baseline_path, input.baseline_json);
     let current = parse_current_decisions(
         &input.current_gate_decision_path,
@@ -357,8 +387,12 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
     );
     let mut warnings = baseline.warnings.clone();
     warnings.extend(current.warnings.clone());
-    let causal_projection = match CausalDeltaArtifact::load(std::path::Path::new(&input.root)) {
-        Ok(projection) => projection,
+    let causal_projection = match CausalDeltaArtifact::load(root, causal_subject.as_ref()) {
+        Ok(load) => {
+            let (projection, ignored) = load.into_parts();
+            warnings.extend(ignored);
+            projection
+        }
         Err(error) => {
             warnings.push(format!(
                 "causal comparison artifact is unavailable; causal fields omitted: {error}"
@@ -679,6 +713,20 @@ pub(crate) fn render_baseline_delta_markdown(report: &BaselineDeltaReport) -> St
     {
         out.push_str(&format!(
             "Current run scope (propagated from the current run): `{scope}`\n"
+        ));
+    }
+    // #10166: a gate decision admitted on in-tree inputs only says so beside
+    // the scope it resolved entries under; the JSON already carries the field.
+    if let Some(scope) = report.analysis_scope.as_ref()
+        && scope
+            .get("workspace_inputs_compared")
+            .and_then(Value::as_str)
+            == Some("in_tree_only")
+        && let Some(note) = scope.get("workspace_inputs_note").and_then(Value::as_str)
+    {
+        out.push_str(&format!(
+            "Workspace inputs compared (propagated from the current run): `in_tree_only`. {}\n",
+            note.replace(['\n', '\r'], " ")
         ));
     }
     if let Some(limitations) = report.run_limitations.as_ref().and_then(Value::as_array) {
@@ -1622,11 +1670,12 @@ impl OwnerOptOutAbsence {
 ///
 /// A seam id hashes its byte offset, so inserting the attribute line gives
 /// the owner's seams new ids; the owner is matched too, by the rule `ripr
-/// outcome` uses. A same-named owner (`cfg` twins) carries a `#L<line>`
-/// suffix the inserted line moves, so a base-only or suffixed match names
-/// no single owner: that entry is disclosed as ambiguous rather than read as
-/// the opted-out owner's (a sibling's genuine change stays visible as not
-/// evaluated, never resolved and never silently opted out).
+/// outcome` uses. A same-named owner (`cfg` twins) carries a `#<n>` suffix
+/// (`#L<line>` before #18075) that adding or removing a twin renumbers, so a
+/// base-only or suffixed match names no single owner: that entry is disclosed
+/// as ambiguous rather than read as the opted-out owner's (a sibling's genuine
+/// change stays visible as not evaluated, never resolved and never silently
+/// opted out).
 pub(super) fn owner_opt_out_absence(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry: &AbsentBaselineEntry<'_>,
@@ -1793,9 +1842,35 @@ pub(super) fn absence_not_evaluated_reason(
     // These two are always emitted by a current producer (0 when nothing was
     // dropped); a missing key means the document predates the disclosure, so
     // dropped seams cannot be ruled out.
+    // #18050: the strongly gripped part of `omitted_by_policy` (optional,
+    // present only when nonzero) was evaluated and found a discriminating
+    // test, so it is not a dropped seam. A malformed value, or one above the
+    // policy count, establishes nothing and leaves the whole count standing.
+    let strongly_gripped_omitted = match scope.get("strongly_gripped_omitted_seams") {
+        None => 0,
+        Some(value) => match value.as_u64() {
+            Some(count) => count,
+            None => {
+                return Some(
+                    "the current gate decision's analysis scope has a malformed `strongly_gripped_omitted_seams`, so coverage is not established"
+                        .to_string(),
+                );
+            }
+        },
+    };
     for key in ["cap_omitted_seams", "omitted_by_policy"] {
+        let not_dropped = if key == "omitted_by_policy" {
+            strongly_gripped_omitted
+        } else {
+            0
+        };
         match scope.get(key).map(Value::as_u64) {
-            Some(Some(0)) => {}
+            Some(Some(count)) if count == not_dropped => {}
+            Some(Some(count)) if count < not_dropped => {
+                return Some(format!(
+                    "the current gate decision's analysis scope reports more `strongly_gripped_omitted_seams` than `{key}`, so coverage is not established"
+                ));
+            }
             Some(Some(_)) => {
                 return Some(format!(
                     "the current analysis dropped seams (`{key}` > 0), so absence is not evidence of resolution"

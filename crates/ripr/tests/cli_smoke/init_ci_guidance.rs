@@ -31,6 +31,7 @@ fn init_ci_followup_explains_adoption_for_created_and_refreshed_workflows() -> T
             assert!(workflow.is_file());
             assert_eq!(std::fs::read_to_string(root.join("ripr.toml"))?, config);
             let stdout = String::from_utf8(output.stdout)?;
+            let stderr = String::from_utf8(output.stderr)?;
             let guidance = stdout.lines().find(|line| line.starts_with("CI next:"));
             let guidance =
                 guidance.ok_or_else(|| format!("missing workflow adoption guidance: {stdout}"))?;
@@ -43,11 +44,37 @@ fn init_ci_followup_explains_adoption_for_created_and_refreshed_workflows() -> T
                 "advisory by default",
                 "RIPR_GATE_MODE",
                 "opt-in",
-                "commit",
                 "pull request",
                 "job summary",
             ] {
                 assert!(guidance.contains(expected), "missing {expected}: {stdout}");
+            }
+            if stderr.contains("is a development version") {
+                assert!(
+                    stderr.contains("hold off committing the workflow"),
+                    "development warning must keep its hold-off guidance: {stderr}"
+                );
+                assert!(
+                    guidance.contains("hold off committing the generated files"),
+                    "stdout must not contradict the warning: {stdout}"
+                );
+                assert!(
+                    guidance.contains(&format!(
+                        "until ripr {} is published and the workflow is refreshed",
+                        env!("CARGO_PKG_VERSION")
+                    )),
+                    "stdout must name the same repair as the warning: {stdout}"
+                );
+                assert!(
+                    !guidance.contains("commit the generated files, then"),
+                    "stdout must not give the released-build adoption instruction: {stdout}"
+                );
+            } else {
+                assert!(
+                    guidance
+                        .contains("commit the generated files, then open or update a pull request"),
+                    "released-build guidance must retain the adoption instruction: {stdout}"
+                );
             }
             assert!(stdout.contains("ripr doctor --root"), "{stdout}");
             assert!(stdout.contains("ripr check --root"), "{stdout}");

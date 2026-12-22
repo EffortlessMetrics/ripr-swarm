@@ -1,0 +1,4 @@
+[package]
+name = "enum_cast_clamp_separating_variant_exposed"
+version = "0.1.0"
+edition = "2024"

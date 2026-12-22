@@ -749,3 +749,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_t_truthy_oracle (45)
+
+Reason:
+RIPR-SPEC-0085: exact-value advice names Jest matchers only for Jest-style tests (#17786)
+
+Command:
+`cargo xtask goldens bless typescript_t_truthy_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
