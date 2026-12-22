@@ -462,6 +462,14 @@ fn a_parent_that_imports_the_variant_keeps_its_reading() -> Result<(), String> {
         let items = format!("{CONSTS_MOD}{import}\n");
         assert_exposed(label, &parent_classes(&items, 7)?)?;
     }
+    // A same-name alias of the variant exempts a constants glob.
+    assert_exposed(
+        "same-name variant alias over a glob",
+        &parent_classes(
+            &format!("{CONSTS_MOD}use consts::*;\nuse Kind::Beta as Beta;\n"),
+            7,
+        )?,
+    )?;
     // The constants module is declared but never imported.
     assert_exposed(
         "sibling constant not imported",
@@ -605,6 +613,75 @@ fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<
         assert_not_exposed(label, &classes)?;
     }
     Ok(())
+}
+
+/// Blocker on #20055: the parent module is inline in the owner's file
+/// (`pub mod outer { ... }` in `src/lib.rs`), so the file root does not hold
+/// its `use crate::consts::Beta;`. The mounted test file's `super::*` names
+/// `outer`, whose constant import must not be read as the variant.
+fn inline_parent_classes(import: &str, expected: u32) -> Result<Vec<String>, String> {
+    let import_line = format!("    {import}");
+    let lines = [
+        "pub mod consts;",
+        "pub mod outer {",
+        import_line.as_str(),
+        "    pub enum Kind {",
+        "        Alpha,",
+        "        Beta,",
+        "    }",
+        "    pub fn pick(k: Kind) -> u32 {",
+        "        match k {",
+        "            Kind::Alpha => 1,",
+        "            Kind::Beta => 7,",
+        "        }",
+        "    }",
+        "    #[cfg(test)]",
+        "    mod tests;",
+        "}",
+    ];
+    let lib = lines.join("\n") + "\n";
+    let at = lines
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lines.len();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lines.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[("src/consts.rs", consts), ("src/outer/tests.rs", &tests)],
+    )
+}
+
+#[test]
+fn a_constant_imported_by_an_inline_parent_is_not_read_as_the_variant() -> Result<(), String> {
+    assert_not_exposed(
+        "inline parent",
+        &inline_parent_classes("use crate::consts::Beta;", 1)?,
+    )
+}
+
+#[test]
+fn a_variant_imported_by_an_inline_parent_keeps_its_reading() -> Result<(), String> {
+    assert_exposed(
+        "inline parent variant",
+        &inline_parent_classes("use self::Kind::*;", 7)?,
+    )
 }
 
 /// #19659 review: importing the library root itself (`use ::core;`) does not

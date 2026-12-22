@@ -581,9 +581,15 @@ implies but does not spell out:
   the owner's file reads the module enclosing the innermost module holding the
   glob. The parent is established only when the workspace index records every
   provenance edge of the test file as a resolved `mod` edge (`#[path]`
-  included); `super::super::*` climbs that many edges, and a parent that itself
-  globs `super::*` is read up the chain (at most four modules). When the parent
-  is not established, the earlier reading stands. A known variant name is then not
+  included), and the scope that holds that `mod` declaration is the parent:
+  when it sits inside an inline module (`pub mod outer { mod tests; }`), the
+  inline module's own items are read, not the declaring file's root. A
+  declaration inside an inline module records no provenance edge; then the
+  parent is established only when exactly one indexed inline declaration's
+  default (or `#[path]`) file layout names the test file. `super::super::*`
+  climbs that many modules (a climb may stay in the same file), and a parent
+  that itself globs `super::*` is read up the chain (at most four modules).
+  When the parent is not established, the earlier reading stands. A known variant name is then not
   read as the variant when the parent declares a constant of that name, imports
   the name (explicitly, in a `{..}` list, `pub use`, or `as` the name) from
   anywhere but the scrutinee's enum, or globs a module (`use consts::*`)

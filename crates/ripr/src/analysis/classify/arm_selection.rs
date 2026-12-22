@@ -3089,55 +3089,130 @@ fn is_identifier(text: &str) -> bool {
 /// names makes a known variant name ambiguous.
 const PARENT_MODULE_GLOB: bool = true;
 
-/// The modules a file-root `use super::*` of `file` provably names: the root
-/// module of the file that `depth` file-root `super` segments name, and, while
-/// that module itself globs `super::*`, the modules above it. Requires every
-/// provenance edge of `file` to be a resolved module edge (`#[path]`
-/// included); `None` leaves the reading as it was.
-fn mounted_modules(
-    index: &crate::analysis::rust_index::RustIndex,
-    file: &std::path::Path,
-    depth: usize,
-    cache: &mut std::collections::BTreeMap<std::path::PathBuf, Option<ParentModule>>,
-) -> Option<Vec<ParentModule>> {
-    let mut chain = Vec::new();
-    let mut from = file.to_path_buf();
-    let mut depth = depth;
-    // Bounded: a glob chain deeper than this is read no further.
-    for _ in 0..4 {
-        let Some(parent_file) = mounted_parent_file(index, &from, depth) else {
-            return (!chain.is_empty()).then_some(chain);
-        };
-        let module = cache
-            .entry(parent_file.clone())
-            .or_insert_with(|| {
-                index
-                    .files()
-                    .get(&parent_file)
-                    .and_then(|facts| ParentModule::of_file_root(&facts.source))
-            })
-            .clone();
-        let Some(module) = module else {
-            return (!chain.is_empty()).then_some(chain);
-        };
-        let next = module.super_glob_depth();
-        chain.push(module);
-        match next {
-            Some(next_depth) => {
-                from = parent_file;
-                depth = next_depth;
-            }
-            None => break,
-        }
-    }
-    Some(chain)
+/// A proven parent module: the file that holds it, its own binding items,
+/// and the scopes above it in that same file (immediate parent first).
+#[derive(Clone)]
+struct MountedModule {
+    file: std::path::PathBuf,
+    module: ParentModule,
+    ancestors: Vec<ParentModule>,
 }
 
-fn mounted_parent_file(
+fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut normalized = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// The parent of a file whose declaring `mod` sits inside an inline module:
+/// provenance records no edge for such declarations, so the unique indexed
+/// declaration whose default (or `#[path]`) layout names `file` proves it.
+/// Ambiguous or missing layouts leave the reading as it was.
+fn mounted_parent_by_search(
     index: &crate::analysis::rust_index::RustIndex,
     file: &std::path::Path,
-    depth: usize,
-) -> Option<std::path::PathBuf> {
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<MountedModule> {
+    if let Some(cached) = cache.get(file) {
+        let (parent_file, mut scopes) = cached.clone()?;
+        if scopes.is_empty() {
+            return None;
+        }
+        let module = scopes.remove(0);
+        return Some(MountedModule {
+            file: parent_file,
+            module,
+            ancestors: scopes,
+        });
+    }
+    let stem = file.file_stem()?.to_str()?;
+    let name = if stem == "mod" {
+        file.parent()?.file_name()?.to_str()?
+    } else {
+        stem
+    };
+    let target = normalize_path(file);
+    let mut matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    for (candidate_path, facts) in index.files().iter() {
+        if candidate_path == file || !facts.source.contains(&format!("mod {name}")) {
+            continue;
+        }
+        for declaration in ParentModule::mounted_declarations(&facts.source, name) {
+            if declaration.inline_names.is_empty() {
+                continue;
+            }
+            let Some(mut directory) = candidate_path.parent().map(std::path::Path::to_path_buf)
+            else {
+                continue;
+            };
+            let candidate_stem = candidate_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("");
+            if !matches!(candidate_stem, "lib" | "main" | "mod") {
+                directory.push(candidate_stem);
+            }
+            for inline in &declaration.inline_names {
+                directory.push(inline);
+            }
+            let mut children = match &declaration.path_literal {
+                Some(literal) => vec![
+                    normalize_path(&directory.join(literal)),
+                    normalize_path(
+                        &candidate_path
+                            .parent()
+                            .map(|parent| parent.join(literal))
+                            .unwrap_or_default(),
+                    ),
+                ],
+                None => vec![
+                    normalize_path(&directory.join(format!("{name}.rs"))),
+                    normalize_path(&directory.join(name).join("mod.rs")),
+                ],
+            };
+            children.sort();
+            children.dedup();
+            if children.iter().any(|child| *child == target) {
+                matches.push((candidate_path.clone(), declaration.scopes));
+            }
+        }
+    }
+    let found = match matches.as_slice() {
+        [single] => Some(single.clone()),
+        _ => None,
+    };
+    cache.insert(file.to_path_buf(), found.clone());
+    let (parent_file, mut scopes) = found?;
+    if scopes.is_empty() {
+        return None;
+    }
+    let module = scopes.remove(0);
+    Some(MountedModule {
+        file: parent_file,
+        module,
+        ancestors: scopes,
+    })
+}
+
+fn mounted_parent_from_provenance(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<MountedModule> {
     use crate::analysis::facts::SourceRoleProvenanceEdgeKind;
     let provenance = &index.files().get(file)?.role_provenance;
     if provenance.earliest_unresolved_reason.is_some()
@@ -3148,8 +3223,104 @@ fn mounted_parent_file(
     {
         return None;
     }
-    let at = provenance.edges.len().checked_sub(depth)?;
-    Some(provenance.edges.get(at)?.parent.clone())
+    let edge = provenance.edges.last()?.clone();
+    let cached = cache
+        .entry(file.to_path_buf())
+        .or_insert_with(|| {
+            index.files().get(&edge.parent).and_then(|facts| {
+                ParentModule::declaring_scopes(&facts.source, &edge.declaration, edge.line)
+                    .or_else(|| {
+                        ParentModule::of_file_root(&facts.source).map(|module| vec![module])
+                    })
+                    .map(|scopes| (edge.parent.clone(), scopes))
+            })
+        })
+        .clone()?;
+    let (parent_file, mut scopes) = cached;
+    if scopes.is_empty() {
+        return None;
+    }
+    let module = scopes.remove(0);
+    Some(MountedModule {
+        file: parent_file,
+        module,
+        ancestors: scopes,
+    })
+}
+
+/// The parent of the module `file`'s root represents: its provenance
+/// declaring scope when an edge proves it, otherwise the unique inline
+/// declaration found by layout. `None` leaves the reading as it was.
+fn mounted_parent_of_file(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<MountedModule> {
+    mounted_parent_from_provenance(index, file, cache)
+        .or_else(|| mounted_parent_by_search(index, file, cache))
+}
+
+fn mounted_parent_module(
+    index: &crate::analysis::rust_index::RustIndex,
+    current: &MountedModule,
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<MountedModule> {
+    if let Some((module, rest)) = current.ancestors.split_first() {
+        return Some(MountedModule {
+            file: current.file.clone(),
+            module: module.clone(),
+            ancestors: rest.to_vec(),
+        });
+    }
+    mounted_parent_of_file(index, &current.file, cache)
+}
+
+/// The modules a file-root `use super::*` of `file` provably names: the
+/// module that `depth` file-root `super` segments name, and, while that
+/// module itself globs `super::*`, the modules above it. A segment may stay
+/// in the same file when the parent is an inline module. Requires every
+/// provenance edge of each stepped-from file to be a resolved module edge
+/// (`#[path]` included); `None` leaves the reading as it was.
+fn mounted_modules(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    depth: usize,
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<Vec<ParentModule>> {
+    if depth == 0 {
+        return None;
+    }
+    let mut current = mounted_parent_of_file(index, file, cache)?;
+    for _ in 1..depth {
+        current = mounted_parent_module(index, &current, cache)?;
+    }
+    let mut chain = Vec::new();
+    // Bounded: a glob chain deeper than this is read no further.
+    for _ in 0..4 {
+        let next = current.module.super_glob_depth();
+        chain.push(current.module.clone());
+        let Some(next_depth) = next else {
+            break;
+        };
+        let mut stepped = current.clone();
+        for _ in 0..next_depth {
+            let Some(parent) = mounted_parent_module(index, &stepped, cache) else {
+                return Some(chain);
+            };
+            stepped = parent;
+        }
+        current = stepped;
+    }
+    Some(chain)
 }
 
 fn is_variant_name(name: &str) -> bool {
