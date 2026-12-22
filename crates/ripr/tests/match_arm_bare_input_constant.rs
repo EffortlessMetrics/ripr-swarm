@@ -694,7 +694,7 @@ fn importing_the_library_root_itself_keeps_the_exemption() -> Result<(), String>
     assert_exposed("library root import", &classes)
 }
 
-/// #20056 item 3: a macro the proven parent (`src/a.rs`, neither the owner's
+/// #20056 item 3: a macro the established parent (`src/a.rs`, neither the owner's
 /// file nor the test file) both defines and invokes at module level may
 /// generate the constant, or the import of it, so the bare input is not read
 /// as the variant. A macro that is only defined keeps the reading.
