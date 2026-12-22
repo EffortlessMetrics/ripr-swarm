@@ -164,10 +164,10 @@ crates/ripr/src/cli/commands/pilot_timings_tests.rs
 crates/ripr/src/cli/commands/policy.rs
 crates/ripr/src/cli/commands/policy/parse.rs
 crates/ripr/src/cli/commands/policy/reports.rs
-crates/ripr/src/cli/commands/pr/comments_github.rs
 crates/ripr/src/cli/commands/pr/comments_github_tests.rs
-crates/ripr/src/cli/commands/pr_evidence.rs
+crates/ripr/src/cli/commands/pr/mod.rs
 crates/ripr/src/cli/commands/pr/summary.rs
+crates/ripr/src/cli/commands/pr_evidence.rs
 crates/ripr/src/cli/commands/receipt.rs
 crates/ripr/src/cli/commands/receipt_tests.rs
 crates/ripr/src/cli/commands/reports.rs
