@@ -612,25 +612,35 @@ fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<
 /// its `use crate::consts::Beta;`. The mounted test file's `super::*` names
 /// `outer`, whose constant import must not be read as the variant.
 fn inline_parent_classes(import: &str, expected: u32) -> Result<Vec<String>, String> {
-    let import_line = format!("    {import}");
-    let lines = [
-        "pub mod consts;",
-        "pub mod outer {",
-        import_line.as_str(),
-        "    pub enum Kind {",
-        "        Alpha,",
-        "        Beta,",
-        "    }",
-        "    pub fn pick(k: Kind) -> u32 {",
-        "        match k {",
-        "            Kind::Alpha => 1,",
-        "            Kind::Beta => 7,",
-        "        }",
-        "    }",
-        "    #[cfg(test)]",
-        "    mod tests;",
-        "}",
+    inline_parent_classes_mounted(import, expected, &["mod tests;"], "src/outer/tests.rs")
+}
+
+/// The same library with `mount` as the lines of the item that declares the
+/// tests module, and the tests in `tests_path`.
+fn inline_parent_classes_mounted(
+    import: &str,
+    expected: u32,
+    mount: &[&str],
+    tests_path: &str,
+) -> Result<Vec<String>, String> {
+    let mut lines = vec![
+        "pub mod consts;".to_string(),
+        "pub mod outer {".to_string(),
+        format!("    {import}"),
+        "    pub enum Kind {".to_string(),
+        "        Alpha,".to_string(),
+        "        Beta,".to_string(),
+        "    }".to_string(),
+        "    pub fn pick(k: Kind) -> u32 {".to_string(),
+        "        match k {".to_string(),
+        "            Kind::Alpha => 1,".to_string(),
+        "            Kind::Beta => 7,".to_string(),
+        "        }".to_string(),
+        "    }".to_string(),
+        "    #[cfg(test)]".to_string(),
     ];
+    lines.extend(mount.iter().map(|line| format!("    {line}")));
+    lines.push("}".to_string());
     let lib = lines.join("\n") + "\n";
     let at = lines
         .iter()
@@ -656,8 +666,42 @@ fn inline_parent_classes(import: &str, expected: u32) -> Result<Vec<String>, Str
         &diff,
         at as u64 + 1,
         "",
-        &[("src/consts.rs", consts), ("src/outer/tests.rs", &tests)],
+        &[("src/consts.rs", consts), (tests_path, &tests)],
     )
+}
+
+/// #20074: the tests module's `#[path]` is read from its attribute, its name
+/// from the item. A doc comment that mentions `#[path = ".."]` moves nothing,
+/// `mod r#tests;` is `mod tests;`, and a `#[path]` that renames the file is
+/// still found. Each shape has the constant import (not the variant) and the
+/// variant import (credit kept) as its control.
+#[test]
+fn an_inline_parent_is_found_through_path_attributes_and_raw_names() -> Result<(), String> {
+    let doc: &[&str] = &[
+        "/// Not moved: `#[path = \"zz.rs\"]` is prose here.",
+        "mod tests;",
+    ];
+    let raw: &[&str] = &["mod r#tests;"];
+    let renamed: &[&str] = &["#[path = \"tz.rs\"]", "mod tests;"];
+    for (label, mount, tests_path) in [
+        ("doc comment naming a path", doc, "src/outer/tests.rs"),
+        ("raw module name", raw, "src/outer/tests.rs"),
+        (
+            "path attribute renaming the file",
+            renamed,
+            "src/outer/tz.rs",
+        ),
+    ] {
+        assert_not_exposed(
+            label,
+            &inline_parent_classes_mounted("use crate::consts::Beta;", 1, mount, tests_path)?,
+        )?;
+        assert_exposed(
+            label,
+            &inline_parent_classes_mounted("use self::Kind::*;", 7, mount, tests_path)?,
+        )?;
+    }
+    Ok(())
 }
 
 #[test]

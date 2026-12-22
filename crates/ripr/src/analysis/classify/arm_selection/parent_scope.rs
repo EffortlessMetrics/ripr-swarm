@@ -52,7 +52,12 @@ pub(super) struct ParentModule {
 /// One out-of-line module declaration and the scopes that contain it.
 #[derive(Clone, Debug)]
 pub(super) struct MountedDeclaration {
-    /// Declaring scopes, immediate parent first and the file root last.
+    /// The declared module's name, without a raw-identifier prefix.
+    pub(super) name: String,
+    /// 1-based line where the item starts (attributes included).
+    line: usize,
+    /// Declaring scopes, immediate parent first and the file root last;
+    /// empty when the item sits in a block, whose scope is not a module's.
     pub(super) scopes: Vec<ParentModule>,
     /// Inline modules enclosing the declaration, outermost first.
     pub(super) inline_names: Vec<String>,
@@ -66,21 +71,14 @@ fn plain(name: &str) -> String {
 }
 
 impl ParentModule {
-    /// The root module of `source`; `None` when it does not parse cleanly.
-    pub(super) fn of_file_root(source: &str) -> Option<Self> {
-        let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
-        let root = parse.tree().syntax().clone();
-        Some(Self::of_scope(&root))
-    }
-
-    /// The scopes that declare an out-of-line `mod <name>;` in `source`,
-    /// immediate parent first and the file root last. The declaring scope is
-    /// an inline module's item list when the declaration sits inside
-    /// `pub mod outer { ... }`, so a mounted test file under that inline
-    /// module reads `outer`'s own items rather than the file root's.
+    /// The scopes that declare the out-of-line `mod <name>;` a provenance
+    /// edge records, immediate parent first and the file root last. The
+    /// declaring scope is an inline module's item list when the declaration
+    /// sits inside `pub mod outer { ... }`, so a mounted test file under that
+    /// inline module reads `outer`'s own items rather than the file root's.
     /// `None` when the declaration cannot be located as a module scope.
     pub(super) fn declaring_scopes(
-        source: &str,
+        declarations: &[MountedDeclaration],
         declaration: &str,
         line: usize,
     ) -> Option<Vec<Self>> {
@@ -89,70 +87,47 @@ impl ParentModule {
             .strip_prefix("mod ")
             .and_then(|rest| rest.strip_suffix(';'))
             .map(|rest| plain(rest.trim()))?;
+        let mut candidates = declarations.iter().filter(|item| item.name == name);
+        let first = candidates.next()?;
+        let rest: Vec<&MountedDeclaration> = candidates.collect();
+        let found = std::iter::once(first)
+            .chain(rest.iter().copied())
+            .find(|item| line != 0 && item.line == line)
+            .or_else(|| rest.is_empty().then_some(first))?;
+        (!found.scopes.is_empty()).then(|| found.scopes.clone())
+    }
+
+    /// The root module of `source` and every out-of-line `mod name;` in it,
+    /// with the scopes above each and the inline modules enclosing it. Read
+    /// once per declaring file: provenance edges are located in it by name
+    /// and line, and, since inline declarations are not in the provenance
+    /// facts, a file mounted under an inline module is found by searching
+    /// these and checking the file layout. `None` when the file does not
+    /// parse cleanly.
+    pub(super) fn file_declarations(source: &str) -> Option<(Self, Vec<MountedDeclaration>)> {
+        use ast::HasAttrs;
         let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
         let starts = line_starts(source);
         let line_of = |offset: usize| starts.partition_point(|start| *start <= offset);
         let tree = parse.tree();
-        let candidates: Vec<SyntaxNode> = tree
-            .syntax()
-            .descendants()
-            .filter_map(ast::Module::cast)
-            .filter(|module| {
-                module.name().is_some_and(|item| plain(item.text()) == name)
-                    && !module
-                        .syntax()
-                        .children()
-                        .any(|child| ast::ItemList::can_cast(child.kind()))
-            })
-            .map(|module| module.syntax().clone())
-            .collect();
-        let declaration_node = candidates
-            .iter()
-            .find(|node| line != 0 && line_of(usize::from(node.text_range().start())) == line)
-            .cloned()
-            .or_else(|| {
-                (candidates.len() == 1)
-                    .then(|| candidates.first().cloned())
-                    .flatten()
-            })?;
-        let mut scopes = Vec::new();
-        let mut current = declaration_node.parent()?;
-        loop {
-            if !ast::SourceFile::can_cast(current.kind())
-                && !ast::ItemList::can_cast(current.kind())
-            {
-                return None;
-            }
-            scopes.push(Self::of_scope(&current));
-            if ast::SourceFile::can_cast(current.kind()) {
-                break;
-            }
-            let module = current.parent()?;
-            if !ast::Module::can_cast(module.kind()) {
-                return None;
-            }
-            current = module.parent()?;
-        }
-        Some(scopes)
-    }
-
-    /// Every out-of-line `mod <name>;` in `source`, with the scopes above it
-    /// and the inline modules enclosing it. Inline declarations are not in
-    /// the provenance facts, so a mounted file under an inline module is
-    /// found by searching for its declaration and checking the file layout.
-    pub(super) fn mounted_declarations(source: &str, name: &str) -> Vec<MountedDeclaration> {
-        let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
-            return Vec::new();
+        let root = Self::of_scope(tree.syntax());
+        // One read per scope, however many `mod name;` items it holds.
+        let mut read = std::collections::BTreeMap::new();
+        read.insert(
+            usize::from(tree.syntax().text_range().start()),
+            root.clone(),
+        );
+        let mut scope_module = |scope: &SyntaxNode| {
+            read.entry(usize::from(scope.text_range().start()))
+                .or_insert_with(|| Self::of_scope(scope))
+                .clone()
         };
-        let tree = parse.tree();
         let mut declarations = Vec::new();
         for module in tree.syntax().descendants().filter_map(ast::Module::cast) {
-            if module.name().is_none_or(|item| plain(item.text()) != name)
-                || module
-                    .syntax()
-                    .children()
-                    .any(|child| ast::ItemList::can_cast(child.kind()))
-            {
+            let Some(name) = module.name().map(|item| plain(item.text())) else {
+                continue;
+            };
+            if module.item_list().is_some() {
                 continue;
             }
             let node = module.syntax().clone();
@@ -162,11 +137,11 @@ impl ParentModule {
             let mut valid = true;
             while let Some(scope) = current {
                 if ast::SourceFile::can_cast(scope.kind()) {
-                    scopes.push(Self::of_scope(&scope));
+                    scopes.push(scope_module(&scope));
                     break;
                 }
                 if ast::ItemList::can_cast(scope.kind()) {
-                    scopes.push(Self::of_scope(&scope));
+                    scopes.push(scope_module(&scope));
                     match scope.parent().and_then(|parent| {
                         ast::Module::cast(parent).and_then(|m| m.name().map(|n| plain(n.text())))
                     }) {
@@ -184,24 +159,33 @@ impl ParentModule {
                     break;
                 }
             }
-            if !valid || scopes.is_empty() {
-                continue;
+            if !valid {
+                scopes.clear();
             }
             inline_names.reverse();
-            let text = node.text().to_string();
-            let path_literal = text.find("#[path").and_then(|at| {
-                let rest = &text[at..];
+            // Only an attribute is read: a doc comment that mentions
+            // `#[path = ".."]` moves nothing (#20074).
+            let path_literal = module.attrs().find_map(|attr| {
+                let text: String = attr
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect();
+                let rest = text.strip_prefix("#[path=")?;
                 let start = rest.find('"')? + 1;
                 let end = rest[start..].find('"')? + start;
                 Some(rest[start..end].to_string())
             });
             declarations.push(MountedDeclaration {
+                name,
+                line: line_of(usize::from(node.text_range().start())),
                 scopes,
                 inline_names,
                 path_literal,
             });
         }
-        declarations
+        Some((root, declarations))
     }
 
     /// Whether the module has a root-level `use super::*`, and at what depth.
