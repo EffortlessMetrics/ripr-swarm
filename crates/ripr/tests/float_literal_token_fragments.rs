@@ -197,3 +197,43 @@ fn an_integer_return_keeps_its_token_reading() -> Result<(), String> {
         Err(format!("integer pin lost exposed: {findings:?}"))
     }
 }
+
+/// An `f32` owner pinned by an unsuffixed literal is compared at `f32`, so
+/// `100.1` pins a returned `100.1f32` although the two differ as `f64`.
+#[test]
+fn an_f32_owner_pinned_unsuffixed_stays_exposed() -> Result<(), String> {
+    let lib = |value: &str| {
+        format!(
+            "pub fn ratio(flag: bool) -> f32 {{\n    if flag {{\n        return {value};\n    }}\n    7.0\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn it_works() {{\n        assert_eq!(ratio(true), 100.1);\n    }}\n}}\n"
+        )
+    };
+    for (old, new) in [("200.0f32", "100.1f32"), ("200.0f32", "100.1_f32")] {
+        let before = lib(old);
+        let after = lib(new);
+        let count = after.lines().count();
+        let mut hunk = String::new();
+        for (b, a) in before.lines().zip(after.lines()) {
+            if b == a {
+                hunk.push_str(&format!(" {a}\n"));
+            } else {
+                hunk.push_str(&format!("-{b}\n+{a}\n"));
+            }
+        }
+        let patch = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{count} +1,{count} @@\n{hunk}"
+        );
+        let repo = TempRepo::create(&after, &patch)?;
+        let findings = repo.findings()?;
+        let exposed = findings.iter().any(|f| {
+            f.probe.family == ProbeFamily::ReturnValue
+                && f.probe.location.line == 3
+                && f.class == ExposureClass::Exposed
+        });
+        if !exposed {
+            return Err(format!(
+                "{old} to {new}, pin 100.1: lost exposed: {findings:?}"
+            ));
+        }
+    }
+    Ok(())
+}

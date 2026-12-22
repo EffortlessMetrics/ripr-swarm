@@ -9226,8 +9226,26 @@ fn float_literals(text: &str) -> FloatLiterals {
 }
 
 /// The value of the float a spelling starts with, whatever follows it: a
-/// type suffix (`100.5f64`) or, inside a string, a unit (`100.5ms`).
+/// type suffix (`100.5f64`) or, inside a string, a unit (`100.5ms`). An
+/// `f32` literal holds its value at `f32` precision: `16777216.5f32` is
+/// `16777216.0`.
 fn float_prefix_value(spelled: &str) -> Option<f64> {
+    let (number, suffix) = float_prefix_split(spelled)?;
+    if suffix.starts_with("f32") {
+        return number.parse::<f32>().ok().map(f64::from);
+    }
+    number.parse::<f64>().ok()
+}
+
+/// The decimal number a float spelling starts with, read as `f64` whatever
+/// its suffix: an `f32` owner pinned `100.1` is compared at `f32` by the
+/// test, so a changed `100.1f32` also spells `100.1`.
+fn float_decimal_value(spelled: &str) -> Option<f64> {
+    float_prefix_split(spelled)?.0.parse::<f64>().ok()
+}
+
+/// A float spelling split into its number and whatever follows it.
+fn float_prefix_split(spelled: &str) -> Option<(&str, &str)> {
     let digits = |text: &str| text.chars().take_while(char::is_ascii_digit).count();
     let whole = digits(spelled);
     let fraction = digits(spelled.get(whole + 1..)?);
@@ -9246,23 +9264,24 @@ fn float_prefix_value(spelled: &str) -> Option<f64> {
             end += 1 + sign + exponent;
         }
     }
-    let number = spelled.get(..end)?;
-    // An `f32` literal holds its value at `f32` precision: `16777216.5f32`
-    // is `16777216.0`.
-    if spelled
-        .get(end..)
-        .is_some_and(|suffix| suffix.starts_with("f32"))
-    {
-        return number.parse::<f32>().ok().map(f64::from);
-    }
-    number.parse::<f64>().ok()
+    Some((spelled.get(..end)?, spelled.get(end..).unwrap_or("")))
 }
 
 /// The numbers a changed expression spells: its float literals, and its
 /// integer literals as floats (`105 as f64` is pinned as `105.0`).
 fn changed_number_values(text: &str) -> Vec<f64> {
     let literals = float_literals(text);
-    let mut values: Vec<f64> = literals.iter().filter_map(|(_, value)| *value).collect();
+    let mut values: Vec<f64> = literals
+        .iter()
+        .filter_map(|(range, _)| {
+            let spelled: String = text
+                .get(range.clone())?
+                .chars()
+                .filter(|ch| *ch != '_')
+                .collect();
+            float_decimal_value(&spelled)
+        })
+        .collect();
     // An `f32` value read as `f64` (`100.1f32 as f64`) is pinned at its
     // widened value, `100.0999984741211`.
     let widened: Vec<f64> = values
