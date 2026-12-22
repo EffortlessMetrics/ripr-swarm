@@ -9212,6 +9212,16 @@ fn float_literals(text: &str) -> FloatLiterals {
                 end += 1 + digits;
             }
         }
+        // A dotted run (`192.168.1.10`, `1.2.3`) is not a float: its digit
+        // words stay outside every float literal, as on main.
+        let dotted = chars.get(end).is_some_and(|(_, ch)| *ch == '.')
+            && chars
+                .get(end + 1)
+                .is_some_and(|(_, ch)| ch.is_ascii_digit());
+        if dotted {
+            at = end + run(end, &|ch| ch.is_ascii_digit() || ch == '.' || ch == '_');
+            continue;
+        }
         let stop = chars.get(end).map_or(text.len(), |(offset, _)| *offset);
         let spelled: String = text
             .get(start..stop)

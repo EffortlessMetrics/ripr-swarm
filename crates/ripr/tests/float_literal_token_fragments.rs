@@ -162,12 +162,28 @@ fn a_pin_of_a_returned_float_literal_stays_exposed() -> Result<(), String> {
     Ok(())
 }
 
-/// An integer literal is still a token: its digits spell the value.
+/// An integer literal is still a token: its digits spell the value, also
+/// as a component of a dotted run (`"1.105.0"`), which is not a float.
 #[test]
 fn an_integer_return_keeps_its_token_reading() -> Result<(), String> {
+    for pin in [
+        "105",
+        "format!(\"1.{}.0\", limit(true)).as_str(), \"1.105.0\"",
+    ] {
+        integer_return_reads_exposed(pin)?;
+    }
+    Ok(())
+}
+
+fn integer_return_reads_exposed(pin: &str) -> Result<(), String> {
+    let assertion = if pin.contains(',') {
+        format!("assert_eq!({pin});")
+    } else {
+        format!("assert_eq!(limit(true), {pin});")
+    };
     let lib = |value: &str| {
         format!(
-            "pub fn limit(flag: bool) -> u32 {{\n    if flag {{\n        return {value};\n    }}\n    7\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn it_works() {{\n        assert_eq!(limit(true), 105);\n    }}\n}}\n"
+            "pub fn limit(flag: bool) -> u32 {{\n    if flag {{\n        return {value};\n    }}\n    7\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn it_works() {{\n        {assertion}\n    }}\n}}\n"
         )
     };
     let before = lib("100");
@@ -194,7 +210,7 @@ fn an_integer_return_keeps_its_token_reading() -> Result<(), String> {
     if exposed {
         Ok(())
     } else {
-        Err(format!("integer pin lost exposed: {findings:?}"))
+        Err(format!("integer pin {pin} lost exposed: {findings:?}"))
     }
 }
 
