@@ -696,6 +696,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
             owner_file_source: None,
             receiver_discriminants: None,
             receiver_constructors: None,
+            fold_helpers: None,
             index: &crate::analysis::RustIndex::default(),
         },
         true,
