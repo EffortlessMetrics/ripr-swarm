@@ -996,24 +996,25 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 // a reassigned local or a destructured tuple may hold any
                 // value. Only an asserted product of zero places a zero at the
                 // call, because a nonzero expected value cannot hold at both
-                // factors. Table rows carry their own expected column.
-                let expects_zero = || {
+                // factors: there the versions are separated, whatever a row
+                // table would read. Table rows carry their own expected column.
+                let expected_product = || {
                     // A wrapper's zero is not the product's: `12 - f(i)`
                     // is zero at a nonzero product. Only an assertion on
                     // the owner call itself carries the inference.
                     if owner_call_arguments(actual, &owner.name).is_none()
                         && qualified_owner_call_arguments(actual, &owner.name).is_none()
                     {
-                        return false;
+                        return None;
                     }
                     let mut expected = operands
                         .iter()
                         .map(|operand| operand.text.as_str())
                         .filter(|operand| count_name_tokens(operand, &owner.name) == 0);
                     let (Some(expected), None) = (expected.next(), expected.next()) else {
-                        return false;
+                        return None;
                     };
-                    multiplier_literal(expected, ty) == Some(0)
+                    multiplier_literal(expected, ty)
                 };
                 match inputs {
                     BoundInputs::Zero => {
@@ -1021,8 +1022,15 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                         Some(true)
                     }
                     BoundInputs::Separated => Some(false),
-                    BoundInputs::Unread if !expects_zero() => None,
-                    BoundInputs::Unread | BoundInputs::UnreadRow => {
+                    BoundInputs::Unread => match expected_product() {
+                        Some(0) => {
+                            bound_inputs_zero = Some(false);
+                            Some(true)
+                        }
+                        Some(_) => Some(false),
+                        None => None,
+                    },
+                    BoundInputs::UnreadRow => {
                         bound_inputs_zero = Some(false);
                         Some(true)
                     }
