@@ -1,6 +1,6 @@
 # ADR 0028: ripr emits no terminal styling; color environment variables are inert
 
-- Status: Accepted
+- Status: Superseded by ADR 0029
 - Date: 2026-11-11
 - Related: #7441, #7442, #4971
 

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "agent"))]
 use super::*;
 
 /// A unique scratch directory removed on drop, so a failed assertion or
@@ -354,16 +355,20 @@ fn single_quoted_backslash_tokens_round_trip_through_recovery() -> Result<(), St
     Ok(())
 }
 
-/// #3231: outside single quotes the backslash keeps its escape meaning —
-/// unquoted and double-quoted tokens consume it as an escape, matching
-/// the pre-fix behavior the canonical display tokens rely on. The
-/// double-quoted arm is host-dependent (#7729: literal inside double
-/// quotes on Windows), so both host parses are pinned through the pure
-/// `shell_words_for` core.
+/// #3231: outside single quotes the backslash keeps its escape meaning on
+/// bash — unquoted and double-quoted tokens consume it as an escape. On the
+/// Windows console the unquoted form is a literal separator (cmd.exe and
+/// PowerShell keep it; the #7729 renderer emits it literally), so a pasted
+/// native root stays one token there. Both host parses are pinned through
+/// the pure `shell_words_for` core; the host-dependent `shell_words` alias
+/// is deliberately not asserted here.
 #[test]
 fn backslash_outside_single_quotes_keeps_escape_semantics() -> Result<(), String> {
-    if shell_words(r"a\b c") != Some(vec!["ab".to_string(), "c".to_string()]) {
-        return Err("unquoted backslash must escape the next character".to_string());
+    if shell_words_for(r"a\b c", false) != Some(vec!["ab".to_string(), "c".to_string()]) {
+        return Err("bash unquoted backslash must escape the next character".to_string());
+    }
+    if shell_words_for(r"a\b c", true) != Some(vec!["a\\b".to_string(), "c".to_string()]) {
+        return Err("Windows unquoted backslash must stay a literal separator".to_string());
     }
     if shell_words_for(r#""a\b" c"#, false) != Some(vec!["ab".to_string(), "c".to_string()]) {
         return Err("bash double-quoted backslash must escape the next character".to_string());
@@ -371,8 +376,28 @@ fn backslash_outside_single_quotes_keeps_escape_semantics() -> Result<(), String
     if shell_words_for(r#""a\b" c"#, true) != Some(vec!["a\\b".to_string(), "c".to_string()]) {
         return Err("Windows double-quoted backslash must stay literal".to_string());
     }
-    if shell_words(r"'a\b' c") != Some(vec!["a\\b".to_string(), "c".to_string()]) {
+    if shell_words_for(r"'a\b' c", false) != Some(vec!["a\\b".to_string(), "c".to_string()]) {
         return Err("single-quoted backslash must stay literal".to_string());
+    }
+    Ok(())
+}
+
+/// A pasted native Windows root stays one token unquoted, so the binder's
+/// safety check can tell an inside root from a foreign one instead of
+/// escape-eating the separators (advisory lane: `bind_portable_command`
+/// with a pasted native drive root).
+#[test]
+fn windows_unquoted_native_root_stays_one_token() -> Result<(), String> {
+    let root = format!("{}:\\ws\\sub", 'D');
+    let command = format!("ripr agent verify --root {root} --json");
+    let words = shell_words_for(&command, true)
+        .ok_or_else(|| "Windows route was not recoverable".to_string())?;
+    let expected: Vec<String> = ["ripr", "agent", "verify", "--root", root.as_str(), "--json"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if words != expected {
+        return Err(format!("native root did not remain one token: {words:?}"));
     }
     Ok(())
 }

@@ -117,6 +117,14 @@ pub(crate) fn probes_for_file_with_relations(
         .map(|facts| position_macro_lines(&facts.source))
         .unwrap_or_default();
     let removed_position = old_source.map(position_macro_lines).unwrap_or_default();
+    let added_token_macros = find_file_facts(index, &changed.path)
+        .map(|facts| token_macro_lines(&facts.source))
+        .unwrap_or_default();
+    let removed_token_macros = old_source.map(token_macro_lines).unwrap_or_default();
+    let added_custom_macros = find_file_facts(index, &changed.path)
+        .map(|facts| custom_macro_lines(&facts.source))
+        .unwrap_or_default();
+    let removed_custom_macros = old_source.map(custom_macro_lines).unwrap_or_default();
     let added_string_continuations = find_file_facts(index, &changed.path)
         .map(|facts| crate::analysis::syntax::string_literal_continuation_lines(&facts.source))
         .unwrap_or_default();
@@ -189,7 +197,9 @@ pub(crate) fn probes_for_file_with_relations(
         };
         let added_text = &changed.added_lines[added_index].text;
         let removed_text = &removed.text;
-        let respelling = !added_prose.contains(&new_side_line)
+        let respelling = !added_custom_macros.contains(&new_side_line)
+            && !removed_custom_macros.contains(&removed.line)
+            && !added_prose.contains(&new_side_line)
             && !removed_prose.contains(&removed.line)
             && is_behavior_neutral_respelling(added_text, removed_text);
         // #9166: trailing `//` and char literals sit in `prose_lines`, but
@@ -199,6 +209,10 @@ pub(crate) fn probes_for_file_with_relations(
             is_whitespace_or_comment_spacing_only_change(added_text, removed_text)
                 && !added_position.contains(&new_side_line)
                 && !removed_position.contains(&removed.line)
+                && !added_token_macros.contains(&new_side_line)
+                && !removed_token_macros.contains(&removed.line)
+                && !added_custom_macros.contains(&new_side_line)
+                && !removed_custom_macros.contains(&removed.line)
                 && !added_string_continuations.contains(&new_side_line)
                 && !removed_string_continuations.contains(&removed.line);
         // #14175: the same code with a trailing line comment added, removed
@@ -362,6 +376,12 @@ pub(crate) fn probes_for_file_with_relations(
             || removed
                 .iter()
                 .any(|line| removed_prose.contains(&line.line))
+            || new_side_lines
+                .iter()
+                .any(|line| added_custom_macros.contains(line))
+            || removed
+                .iter()
+                .any(|line| removed_custom_macros.contains(&line.line))
         {
             continue;
         }
@@ -981,7 +1001,9 @@ pub(crate) fn probes_for_file_with_relations(
                 if let Some(removed_arm) = &shape.removed_arm {
                     probe.location.column = removed_arm.column;
                 }
-                probes.push(SeededProbe::maybe_with_span(probe, parser_span));
+                let mut seeded = SeededProbe::maybe_with_span(probe, parser_span);
+                seeded.whole_function_arm = shape.removed_arm.and_then(|arm| arm.whole_function);
+                probes.push(seeded);
             }
             continue;
         }
@@ -1769,15 +1791,17 @@ fn is_behavior_neutral_respelling(after: &str, before: &str) -> bool {
     !prose(after)
         && !prose(before)
         && raw_differs
-        && neutral_spelling(after) == neutral_spelling(before)
+        && (neutral_spelling(after) == neutral_spelling(before)
+            || same_rust_tokens_ignoring_whitespace(after, before))
 }
 
-/// Whether `after` differs from `before` only in runs of formatting whitespace
-/// or in spacing before a trailing line comment, so the active tokens are
-/// unchanged (#9166). Uses the same Rust expression normalization as finding
-/// ids. Fails closed when indentation changes, the texts are identical, or
-/// either side sits on a position-observing macro line or a multi-line string
-/// literal continuation (the caller's guards).
+/// Whether `after` differs from `before` only in runs of formatting whitespace,
+/// token-preserving spacing (for example `&mut*self.value` -> `&mut *self.value`),
+/// or spacing before a trailing line comment, so the active tokens are
+/// unchanged (#9166, #16960). Uses the same Rust expression normalization as finding
+/// ids plus token-stream comparison. Fails closed when indentation changes, the texts
+/// are identical, or either side sits on a position- or token-observing macro line or
+/// a multi-line string literal continuation (the caller's guards).
 fn is_whitespace_or_comment_spacing_only_change(after: &str, before: &str) -> bool {
     if after == before {
         return false;
@@ -1787,6 +1811,68 @@ fn is_whitespace_or_comment_spacing_only_change(after: &str, before: &str) -> bo
         return false;
     }
     normalize_rust_expression(after) == normalize_rust_expression(before)
+        || same_rust_tokens_ignoring_whitespace(after, before)
+}
+
+/// Whether `after` and `before` lex to the exact same sequence of non-whitespace
+/// Rust tokens, preserving literal contents, comment text, and adjacent
+/// punctuation that could merge into a multi-character Rust token (#16960).
+/// Fails closed on nesting-limit refusal, lexer `ERROR` tokens, or token-observing
+/// macros (`stringify!`, `concat!`, etc.).
+fn same_rust_tokens_ignoring_whitespace(after: &str, before: &str) -> bool {
+    if after == before
+        || observes_tokens(after)
+        || observes_tokens(before)
+        || crate::analysis::syntax::rust_nesting_refusal(after).is_some()
+        || crate::analysis::syntax::rust_nesting_refusal(before).is_some()
+    {
+        return false;
+    }
+    fn lex(text: &str) -> Option<Vec<(ra_ap_syntax::SyntaxKind, String, bool)>> {
+        const JOINING_PUNCTS: [&str; 26] = [
+            "&&", "||", "<<", ">>", "==", "!=", "<=", ">=", "->", "=>", "::", "..", "+=", "-=",
+            "*=", "/=", "%=", "^=", "&=", "|=", "<-", "//", "/*", "*/", ".=", "#!",
+        ];
+        let is_non_delim_punct = |ch: char| {
+            ch.is_ascii_punctuation()
+                && !matches!(ch, '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'')
+        };
+        let has_macro_bang = text.contains('!');
+        let parse = ra_ap_syntax::SourceFile::parse(text, ra_ap_syntax::Edition::CURRENT);
+        let mut tokens = Vec::new();
+        let mut prev_end: Option<ra_ap_syntax::TextSize> = None;
+        let mut prev_last_char: Option<char> = None;
+        for element in parse.syntax_node().descendants_with_tokens() {
+            let Some(token) = element.into_token() else {
+                continue;
+            };
+            let kind = token.kind();
+            if kind == ra_ap_syntax::SyntaxKind::WHITESPACE {
+                continue;
+            }
+            if kind == ra_ap_syntax::SyntaxKind::ERROR {
+                return None;
+            }
+            let tok_text = token.text();
+            let first_char = tok_text.chars().next();
+            let joined_punct = match (prev_end, prev_last_char, first_char) {
+                (Some(end), Some(prev), Some(curr)) if end == token.text_range().start() => {
+                    let pair: String = [prev, curr].into_iter().collect();
+                    JOINING_PUNCTS.contains(&pair.as_str())
+                        || (has_macro_bang && is_non_delim_punct(prev) && is_non_delim_punct(curr))
+                }
+                _ => false,
+            };
+            prev_end = Some(token.text_range().end());
+            prev_last_char = tok_text.chars().next_back();
+            tokens.push((kind, tok_text.to_string(), joined_punct));
+        }
+        (!tokens.is_empty()).then_some(tokens)
+    }
+    match (lex(after), lex(before)) {
+        (Some(after_tokens), Some(before_tokens)) => after_tokens == before_tokens,
+        _ => false,
+    }
 }
 
 /// Whether `after` is `before` with integer literals respelled to the same
@@ -1896,8 +1982,9 @@ fn is_behavior_neutral_rewrap(after: &[&str], before: &[&str]) -> bool {
     let (after, before) = (join_tokens(after), join_tokens(before));
     neutral_spelling(&after) == neutral_spelling(&before)
         || (!quoted
-            && neutral_spelling(&squeeze_bracket_spaces(&after))
-                == neutral_spelling(&squeeze_bracket_spaces(&before)))
+            && (neutral_spelling(&squeeze_bracket_spaces(&after))
+                == neutral_spelling(&squeeze_bracket_spaces(&before))
+                || same_rust_tokens_ignoring_whitespace(&after, &before)))
 }
 
 /// `text` with spaces beside a delimiter removed, where spacing never
@@ -2359,6 +2446,104 @@ fn token_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
     macro_invocation_lines(source, &TOKEN_MACROS)
 }
 
+/// Macros whose expansion does not observe the spacing or jointness of the
+/// tokens inside the invocation (collection/format/output/assertion
+/// plumbing). Spacing inside any other macro invocation can be observed by
+/// the macro's own token-tree matching, so it fails closed (#16960).
+const SPACING_NEUTRAL_MACROS: [&str; 16] = [
+    "vec",
+    "format",
+    "println",
+    "eprintln",
+    "print",
+    "eprint",
+    "write",
+    "writeln",
+    "panic",
+    "todo",
+    "unimplemented",
+    "matches",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert_eq",
+    "debug_assert_ne",
+];
+
+/// 1-based lines of `source` inside an invocation of a macro that is neither
+/// token-observing, position-observing, nor known spacing-neutral — in
+/// practice a custom or procedural macro. Such a macro receives its input
+/// as a token tree whose punctuation jointness spacing can change (for
+/// example `a + +b` versus `a ++b` on a continuation line that carries no
+/// `!` itself), so a whitespace-only reading there would silently drop a
+/// real behavior change (#16960).
+fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
+    let masked = mask_comments_and_strings(source);
+    // A locally defined macro shadows any familiar name: `macro_rules! vec`
+    // in this file makes `vec!` a custom macro whose token trees the
+    // spacing-neutral list must not bless.
+    let defined: Vec<String> = {
+        let mut found = Vec::new();
+        let bytes = masked.as_bytes();
+        let mut at = 0usize;
+        while let Some(hit) = masked[at..].find("macro_rules") {
+            let name_at = at + hit + "macro_rules".len();
+            let after = skip_rust_whitespace(&masked, name_at);
+            if bytes.get(after) == Some(&b'!') {
+                let start = skip_rust_whitespace(&masked, after + 1);
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                {
+                    end += 1;
+                }
+                if end > start {
+                    found.push(masked[start..end].to_string());
+                }
+            }
+            at = name_at;
+        }
+        found
+    };
+    let mut names: Vec<String> = Vec::new();
+    let bytes = masked.as_bytes();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if !(byte.is_ascii_alphabetic() || byte == b'_') {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+            at += 1;
+        }
+        let name = &masked[start..at];
+        let bang = skip_rust_whitespace(&masked, at);
+        if bytes.get(bang) == Some(&b'!')
+            && bytes.get(bang + 1) != Some(&b'=')
+            && matches!(
+                bytes.get(skip_rust_whitespace(&masked, bang + 1)),
+                Some(b'(' | b'[' | b'{')
+            )
+            && !KEYWORDS_BEFORE_NOT.contains(&name)
+            && (!TOKEN_MACROS.contains(&name)
+                && !POSITION_MACROS.contains(&name)
+                && !SPACING_NEUTRAL_MACROS.contains(&name)
+                || defined.iter().any(|local| local == name)
+                || (SPACING_NEUTRAL_MACROS.contains(&name)
+                    && may_rebind_standard_macro(&masked, name)))
+            && !names.iter().any(|seen| seen == name)
+        {
+            names.push(name.to_string());
+        }
+    }
+    if names.is_empty() {
+        return std::collections::BTreeSet::new();
+    }
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    macro_invocation_lines(source, &name_refs)
+}
+
 /// 1-based lines of `source` inside a position-observing macro invocation
 /// (`line!`, `column!`), from the macro name through its closing delimiter,
 /// with the same whole-file read as [`token_macro_lines`]. A name and its `!`
@@ -2385,8 +2570,80 @@ fn macro_invocation_lines(source: &str, names: &[&str]) -> std::collections::BTr
     let line_of = |at: usize| newlines.partition_point(|&newline| newline < at) + 1;
     macro_invocation_extents(&masked, names)
         .into_iter()
-        .flat_map(|(at, end)| line_of(at)..=line_of(end))
+        .flat_map(|(at, end)| line_of(macro_path_start(&masked, at))..=line_of(end))
         .collect()
+}
+
+/// Byte offset where the path of the macro invocation whose final name starts
+/// at `at` begins: `std::` / `crate::log::` qualifiers, possibly on earlier
+/// lines, belong to the invocation. Rust reports `column!()`'s position from
+/// the start of the full path, so a respaced qualifier line moves its value,
+/// and a qualifier also names which macro the bang invokes (#16960 review).
+fn macro_path_start(masked: &str, at: usize) -> usize {
+    let mut start = at;
+    loop {
+        let before = masked[..start].trim_end_matches(is_rust_whitespace);
+        let Some(qualified) = before.strip_suffix("::") else {
+            return start;
+        };
+        let qualified = qualified.trim_end_matches(is_rust_whitespace);
+        let segment = qualified.trim_end_matches(|ch: char| continues_identifier(ch) || ch == '$');
+        if segment.len() == qualified.len() {
+            // A leading `::` (global path) with no identifier before it.
+            return before.len() - 2;
+        }
+        start = segment.len();
+    }
+}
+
+/// Rust keywords that can sit directly before a unary `!` (`if !(x)`,
+/// `return !(x)`); a keyword is never a macro name, so `if !(` is not an
+/// invocation (#16960 review).
+const KEYWORDS_BEFORE_NOT: [&str; 13] = [
+    "if", "while", "return", "match", "in", "else", "break", "yield", "move", "let", "mut", "as",
+    "await",
+];
+
+/// Whether `name` (a spacing-neutral standard macro name) may be bound to a
+/// different macro in this file, which fails closed to a custom macro:
+/// a qualified invocation whose root is not `std`/`core`/`alloc`
+/// (`logging::format!`), or any non-invocation mention of the name such as an
+/// import or alias (`use logging::format;`, `use std::stringify as format;`).
+/// A name read as a variable or function also fails closed, which only keeps
+/// probes (#16960 review).
+fn may_rebind_standard_macro(masked: &str, name: &str) -> bool {
+    let bytes = masked.as_bytes();
+    for (at, _) in masked.match_indices(name) {
+        let before_ok = masked[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !continues_identifier(ch));
+        let after = at + name.len();
+        let after_ok = masked[after..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !continues_identifier(ch));
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let cursor = skip_rust_whitespace(masked, after);
+        let invoked = bytes.get(cursor) == Some(&b'!') && bytes.get(cursor + 1) != Some(&b'=');
+        if !invoked {
+            return true;
+        }
+        let path_start = macro_path_start(masked, at);
+        if path_start < at {
+            let root: String = masked[path_start..at]
+                .trim_start_matches(':')
+                .chars()
+                .take_while(|ch| continues_identifier(*ch) || *ch == '$')
+                .collect();
+            if !matches!(root.as_str(), "std" | "core" | "alloc") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Byte extents `(name offset, closing delimiter offset)` of each invocation
@@ -2542,7 +2799,8 @@ fn scan_signature_open_line(
 /// another added body line carries the behavior. A signature has no runtime
 /// behavior of its own (Rust has no default arguments), so probing it, once
 /// per physical line for a wrapped one, only repeats the body findings. One-line
-/// bodies keep their probes.
+/// bodies keep their probes. Type-bound lines keep theirs (#8999) unless base
+/// source holds no function of that name at all (#17431).
 fn opens_new_function_with_added_body(
     index: &RustIndex,
     changed: &ChangedFile,
@@ -2564,7 +2822,10 @@ fn opens_new_function_with_added_body(
     };
     line <= open_line
         && function.end_line > open_line
-        && !is_signature_type_bound(index, changed, added_index, cx)
+        // #17431: a bound keeps its probe so a changed bound is disclosed
+        // (#8999). A function base source does not hold has no bound to
+        // change; its behavior is carried by its body probes.
+        && (absent_at_base || !is_signature_type_bound(index, changed, added_index, cx))
         && changed
             .added_lines
             .iter()
@@ -2730,6 +2991,121 @@ fn changed_line_is_test_evidence(
         return true;
     }
     file_is_composed_test_evidence(index, path)
+}
+
+/// #18055: the number of changed lines in a production-role file when every
+/// changed line that could seed a probe sits in test code: inside a `#[test]`
+/// (or other evidence-role) function, or inside an inline `#[cfg(test)]`
+/// module, counting that module's own opening, closing and attribute lines.
+/// `None` when any such line is outside test code or no line was read, so the
+/// caller can say "only inline test code changed" without guessing. It reads
+/// the same per-line authority the probe loop uses to skip test lines.
+pub(crate) fn changed_lines_only_in_test_code(
+    index: &RustIndex,
+    changed: &ChangedFile,
+) -> Option<usize> {
+    let facts = find_file_facts(index, &changed.path)?;
+    if facts.used_lexical_fallback {
+        return None;
+    }
+    let ranges = inline_test_module_ranges(&facts.source);
+    let source_lines: Vec<&str> = facts.source.lines().collect();
+    // Lines that frame a test module the diff added whole: `mod tests {`,
+    // its closing brace, and the attribute lines directly above the `mod`
+    // line. A gate or `mod` line edited on a module that already existed is
+    // not framing: adding `#[cfg(test)]` to a production module removes it
+    // from non-test builds, which is a production change.
+    let added: BTreeSet<usize> = changed
+        .added_lines
+        .iter()
+        .map(|line| line.new_side_line)
+        .collect();
+    let mut framing = BTreeSet::new();
+    for range in ranges
+        .iter()
+        .filter(|range| range.requires_test && range.close_line != usize::MAX)
+    {
+        let mut first = range.open_line;
+        for _ in 0..MAX_ATTRIBUTE_LOOKBEHIND_LINES {
+            let above = first.saturating_sub(1);
+            let Some(text) = above.checked_sub(1).and_then(|at| source_lines.get(at)) else {
+                break;
+            };
+            if !text.trim_start().starts_with("#[") {
+                break;
+            }
+            first = above;
+        }
+        if (first..=range.close_line).all(|line| added.contains(&line)) {
+            framing.extend(first..range.open_line);
+            framing.insert(range.open_line);
+            framing.insert(range.close_line);
+        }
+    }
+    let in_test = |line: usize| changed_line_is_test_evidence(index, &changed.path, line, &ranges);
+    // An unclosed module (unbalanced braces) runs to the end of the file in
+    // `line_in_module_ranges`; a removed line is never vouched for by one.
+    let in_test_module = |line: usize| {
+        ranges.iter().any(|range| {
+            range.requires_test
+                && range.close_line != usize::MAX
+                && range.open_line < line
+                && line < range.close_line
+        })
+    };
+    let same_evidence_owner = |line: usize, before: usize| match (
+        find_owner_function(index, &changed.path, line),
+        find_owner_function(index, &changed.path, before),
+    ) {
+        (Some(owner), Some(other)) => {
+            owner.start_line == other.start_line && owner.end_line == other.end_line
+        }
+        _ => false,
+    };
+    let opens_test_module = |line: usize| {
+        ranges
+            .iter()
+            .any(|range| range.requires_test && range.open_line == line)
+    };
+    let mut counted = 0usize;
+    for added in &changed.added_lines {
+        let text = added.text.trim();
+        if text.is_empty() || text.starts_with("//") {
+            continue;
+        }
+        let line = added.new_side_line;
+        if !framing.contains(&line) && !in_test(line) {
+            return None;
+        }
+        counted += 1;
+    }
+    // A removed line has no new-side home of its own: it sat between new
+    // lines `line - 1` and `line`. It was test code only when both neighbours
+    // sit inside one inline test module (or open and close it), or inside one
+    // test function, so a production item deleted just above a test module,
+    // or between two flat `#[test]` fns, is never read as test code.
+    for removed in &changed.removed_lines {
+        let text = removed.text.trim();
+        if text.is_empty() || text.starts_with("//") {
+            continue;
+        }
+        let line = removed.new_side_line;
+        let before = line.saturating_sub(1);
+        let closes_test_module = ranges
+            .iter()
+            .any(|range| range.requires_test && range.close_line == line);
+        if before == 0 {
+            return None;
+        }
+        let inside_module = (in_test_module(line) || closes_test_module)
+            && (in_test_module(before) || opens_test_module(before));
+        let inside_test_fn = in_test(line) && in_test(before) && same_evidence_owner(line, before);
+        if !(inside_module || inside_test_fn) {
+            return None;
+        }
+        counted += 1;
+    }
+    (counted > 0).then_some(counted)
 }
 
 fn file_is_composed_test_evidence(index: &RustIndex, path: &Path) -> bool {
@@ -3251,6 +3627,14 @@ fn has_matching_added_line(
                 && !added_static_only[index]
                 && is_accumulator_rewrite_of(&removed_line.text, &line.text);
             if !accumulator_rewrite && !added_families.iter().any(|family| family == removed_family)
+            {
+                return false;
+            }
+            if *removed_family == ProbeFamily::CallDeletion
+                && !super::lexical::wildcard_discard_call_may_cover_removed_call(
+                    line.text.trim(),
+                    removed_line.text.trim(),
+                )
             {
                 return false;
             }

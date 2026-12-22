@@ -45,3 +45,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_multiline_def_boundary_off (5)
+
+Reason:
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
+
+Command:
+`cargo xtask goldens bless python_multiline_def_boundary_off --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

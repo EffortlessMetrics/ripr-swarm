@@ -1,0 +1,12 @@
+# A whole-body arm rewrite that keeps the old value in a skippable place is not confirmed (#19182).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/src/analysis/classify/arm_selection/conditional_body/tests.rs::a_rewrite_that_keeps_the_old_value_in_a_skippable_place_is_conditional",
+  "crates/ripr/src/analysis/classify/arm_selection/conditional_body/tests.rs::a_rewrite_of_the_whole_body_is_not_conditional",
+]
+fixtures = ["fixtures/match_arm_selected_kept_value_branch_control"]
+code = [
+  "crates/ripr/src/analysis/classify/arm_selection/conditional_body.rs",
+  "crates/ripr/src/analysis/classify/changed_span.rs",
+]

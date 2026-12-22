@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::indirect_owner"))]
 #[test]
 fn item_syntax_is_shared_per_run_while_each_caller_resolves_imports() {
     let source = "fn t() {\n    use other::inc;\n    let y = inc(1);\n    {\n        fn inc() {}\n        inc();\n    }\n}\n";
