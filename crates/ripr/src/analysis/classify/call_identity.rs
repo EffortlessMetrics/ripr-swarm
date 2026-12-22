@@ -103,6 +103,10 @@ type LocalRivalKey = (String, std::path::PathBuf, String, usize, u64);
 /// owner's id, the test's file, start line and name, and a hash of the body.
 pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u64);
 
+/// Memo key for the sibling-forward answer: the owner's id and the path of the
+/// module that holds the other type (#19948).
+type SiblingForwardKey = (String, Vec<String>);
+
 mod loaded_test_file;
 mod local_macro_items;
 mod rename_spellings;
@@ -218,7 +222,7 @@ pub(crate) struct CallIdentityMemos {
     /// #19948: whether a same-named type's method in another module only
     /// forwards to the owner, keyed by (owner id, that module's path).
     sibling_forwards:
-        crate::analysis::sync_memo::SyncMemo<BTreeMap<(String, Vec<String>), std::sync::Arc<bool>>>,
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<SiblingForwardKey, std::sync::Arc<bool>>>,
     /// #19634: whether a non-integration-test file of the owner's or the
     /// test's package may rebind an inert std macro name, keyed by (owner
     /// package, test package, alias crate name) and so shared by every test

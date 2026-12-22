@@ -255,7 +255,7 @@ fn forwarded_path(function: &ast::Fn) -> Option<Vec<String>> {
                     && pattern.pat().is_none()
                     && parameter.attrs().next().is_none() =>
             {
-                Some(unraw(&pattern.name()?.text()))
+                Some(unraw(pattern.name()?.text()))
             }
             _ => None,
         })
@@ -303,7 +303,7 @@ fn path_of(expr: &ast::Expr) -> Option<Vec<String>> {
     path.segments()
         .map(|segment| {
             let name = segment.name_ref()?;
-            (segment.syntax().text() == name.syntax().text()).then(|| unraw(&name.text()))
+            (segment.syntax().text() == name.syntax().text()).then(|| unraw(name.text()))
         })
         .collect()
 }
@@ -377,7 +377,7 @@ fn only_binding(scope: &SyntaxNode, module: &[String], name: &str) -> Option<Vec
             }
             ast::Item::Module(_) | ast::Item::Fn(_) => {
                 let named = ast::AnyHasName::cast(item.syntax().clone())?.name()?;
-                if unraw(&named.text()) == name {
+                if unraw(named.text()) == name {
                     let mut path = module.to_vec();
                     path.push(name.to_string());
                     bound.push(Some(path));
@@ -396,7 +396,7 @@ fn only_binding(scope: &SyntaxNode, module: &[String], name: &str) -> Option<Vec
             other => {
                 if ast::AnyHasName::cast(other.syntax().clone())
                     .and_then(|named| named.name())
-                    .is_some_and(|named| unraw(&named.text()) == name)
+                    .is_some_and(|named| unraw(named.text()) == name)
                 {
                     bound.push(None);
                 }
