@@ -132,7 +132,7 @@ A different head, extra content, a merge conflict, a moved PR ref or missing
 history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
 `merge-ready` label request remains the H entrypoint. With the protected-base
 `native-h-admission-v1` capability it produces H admission (metadata checks plus
-the repository policy preflight, #17438); without
+formatting and the repository policy preflight, #17438); without
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 

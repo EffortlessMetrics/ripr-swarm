@@ -2689,3 +2689,107 @@ fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String
         None => Ok(()),
     }
 }
+
+/// The queue's formatting check runs only in qualification, so the H admission
+/// job must refuse an unformatted admitted preview itself, before its policy
+/// build: otherwise the first merge group is the first formatter and its
+/// failure fails every group built behind it.
+fn h_admission_formatting_violations(routed: &str) -> Result<Vec<&'static str>, String> {
+    let workflow = yaml_rust2::YamlLoader::load_from_str(routed).map_err(|e| e.to_string())?;
+    let [document] = workflow.as_slice() else {
+        return Err("expected one routed workflow".to_owned());
+    };
+    let steps = document["jobs"]["admission-policy"]["steps"]
+        .as_vec()
+        .ok_or("admission-policy steps")?;
+    let position = |run: &str| {
+        steps
+            .iter()
+            .position(|step| step["run"].as_str().map(str::trim) == Some(run))
+    };
+    let formatting = position("cargo fmt --check");
+    let policy = position("cargo run --locked -p xtask -- ci-policy");
+    let formatter_steps = steps
+        .iter()
+        .filter(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("cargo fmt"))
+        })
+        .count();
+    let formatting_step = formatting.and_then(|index| steps.get(index));
+    let components_have_rustfmt = steps.iter().any(|step| {
+        step["with"]["components"]
+            .as_str()
+            .is_some_and(|components| components.split(',').any(|c| c.trim() == "rustfmt"))
+    });
+    let mut violations = Vec::new();
+    if formatting.is_none() || formatter_steps != 1 {
+        violations.push("exactly one plain cargo fmt --check step");
+    }
+    if !matches!((formatting, policy), (Some(f), Some(p)) if f < p) {
+        violations.push("formatting runs before the policy build");
+    }
+    if formatting_step
+        .is_some_and(|step| !step["if"].is_badvalue() || !step["continue-on-error"].is_badvalue())
+    {
+        violations.push("formatting is unconditional and not softened");
+    }
+    if !components_have_rustfmt {
+        violations.push("the job toolchain installs rustfmt");
+    }
+    Ok(violations)
+}
+
+#[test]
+fn h_admission_refuses_unformatted_previews_before_the_queue() -> Result<(), String> {
+    let violations = h_admission_formatting_violations(ROUTED)?;
+    assert!(violations.is_empty(), "{violations:?}");
+    let job_start = ROUTED
+        .find("  admission-policy:\n")
+        .ok_or("admission-policy job")?;
+    let job = &ROUTED[job_start..];
+    let step = "      - name: Formatting preflight\n        run: cargo fmt --check\n";
+    let in_job = |from: &str, to: &str| -> Result<String, String> {
+        let at = job.find(from).ok_or("mutation subject")? + job_start;
+        let mut mutated = ROUTED.to_owned();
+        mutated.replace_range(at..at + from.len(), to);
+        Ok(mutated)
+    };
+    let mutations = [
+        in_job(step, "")?,
+        in_job(step, &step.replace("cargo fmt --check", "true"))?,
+        in_job(step, &step.replace("cargo fmt --check", "cargo fmt --check || true"))?,
+        in_job(
+            step,
+            &step.replace("        run:", "        if: false\n        run:"),
+        )?,
+        in_job(
+            step,
+            &step.replace(
+                "        run:",
+                "        continue-on-error: true\n        run:",
+            ),
+        )?,
+        in_job(
+            "components: llvm-tools-preview, rustfmt",
+            "components: llvm-tools-preview",
+        )?,
+        // Moved after the policy build.
+        in_job(&format!("{step}\n"), "")?.replacen(
+                "          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue\n        run: cargo run --locked -p xtask -- ci-policy\n",
+                &format!(
+                    "          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue\n        run: cargo run --locked -p xtask -- ci-policy\n\n{step}"
+                ),
+                1,
+            ),
+    ];
+    for mutated in &mutations {
+        assert_ne!(mutated, ROUTED);
+        assert!(
+            !h_admission_formatting_violations(mutated)?.is_empty(),
+            "mutation must violate the contract"
+        );
+    }
+    Ok(())
+}
