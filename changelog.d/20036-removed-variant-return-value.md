@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check`: after an error-variant swap at an exit (`return Err(PayError::Other);` becomes `return Err(PayError::Code(8));`), a test pinning the removed variant under the #18663 conditions now credits the same line's `return_value` finding as well as its `error_path` finding. Before, the `return_value` finding stayed `weakly_exposed` with "Missing check value: PayError::Code", so the file read as a gap with a repair card although the test fails on the new code (#20036).

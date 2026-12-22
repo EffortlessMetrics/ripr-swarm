@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Python: `ripr agent repair --gap-id` for a weakly exposed finding with no repair card now carries the same generic decline explanation `ripr check` and the gap ledger use when a Missing check is printed, instead of only the bare bounded-route refusal (#19903).

@@ -250,7 +250,7 @@ fn durable_command_routes(
         return (routes, limitations);
     };
     let path = root.join(&artifact.path);
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(bytes) = crate::bounded_input::read_repository_file_bytes(&path) else {
         limitations.push(format!(
             "the retained packet {} could not be read; command routes stay unprojected",
             artifact.path

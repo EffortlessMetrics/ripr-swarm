@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — literal_row_early_exit (3)
+
+Reason:
+RIPR-SPEC-0197: pins after an unconditional exit are not inputs the test feeds, so infection reads weak instead of yes (#19595)
+
+Command:
+`cargo xtask goldens bless literal_row_early_exit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

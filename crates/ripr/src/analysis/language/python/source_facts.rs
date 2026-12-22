@@ -978,6 +978,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &imports,
         &mut snapshot.tests,
     );
+    super::bound_receiver_guard::attach_replacing_helpers(
+        written,
+        &module.body,
+        &mut snapshot.tests,
+    );
     collect_source_facts_from_statements(
         file,
         source,
