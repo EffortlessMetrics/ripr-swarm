@@ -48,7 +48,7 @@ use super::owner_pin::supported_item_context;
 use super::ra::{LineIndex, slice_macro_call_text};
 
 /// Macro names a test file cannot be read as redefining: the standard
-/// library's, and the names a local tolerance macro could shadow one of.
+/// library's assertion and panic macros.
 const STANDARD_MACROS: &[&str] = &[
     "assert",
     "assert_eq",

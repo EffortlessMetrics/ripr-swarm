@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::classify"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::tolerance_macro"))]
 use super::*;
 
 fn float(text: &str) -> ToleranceOperand {
