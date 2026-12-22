@@ -789,4 +789,3 @@ fn a_qualified_component_type_keeps_the_untyped_reading() -> Result<(), String> 
     }
     Ok(())
 }
-
