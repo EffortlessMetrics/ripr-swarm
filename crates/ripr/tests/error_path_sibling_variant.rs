@@ -747,3 +747,983 @@ fn propagates_the_error() -> Result<(), error_path_sibling_variant::PayError> {
     }
     Ok(())
 }
+
+/// #18602: rustfmt splits a long `return Err(..)` so the payload sits on its
+/// own line. A payload-only edit there (`Code(7)` to `Code(8)`) leaves no
+/// `Err(` on the changed line; the sibling-variant gate must still bind the
+/// changed variant through the enclosing construction, as it does for the
+/// one-line spelling. Each test below passes on both versions.
+const MULTI_LINE_SOURCE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u32),
+}
+
+pub fn pay(amount: u32) -> Result<u32, PayError> {
+    if amount == 0 {
+        return Err(
+            PayError::Other,
+        );
+    }
+    if amount > 1000 {
+        return Err(
+            PayError::Code(8),
+        );
+    }
+    Ok(amount)
+}
+"#;
+const MULTI_LINE_CHANGED_LINE: usize = 15;
+const MULTI_LINE_OLD_LINE: &str = "            PayError::Code(7),";
+
+#[test]
+fn a_multi_line_err_payload_edit_is_not_exposed_by_a_sibling_or_wildcard_pin() -> Result<(), String>
+{
+    let diff = single_line_diff(
+        MULTI_LINE_SOURCE,
+        MULTI_LINE_CHANGED_LINE,
+        MULTI_LINE_OLD_LINE,
+    );
+    for assertion in [
+        "assert!(matches!(pay(0), Err(PayError::Other)));",
+        "assert_eq!(pay(0), Err(PayError::Other));",
+        "assert!(matches!(pay(2000), Err(PayError::Code(_))));",
+    ] {
+        let test = format!(
+            "use error_path_sibling_variant::{{PayError, pay}};\n\n#[test]\nfn pay_error_is_pinned() {{\n    {assertion}\n}}\n"
+        );
+        let repo = TempRepo::create(MULTI_LINE_SOURCE, &test, &diff)?;
+        let output = repo.check()?;
+        let finding = changed_error_path(&output, MULTI_LINE_CHANGED_LINE, "PayError::Code(8)")?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{assertion}: discriminator={:?}",
+            finding.ripr.reveal.discriminate
+        );
+        let exposed = exposed_on_line(&output, MULTI_LINE_CHANGED_LINE);
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+/// #18602: reading the multi-line construction keeps the credit an exact pin
+/// earns. `assert_eq!(pay(2000), Err(PayError::Code(8)))` fails on the old
+/// `Code(7)`, and the owner's other exit builds a sibling variant, so the
+/// RIPR-SPEC-0197 early error-variant pin observes the changed return.
+#[test]
+fn a_multi_line_err_payload_edit_keeps_its_exact_pin_credit() -> Result<(), String> {
+    let diff = single_line_diff(
+        MULTI_LINE_SOURCE,
+        MULTI_LINE_CHANGED_LINE,
+        MULTI_LINE_OLD_LINE,
+    );
+    for assertion in [
+        "assert_eq!(pay(2000), Err(PayError::Code(8)));",
+        "assert_eq!(pay(2000).unwrap_err(), PayError::Code(8));",
+    ] {
+        let test = format!(
+            "use error_path_sibling_variant::{{PayError, pay}};\n\n#[test]\nfn pay_error_is_pinned() {{\n    {assertion}\n}}\n"
+        );
+        let repo = TempRepo::create(MULTI_LINE_SOURCE, &test, &diff)?;
+        let output = repo.check()?;
+        let finding = changed_error_path(&output, MULTI_LINE_CHANGED_LINE, "PayError::Code(8)")?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{assertion}: discriminator={:?}",
+            finding.ripr.reveal.discriminate
+        );
+    }
+    Ok(())
+}
+
+// #18663: an error-variant SWAP at an exit, pinned on the variant the change
+// REMOVED. The pin passes on the old code and fails on the new, so it
+// discriminates exactly like a pin of the new variant. A pin of any third
+// variant, a negative assertion, or a removed line that is not an exact
+// construction of the same enum stays below `exposed`.
+
+const SWAP_SOURCE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    if amount == 0 {
+        return Err(PayError::Code(8));
+    }
+    Ok(amount)
+}
+"#;
+const SWAP_CHANGED_LINE: usize = 10;
+const SWAP_OLD_LINE: &str = "        return Err(PayError::Other);";
+
+/// The old variant is still returned by a second exit the test's input may
+/// reach, so a pin of it does not prove the changed exit was observed.
+const SWAP_TWO_EXIT_SOURCE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    if amount > 100 {
+        return Err(PayError::Other);
+    }
+    if amount == 0 {
+        return Err(PayError::Code(8));
+    }
+    Ok(amount)
+}
+"#;
+const SWAP_TWO_EXIT_CHANGED_LINE: usize = 13;
+
+/// The same swap where the payload variant is the OLD one: the changed
+/// variant is payload-free.
+const SWAP_TO_UNIT_SOURCE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    if amount == 0 {
+        return Err(PayError::Other);
+    }
+    Ok(amount)
+}
+"#;
+const SWAP_TO_UNIT_OLD_LINE: &str = "        return Err(PayError::Code(8));";
+
+fn swap_test(assertion: &str) -> String {
+    format!(
+        "use error_path_sibling_variant::{{PayError, pay}};\n\n#[test]\nfn assert_pay_zero_is_pinned() {{\n    {assertion};\n}}\n"
+    )
+}
+
+/// The error-path finding's class on the swapped exit, the oracles its
+/// related tests carry, and every exposed finding on that line.
+fn swap_reading(
+    source: &str,
+    changed_line: usize,
+    old_line: &str,
+    expression_fragment: &str,
+    assertion: &str,
+) -> Result<(ExposureClass, Vec<String>, Vec<String>), String> {
+    let diff = single_line_diff(source, changed_line, old_line);
+    let repo = TempRepo::create(source, &swap_test(assertion), &diff)?;
+    let output = repo.check()?;
+    let finding = changed_error_path(&output, changed_line, expression_fragment)?;
+    let oracles = finding
+        .related_tests
+        .iter()
+        .map(|test| {
+            format!(
+                "{}/{}",
+                test.oracle_kind.as_str(),
+                test.oracle_strength.as_str()
+            )
+        })
+        .collect();
+    Ok((
+        finding.class.clone(),
+        oracles,
+        exposed_on_line(&output, changed_line),
+    ))
+}
+
+fn swap_class(assertion: &str) -> Result<(ExposureClass, Vec<String>, Vec<String>), String> {
+    swap_reading(
+        SWAP_SOURCE,
+        SWAP_CHANGED_LINE,
+        SWAP_OLD_LINE,
+        "PayError::Code(8)",
+        assertion,
+    )
+}
+
+/// The pins of the variant the change removed. Each passes on the old code
+/// (`pay(0)` returned `Err(PayError::Other)`) and fails on the new code
+/// (`pay(0)` returns `Err(PayError::Code(8))`).
+const OLD_VARIANT_PINS: [&str; 3] = [
+    "assert_eq!(pay(0), Err(PayError::Other))",
+    "assert!(matches!(pay(0), Err(PayError::Other)))",
+    "assert_eq!(pay(0).unwrap_err(), PayError::Other)",
+];
+
+#[test]
+fn issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one() -> Result<(), String> {
+    // Parity: the same shape pinned on the NEW variant is the reading the
+    // old-variant pins must match.
+    let (new_class, _, new_exposed) = swap_class("assert_eq!(pay(0), Err(PayError::Code(8)))")?;
+    assert_eq!(new_class, ExposureClass::Exposed, "new-variant control");
+    // #20036: every finding on the line, not only `error_path`: the same
+    // line's `return_value` finding reads the swap too.
+    assert_eq!(new_exposed.len(), 2, "new-variant control: {new_exposed:?}");
+    for assertion in OLD_VARIANT_PINS {
+        let (class, oracles, exposed) = swap_class(assertion)?;
+        assert_eq!(class, new_class, "{assertion}: {oracles:?}");
+        assert_eq!(exposed, new_exposed, "{assertion}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_pin_of_a_third_variant_stays_below_exposed() -> Result<(), String> {
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Limit))",
+        "assert!(matches!(pay(0), Err(PayError::Limit)))",
+        "assert_eq!(pay(0).unwrap_err(), PayError::Limit)",
+    ] {
+        let (class, oracles, exposed) = swap_class(assertion)?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_negative_assertion_on_the_removed_variant_keeps_its_reading() -> Result<(), String> {
+    // `assert_ne!(pay(0), Err(Other))` passes on the NEW code and fails on the
+    // old: it is not a discriminator of the current tree.
+    for assertion in [
+        "assert_ne!(pay(0), Err(PayError::Other))",
+        "assert!(!matches!(pay(0), Err(PayError::Other)))",
+    ] {
+        let (class, oracles, exposed) = swap_class(assertion)?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_removed_variant_still_returned_by_another_exit_stays_below_exposed()
+-> Result<(), String> {
+    // `pay(0)` and `pay(101)` both fit a static reading of the test; only the
+    // first reaches the swapped exit. The pin may be observing the other exit.
+    for assertion in OLD_VARIANT_PINS {
+        let (class, oracles, exposed) = swap_reading(
+            SWAP_TWO_EXIT_SOURCE,
+            SWAP_TWO_EXIT_CHANGED_LINE,
+            SWAP_OLD_LINE,
+            "PayError::Code(8)",
+            assertion,
+        )?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_removed_line_of_another_enum_is_not_the_old_variant() -> Result<(), String> {
+    for old_line in [
+        "        return Err(OtherEnum::Other);",
+        // Not an exact construction at all.
+        "        let _unused = 1;",
+        "        return Err(PayError::from(1));",
+    ] {
+        for assertion in OLD_VARIANT_PINS {
+            let (class, oracles, exposed) = swap_reading(
+                SWAP_SOURCE,
+                SWAP_CHANGED_LINE,
+                old_line,
+                "PayError::Code(8)",
+                assertion,
+            )?;
+            assert_ne!(
+                class,
+                ExposureClass::Exposed,
+                "{old_line} / {assertion}: {oracles:?}"
+            );
+            assert!(exposed.is_empty(), "{old_line} / {assertion}: {exposed:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed()
+-> Result<(), String> {
+    // Same variant, payload 7 -> 8: the removed line is not a swap, so no
+    // variant is "removed". A pin of `Other` names neither.
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Other))",
+        "assert!(matches!(pay(0), Err(PayError::Other)))",
+    ] {
+        let (class, oracles, exposed) = swap_reading(
+            SWAP_SOURCE,
+            SWAP_CHANGED_LINE,
+            "        return Err(PayError::Code(7));",
+            "PayError::Code(8)",
+            assertion,
+        )?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin()
+-> Result<(), String> {
+    let (new_class, _, new_exposed) = swap_reading(
+        SWAP_TO_UNIT_SOURCE,
+        SWAP_CHANGED_LINE,
+        SWAP_TO_UNIT_OLD_LINE,
+        "PayError::Other",
+        "assert_eq!(pay(0), Err(PayError::Other))",
+    )?;
+    assert_eq!(new_class, ExposureClass::Exposed, "new-variant control");
+    // The removed `Code(8)` pin is written out with its payload.
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Code(8)))",
+        "assert!(matches!(pay(0), Err(PayError::Code(8))))",
+    ] {
+        let (class, oracles, exposed) = swap_reading(
+            SWAP_TO_UNIT_SOURCE,
+            SWAP_CHANGED_LINE,
+            SWAP_TO_UNIT_OLD_LINE,
+            "PayError::Other",
+            assertion,
+        )?;
+        assert_eq!(class, new_class, "{assertion}: {oracles:?}");
+        assert_eq!(exposed, new_exposed, "{assertion} (#20036)");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_a_payload_that_may_disagree_with_the_removed_exit_stays_below_exposed()
+-> Result<(), String> {
+    // The removed exit built `Code(8)`. A pin of another payload fails on the
+    // old owner too, so it does not discriminate; a wildcard payload passes
+    // on the old owner and fails on the new one.
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Code(9)))",
+        "assert!(matches!(pay(0), Err(PayError::Code(9))))",
+        "assert_eq!(pay(0), Err(PayError::Code(4 + 4)))",
+    ] {
+        let (class, oracles, exposed) = swap_reading(
+            SWAP_TO_UNIT_SOURCE,
+            SWAP_CHANGED_LINE,
+            SWAP_TO_UNIT_OLD_LINE,
+            "PayError::Other",
+            assertion,
+        )?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    let (class, oracles, _) = swap_reading(
+        SWAP_TO_UNIT_SOURCE,
+        SWAP_CHANGED_LINE,
+        SWAP_TO_UNIT_OLD_LINE,
+        "PayError::Other",
+        "assert!(matches!(pay(0), Err(PayError::Code(_))))",
+    )?;
+    assert_eq!(
+        class,
+        ExposureClass::Exposed,
+        "wildcard payload: {oracles:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn issue_18663_a_string_or_char_payload_is_not_read_as_a_wildcard() -> Result<(), String> {
+    // The removed exit built `Name("a")` or `Ch('a')`. A pin of another
+    // string or char fails on the old owner too.
+    let source = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Name(&'static str),
+    Ch(char),
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    if amount == 0 {
+        return Err(PayError::Other);
+    }
+    Ok(amount)
+}
+"#;
+    for (old_line, assertion) in [
+        (
+            "        return Err(PayError::Name(\"a\"));",
+            "assert_eq!(pay(0), Err(PayError::Name(\"b\")))",
+        ),
+        (
+            "        return Err(PayError::Name(\"a\"));",
+            "assert!(matches!(pay(0), Err(PayError::Name(\"\"))))",
+        ),
+        (
+            "        return Err(PayError::Ch('a'));",
+            "assert_eq!(pay(0), Err(PayError::Ch('b')))",
+        ),
+        (
+            "        return Err(PayError::Ch('a'));",
+            "assert_eq!(pay(0).unwrap_err(), PayError::Ch('b'))",
+        ),
+    ] {
+        let (class, oracles, exposed) =
+            swap_reading(source, 10, old_line, "PayError::Other", assertion)?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    // A wildcard pin of a removed payload that is not integer literals is not
+    // read either: an expression there may panic before the exit returns.
+    let (class, oracles, exposed) = swap_reading(
+        source,
+        10,
+        "        return Err(PayError::Name(\"a\"));",
+        "PayError::Other",
+        "assert!(matches!(pay(0), Err(PayError::Name(_))))",
+    )?;
+    assert_ne!(class, ExposureClass::Exposed, "wildcard: {oracles:?}");
+    assert!(exposed.is_empty(), "wildcard: {exposed:?}");
+    Ok(())
+}
+
+#[test]
+fn issue_18663_any_other_statement_in_the_test_withholds_the_removed_pin() -> Result<(), String> {
+    // The other statement fails on the old owner as well, so the test does
+    // not discriminate even though one assertion pins the removed exit.
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Code(8)));\n    assert_eq!(pay(0), Err(PayError::Code(9)))",
+        "assert_eq!(1, 2);\n    assert!(matches!(pay(0), Err(PayError::Code(_))))",
+        "assert_eq!(pay(0), Err(PayError::Code(8)));\n    panic!(\"x\")",
+        "pay(0).unwrap();\n    assert_eq!(pay(0), Err(PayError::Code(8)))",
+        "assert_matches!(pay(0), Err(PayError::Code(8)))",
+        "assert!(matches!(pay(0), Err(PayError::Code(_))));\n    let v: Vec<u8> = Vec::new();\n    let _ = v[std::hint::black_box(7)]",
+    ] {
+        let (class, oracles, exposed) = swap_reading(
+            SWAP_TO_UNIT_SOURCE,
+            SWAP_CHANGED_LINE,
+            SWAP_TO_UNIT_OLD_LINE,
+            "PayError::Other",
+            assertion,
+        )?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_an_adapter_on_the_expected_variant_or_a_panicking_old_payload_is_not_read()
+-> Result<(), String> {
+    // `Err(Code(8)).or(Ok(1))` evaluates to `Ok(1)`: the test fails on both.
+    let (class, oracles, exposed) = swap_reading(
+        SWAP_TO_UNIT_SOURCE,
+        SWAP_CHANGED_LINE,
+        SWAP_TO_UNIT_OLD_LINE,
+        "PayError::Other",
+        "assert_eq!(pay(0), Err(PayError::Code(8)).or(Ok(1)))",
+    )?;
+    assert_ne!(class, ExposureClass::Exposed, "adapter: {oracles:?}");
+    assert!(exposed.is_empty(), "adapter: {exposed:?}");
+    // The old exit divides by the input (zero) before it returns.
+    let (class, oracles, exposed) = swap_reading(
+        SWAP_TO_UNIT_SOURCE,
+        SWAP_CHANGED_LINE,
+        "        return Err(PayError::Code((8 / amount) as u8));",
+        "PayError::Other",
+        "assert!(matches!(pay(0), Err(PayError::Code(_))))",
+    )?;
+    assert_ne!(
+        class,
+        ExposureClass::Exposed,
+        "panicking payload: {oracles:?}"
+    );
+    assert!(exposed.is_empty(), "panicking payload: {exposed:?}");
+    Ok(())
+}
+
+#[test]
+fn issue_18663_an_underscore_named_input_is_not_an_integer_literal() -> Result<(), String> {
+    // `_0` is a binding, not the literal `0`: its value (5) misses the guard.
+    let (class, oracles, exposed) =
+        swap_class("let _0: u64 = 5;\n    assert_eq!(pay(_0), Err(PayError::Other))")?;
+    assert_ne!(class, ExposureClass::Exposed, "{oracles:?}");
+    assert!(exposed.is_empty(), "{exposed:?}");
+    Ok(())
+}
+
+#[test]
+fn issue_18663_removed_variant_still_produced_by_a_called_helper_stays_below_exposed()
+-> Result<(), String> {
+    let source = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+fn check_limit(amount: u64) -> Result<(), PayError> {
+    if amount > 100 {
+        return Err(PayError::Other);
+    }
+    Ok(())
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    check_limit(amount)?;
+    if amount == 0 {
+        return Err(PayError::Code(8));
+    }
+    Ok(amount)
+}
+"#;
+    for assertion in OLD_VARIANT_PINS {
+        let (class, oracles, exposed) =
+            swap_reading(source, 18, SWAP_OLD_LINE, "PayError::Code(8)", assertion)?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+// #18663 soundness: a pin of the removed variant is credited only when the
+// test's literal input provably RUNS the changed `return Err(..)` line. Every
+// shape below leaves the exit untaken (or the pin observable through some
+// other route) while the removed variant still comes out of the owner, so the
+// pin passes on the new code too and must not read `exposed`.
+
+const LEAK_ENUM: &str = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+"#;
+const LEAK_OWNER: &str = r#"pub fn pay(x: u32, f: bool) -> Result<u32, PayError> {
+    if f {
+        return Err(PayError::Code(8));
+    }
+    a(x)
+}
+"#;
+const LEAK_PIN: &str = "assert_eq!(pay(0, false), Err(PayError::Other))";
+
+/// The class of the swapped exit in `source` (which must hold exactly one
+/// `return Err(PayError::Code(8));` line) and every exposed finding on it.
+/// The finding's existence is asserted, so a malformed fixture fails.
+fn leak_reading(source: &str, assertion: &str) -> Result<(ExposureClass, Vec<String>), String> {
+    let changed_line = source
+        .lines()
+        .position(|line| line.contains("return Err(PayError::Code(8));"))
+        .ok_or("fixture has no swapped exit")?
+        + 1;
+    let (class, _, exposed) = swap_reading(
+        source,
+        changed_line,
+        SWAP_OLD_LINE,
+        "PayError::Code(8)",
+        assertion,
+    )?;
+    Ok((class, exposed))
+}
+
+/// Records a failure line in `failures` when the pin reads `exposed`, so one
+/// run names every shape that leaks.
+fn check_leak(
+    failures: &mut Vec<String>,
+    name: &str,
+    source: &str,
+    assertion: &str,
+) -> Result<(), String> {
+    let (class, exposed) = leak_reading(source, assertion)?;
+    if class == ExposureClass::Exposed || !exposed.is_empty() {
+        failures.push(format!("{name}: {assertion}: {class:?} {exposed:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_removed_variant_reaching_the_pin_through_another_route_stays_below_exposed()
+-> Result<(), String> {
+    let mut failures = Vec::new();
+    let routes: [(&str, &str); 9] = [
+        (
+            "d1_const",
+            "const DEFAULT_ERR: PayError = PayError::Other;\nfn a(_x: u32) -> Result<u32, PayError> {\n    Err(DEFAULT_ERR)\n}\n",
+        ),
+        (
+            "d2_type_alias",
+            "type PE = PayError;\nfn a(_x: u32) -> Result<u32, PayError> {\n    Err(PE::Other)\n}\n",
+        ),
+        (
+            "d4_self_constructor",
+            "impl PayError {\n    fn mk() -> PayError {\n        Self::Other\n    }\n}\nfn a(_x: u32) -> Result<u32, PayError> {\n    Err(PayError::mk())\n}\n",
+        ),
+        (
+            "d5_from_conversion",
+            "impl From<std::num::ParseIntError> for PayError {\n    fn from(_e: std::num::ParseIntError) -> PayError {\n        PayError::Other\n    }\n}\nfn a(_x: u32) -> Result<u32, PayError> {\n    let v: u32 = \"zz\".parse()?;\n    Ok(v)\n}\n",
+        ),
+        (
+            "d6_macro",
+            "macro_rules! boom {\n    () => {\n        Err(PayError::Other)\n    };\n}\nfn a(_x: u32) -> Result<u32, PayError> {\n    boom!()\n}\n",
+        ),
+        (
+            "g5_two_level_chain",
+            "fn b() -> Result<u32, PayError> {\n    Err(PayError::Other)\n}\nfn a(_x: u32) -> Result<u32, PayError> {\n    b()\n}\n",
+        ),
+        (
+            "h2_module_chain",
+            "mod inner {\n    use super::PayError;\n    pub fn b() -> Result<u32, PayError> {\n        Err(PayError::Other)\n    }\n}\nfn a(_x: u32) -> Result<u32, PayError> {\n    inner::b()\n}\n",
+        ),
+        (
+            "static_table",
+            "const TABLE: [PayError; 1] = [PayError::Other];\nfn a(_x: u32) -> Result<u32, PayError> {\n    let [e] = TABLE;\n    Err(e)\n}\n",
+        ),
+        (
+            "plain_callee_spelling_it",
+            "fn a(_x: u32) -> Result<u32, PayError> {\n    Err(PayError::Other)\n}\n",
+        ),
+    ];
+    for (name, extra) in routes {
+        let source = format!("{LEAK_ENUM}{LEAK_OWNER}{extra}");
+        check_leak(&mut failures, name, &source, LEAK_PIN)?;
+    }
+    // g2: the producer is passed to the owner's tail by name.
+    let g2 = format!(
+        "{LEAK_ENUM}fn mk() -> PayError {{\n    PayError::Other\n}}\npub fn pay(x: u32, f: bool) -> Result<u32, PayError> {{\n    if f {{\n        return Err(PayError::Code(8));\n    }}\n    let _ = x;\n    None::<u32>.ok_or_else(mk)\n}}\n"
+    );
+    check_leak(&mut failures, "g2_fn_item", &g2, LEAK_PIN)?;
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+#[test]
+fn issue_18663_pin_where_an_opaque_guard_leaves_the_exit_untaken_stays_below_exposed()
+-> Result<(), String> {
+    // `if f` with `pay(0, false)` never runs the swapped line; the pin passes
+    // on the new code too. An opaque condition cannot be decided from the
+    // literal arguments, so nothing here credits it.
+    let plain =
+        format!("{LEAK_ENUM}{LEAK_OWNER}fn a(x: u32) -> Result<u32, PayError> {{\n    Ok(x)\n}}\n");
+    let mut failures = Vec::new();
+    check_leak(&mut failures, "opaque_flag", &plain, LEAK_PIN)?;
+    // The same flag with an input that WOULD enter it is still opaque.
+    check_leak(
+        &mut failures,
+        "opaque_flag_true",
+        &plain,
+        "assert_eq!(pay(0, true), Err(PayError::Other))",
+    )?;
+    let conjunction = format!(
+        "{LEAK_ENUM}pub fn pay(amount: u64, f: bool) -> Result<u64, PayError> {{\n    if amount == 0 && f {{\n        return Err(PayError::Code(8));\n    }}\n    Ok(amount)\n}}\n"
+    );
+    check_leak(
+        &mut failures,
+        "conjunction",
+        &conjunction,
+        "assert_eq!(pay(0, true), Err(PayError::Other))",
+    )?;
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+#[test]
+fn issue_18663_pin_is_credited_only_when_the_exit_is_first_and_the_input_enters_it()
+-> Result<(), String> {
+    let mut failures = Vec::new();
+    let pin = "assert_eq!(pay(0), Err(PayError::Other))";
+    // Control: the unmodified swap shape is a true kill.
+    let (class, exposed) = leak_reading(&format!("{LEAK_ENUM}{}", SWAP_SOURCE_BODY), pin)?;
+    assert_eq!(class, ExposureClass::Exposed, "control");
+    assert!(!exposed.is_empty(), "control: exposed finding on the line");
+    let guarded = |body: &str| {
+        format!(
+            "{LEAK_ENUM}pub fn pay(amount: u64) -> Result<u64, PayError> {{\n{body}    Ok(amount)\n}}\n"
+        )
+    };
+    let exit = "        return Err(PayError::Code(8));\n";
+    let shapes: [(&str, String, &str); 7] = [
+        // The input misses the guard.
+        (
+            "input_misses_guard",
+            guarded(&format!("    if amount == 0 {{\n{exit}    }}\n")),
+            "assert_eq!(pay(5), Err(PayError::Other))",
+        ),
+        // One of two calls misses the guard.
+        (
+            "second_call_misses_guard",
+            guarded(&format!("    if amount == 0 {{\n{exit}    }}\n")),
+            "assert_eq!(pay(0), Err(PayError::Other));\n    let _ = pay(5)",
+        ),
+        // `else if`: an earlier branch may take the input.
+        (
+            "else_if",
+            guarded(&format!(
+                "    if amount > 100 {{\n        return Err(PayError::Limit);\n    }} else if amount == 0 {{\n{exit}    }}\n"
+            )),
+            pin,
+        ),
+        // Another statement before the exit inside its own block.
+        (
+            "exit_not_first_in_block",
+            guarded(&format!(
+                "    if amount == 0 {{\n        check(amount)?;\n{exit}    }}\n"
+            )),
+            pin,
+        ),
+        // The guard is nested in another block.
+        (
+            "nested_guard",
+            guarded(&format!(
+                "    if amount < 10 {{\n        if amount == 0 {{\n    {exit}        }}\n    }}\n"
+            )),
+            pin,
+        ),
+        // Something before the guard may return first.
+        (
+            "early_question_mark",
+            guarded(&format!(
+                "    prepare(amount)?;\n    if amount == 0 {{\n{exit}    }}\n"
+            )),
+            pin,
+        ),
+        // The pinned call is part of a larger expression.
+        (
+            "wrapped_call",
+            guarded(&format!("    if amount == 0 {{\n{exit}    }}\n")),
+            "assert_eq!(pay(0).or(pay(1)), Err(PayError::Other))",
+        ),
+    ];
+    for (name, source, assertion) in shapes {
+        check_leak(&mut failures, name, &source, assertion)?;
+    }
+    // An or-pattern also accepts the new variant.
+    let source = format!("{LEAK_ENUM}{SWAP_SOURCE_BODY}");
+    check_leak(
+        &mut failures,
+        "or_pattern",
+        &source,
+        "assert!(matches!(pay(0), Err(PayError::Other | PayError::Code(_))))",
+    )?;
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+const SWAP_SOURCE_BODY: &str = r#"pub fn pay(amount: u64) -> Result<u64, PayError> {
+    if amount == 0 {
+        return Err(PayError::Code(8));
+    }
+    Ok(amount)
+}
+"#;
+
+/// The owner `pay` with `head` as everything from the first body line up to
+/// and including the guard's opening brace, then the swapped exit.
+fn guard_head_source(head: &str, extra: &str) -> String {
+    format!(
+        "{LEAK_ENUM}pub fn pay(amount: u64) -> Result<u64, PayError> {{\n{head}        return Err(PayError::Code(8));\n    }}\n    Ok(amount)\n}}\n{extra}"
+    )
+}
+
+/// Asserts the fixture really carries `finding` on the line that precedes the
+/// swapped exit, so a malformed fixture fails instead of passing vacuously.
+fn assert_fixture_holds(source: &str, finding: &str) {
+    assert!(
+        source.lines().any(|line| line.contains(finding)),
+        "fixture lacks the finding `{finding}`"
+    );
+}
+
+#[test]
+fn issue_18663_a_statement_before_the_guard_stays_below_exposed() -> Result<(), String> {
+    let pin0 = "assert_eq!(pay(0), Err(PayError::Other))";
+    let pin1 = "assert_eq!(pay(1), Err(PayError::Other))";
+    // (name, text before the guard's brace, the finding it carries, pin).
+    // Same-line preludes rebind or leave the owner on the guard's own line;
+    // own-line preludes panic or abort on the entering input.
+    let shapes: [(&str, &str, &str, &str); 11] = [
+        (
+            "same_line_rebind",
+            "    let amount = 5; if amount == 0 {\n",
+            "let amount = 5; if",
+            pin0,
+        ),
+        (
+            "same_line_block_rebind",
+            "    let amount = { 5u64 }; if amount == 0 {\n",
+            "let amount = { 5u64 }; if",
+            pin0,
+        ),
+        (
+            "same_line_tuple_rebind",
+            "    let (amount, _z) = (5u64, 1u64); if amount == 0 {\n",
+            "let (amount, _z)",
+            pin0,
+        ),
+        (
+            "same_line_exit",
+            "    std::process::exit(3); if amount == 0 {\n",
+            "exit(3); if",
+            pin0,
+        ),
+        (
+            "divides_by_the_input",
+            "    let _share = 100 / amount;\n    if amount == 0 {\n",
+            "100 / amount",
+            pin0,
+        ),
+        (
+            "overflows_on_the_input",
+            "    let _s = amount + 18446744073709551615;\n    if amount > 0 {\n",
+            "18446744073709551615",
+            pin1,
+        ),
+        (
+            "unwraps_none",
+            "    let _x: u64 = None::<u64>.unwrap();\n    if amount == 0 {\n",
+            "None::<u64>.unwrap()",
+            pin0,
+        ),
+        (
+            "process_exit",
+            "    std::process::exit(3);\n    if amount == 0 {\n",
+            "exit(3);",
+            pin0,
+        ),
+        (
+            "panicking_callee",
+            "    boom();\n    if amount == 0 {\n",
+            "boom();",
+            pin0,
+        ),
+        (
+            "unreachable_unchecked",
+            "    unsafe { std::hint::unreachable_unchecked() };\n    if amount == 0 {\n",
+            "unreachable_unchecked",
+            pin0,
+        ),
+        // Deliberate narrowing: a harmless statement is uncredited too. The
+        // guard must be the owner's first statement, because no reading of
+        // the statements before it is trusted to prove they neither rebind
+        // the input nor leave the owner.
+        (
+            "harmless_let_is_deliberately_uncredited",
+            "    let _a = 1;\n    if amount == 0 {\n",
+            "let _a = 1;",
+            pin0,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, head, finding, pin) in shapes {
+        let source = guard_head_source(head, "fn boom() {\n    panic!(\"boom\");\n}\n");
+        assert_fixture_holds(&source, finding);
+        check_leak(&mut failures, name, &source, pin)?;
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+#[test]
+fn issue_18663_a_guard_that_is_the_first_statement_of_a_multi_line_owner_is_credited()
+-> Result<(), String> {
+    let pin = "assert_eq!(pay(0), Err(PayError::Other))";
+    let sources = [
+        // Attributes and a signature continued by a where-clause before the
+        // body's brace (a wrapped parameter list is still not read); a comment between the brace and the guard.
+        format!(
+            "{LEAK_ENUM}#[inline]\n#[allow(clippy::needless_return)]\npub fn pay(amount: u64) -> Result<u64, PayError>\nwhere\n    PayError: Sized,\n{{\n    // the guard\n    if amount == 0 {{\n        return Err(PayError::Code(8));\n    }}\n    Ok(amount)\n}}\n"
+        ),
+        // The guard on the line after the body's brace.
+        guard_head_source("    if amount == 0 {\n", ""),
+    ];
+    for source in sources {
+        let (class, exposed) = leak_reading(&source, pin)?;
+        assert_eq!(class, ExposureClass::Exposed, "{source}");
+        assert!(!exposed.is_empty(), "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_a_different_variant_that_is_only_a_name_stays_below_exposed() -> Result<(), String> {
+    let pin = "assert_eq!(pay(0), Err(PayError::Other))";
+    let old_line = "        return Err(PayError::Other);";
+    let body = |new: &str| {
+        format!(
+            "pub fn pay(amount: u64) -> Result<u64, PayError> {{\n    if amount == 0 {{\n        return Err(PayError::{new});\n    }}\n    Ok(amount)\n}}\n"
+        )
+    };
+    let shapes = [
+        // `Legacy` is an associated const aliasing `Other`, not a variant.
+        (
+            "assoc_const_alias",
+            format!(
+                "#[derive(Debug, PartialEq)]\npub enum PayError {{\n    Other,\n    Code(u8),\n}}\n\nimpl PayError {{\n    pub const Legacy: PayError = PayError::Other;\n}}\n\n{}",
+                body("Legacy")
+            ),
+            "Legacy",
+        ),
+        // `PayError` is a struct whose two consts hold the same value.
+        (
+            "struct_with_equal_consts",
+            format!(
+                "#[derive(Debug, PartialEq)]\npub struct PayError(pub u32);\n\nimpl PayError {{\n    pub const Other: PayError = PayError(1);\n    pub const Alt: PayError = PayError(1);\n}}\n\n{}",
+                body("Alt")
+            ),
+            "Alt",
+        ),
+        // The new name is not declared at all.
+        (
+            "undeclared_new_name",
+            format!(
+                "#[derive(Debug, PartialEq)]\npub enum PayError {{\n    Other,\n    Code(u8),\n}}\n\n{}",
+                body("Missing")
+            ),
+            "Missing",
+        ),
+    ];
+    for (name, source, new) in shapes {
+        let new_text = format!("return Err(PayError::{new});");
+        assert_fixture_holds(&source, &new_text);
+        let changed_line = source
+            .lines()
+            .position(|line| line.contains(&new_text))
+            .ok_or("no swapped exit")?
+            + 1;
+        let (class, _, exposed) = swap_reading(
+            &source,
+            changed_line,
+            old_line,
+            &format!("PayError::{new}"),
+            pin,
+        )?;
+        assert!(
+            class != ExposureClass::Exposed && exposed.is_empty(),
+            "{name}: {class:?} {exposed:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_an_inequality_on_the_removed_variant_in_the_same_test_stays_below_exposed()
+-> Result<(), String> {
+    let source = guard_head_source("    if amount < 5 {\n", "");
+    let assertion =
+        "assert_eq!(pay(0), Err(PayError::Other));\n    assert_ne!(pay(1), Err(PayError::Other))";
+    assert_fixture_holds(&source, "if amount < 5");
+    let mut failures = Vec::new();
+    check_leak(&mut failures, "assert_ne_on_removed", &source, assertion)?;
+    check_leak(
+        &mut failures,
+        "negated_matches_on_removed",
+        &source,
+        "assert_eq!(pay(0), Err(PayError::Other));\n    assert!(!matches!(pay(1), Err(PayError::Other)))",
+    )?;
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}

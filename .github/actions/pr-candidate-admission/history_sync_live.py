@@ -3,6 +3,10 @@
 Read-only companion to candidate_admission.history_sync_check. Its digest is
 an invocation-local continuity witness, not product proof or an atomic base
 lease. It never admits a different head, publishes a check, or merges a PR.
+
+The admitted base B is the first parent of the tested merge G. Live main may
+advance while the hosted run is in flight, so B must be live main or one of its
+ancestors, not necessarily its tip. A main that no longer contains B refuses.
 """
 from __future__ import annotations
 
@@ -56,9 +60,22 @@ def snapshot(api: Callable[..., Any], validator: Callable[..., dict[str, str]],
                     label.get('name') for label in labels if isinstance(label, dict)})
 
     require(identity(current), 'live PR no longer binds the admitted H/B/G')
-    ref = api(base_path)
-    require(isinstance(ref, dict) and (ref.get('object') or {}).get('sha') == base,
-            'destination main moved')
+
+    def contains_base(ref: Any) -> bool:
+        """Whether this main tip is B or a descendant of B. Unread refuses."""
+        tip = (ref.get('object') or {}).get('sha') if isinstance(ref, dict) else None
+        if not (isinstance(tip, str) and OID.fullmatch(tip)):
+            return False
+        if tip == base:
+            return True
+        compared = api(f'{root}/compare/{base}...{tip}?per_page=1')
+        return (isinstance(compared, dict) and compared.get('status') == 'ahead'
+                and (compared.get('base_commit') or {}).get('sha') == base
+                and (compared.get('merge_base_commit') or {}).get('sha') == base)
+
+    # Main landing other work during the run keeps G = [B,H] intact; only a
+    # main that dropped B (rewritten, diverged, behind or unreadable) refuses.
+    require(contains_base(api(base_path)), 'admitted base is not an ancestor of live main')
     captured: dict[str, Any] = {}
 
     def recorded(path: str, **kwargs: Any) -> Any:
@@ -99,10 +116,8 @@ def snapshot(api: Callable[..., Any], validator: Callable[..., dict[str, str]],
     # Reduce the acquisition window. This is readback, not a compare-and-swap
     # lease: protected expected-base enforcement remains independently required.
     reread = api(pr_path)
-    ref_after = api(base_path)
     require(identity(reread) and reread.get('body') == current.get('body')
-            and isinstance(ref_after, dict)
-            and (ref_after.get('object') or {}).get('sha') == base,
+            and contains_base(api(base_path)),
             'subject moved while reading its continuity witness')
     return dict(schema='ripr.history_sync_live.v1', repository=repository, pr=number,
                 head=head, base=base, integration=integration, tree=tree,

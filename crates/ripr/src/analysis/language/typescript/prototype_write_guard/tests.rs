@@ -1,0 +1,191 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+use super::{prototype_writes, prototype_written_dynamically as written};
+
+#[test]
+fn prototype_shaped_writes_are_recognised() {
+    for src in [
+        "const p = N.prototype; const k = 'first'; p[k] = f;",
+        "Object.assign(N.prototype, { first });",
+        "const m = 'first'; sinon.stub(N.prototype, m);",
+        "jest.spyOn(N.prototype, `fir${'st'}`);",
+        "N.prototype.constructor = Sub;",
+        "N.prototype = {};",
+        "Object.setPrototypeOf(inst, { first });",
+        "inst.__proto__ = { first };",
+        "Object.assign(Object.getPrototypeOf(inst), { first });",
+        "Object.getPrototypeOf(inst)[k] = f;",
+        "const q = N.prototype; const p = q; p[k] = f;",
+        "const { prototype: p } = N;",
+        // #18322: a read-only name reached through an alias or a rebound
+        // receiver is the mutator it aliases.
+        "const create = Object.assign; create(N.prototype, { first: () => 42 });",
+        "const Object = { create: Reflect.set }; Object.create(N.prototype, { first });",
+        "const assert = { equal: Object.assign }; assert.equal(N.prototype, { first });",
+        "import assert from './patch'; assert.equal(N.prototype, { first });",
+        "helpers.Object.create(N.prototype, { first });",
+        // #18840 review: only an unrebound intrinsic method is borrowed.
+        "const Object = { prototype: { toString: { call: Object.assign } } };\nObject.prototype.toString.call(N.prototype, { first });",
+    ] {
+        assert!(written(src), "{src}");
+    }
+}
+
+/// #18840 review: a string-literal key names the one member written, so it
+/// is recorded by name instead of withholding every method.
+#[test]
+fn a_literal_key_names_only_that_member() {
+    for src in [
+        "Object.defineProperty(N.prototype, 'first', { value: f });",
+        "N.prototype['first'] = f;",
+        "const p = N.prototype; p[\"first\"] = f;",
+        "Reflect.set(N.prototype, 'first', f);",
+        "jest.replaceProperty(N.prototype, 'first', f);",
+        "const spy = vi.spyOn; spy(N.prototype, 'first');",
+        "sinon.stub(N.prototype, `first`).returns(2);",
+    ] {
+        let writes = prototype_writes(src);
+        assert!(!writes.dynamic, "{src}");
+        assert_eq!(writes.named, vec!["first".to_string()], "{src}");
+    }
+    let both = prototype_writes(
+        "jest.spyOn(N.prototype, 'other');\nObject.assign(N.prototype, { first });",
+    );
+    assert!(both.dynamic);
+    assert_eq!(both.named, vec!["other".to_string()]);
+}
+
+#[test]
+fn unrelated_prototype_mentions_are_not_writes() {
+    for src in [
+        "const s = Array.prototype.slice.call(xs);",
+        "Object.prototype.hasOwnProperty.call(o, 'k');",
+        "// prototype note\nconst [a, b] = x;",
+        "const [a, b] = x; Object.assign({}, o); Reflect.metadata('k', v);",
+        "let xs: string[] = []; arr[i] = v; Array.prototype.slice.call(xs);",
+        "expect(Object.getPrototypeOf(x)).toBe(N.prototype);",
+        "const o = Object.create(N.prototype, {});",
+        "const d = Object.getOwnPropertyDescriptor(N.prototype, 'first');",
+        "import assert from 'node:assert';\nassert.strictEqual(N.prototype, p);",
+        "import * as assert from 'assert/strict';\nassert.equal(N.prototype, p);",
+        "const assert = require('node:assert');\nassert.deepEqual(N.prototype, p);",
+        // #18840 review: a borrowed read-only method reads its argument.
+        "Object.prototype.hasOwnProperty.call(N.prototype, 'first');",
+        "Object.prototype.isPrototypeOf.call(N.prototype, inst);",
+        "Object.prototype.propertyIsEnumerable.apply(N.prototype, ['first']);",
+    ] {
+        assert_eq!(
+            prototype_writes(src),
+            super::PrototypeWrites::default(),
+            "{src}"
+        );
+    }
+}
+
+/// #19460: the source-side scan counts member writes only.
+#[test]
+fn source_member_writes_skip_reparenting_and_name_alias_members() {
+    use super::source_prototype_member_writes as source;
+    for src in [
+        "Object.assign(N.prototype, { first });",
+        "var k = 'first'; Object.getPrototypeOf(new N([]))[k] = f;",
+        "var k = 'first'; N.prototype[k] = f;",
+        "var { prototype } = N; prototype.first = f;",
+    ] {
+        assert!(source(src).dynamic, "{src}");
+    }
+    for src in [
+        "var p = N.prototype; p.first = f;",
+        "var p = N.prototype; p.first ||= f;",
+        "N.prototype['first'] = f;",
+        "Object.defineProperty(N.prototype, 'first', { value: f });",
+    ] {
+        let writes = source(src);
+        assert!(!writes.dynamic, "{src}");
+        assert_eq!(writes.named, ["first"], "{src}");
+    }
+    for src in [
+        // Re-parenting replaces no member.
+        "Object.setPrototypeOf(this, new.target.prototype);",
+        "Object.setPrototypeOf(this, N.prototype);",
+        "this.__proto__ = N.prototype;",
+        // A class's `prototype` property is not writable.
+        "N.prototype = {};",
+        // Reads.
+        "var p = N.prototype; var f = p.first; if (p.first === f) {}",
+        "var slice = Array.prototype.slice;",
+        "var o = Object.create(N.prototype, {});",
+        "class N { first() {} }",
+    ] {
+        let writes = source(src);
+        assert!(!writes.dynamic && writes.named.is_empty(), "{src}");
+    }
+}
+
+/// #19486: a prototype handed to other code, a late alias, and a member
+/// written on any prototype-shaped base.
+#[test]
+fn source_member_writes_follow_escapes_late_aliases_and_any_prototype_base() {
+    use super::source_prototype_member_writes as source;
+    for src in [
+        "function patch(p) { p.first = f; } patch(N.prototype);",
+        "function patch(n, p) { p[n] = f; } patch('first', N.prototype);",
+        "var p = N.prototype; function patch(q) { q.first = f; } patch(p);",
+        "patch(Object.getPrototypeOf(new N([])));",
+        "patch(new N([]).__proto__);",
+        "[N.prototype].forEach(function (p) { p.first = f; });",
+        "return [1, N.prototype];",
+    ] {
+        assert!(source(src).dynamic, "{src}");
+    }
+    for src in [
+        "function patch(C) { C.prototype.first = f; } patch(N);",
+        "[N].forEach(function (C) { C.prototype.first = f; });",
+        "var p; p = N.prototype; p.first = f;",
+        "var p;\np = N.prototype;\np.first = f;",
+        "let p: any; p = N.prototype as any; (p as any).first = f;",
+        "new N([]).__proto__.first = f;",
+        "new N([]).constructor.prototype.first = f;",
+        "Object.getPrototypeOf(new N([])).first = f;",
+        "N.install = function () { this.prototype.first ??= f; };",
+        // A variable may alias the class.
+        "class N {} var C = N; C.prototype.first = f;",
+    ] {
+        let writes = source(src);
+        assert!(!writes.dynamic, "{src}");
+        assert_eq!(writes.named, ["first"], "{src}");
+    }
+    for src in [
+        // Calls that hand the prototype to no writer.
+        "var names = Object.keys(N.prototype);",
+        "var parent = Object.getPrototypeOf(N.prototype);",
+        "Object.freeze(N.prototype);",
+        "var copy = Object.assign({}, N.prototype);",
+        "var o = Object.create(N.prototype);",
+        "Object.setPrototypeOf(this, N.prototype);",
+        // Not calls, not array literals.
+        "if (N.prototype) {}",
+        "var t = typeof (N.prototype);",
+        "var same = Object.getPrototypeOf(this) === N.prototype;",
+        "var m = table[N.prototype];",
+        "function N(prototype) {}",
+        // A class handed to a call that writes no prototype member.
+        "register(N);",
+        // Reads and writes below a member.
+        "var p; p = N.prototype; var f = p.first;",
+        "N.prototype.first.calls = 0;",
+        "var same = N.prototype.first == null;",
+        "this.p = N.prototype; this.p.first = f;",
+        "let p: Proto = make(); Proto.first = f;",
+        // A declared name's prototype belongs to the statement rules.
+        "class N {} N.prototype.first = wrap(N.prototype.first);",
+        "function Other() {} Other.prototype.first = f;",
+        "import Base from './base'; Base.prototype.first = f;",
+        "class N {} (N.prototype as any).first = wrap(N.prototype.first);",
+        "console.log(typeof N.prototype);",
+    ] {
+        let writes = source(src);
+        assert!(!writes.dynamic && writes.named.is_empty(), "{src}");
+    }
+    // A rebound intrinsic receiver is not the intrinsic.
+    assert!(source("var Object = mine; Object.keys(N.prototype);").dynamic);
+}

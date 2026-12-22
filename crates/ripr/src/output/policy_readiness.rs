@@ -558,6 +558,9 @@ const UNRECOGNIZED_INPUT: &str = "unrecognized_input";
 /// `kind` must carry their own; a gate decision carries no `kind`, so it must
 /// carry the `status` and `summary` its axis reads.
 fn unrecognized_shape(label: &str, value: &Value) -> Option<String> {
+    if label == "mutation_calibration" {
+        return super::mutation_calibration::check_calibration_context_shape(value).err();
+    }
     let Some(object) = value.as_object() else {
         return Some("expected a JSON object".to_string());
     };

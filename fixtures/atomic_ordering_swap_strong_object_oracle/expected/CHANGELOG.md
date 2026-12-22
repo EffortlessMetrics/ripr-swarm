@@ -300,3 +300,29 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — atomic_ordering_swap_strong_object_oracle (24)
+
+Reason:
+RIPR-SPEC-0108 #9080: add the returned compare_exchange(..).is_ok() ordering-only edit; both edits stay static_unknown
+
+Command:
+`cargo xtask goldens bless atomic_ordering_swap_strong_object_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
+
+## Pending — atomic_ordering_swap_strong_object_oracle (25)
+
+Reason:
+RIPR-SPEC-0017: annotation titles name the class (#17913)
+
+Command:
+`cargo xtask goldens bless atomic_ordering_swap_strong_object_oracle --reason "..."`
+
+Updated:
+- `expected/github.txt`
