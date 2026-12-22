@@ -2022,9 +2022,12 @@ A call to a static method uses the class's export binding (#18991).
 For `export default class Cart`, both `import Cart` and `import Basket`
 from that module can reach the method through their respective local
 names. An import of `{ Cart }` reaches that class only if the module also
-exports the same declaration by name (`export { Cart }`). A shadowed
-local, a replaced method or a property such as `other.Basket` does not
-establish the imported receiver.
+exports the same declaration by name (`export { Cart }`). An alias of the
+declaration (`export { Cart as Trolley }`) reaches it under the alias, direct
+or through a barrel; `export { Other as Cart }` does not. A shadowed local, a
+replaced method or a property such as `other.Basket` does not establish the
+imported receiver. A spread operand (`...Basket.items()`) is a use of
+`Basket`, so a declaration in the test body shadows it as in any other call.
 
 Amended 2026-11-11 (#14241): a class declared first and exported as the default
 by a later statement (`class Cart {}` then `export default Cart;` or

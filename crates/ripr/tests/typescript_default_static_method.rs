@@ -20,13 +20,26 @@ it('uses the default label', () => {
 });
 "#;
 
+/// The class with one more export, `Alias`, for the default-exported binding.
+fn aliased() -> String {
+    format!("{CLASS}export {{ ValidationError as Alias }};\n")
+}
+
 fn check(class: &str, test: &str) -> Result<Value, Box<dyn Error>> {
+    check_with(class, test, None)
+}
+
+/// `barrel` is the text of `src/index.ts`, when the test imports through one.
+fn check_with(class: &str, test: &str, barrel: Option<&str>) -> Result<Value, Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::create_dir(root.join("src"))?;
     fs::create_dir(root.join("test"))?;
     fs::write(root.join("src/ValidationError.ts"), class)?;
     fs::write(root.join("test/ValidationError.test.ts"), test)?;
+    if let Some(barrel) = barrel {
+        fs::write(root.join("src/index.ts"), barrel)?;
+    }
     fs::write(
         root.join("change.diff"),
         r#"diff --git a/src/ValidationError.ts b/src/ValidationError.ts
@@ -132,5 +145,98 @@ fn spread_is_not_a_property_access() -> Result<(), Box<dyn Error>> {
         let finding = check(CLASS, &spread)?;
         assert_eq!(finding["related_tests_total"], 1, "{spread}");
     }
+    Ok(())
+}
+
+/// A spread operand is a use of the name, so a declaration in the test body
+/// still hides the import. The control at the end keeps the plain spread.
+#[test]
+fn spread_of_a_body_local_does_not_reach_the_import() -> Result<(), Box<dyn Error>> {
+    for prefix in ["...", "... "] {
+        for named in [false, true] {
+            let spread = TEST
+                .replace("const str = Local", &format!("const str = [{prefix}Local"))
+                .replace("', {});", "', {})].join('');");
+            let (class, spread) = if named {
+                (
+                    CLASS.replace("export default class", "export class"),
+                    spread.replace("import Local", "import { ValidationError as Local }"),
+                )
+            } else {
+                (CLASS.to_owned(), spread)
+            };
+            let shadowed = spread.replace(
+                "const str",
+                "const Local = { formatError: () => 'this goes here' };\n  const str",
+            );
+            let finding = check(&class, &shadowed)?;
+            assert_eq!(finding["related_tests_total"], 0, "{shadowed}");
+            assert_eq!(finding["classification"], "no_static_path", "{shadowed}");
+            let finding = check(&class, &spread)?;
+            assert_eq!(finding["related_tests_total"], 1, "{spread}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_export_under_another_name_is_the_default_class() -> Result<(), Box<dyn Error>> {
+    let named = TEST.replace("import Local", "import { Alias as Local }");
+    let through_barrel = named.replace("../src/ValidationError", "../src/index");
+    let followed = "re_export_chain_followed";
+    for (test, barrel, reason) in [
+        (&named, None, "direct_owner_call"),
+        (
+            &through_barrel,
+            Some("export { Alias } from './ValidationError';\n"),
+            followed,
+        ),
+        (
+            &through_barrel,
+            Some("export * from './ValidationError';\n"),
+            followed,
+        ),
+    ] {
+        let finding = check_with(&aliased(), test, barrel)?;
+        assert_eq!(finding["related_tests_total"], 1, "{barrel:?}");
+        assert_eq!(finding["related_tests"][0]["relation_reason"], reason);
+    }
+    // The class's own name, exported for another class, is not the default.
+    let class = aliased()
+        + "class Other { static formatError() { return 'this goes here'; } }\n\
+           export { Other as ValidationError };\n";
+    let other = through_barrel.replace("{ Alias as", "{ ValidationError as");
+    let finding = check_with(&class, &other, Some("export * from './ValidationError';\n"))?;
+    assert_eq!(finding["related_tests_total"], 0);
+    assert_eq!(finding["classification"], "no_static_path");
+    Ok(())
+}
+
+/// Import bindings are read-only, so a write to that spelling elsewhere in the
+/// file is a write to some other binding.
+#[test]
+fn a_same_named_local_in_a_sibling_test_does_not_drop_the_import() -> Result<(), Box<dyn Error>> {
+    let sibling =
+        "\nit('counts', () => {\n  let Local = 1;\n  Local += 1;\n  expect(Local).toBe(2);\n});\n";
+    for (class, test) in [
+        (CLASS.to_owned(), TEST.to_owned()),
+        (
+            CLASS.to_owned() + "export { ValidationError };\n",
+            TEST.replace("import Local", "import { ValidationError as Local }"),
+        ),
+    ] {
+        let finding = check(&class, &(test + sibling))?;
+        assert_eq!(finding["related_tests_total"], 1, "{class}");
+        assert_eq!(finding["related_tests"][0]["line"], 4);
+    }
+    // A `require()` binding declared with `let` can be replaced.
+    let replaced = TEST
+        .replace(
+            "import Local from '../src/ValidationError';",
+            "let Local = require('../src/ValidationError').default;",
+        )
+        .replace("it('uses", "beforeEach(() => { Local = fake; });\nit('uses");
+    let finding = check(CLASS, &replaced)?;
+    assert_eq!(finding["related_tests_total"], 0);
     Ok(())
 }

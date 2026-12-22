@@ -2342,6 +2342,18 @@ impl ReExportIndex {
         })
     }
 
+    /// Whether `module` exports its own binding `local` by name, as
+    /// `export { local }` or under an alias (`export { local as Alias }`).
+    fn exports_local_binding(&self, module: &str, local: &str) -> bool {
+        self.local_exports
+            .get(module)
+            .is_some_and(|exports| exports.contains(local))
+            || self
+                .entries
+                .values()
+                .any(|(original, source)| source == module && original == local)
+    }
+
     /// The test's imports with each named import of a CLASS that reaches the
     /// class through a re-export barrel (`import { Url } from '../src'` where
     /// `src/index.ts` has `export * from './url'`) replaced by the direct
@@ -2406,14 +2418,13 @@ impl ReExportIndex {
                             return None;
                         }
                         // `export default class C {}` followed by `export { C }`
-                        // exposes the same class twice. Only the exact local
-                        // export qualifies: `export { Other as C }` does not.
+                        // or `export { C as Alias }` exposes the same class
+                        // twice. `target_name` is the local binding, so
+                        // `export { Other as C }` resolves to `Other` and does
+                        // not qualify.
                         let dual_export = classes.default_modules.get(&target_module)
                             == Some(&target_name)
-                            && self
-                                .local_exports
-                                .get(&target_module)
-                                .is_some_and(|exports| exports.contains(&target_name));
+                            && self.exports_local_binding(&target_module, &target_name);
                         if target_module == module {
                             return dual_export
                                 .then(|| (import.source.clone(), "default".to_string()));
@@ -5688,8 +5699,12 @@ pub(crate) fn class_names_for_class_method_owner(
         {
             continue;
         }
+        // An ES import cannot be reassigned, and a rewritten `require()` of a
+        // named or default member is never recorded as an import, so a write
+        // of the same name elsewhere in the file is another binding. Only the
+        // whole-module `require` local can hold a replacement.
         if owner.class_default_export
-            && (test.written_locals_in_file.contains(&import.local)
+            && ((commonjs_whole_class && test.written_locals_in_file.contains(&import.local))
                 || test.imports_in_file.iter().any(|other| {
                     other.local == import.local
                         && (other.imported != import.imported
@@ -8073,7 +8088,7 @@ fn type_argument_list_end(text: &str) -> Option<usize> {
     None
 }
 
-fn has_call_boundary(body_text: &str, idx: usize) -> bool {
+pub(super) fn has_call_boundary(body_text: &str, idx: usize) -> bool {
     let prefix = &body_text[..idx];
     let Some(ch) = prefix.chars().next_back() else {
         return true;
@@ -10210,9 +10225,10 @@ pub(crate) fn scan_body_lexical_facts(body_text: &str, identifier: &str) -> Body
             // module's reference boundaries — never a member access
             // (`x.owner`), object-literal key, or the declared name token
             // itself. Comment/string occurrences cannot reach this event
-            // (the state machine skips them).
+            // (the state machine skips them). A spread operand (`...owner`)
+            // is a reference, not a member access.
             if body_text[idx..].starts_with(identifier)
-                && has_member_call_boundary(body_text, idx)
+                && has_call_boundary(body_text, idx)
                 && body_text[idx + identifier.len()..]
                     .chars()
                     .next()
