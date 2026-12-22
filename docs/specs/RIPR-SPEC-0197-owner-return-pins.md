@@ -3803,10 +3803,11 @@ the standard macros, so they do not switch this reading off (#20115). An
 unrenamed import whose whole path is `pretty_assertions::assert_eq` or
 `pretty_assertions::assert_ne` (with or without a leading `::`, alone or in a
 list) is not counted as an import that binds a read name, and the same two
-macros spelled through that path are read as the standard ones are. A renamed
-import, a longer or differently rooted path, any other crate, and a file that
-declares anything named `pretty_assertions` (a module, an `as` alias, an
-`extern crate` rename) keep the second guard above. Whether the name resolves
+macros spelled through that path are read as the standard ones are. An import
+renamed to anything but its own name, a longer or differently rooted path, any
+other crate, and a file that declares a module or alias named
+`pretty_assertions` (`mod`, `use .. as`, `extern crate .. as`) keep the second
+guard above. Whether the name resolves
 to the registry package is the macro-binding question, and it is answered
 first: when an assertion macro the test invokes may be rebound (a dependency
 key renamed onto another package, a foreign glob), the refusal names that

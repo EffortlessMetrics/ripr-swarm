@@ -38,8 +38,8 @@
 //! rebinding for this reading, and the path-qualified spelling is read as the
 //! standard macro is. Whether that crate is the registry package is the
 //! binding authority's question, as for any other file's binding. A file
-//! that declares anything named `pretty_assertions` (a module, an alias, an
-//! `extern crate` rename) keeps the earlier refusal for both spellings.
+//! that declares a module or alias named `pretty_assertions` (`mod`, `use ..
+//! as`, `extern crate .. as`) keeps the earlier refusal for both spellings.
 //! Nothing is read either in a file that names `exit` or `abort` anywhere
 //! outside a string or comment: an alias or a same-file helper could end the
 //! test early with a passing status.
@@ -100,9 +100,10 @@ fn drop_in_macro_path(path: &str) -> Option<&str> {
 /// whole path, read through every enclosing use tree, is exactly the drop-in
 /// path and no `as` renames it.
 fn imports_drop_in_macro(item: &ast::UseTree) -> bool {
-    if item.rename().is_some() || item.star_token().is_some() || item.use_tree_list().is_some() {
+    if item.star_token().is_some() || item.use_tree_list().is_some() {
         return false;
     }
+    // Comments and whitespace inside the path are not part of it.
     let mut paths: Vec<String> = item
         .syntax()
         .ancestors()
@@ -110,19 +111,29 @@ fn imports_drop_in_macro(item: &ast::UseTree) -> bool {
         .filter_map(|tree| tree.path())
         .map(|path| {
             path.syntax()
-                .text()
-                .to_string()
-                .split_whitespace()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .map(|token| token.text().to_string())
                 .collect()
         })
         .collect();
     paths.reverse();
-    drop_in_macro_path(&paths.join("::")).is_some()
+    let Some(name) = drop_in_macro_path(&paths.join("::")).map(str::to_string) else {
+        return false;
+    };
+    // `as assert_eq` on `assert_eq` binds the same name; any other alias
+    // (`as _` included) binds something else.
+    item.rename().is_none_or(|rename| {
+        rename
+            .name()
+            .is_some_and(|alias| alias.text() == name.as_str())
+    })
 }
 
-/// Whether the file holding `node` declares anything named like the drop-in
-/// crate: a module, an `as` alias or an `extern crate` rename could put
-/// another `assert_eq!` behind that path.
+/// Whether the file holding `node` declares a module or alias named like the
+/// drop-in crate: a `mod`, an `as` alias or an `extern crate` rename could
+/// put another `assert_eq!` behind that path.
 fn file_declares_drop_in_name(node: &ra_ap_syntax::SyntaxNode) -> bool {
     with_file_facts(node, |facts, root| {
         *facts
@@ -132,8 +143,15 @@ fn file_declares_drop_in_name(node: &ra_ap_syntax::SyntaxNode) -> bool {
 }
 
 fn declares_drop_in_name(root: &ra_ap_syntax::SyntaxNode) -> bool {
+    // Only a module or an alias can stand at the root of a path; a function
+    // or constant of that name lives in another namespace.
     root.descendants()
         .filter_map(ast::Name::cast)
+        .filter(|name| {
+            name.syntax().parent().is_some_and(|parent| {
+                ast::Module::can_cast(parent.kind()) || ast::Rename::can_cast(parent.kind())
+            })
+        })
         .any(|name| name.text().trim_start_matches("r#") == DROP_IN_CRATE)
 }
 
