@@ -13,13 +13,20 @@ const CREDIT: Reading = (ExposureClass::Exposed, None);
 
 const OWNER: &str = "def f(n):\n    return 3.25 * n\n";
 
-fn classify_edit(test_source: &str, new_return: &str) -> Result<Reading, String> {
-    let owner = OWNER.replace("3.25 * n", new_return);
+const TEN_TIMES_OWNER: &str = "def f(n):\n    return 10.0 * n\n";
+
+fn classify_edit_with_owner(
+    owner_source: &str,
+    old_return: &str,
+    test_source: &str,
+    new_return: &str,
+) -> Result<Reading, String> {
+    let owner = owner_source.replace(old_return, new_return);
     let finding = classify_change_with_context(
         Path::new("src/score.py"),
         2,
         &format!("    return {new_return}"),
-        Some("    return 3.25 * n"),
+        Some(&format!("    return {old_return}")),
         &extract_owners(Path::new("src/score.py"), &owner),
         &extract_tests(Path::new("tests/test_score.py"), test_source),
         PythonNoBehaviorContext {
@@ -30,6 +37,10 @@ fn classify_edit(test_source: &str, new_return: &str) -> Result<Reading, String>
     )
     .ok_or_else(|| "the edit should classify".to_string())?;
     Ok((finding.class, finding.static_limit_kind))
+}
+
+fn classify_edit(test_source: &str, new_return: &str) -> Result<Reading, String> {
+    classify_edit_with_owner(OWNER, "3.25 * n", test_source, new_return)
 }
 
 fn test_module(module_lines: &str, body: &str) -> String {
@@ -126,6 +137,27 @@ fn explicit_approx_band_behind_a_parametrize_row_matches_inline_abstention() -> 
          def test_score(n, want):\n    assert f(n) == want\n"
     );
     assert_eq!(classify_edit(&source, IN_BAND_RETURN)?, GAP);
+    Ok(())
+}
+
+#[test]
+fn distinct_parametrize_approx_bands_keep_the_exact_reading() -> Result<(), String> {
+    const EDIT: &str = "10.25 * n";
+    for rows in [
+        "[pytest.approx(20, abs=5), pytest.approx(20, abs=0.1)]",
+        "[pytest.approx(20, abs=0.1), pytest.approx(20, abs=5)]",
+    ] {
+        let source = format!(
+            "import pytest\nfrom src.score import f\n\n\
+             @pytest.mark.parametrize(\"want\", {rows})\n\
+             def test_score(want):\n    assert f(2) == want\n"
+        );
+        assert_eq!(
+            classify_edit_with_owner(TEN_TIMES_OWNER, "10.0 * n", &source, EDIT)?,
+            CREDIT,
+            "{rows}"
+        );
+    }
     Ok(())
 }
 

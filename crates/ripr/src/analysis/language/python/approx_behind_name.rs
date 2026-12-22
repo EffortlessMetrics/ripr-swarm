@@ -40,8 +40,6 @@ pub(super) fn assertion_compares_through_explicit_approx_band(
         .any(|side| resolve_bound_approx_source(side, test, call_offset).is_some())
 }
 
-/// Resolve a comparison operand to a `pytest.approx(...)` call with an
-/// explicit band, for bounded band evaluation (#13723).
 /// Module-scope names bound once to an explicit `pytest.approx` band (#17967).
 pub(super) fn module_approx_band_constants(
     source: &SourceText<'_>,
@@ -64,6 +62,8 @@ pub(super) fn module_approx_band_constants(
         .collect()
 }
 
+/// Resolve a comparison operand to a `pytest.approx(...)` call with an
+/// explicit band, for bounded band evaluation (#13723).
 pub(super) fn resolve_explicit_pytest_approx_expression(
     expr: &Expr,
     test: &PythonTest,
@@ -166,7 +166,11 @@ fn parametrize_binding(test: &PythonTest, name: &str) -> Option<String> {
     {
         return None;
     }
-    values.first().map(|value| value.trim().to_string())
+    let first = values[0].trim();
+    if values.iter().any(|value| value.trim() != first) {
+        return None;
+    }
+    Some(first.to_string())
 }
 
 /// Whether a recorded value helper's straight-line body returns an explicit
