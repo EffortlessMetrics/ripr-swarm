@@ -2004,11 +2004,11 @@ fn const_or_static_has_type(
         let root = parse.tree().syntax().clone();
         for node in root.descendants() {
             if let Some(item) = ast::Const::cast(node.clone()) {
-                if item.name().is_some_and(|n| same_name(n.text().as_ref())) {
+                if item.name().is_some_and(|n| same_name(n.text())) {
                     declarations.push(names_ty(item.ty(), path, item.syntax()));
                 }
             } else if let Some(item) = ast::Static::cast(node)
-                && item.name().is_some_and(|n| same_name(n.text().as_ref()))
+                && item.name().is_some_and(|n| same_name(n.text()))
             {
                 declarations.push(names_ty(item.ty(), path, item.syntax()));
             }
