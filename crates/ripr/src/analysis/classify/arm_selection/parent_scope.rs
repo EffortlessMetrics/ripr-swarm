@@ -41,12 +41,18 @@ struct InlineParent {
 
 /// A module's own name-binding items: its `use` items and the names of the
 /// `const`/`static` items it declares.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ParentModule {
     uses: Vec<UsePath>,
     consts: Vec<String>,
     /// The names of the modules it declares (`mod std;` rebinds `std`).
     modules: Vec<String>,
+    /// The same file layout is declared under more than one crate root
+    /// (for example `lib.rs` and `main.rs`) with differing immediate
+    /// parent scopes, so no single parent module is established (#20074).
+    /// Such a parent binds no name provably, and a bare input must not be
+    /// credited as the scrutinee's variant through it.
+    ambiguous_layout: bool,
 }
 
 /// One out-of-line module declaration and the scopes that contain it.
@@ -202,6 +208,16 @@ impl ParentModule {
             });
         }
         declarations
+    }
+
+    /// A parent that stands for an ambiguous duplicate layout: it carries
+    /// no bindings of its own, only the fact that the layout did not
+    /// establish one parent.
+    pub(super) fn ambiguous_layout() -> Self {
+        Self {
+            ambiguous_layout: true,
+            ..Self::default()
+        }
     }
 
     /// Whether the module has a root-level `use super::*`, and at what depth.
@@ -382,7 +398,8 @@ impl TestFileScopes {
             .chain(self.mounted_parents.iter().map(Vec::as_slice))
             .flatten()
             .any(|module| {
-                module.consts.iter().any(|name| name == query.name)
+                module.ambiguous_layout
+                    || module.consts.iter().any(|name| name == query.name)
                     || binds_outside_enum(module, query)
             })
     }
