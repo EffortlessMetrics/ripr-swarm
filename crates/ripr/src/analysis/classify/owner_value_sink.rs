@@ -1540,7 +1540,11 @@ impl Reader<'_> {
             .chars()
             .filter(|ch| !ch.is_whitespace())
             .collect();
-        (!text.contains("f32") && !text.contains("f64")).then_some(text)
+        (!text.contains("f32")
+            && !text.contains("f64")
+            && !text.contains("f16")
+            && !text.contains("f128"))
+        .then_some(text)
     }
 
     /// The initializer of the one plain `let name = ..;` in the test body.

@@ -542,6 +542,11 @@ fn residual_refusals() -> Vec<Case> {
             "let a = over(q) as u32;",
             "assert_eq!(a.wrapping_sub(a), e);",
         ),
+        folded(
+            "b: tainted name saturating-subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a.saturating_sub(a), e);",
+        ),
         case_with_top(
             "b: zero named by a constant of the parent module",
             &OVER,
