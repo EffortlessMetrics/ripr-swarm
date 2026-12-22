@@ -4418,7 +4418,13 @@ assertions. This repair shares the existing callback without that larger migrati
     `a + over(q) as u32` still reads the owner), through a chain of `let`
     aliases or folded values (read to a bounded depth), through a
     prefix-negated literal (`* -0.0`, `% -1`) or through a same-file
-    `const ZERO: u32 = 0;` multiplier; a helper whose exit sits inside a
+    `const ZERO: u32 = 0;` multiplier, or (#19988) a test-local zero
+    (`let z = 0u32;` bound once and immutably, or a `const` declared in the
+    test body, which shadows a same-named file constant) or an integer
+    method of a cast to a primitive integer that answers one value for every
+    receiver (`.wrapping_mul(0)` and its siblings, `.pow(0)` and its
+    siblings, `.clamp(5, 5)` with one literal spelled twice, `.min(0)` on an
+    unsigned cast, `.checked_shl(8)` on a `u8`); a helper whose exit sits inside a
     tuple, array, struct literal, cast or non-short-circuit operand (not an
     `[x; n]` repeat or the right side of `&&` / `||`), a helper that ends in
     `while true { exit }` or in a labeled `loop { exit }` (a `break` out of
