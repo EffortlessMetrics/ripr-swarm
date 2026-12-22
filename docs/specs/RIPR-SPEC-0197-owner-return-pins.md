@@ -3341,7 +3341,15 @@ The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
   with `!`, `&&`, `||` and parentheses, and `LIT` is an integer, a float
   `digits.digits`, `true`, `false` or a plain string literal, optionally signed.
   A float needs the `f64` return type, and two float spellings are one value
-  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`);
+  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`). Two
+  float literals count as different values for a pin only when they also
+  differ after rounding to `f32` (#20058): a file can give the spelled `f64`
+  the meaning `f32` (a `type f64 = f32;` alias, a macro-emitted alias, or a
+  `use .. as f64` import, in the owner's file or another file of the crate),
+  and no alias scan closes every such route, so a change such as `1.0` to
+  `1.00000001` that collapses at `f32` width keeps its earlier reading. This
+  same two-width rule applies to the integer-guard reading below, whose
+  float payloads share this pin rule;
 - the sequence of guards ends at the first statement that is not such a guard
   (a `let`, a macro, a loop, a call, an `else`, `.len() == 0`, `a == b`, a call
   inside the condition, a computed return); everything after is the tail, which
@@ -3387,7 +3395,8 @@ empty argument under `&&`, a negated guard that the input does not take, a
 guard changed in the same diff, a second early return the input takes first,
 `let` and macro statements before the guard, other parameter types, variable
 and const arguments, a user trait `is_empty`, a pinned literal neither version
-returns, equal float spellings, a non-exact assertion, an assertion inside a
+returns, equal float spellings, float literals that collapse at `f32` (with and
+without a spelled `type f64 = f32;` alias), a non-exact assertion, an assertion inside a
 branch or loop, `#[should_panic]`, `#[ignore]`, a test-local same-named
 function, two changed lines, a non-literal early return, a nested or `else`
 return, and the real strsim `sorensen_dice` shape). Fixtures
