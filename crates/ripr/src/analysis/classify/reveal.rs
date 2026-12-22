@@ -142,6 +142,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// relative to this probe it is masked like a discarded call.
     pub(in crate::analysis) asserted_operand_collapses_change:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #18183: whether this assertion is a boolean integer sign test of the
+    /// owner's result whose both-versions fold differs
+    /// (`test_grip_evidence::asserted_operand_separates_change`), so the
+    /// lexical relational reading rises to an exact one.
+    pub(in crate::analysis) asserted_operand_separates_change:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// Whether a function of this name transitively calls the changed
     /// owner. An equality whose one side calls the owner and whose other
     /// side reaches it computes its expected value through the changed
@@ -289,6 +295,7 @@ fn reveal_evidence_closed_constant(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -350,6 +357,7 @@ fn reveal_evidence_with_exit(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -431,6 +439,7 @@ fn reveal_evidence_proximity_reach_pinning(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -6024,11 +6033,18 @@ fn analyze_related_assertions(
                             bool_field_assertion(test, &assertion.text, owner, field)
                         })
                     });
-                let mut relative_strength = if strength_raising_pin || bool_field_pin {
-                    OracleStrength::Strong
-                } else {
-                    probe_relative_oracle_strength(&probe.family, assertion)
-                };
+                // #18183: a boolean sign test whose both-versions fold
+                // differs pins the changed value as exactly as its
+                // `assert_eq!(.., true)` twin, so its lexical relational
+                // strength rises the same way.
+                let sign_test_separates = predicate_family
+                    && (return_admission.asserted_operand_separates_change)(test, assertion);
+                let mut relative_strength =
+                    if strength_raising_pin || bool_field_pin || sign_test_separates {
+                        OracleStrength::Strong
+                    } else {
+                        probe_relative_oracle_strength(&probe.family, assertion)
+                    };
                 relative_strength = self_computed_cap(relative_strength, self_computed);
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.
