@@ -342,6 +342,15 @@ fn controls() -> Vec<Row> {
             "1.00",
             "assert_eq!(normalized(\"\", \"\"), 1.0);",
         ),
+        // #20058 item 1: 1.0 and 1.00000001 collapse at `f32`, so a spelled
+        // `f64` that is really `f32` makes the pin pass on both versions.
+        plain(
+            "float_literals_collapse_at_f32",
+            BOTH,
+            "1.0",
+            "1.00000001",
+            "assert_eq!(1.0, normalized(\"\", \"\"));",
+        ),
         plain(
             "not_an_exact_pin",
             BOTH,
@@ -420,6 +429,17 @@ fn controls() -> Vec<Row> {
             "assert_eq!(normalized(\"\", \"\"), 1.0);",
         ),
     ];
+    // #20058 item 1 with the alias spelled out: the pin passes on both
+    // versions at `f32` width, so it must not read `exposed`.
+    rows.push(Row {
+        name: "f64_alias_to_f32_collapses_the_change",
+        before: before(BOTH, "1.0"),
+        after: before(BOTH, "1.00000001"),
+        extra: format!("{DIST}#[allow(non_camel_case_types)]\npub type f64 = f32;\n"),
+        asserts: "assert_eq!(1.0, normalized(\"\", \"\"));",
+        test_attrs: "",
+        expression: "return",
+    });
     // The guard itself changes in the same diff.
     rows.push(Row {
         name: "guard_changed_in_the_same_diff",
