@@ -130,6 +130,7 @@ pub(crate) fn inline_test_helpers(
         source: finish(source, rewritten),
         call_lines: Vec::new(),
         covered: Vec::new(),
+        reach_only_starts: Vec::new(),
     })
 }
 
@@ -151,7 +152,7 @@ fn finish(_source: &str, rewritten: String) -> String {
 
 /// The statements of a top-level `test(title, () => {...})` / `it(...)`
 /// callback with no parameters.
-fn test_callback_body<'s, 'a>(stmt: &'s Statement<'a>) -> Option<&'s [Statement<'a>]> {
+pub(super) fn test_callback_body<'s, 'a>(stmt: &'s Statement<'a>) -> Option<&'s [Statement<'a>]> {
     let Statement::ExpressionStatement(statement) = stmt else {
         return None;
     };

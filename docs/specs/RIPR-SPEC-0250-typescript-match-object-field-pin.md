@@ -23,6 +23,7 @@ Linked issues:
 - #6654 (TypeScript corpus cases scored false after RIPR-SPEC-0243)
 - #17553 (AVA `t.like` read as a relational check)
 - #18986 (Vitest string and string-array comparisons)
+- #17692 (AVA `t.like` credit requires the AVA runner and a plain receiver)
 
 Linked PRs:
 
@@ -136,6 +137,34 @@ every rule 1 condition above (`actual` takes the place of the `expect(...)`
 subject). A `t.like` in a file that does not import `ava` keeps the weak
 reading: node-tap's `t.like` is an alias of `t.match`, which matches a string
 field by substring, so it does not compare a listed field exactly.
+
+Amended 2026-12-09 (#17692): the AVA `t.like` pin also needs the test to be
+registered through AVA's own `test` import and `t` to be used only as
+`t.method(...)`, the same two facts the AVA `t.throws` payload credit reads. A
+type-only `import type { ExecutionContext } from "ava"` beside a `tap.test`
+registration, or an AVA test that rebinds or passes `t` on, keeps the weak
+reading when the registration is discovered. A callback with extra parameters,
+a reference to `arguments` or `eval`, or a shadowed or escaped receiver also
+keeps the weak reading. A regular callback can replace the matcher through
+`arguments[0]`.
+
+Amended 2026-12-10 (#17983, partial `toEqual`): a `toEqual` or
+`toStrictEqual` whose expected argument is an object or array literal is not
+an exact check of the whole value when the literal holds, at any depth, an
+asymmetric matcher (`level: expect.any(Number)`, `expect.anything()`,
+`expect.closeTo(..)`, `[expect.objectContaining(..)]`) or a spread of the
+value under test (`{ ...got, name: "bo" }` beside `expect(got)`, or a spread
+of a call of the same callee as the observed call). The matcher accepts a
+family of values at that position, or compares the value with itself. Such
+an assertion reads `relational_check` / weak, and an object literal is a
+match-object pin under every rule 1 condition above for the top-level keys
+it writes as a string, number, boolean or `null` literal (or a signed
+number). A spread may carry any key, so only keys written after the last
+spread count; a computed key may be any key, so it drops the keys written
+before it; a key written again with another kind of value is not pinned.
+An array literal pins no key. A spread of anything else
+(`{ ...base, level: 80 }`) and a literal with no such part keep the
+`exact_value` reading `toEqual` had.
 
 **Listed field outside rule 1** (#17553). On a `field_construction` change,
 a related pin (`toMatchObject`, or `t.like` in an AVA file) whose object lists
@@ -300,15 +329,26 @@ documented decisions and proceed"). Recorded on #6654.
    same matcher text in a comment, a string or template literal, or the
    test-name string beside a real matcher that does not name the getter.
 
-9. With `import { expect } from "vitest"`, `expect(shout("b")).toMatchObject("B!")`
-   reads `exact_value` / strong. A changed return reads `exposed` for that
-   assertion or a `test.each` row comparing the returned string or string array.
-   An array of object subsets retains its relational reading.
+9. `expect(build("bo", 40)).toEqual({ name: "bo", adult: true, level: expect.any(Number) })`
+   with a changed `level: age * 2,` line: `weakly_exposed`, the row reads
+   `relational_check` / weak. With
+   `toEqual({ name: expect.any(String), adult: true, level: 80 })` the same
+   change reads `exposed`. `const got = build("bo", 40);
+   expect(got).toEqual({ ...got, name: "bo" })` reads `weakly_exposed`, and
+   `toEqual({ ...got, level: 80 })` reads `exposed`.
+
+10. With `import { expect } from "vitest"`, `expect(shout("b")).toMatchObject("B!")`
+    reads `exact_value` / strong. A changed return reads `exposed` for that
+    assertion or a `test.each` row comparing the returned string or string array.
+    An array of object subsets retains its relational reading.
 
 ## Test Mapping
 
-- `crates/ripr/tests/typescript_vitest_match_object.rs` pins example 9 and
+- `crates/ripr/tests/typescript_vitest_match_object.rs` pins example 10 and
   checks the import, argument and comparison boundaries.
+- `crates/ripr/tests/typescript_equal_partial_expected.rs` pins example 9;
+  fixtures `typescript_equal_matcher_on_changed_field` and
+  `typescript_equal_matcher_on_other_field_control` pin its first pair.
 
 - `crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs`
   pins examples 1 to 6 and the owner-side conditions;
@@ -362,6 +402,11 @@ documented decisions and proceed"). Recorded on #6654.
   `crates/ripr/src/analysis/language/typescript/related_tests.rs`:
   `receiver_matcher_key_getter_read`, called from the getter branch of
   `receiver_owner_call_relation`.
+
+- Amended 2026-12-10 (partial `toEqual`):
+  `crates/ripr/src/analysis/language/typescript/equal_partial_expected.rs`:
+  `partial_equal_expected`, called from `oracle.rs`; its keys are read by
+  `ts_match_object_pin_assertion`.
 
 ## Metrics
 

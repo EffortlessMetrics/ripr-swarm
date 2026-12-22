@@ -622,6 +622,9 @@ PR test guidance must not:
 
 ## Test Mapping
 
+- `crates/ripr/src/output/review_comments/tests.rs::unresolved_test_edits_do_not_claim_unchanged_or_hide_recommendations`
+- `crates/ripr/src/output/review_comments/tests.rs::comments_markdown_keeps_backtick_text_inside_code_spans`
+
 `review_test_changes::review_comments_discloses_removed_and_inline_test_edits`
 uses twelve real Git fixtures to pin separate/inline assertion deletion and
 replacement, shifted old coordinates, production-only controls, and unchanged
@@ -642,7 +645,7 @@ whole-test deletion with a surviving related test and shifted-coordinate control
 test-file and production-file deletions: uncertainty is explicit, the surviving
 recommendation and complete causal receipt remain, and the fourteen surviving-file
 controls above continue to require resolved attribution.
-`analysis/test_changes.rs::added_module_crate_test_is_a_test_edit` pins an added
+`crates/ripr/src/analysis/test_changes/tests.rs::added_module_crate_test_is_a_test_edit` pins an added
 module-level `#[crate::test]` wrapper-alias function as a test edit; the sibling
 controls refuse a missing alias, a `#[crate::tests]` lookalike, and a foreign
 import, while ordinary `#[test]` still credits without companions.
@@ -658,7 +661,7 @@ annotations), `a_displaced_card_annotation_names_the_gap_line`
 and `a_displaced_card_names_its_gap_line_in_the_visible_lead` pin the
 displaced-gap note.
 
-Initial implementation should add tests for:
+The original test plan covered the following cases.
 
 - changed-line placement and summary-only fallback, including an unchanged
   seam in a changed file that stays summary-only and non-blocking while a
@@ -674,7 +677,10 @@ Initial implementation should add tests for:
 
 ## Implementation Mapping
 
-The first implementation should map this spec to:
+- `crates/ripr/src/cli/commands/review_comments.rs` runs the command.
+- `crates/ripr/src/output/review_comments/mod.rs` owns the report.
+
+The original plan separated these responsibilities.
 
 - `crates/ripr/src/cli/commands/review_comments.rs` for the
   `review-comments` command;
