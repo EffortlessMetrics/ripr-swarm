@@ -1946,11 +1946,13 @@ fn partial_path_hint(ripr: &RiprEvidence) -> &'static str {
     }
 }
 
+/// Hint for a finding reached only by formatting a test-helper-built value
+/// (#5334, RIPR-SPEC-0297): reach evidence only, so it names no weak oracle.
+const HELPER_VALUE_REACH_ONLY_HINT: &str = "a related test formats a helper-built value, but ripr cannot tell whether its assertion observes this change";
 /// Hint for a callee-only finding (#7003): its reach evidence disclaims
 /// owner invocation, so the hint must not claim a reaching test. It agrees
 /// with the reach line printed beneath it (F5-10) the way the
 /// `NoStaticPath` hints do.
-const HELPER_VALUE_REACH_ONLY_HINT: &str = "a related test formats a helper-built value, but ripr cannot tell whether its assertion observes this change";
 const NO_CALLING_TEST_HINT: &str = "no test is seen calling this change";
 const UNESTABLISHED_REACH_HINT: &str = "test reach to this change is not established";
 /// #15336: an `unrevealed` finding whose reach stage is weak sits under the
