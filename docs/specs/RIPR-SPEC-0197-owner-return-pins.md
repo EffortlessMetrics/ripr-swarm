@@ -190,7 +190,16 @@ it: an inner loop's unlabeled `break`, one in a closure or async block, or a lab
 `break` naming an inner loop or block does not. The process exit may be spelled in full
 (`std::process::exit`), through an imported module under any name (`use std::process;`,
 `use std::process as quit;`) or as an imported leaf (`use std::process::exit;`); a
-file-wide `use` is read, so an over-match only withholds credit. A boolean `assert!` /
+file-wide `use` is read, so an over-match only withholds credit. The process exit, or a
+`panic!`-family macro, also ends the test when it sits in an operand that runs whenever
+its root statement does (#19988). That covers a tuple or array element, a call or method
+argument or receiver, a struct field, a cast, unary or reference operand, and a
+non-short-circuit binary operand: `let _s = (1, std::process::exit(0));`,
+`g(std::process::exit(0));`, `let _m = 1u32.max(std::process::exit(0));` and
+`let _s = S { a: panic!("x") };`. A closure, the right side of `&&` / `||`, an
+`[x; n]` repeat or a branch keeps the operand optional. The text-based predicate oracle
+reading still reads such a test's assertion, so the predicate family reads
+`weakly_exposed` there instead of `reachable_unrevealed`. A boolean `assert!` /
 `debug_assert!` takes the same admission for `return_value`, `match_arm`, `side_effect` and `call_deletion`, so one in a dead
 context (after `return`, in an uncalled `fn` or closure, `if false`, `loop {}`,
 `cfg!(any())`) no longer credits (#10389). The one exception is an operand that
@@ -4422,7 +4431,9 @@ assertions. This repair shares the existing callback without that larger migrati
     it is read first), `Some(1).map(f)` and `Ok(1).and_then(f)` for an
     exiting `f` (an iterator adaptor is lazy and is not read), an associated
     function `H::f()` of an inherent `impl`, a function of an inline module
-    (`m::f()`, `m::outer()` through `m::inner()`), a helper imported by
+    (`m::f()`, `m::outer()` through `m::inner()`, `m::outer()` through a
+    nested module's `k::inner()`, `mm::f()` after `use m as mm;`), a helper
+    imported by
     `use super::h::f` or `use m::f`, a function-pointer alias bound once by
     `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
     (`let r: Result<(), &str> = Err("x"); r?;`). After a root `panic!`,
@@ -4448,7 +4459,8 @@ assertions. This repair shares the existing callback without that larger migrati
     (`n::f()` next to an exiting `m::f`), an associated function that exits
     only on a branch, a function-pointer alias of a quiet helper, a labeled
     loop that breaks before its exit, `x && finish()` called with `false`, and
-    a lazy iterator adaptor.
+    a lazy iterator adaptor, a nested module's quiet function called next to
+    an exiting sibling, and a renamed module's quiet function (#19988).
     Residual limits that remain, each a missed refusal rather than a
     downgrade: the return-value family still credits a boundary literal
     pinned in an assertion that only a branch, a `match` arm, a loop or a

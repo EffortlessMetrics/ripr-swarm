@@ -110,6 +110,14 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown, which keeps every consumer closed.
     #[serde(default)]
     pub(in crate::analysis::language::python) dunder_entries: Vec<String>,
+    /// For a method owner in a changed file: its method, its class export or
+    /// a dunder is replaced by an attribute write, or may be by a dynamic
+    /// writer, in its own module or a package `__init__.py` above it
+    /// (`bool_oracle::mark_replaced_method_owners`, #19942). Filled per run
+    /// and never stored; `false` when unknown, and read only to withhold a
+    /// repair target.
+    #[serde(skip)]
+    pub(in crate::analysis::language::python) replaced_at_import: bool,
 }
 
 /// Most `self.` hops followed from a dunder method to a helper.
