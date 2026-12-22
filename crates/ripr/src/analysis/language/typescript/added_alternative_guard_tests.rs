@@ -259,6 +259,48 @@ fn a_concatenated_needle_names_every_input_in_the_limitation() -> Result<(), Str
 }
 
 #[test]
+fn a_suffix_concat_anchors_the_head_of_a_longer_needle() -> Result<(), String> {
+    // #20047: `(s + "b")` completes `ab` for an input ending in `a`.
+    let found = ts_added_alternative(
+        r#"return (s + "b");"#,
+        r#"return (s + "b").replace(/ab/g, "X");"#,
+    )
+    .ok_or("appended replace not read")?;
+    assert_eq!(found.base.as_deref(), Some("s"));
+    assert_eq!(found.suffix_anchors, vec!["a".to_string()]);
+    assert_eq!(found.needles, Some(vec!["ab".to_string()]));
+    let line = found.limitation("f");
+    assert!(
+        line.contains("only for an input holding `ab` or ending in `a`,"),
+        "{line}"
+    );
+    // A text that does not start with the needle's tail anchors nothing.
+    let other = ts_added_alternative(
+        r#"return (s + "c");"#,
+        r#"return (s + "c").replace(/ab/g, "X");"#,
+    )
+    .ok_or("appended replace not read")?;
+    assert!(other.suffix_anchors.is_empty());
+    // A prefix concat keeps the plain reading.
+    let prefix = ts_added_alternative(
+        r#"return ("b" + s);"#,
+        r#"return ("b" + s).replace(/ba/g, "X");"#,
+    )
+    .ok_or("appended replace not read")?;
+    assert!(prefix.suffix_anchors.is_empty());
+    assert_eq!(found.suffix_text.as_deref(), Some("b"));
+    // The final-sigma control in the integration matrix reaches the anchor
+    // path, so its withheld reading comes from evaluating the join.
+    let sigma = ts_added_alternative(
+        r#"return (s + "b").toLowerCase();"#,
+        r#"return (s + "b").toLowerCase().replace(/ςb/g, "X");"#,
+    )
+    .ok_or("appended replace not read")?;
+    assert_eq!(sigma.suffix_anchors, vec!["ς".to_string()]);
+    Ok(())
+}
+
+#[test]
 fn other_edits_are_not_added_alternatives() {
     // A changed element is not an addition.
     assert_eq!(
@@ -521,9 +563,12 @@ fn appended_replace_widens_its_activating_set_only_where_exact() -> Result<(), S
             (strings(&[";"]), false),
         ),
         (
+            // #19614: the earlier empty replacement deletes `-`, so the
+            // widened set also credits `a-b`, whose `-` deletion joins it
+            // into the appended needle `ab`.
             r#"s.replace(/-/g, "")"#,
             r#".replace(/ab/g, "X")"#,
-            (strings(&["ab"]), false),
+            (strings(&["ab", "a-b"]), false),
         ),
         (
             r#"(s + "b")"#,

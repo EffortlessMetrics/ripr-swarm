@@ -12,10 +12,10 @@ mod rows;
 
 use report::ConformanceReport;
 use rows::{
-    check_result_to_inspect, cli_projection_parity, control_committed_vs_worktree,
-    control_wrong_root_decoy, doctor_recovery_action, mcp_projection_parity,
-    pilot_delegated_action, repair_card_to_repair, ripr_continue_advance,
-    ripr_repair_active_attempt, ripr_status_continue,
+    check_result_to_inspect, cli_projection_parity, control_attempt_identity,
+    control_committed_vs_worktree, control_missing_artifact, control_wrong_root_decoy,
+    doctor_recovery_action, mcp_projection_parity, pilot_delegated_action, repair_card_to_repair,
+    ripr_continue_advance, ripr_repair_active_attempt, ripr_status_continue, terminal_idempotency,
 };
 
 #[test]
@@ -31,6 +31,9 @@ fn first_hour_next_action_conformance_matrix() -> Result<(), String> {
     let pilot_fixture = fixture::BoundaryFixture::new("matrix-pilot")?;
     let diff_fixture = fixture::BoundaryFixture::new("matrix-diff")?.with_worktree_gap()?;
     let decoy_fixture = fixture::BoundaryFixture::new("matrix-decoy")?;
+    let attempt_fixture = fixture::BoundaryFixture::new("matrix-attempt")?;
+    let terminal_fixture = fixture::BoundaryFixture::new("matrix-terminal")?;
+    let artifact_fixture = fixture::BoundaryFixture::new("matrix-artifact")?;
 
     report.push_row(check_result_to_inspect(&check_fixture));
     report.push_row(cli_projection_parity(&check_fixture));
@@ -43,6 +46,9 @@ fn first_hour_next_action_conformance_matrix() -> Result<(), String> {
     report.push_row(pilot_delegated_action(&pilot_fixture));
     report.push_row(control_wrong_root_decoy(&decoy_fixture));
     report.push_row(control_committed_vs_worktree(&diff_fixture));
+    report.push_row(control_attempt_identity(&attempt_fixture));
+    report.push_row(terminal_idempotency(&terminal_fixture));
+    report.push_row(control_missing_artifact(&artifact_fixture));
 
     if std::env::var_os("RIPR_NEXT_ACTION_CONFORMANCE_WRITE").is_some() {
         let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;

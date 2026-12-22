@@ -206,6 +206,31 @@ fn root_rival_import_beyond_cfg_test_mod_shadows_the_owner_fold() -> Result<(), 
 }
 
 #[test]
+fn integration_self_and_crate_paths_to_an_inline_module_shadow_the_owner_fold() -> Result<(), String>
+{
+    const RIVAL: &str =
+        "mod common {\n    pub fn sum_to(n: u32) -> u32 {\n        n + 6\n    }\n}\n";
+    for import in ["use self::common::sum_to;", "use crate::common::sum_to;"] {
+        let test = format!(
+            "{RIVAL}{import}\n\n#[test]\nfn pins() {{\n    assert_eq!(sum_to(4), 10);\n}}\n"
+        );
+        let index = index_with_test(&test)?;
+        let owner = owner_from_index(&index)?;
+        let fact = test_from_index(&index)?;
+        let baseline = owner
+            .body
+            .as_str()
+            .replace("    (0..=n).sum()", "    (0..n).sum()");
+        assert_eq!(
+            owner_change_visibility(&owner, &baseline, &[&fact], false, Some(&index)),
+            RangeChangeVisibility::NotEstablished,
+            "{import}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn module_level_aliased_rival_import_shadows_the_owner_fold() -> Result<(), String> {
     let test = "use ranges::rival::sum_to as sum_to;\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(3), 6);\n}\n";
     let index = index_with_test(test)?;

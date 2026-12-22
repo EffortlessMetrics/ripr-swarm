@@ -25,7 +25,7 @@
       },
       "classification": "reachable_unrevealed",
       "severity": "warning",
-      "confidence": 0.79,
+      "confidence": 0.71,
       "probe": {
         "id": "probe:src_lib.rs:predicate:63b83c61",
         "family": "predicate",
@@ -36,87 +36,33 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach over: a_helper_ends_the_run_before_the_pins"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Tests have literals [0], but no detected value matches changed boundary [10]"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: qty >= 10"},
         "observe": {"state":"no","confidence":"medium","summary":"No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)"},
         "discriminate": {"state":"no","confidence":"medium","summary":"No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach over: a_helper_ends_the_run_before_the_pins", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: qty >= 10", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/exit.rs:8 a_helper_ends_the_run_before_the_pins uses no oracle", "source assertion argument value true at line 10", "source function argument value qty = 10 at line 10", "source function argument value qty == 10 at line 10", "source assertion argument value false at line 11", "source function argument value qty = 9 at line 11"],
+      "evidence_path": ["reach yes: Related tests appear to reach over: a_helper_ends_the_run_before_the_pins", "infection weak: Tests have literals [0], but no detected value matches changed boundary [10]", "propagation yes: Changed behavior appears to influence returned value: qty >= 10", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/exit.rs:8 a_helper_ends_the_run_before_the_pins uses no oracle"],
       "flow_sinks": [
         {"kind":"return_value","text":"qty >= 10","line":2}
       ],
-      "evidence": ["Changed behavior appears to influence returned value: qty >= 10", "Detected related test input at the changed boundary", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Related tests appear to reach over: a_helper_ends_the_run_before_the_pins", "assertion not credited: `assert_eq!` in a_helper_ends_the_run_before_the_pins at tests/exit.rs:10: the assertion is inside a block that an earlier `return` can skip"],
-      "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
+      "evidence": ["Changed behavior appears to influence returned value: qty >= 10", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Related tests appear to reach over: a_helper_ends_the_run_before_the_pins", "Tests have literals [0], but no detected value matches changed boundary [10]", "assertion not credited: `assert_eq!` in a_helper_ends_the_run_before_the_pins at tests/exit.rs:10: the assertion is inside a block that an earlier `return` can skip"],
+      "missing": ["No detected boundary input for the changed predicate", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
       "assertion_texts": {
-        "10": "assert_eq!(over(10), true);",
-        "11": "assert_eq!(over(9), false);"
       },
       "activation": {
         "observed_values": [
-          {
-            "line": 10,
-            "value": "true",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 10,
-            "value": "qty = 10",
-            "context": "function_argument"
-          },
-          {
-            "line": 10,
-            "value": "qty == 10",
-            "context": "function_argument",
-            "provenance": "assert_eq!(over(10), true); | exact input qty = 10; literal operand 10 = 10"
-          },
-          {
-            "line": 11,
-            "value": "false",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 11,
-            "value": "qty = 9",
-            "context": "function_argument"
-          }
         ],
         "missing_discriminators": [
         ]
       },
       "observed_values": [
-        {
-          "line": 10,
-          "value": "true",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 10,
-          "value": "qty = 10",
-          "context": "function_argument"
-        },
-        {
-          "line": 10,
-          "value": "qty == 10",
-          "context": "function_argument",
-          "provenance": "assert_eq!(over(10), true); | exact input qty = 10; literal operand 10 = 10"
-        },
-        {
-          "line": 11,
-          "value": "false",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 11,
-          "value": "qty = 9",
-          "context": "function_argument"
-        }
       ],
       "missing_discriminators": [
       ],
@@ -182,75 +128,21 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach over: a_helper_ends_the_run_before_the_pins", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: qty >= 10", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/exit.rs:8 a_helper_ends_the_run_before_the_pins uses no oracle", "source assertion argument value true at line 10", "source function argument value qty = 10 at line 10", "source function argument value qty == 10 at line 10", "source assertion argument value false at line 11", "source function argument value qty = 9 at line 11"],
+      "evidence_path": ["reach yes: Related tests appear to reach over: a_helper_ends_the_run_before_the_pins", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: qty >= 10", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches returned value: qty >= 10 (line 2)", "related test tests/exit.rs:8 a_helper_ends_the_run_before_the_pins uses no oracle"],
       "flow_sinks": [
         {"kind":"return_value","text":"qty >= 10","line":2}
       ],
       "evidence": ["Complete propagation witness reaches returned value: qty >= 10", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach over: a_helper_ends_the_run_before_the_pins", "assertion not credited: `assert_eq!` in a_helper_ends_the_run_before_the_pins at tests/exit.rs:10: the assertion is inside a block that an earlier `return` can skip"],
       "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
       "assertion_texts": {
-        "10": "assert_eq!(over(10), true);",
-        "11": "assert_eq!(over(9), false);"
       },
       "activation": {
         "observed_values": [
-          {
-            "line": 10,
-            "value": "true",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 10,
-            "value": "qty = 10",
-            "context": "function_argument"
-          },
-          {
-            "line": 10,
-            "value": "qty == 10",
-            "context": "function_argument",
-            "provenance": "assert_eq!(over(10), true); | exact input qty = 10; literal operand 10 = 10"
-          },
-          {
-            "line": 11,
-            "value": "false",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 11,
-            "value": "qty = 9",
-            "context": "function_argument"
-          }
         ],
         "missing_discriminators": [
         ]
       },
       "observed_values": [
-        {
-          "line": 10,
-          "value": "true",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 10,
-          "value": "qty = 10",
-          "context": "function_argument"
-        },
-        {
-          "line": 10,
-          "value": "qty == 10",
-          "context": "function_argument",
-          "provenance": "assert_eq!(over(10), true); | exact input qty = 10; literal operand 10 = 10"
-        },
-        {
-          "line": 11,
-          "value": "false",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 11,
-          "value": "qty = 9",
-          "context": "function_argument"
-        }
       ],
       "missing_discriminators": [
       ],
