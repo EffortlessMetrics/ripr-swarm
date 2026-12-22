@@ -45,7 +45,7 @@ fn digits(val: u64) -> usize {
 }
 ";
 
-const UTIL: &str = "#![allow(dead_code)]
+const UTIL: &str = "#![warn(dead_code)]
 
 use semver_mirror::Version;
 
