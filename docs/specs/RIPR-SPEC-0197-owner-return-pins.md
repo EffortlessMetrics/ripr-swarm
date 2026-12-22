@@ -3367,7 +3367,9 @@ The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
   the meaning `f32` (a `type f64 = f32;` alias, a macro-emitted alias, or a
   `use .. as f64` import, in the owner's file or another file of the crate),
   and no alias scan closes every such route, so a change such as `1.0` to
-  `1.00000001` that collapses at `f32` width keeps its earlier reading. This
+  `1.00000001` that collapses at `f32` width keeps its earlier reading (zero's
+  sign is folded at that width too, so a literal below `f32` range and `0.0`
+  are one value). This
   same two-width rule applies to the integer-guard reading below, whose
   float payloads share this pin rule;
 - the sequence of guards ends at the first statement that is not such a guard
