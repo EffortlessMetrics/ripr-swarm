@@ -9246,7 +9246,16 @@ fn float_prefix_value(spelled: &str) -> Option<f64> {
             end += 1 + sign + exponent;
         }
     }
-    spelled.get(..end)?.parse::<f64>().ok()
+    let number = spelled.get(..end)?;
+    // An `f32` literal holds its value at `f32` precision: `16777216.5f32`
+    // is `16777216.0`.
+    if spelled
+        .get(end..)
+        .is_some_and(|suffix| suffix.starts_with("f32"))
+    {
+        return number.parse::<f32>().ok().map(f64::from);
+    }
+    number.parse::<f64>().ok()
 }
 
 /// The numbers a changed expression spells: its float literals, and its

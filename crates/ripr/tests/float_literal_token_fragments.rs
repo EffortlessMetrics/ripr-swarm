@@ -120,6 +120,7 @@ fn a_pin_that_shares_only_a_digit_run_with_a_float_literal_is_not_exposed() -> R
         // A float after a range operator is a literal of its own.
         ("100.0", "100.5", "(0.0..100.25).end"),
         ("100.0", "100.5", "(..100.25).end"),
+        ("1.0", "16777216.0", "16777216.5f64"),
     ] {
         let class = class_of(old, new, pin)?;
         if class == ExposureClass::Exposed {
@@ -148,6 +149,8 @@ fn a_pin_of_a_returned_float_literal_stays_exposed() -> Result<(), String> {
         ("200.0", "100.5f64", "100.5"),
         // An `f32` literal read as `f64` is pinned at its widened value.
         ("200.0f32 as f64", "100.1f32 as f64", "100.0999984741211"),
+        // An `f32` pin holds its value at `f32` precision.
+        ("1.0", "16777216.0", "16777216.5f32 as f64"),
         // An integer literal pinned as a float of the same value.
         ("100 as f64", "105 as f64", "105.0"),
     ] {
