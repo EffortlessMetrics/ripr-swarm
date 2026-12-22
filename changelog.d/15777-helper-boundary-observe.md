@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Same-file test helpers that route a boundary owner call through a closure or value argument pair with that call only when the helper's credited `assert_eq!` actually compares the callback's invoked result or the passed value, so repo grip and `ripr check` agree and ignored-closure helpers no longer read as strongly gripped (#15777).

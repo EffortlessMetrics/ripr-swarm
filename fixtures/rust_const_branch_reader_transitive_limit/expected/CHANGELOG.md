@@ -25,3 +25,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_const_branch_reader_transitive_limit (3)
+
+Reason:
+RIPR-SPEC-0088: a reach-family static limitation's Next replaces the generic transitive_reach_unresolved Next (#18905)
+
+Command:
+`cargo xtask goldens bless rust_const_branch_reader_transitive_limit --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
