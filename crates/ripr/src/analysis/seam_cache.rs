@@ -1699,7 +1699,11 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.73`: only [`macro_binding_candidates`] skips method-shaped `.expect(..)`
 /// tokens; [`macro_binding_ambiguities`] keeps opaque `).expect(` captures
 /// uncertain (#7901); `1.72` facts may carry the stale binding.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.73";
+/// `1.74`: a literal `#[path] mod` in a block is a module declaration with
+/// `block_level` set and the inline modules around the block recorded
+/// (#19920, #19984, #19985); `1.73` facts lack such declarations, so a warm
+/// hit would keep crediting tests libtest never runs.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.74";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -2836,7 +2840,13 @@ impl RepoCorpusFingerprintCache {
 }
 
 /// Schema generation of the persisted module-tree scan bundle.
-pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.1";
+/// `0.2`: a literal `#[path] mod` in a block is a `BlockPath` edge carrying
+/// the inline modules around the block (#19920, #19984); a `0.1` scan of the
+/// same text is incomplete and has no such edge.
+/// `0.3`: an item-level `#[path] mod` inside inline modules is an
+/// `InlinePath` edge carrying those modules (#19984); a `0.2` scan of the
+/// same text is incomplete and has no such edge.
+pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.3";
 
 /// Most scans one bundle keeps. A workspace holds a few thousand Rust files;
 /// the bound stops a long-lived cache directory from growing with every

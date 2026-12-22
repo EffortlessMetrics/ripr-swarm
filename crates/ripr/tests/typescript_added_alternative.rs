@@ -343,8 +343,25 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/-/g, "")"#,
             r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
             "'a-b'",
-            // Known under-credit: a two-character needle after a removal is
-            // not widened, so the noticed mutant keeps main's withheld reading.
+            // #19614: the empty replacement deletes `-`, so an input carrying
+            // `a-b` contains the appended needle `ab` after that step and the
+            // widened set credits it.
+            "exposed",
+        ),
+        (
+            "join-a-xb",
+            r#"s.replace(/-/g, "")"#,
+            r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
+            "'a-xb'",
+            // The deletion joins `a` to `xb`, never to `b`, so no credit.
+            "weakly_exposed",
+        ),
+        (
+            "join-nonempty-replacement",
+            r#"s.replace(/-/g, "_")"#,
+            r#"s.replace(/-/g, "_").replace(/ab/g, "X")"#,
+            "'a-b'",
+            // A non-empty replacement keeps a character between `a` and `b`.
             "weakly_exposed",
         ),
         (
@@ -527,12 +544,44 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'ab'",
             "weakly_exposed",
         ),
-        // Known under-credit (the test notices the mutant, but the reading stays withheld as on main).
+        // #20047: `s + "b"` completes `ab` for an input ending in `a`.
         (
             "concat-join-a",
             r#"(s + "b")"#,
             r#"(s + "b").replace(/ab/g, "X")"#,
             "'a'",
+            "exposed",
+        ),
+        // The join completes `ab` only after a lowercase `a` at the very end.
+        (
+            "concat-join-A",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'A'",
+            "weakly_exposed",
+        ),
+        // A case change sees the whole join: `ΑΣ` lowercases to `ας` alone
+        // but to `ασb` before the `b`, so `ςb` never forms (#20047 review).
+        (
+            "concat-join-final-sigma",
+            r#"(s + "b").toLowerCase()"#,
+            r#"(s + "b").toLowerCase().replace(/ςb/g, "X")"#,
+            "'ΑΣ'",
+            "weakly_exposed",
+        ),
+        // Through a lowercase step an uppercase head still completes `ab`.
+        (
+            "concat-join-lower-A",
+            r#"(s + "B").toLowerCase()"#,
+            r#"(s + "B").toLowerCase().replace(/ab/g, "X")"#,
+            "'A'",
+            "exposed",
+        ),
+        (
+            "concat-join-a-dash",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'a-'",
             "weakly_exposed",
         ),
         (

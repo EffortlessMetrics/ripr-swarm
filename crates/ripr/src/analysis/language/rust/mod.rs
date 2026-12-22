@@ -799,18 +799,41 @@ fn mentioned_module_names<'a>(
         // The exact files this file's module edges resolve to (#19984), so
         // the spare above can compare resolved targets instead of names.
         let directory = path.parent().unwrap_or_else(|| Path::new(""));
-        let scan = crate::analysis::syntax::rust_module_tree_scan_for_file(
-            &String::from_utf8_lossy(bytes),
-            path,
-        );
+        let scan = crate::analysis::syntax::rust_module_tree_scan(&String::from_utf8_lossy(bytes));
+        // The directory this file's modules resolve below: its own
+        // directory, plus its stem when it is not a root or `mod.rs`
+        // (#19984; the landed scan carries the inline prefix on the edge,
+        // so the stem is the declaring file's contribution here).
+        let module_dir = match path.file_stem() {
+            Some(stem)
+                if path.file_name().is_some_and(|name| {
+                    name != "mod.rs" && name != "lib.rs" && name != "main.rs"
+                }) =>
+            {
+                directory.join(stem)
+            }
+            _ => directory.to_path_buf(),
+        };
         let mut targets: Vec<PathBuf> = Vec::new();
         for edge in &scan.edges {
             use crate::analysis::syntax::RustModuleTreeEdge;
             match edge {
-                RustModuleTreeEdge::Path(target)
-                | RustModuleTreeEdge::BlockPath(target)
-                | RustModuleTreeEdge::Include(target) => {
+                RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::Include(target) => {
                     targets.push(normalized_join(directory, target));
+                }
+                RustModuleTreeEdge::BlockPath {
+                    inline,
+                    path: target,
+                }
+                | RustModuleTreeEdge::InlinePath {
+                    inline,
+                    path: target,
+                } => {
+                    let mut base = module_dir.clone();
+                    for part in inline {
+                        base.push(part);
+                    }
+                    targets.push(normalized_join(&base, target));
                 }
                 RustModuleTreeEdge::Default { inline, name } => {
                     let stem_dir = match path.file_stem() {

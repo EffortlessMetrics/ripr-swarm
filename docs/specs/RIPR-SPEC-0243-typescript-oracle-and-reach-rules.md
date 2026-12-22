@@ -3103,7 +3103,13 @@ without `$`, or an arrow function whose body is a plain string (where a `$` is
 literal text, #19614), that holds a current needle, compared case-sensitively unless the
 folding comes from a case change or the appended pattern's `i` flag, and every
 needle is one character, because a removal can join neighbours into a longer
-needle (`axb` becomes `ab`). A pattern that is one atom repeated with `+`
+needle (`axb` becomes `ab`), except for the one exact deletion-join shape: an
+earlier replace whose replacement is empty and whose pattern is one literal
+character, with no older replace or concat step left in the walk and case
+flags agreeing on any cased text, widens each longer needle to itself plus
+the deleted character inserted at each internal boundary, so
+`s.replace(/-/g, "")` gaining `.replace(/ab/g, "X")` is activated by an input
+holding `a-b` exactly as it is by one holding `ab` (#19614). A pattern that is one atom repeated with `+`
 (`/;+/`, `/[xy]+/`) reads as the atom, and `\d` as the ten ASCII digits
 (#19614). A replace whose pattern is one literal capture `(c)` and whose
 replacement is a plain string whose only `$` tokens are `$1` for that capture
@@ -3115,7 +3121,12 @@ disagrees with the chain's folded state, the widening fails closed (#19614). A p
 base `(s + "text")` or `("text" + s)` that joins a
 plain string to the name puts that text in every result, so when the text
 holds a needle every input activates the call; a text that holds none adds
-nothing, and with a longer needle the join keeps the plain reading. So `s.replace(/&/g, "&amp;")` gaining
+nothing, and with a longer needle the join keeps the plain reading, except
+for a suffix join `(s + "text")` reached through only trims and case changes:
+the result then holds a longer needle exactly when the input does or ends in
+the needle's head while `text` starts with the rest, so a literal input ending
+in such a head activates the call (`(s + "b")` gaining `.replace(/ab/g, "X")`
+is activated by `"a"`, not by `"A"` or `"a-"`; #20047). So `s.replace(/&/g, "&amp;")` gaining
 `.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
 witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
 `.replace(/A/g, "x")` is never activated. A base that is not a name or member
@@ -5656,8 +5667,9 @@ keys); do not take the next number.
   (function and `$` replacements, a joined needle, a case change in the wrong
   direction, an unreadable pattern or base, a later step that removes the
   written needle, a sticky pattern on a non-start match, a substring of a folded
-  search value) stay `weakly_exposed`, and `join-a-b` stays known under-credit
-  because a removal cannot join a two-character needle exactly. The #19614 rows
+  search value) stay `weakly_exposed`, and `join-a-b` is `exposed` through the
+  exact deletion-join widening above, beside its `a-xb` and
+  non-empty-replacement survivors. The #19614 rows
   credit a constant arrow replacement, a `(s + ";")` base, `\d+` and one-atom
   `+` patterns, a readable `$1` capture write, a sticky start match and a
   negative `fromIndex` shift onto the appended element, beside survivors whose

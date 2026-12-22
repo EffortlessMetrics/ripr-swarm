@@ -25,7 +25,7 @@ fn memoized_scan_equals_a_fresh_scan_for_complete_and_incomplete_sources() {
         "mod broken {",
         "cfg_if::cfg_if! { if #[cfg(unix)] { mod unix; } }\n",
     ] {
-        let fresh = scan_module_tree(source, None);
+        let fresh = scan_module_tree(source);
         assert_eq!(rust_module_tree_scan(source), fresh, "{source}");
         assert_eq!(rust_module_tree_scan(source), fresh, "repeat {source}");
     }
@@ -140,56 +140,65 @@ fn block_level_path_mod_records_a_block_path_edge() {
         rust_module_tree_scan("fn f() {\n    #[path = \"N/strong.rs\"]\n    mod strong;\n}\n");
     assert_eq!(
         scan.edges,
-        vec![RustModuleTreeEdge::BlockPath(PathBuf::from("N/strong.rs"))],
+        vec![RustModuleTreeEdge::BlockPath {
+            inline: Vec::new(),
+            path: PathBuf::from("N/strong.rs"),
+        }],
     );
 }
 
 #[test]
-fn inline_module_path_mod_resolves_below_the_inline_directory() {
-    // #19984: rustc loads `tests/wrapper/Q/strong.rs` here, not
-    // `tests/Q/strong.rs`.
-    let scan =
-        rust_module_tree_scan("mod wrapper {\n    #[path = \"Q/strong.rs\"]\n    mod strong;\n}\n");
-    assert!(scan.complete, "{scan:?}");
-    assert_eq!(
-        scan.edges,
-        vec![RustModuleTreeEdge::Path(PathBuf::from(
-            "wrapper/Q/strong.rs"
-        ))],
-    );
-}
-
-#[test]
-fn non_root_file_inline_path_mod_resolves_below_stem_and_inline() {
-    // #20040: `src/foo.rs` loads `src/foo/m/x.rs`, not `src/m/x.rs`.
-    let source = "pub mod m {\n    #[path = \"x.rs\"]\n    pub mod y;\n}\n";
-    let scan = rust_module_tree_scan_for_file(source, Path::new("src/foo.rs"));
-    assert_eq!(
-        scan.edges,
-        vec![RustModuleTreeEdge::Path(PathBuf::from("foo/m/x.rs"))],
-    );
-    // A crate root keeps only the inline directory.
-    let root = rust_module_tree_scan_for_file(source, Path::new("src/lib.rs"));
-    assert_eq!(
-        root.edges,
-        vec![RustModuleTreeEdge::Path(PathBuf::from("m/x.rs"))],
-    );
-    let test_root = rust_module_tree_scan_for_file(source, Path::new("tests/real.rs"));
-    assert_eq!(
-        test_root.edges,
-        vec![RustModuleTreeEdge::Path(PathBuf::from("m/x.rs"))],
-    );
-}
-
-#[test]
-fn block_path_mod_inside_an_inline_module_keeps_the_inline_directory() {
+fn block_level_path_mod_records_its_enclosing_inline_modules() {
+    // rustc reads the literal below `<module directory>/a/type/` (#19984).
     let scan = rust_module_tree_scan(
-        "mod m {\n    fn f() {\n        #[path = \"strong.rs\"]\n        mod strong;\n    }\n}\n",
+        "mod a {\n    mod r#type {\n        fn f() {\n            #[path = \"x.rs\"]\n            mod x;\n        }\n    }\n}\n",
     );
     assert_eq!(
         scan.edges,
-        vec![RustModuleTreeEdge::BlockPath(PathBuf::from("m/strong.rs"))],
+        vec![RustModuleTreeEdge::BlockPath {
+            inline: vec!["a".to_string(), "type".to_string()],
+            path: PathBuf::from("x.rs"),
+        }],
     );
+    assert!(scan.complete);
+    // An inline module inside the block still owns a directory.
+    let scan = rust_module_tree_scan(
+        "fn f() {\n    mod m {\n        #[path = \"x.rs\"]\n        mod x;\n    }\n}\n",
+    );
+    assert_eq!(
+        scan.edges,
+        vec![RustModuleTreeEdge::BlockPath {
+            inline: vec!["m".to_string()],
+            path: PathBuf::from("x.rs"),
+        }],
+    );
+}
+
+#[test]
+fn item_level_path_mod_inside_inline_modules_records_an_inline_path_edge() {
+    // rustc reads the literal below the directory the inline modules own
+    // (#19984), so the scan names it instead of staying incomplete.
+    let scan = rust_module_tree_scan("mod outer { #[path = \"x.rs\"] mod child; }\n");
+    assert_eq!(
+        scan.edges,
+        vec![RustModuleTreeEdge::InlinePath {
+            inline: vec!["outer".to_string()],
+            path: PathBuf::from("x.rs"),
+        }],
+    );
+    assert!(scan.complete);
+    assert!(scan.items_complete);
+}
+
+#[test]
+fn block_level_path_mod_below_a_moved_inline_module_declares_no_edge() {
+    // `#[path]` on the inline module moves the directory the literal is
+    // read from, which this scan does not place.
+    let scan = rust_module_tree_scan(
+        "#[path = \"dir\"]\nmod m {\n    fn f() {\n        #[path = \"x.rs\"]\n        mod x;\n    }\n}\n",
+    );
+    assert_eq!(scan.edges, Vec::new());
+    assert!(!scan.complete);
 }
 
 #[test]

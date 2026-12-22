@@ -645,6 +645,12 @@ pub struct ModuleDeclarationFact {
     /// collect `#[test]` items in a module loaded only through such edges.
     #[serde(default)]
     pub block_level: bool,
+    /// For a block-level declaration, the inline modules that enclose the
+    /// block, outermost first (`mod a { fn f() { #[path = "x.rs"] mod x; } }`
+    /// gives `["a"]`). rustc reads the literal below the directory those
+    /// modules own, not beside the declaring file (#19984). Empty otherwise.
+    #[serde(default)]
+    pub block_inline: Vec<String>,
 }
 
 /// The `#[path]` target shape of one out-of-line module declaration (#3533).
@@ -660,10 +666,8 @@ pub enum ModulePathTarget {
     /// file's module directory (`<stem>/<name>.rs`, `<stem>/<name>/mod.rs`).
     Default,
     /// An exact `#[path = "..."]` string literal, resolved relative to the
-    /// declaring file's containing directory. A literal declared inside an
-    /// inline module is stored with the inline modules' directories
-    /// prepended, plus the declaring file's stem when it is not a root or
-    /// `mod.rs`, which is where rustc resolves it (#19984, #20040).
+    /// declaring file's containing directory (the Rust reference rule for
+    /// non-inline `#[path]` targets).
     Literal(String),
     /// A `#[path]` attribute that is not a plain string literal (macro call,
     /// concatenation, `concat!(env!("OUT_DIR"), ...)`), or a `path` attribute

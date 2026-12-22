@@ -12,9 +12,8 @@
 //! - a parse error, or a source over the nesting budget;
 //! - a `#[path]` that is not one plain string literal, or is introduced
 //!   through `cfg_attr`;
-//! - a `#[path]` on an inline module itself (a literal `#[path]` on an
-//!   out-of-line declaration nested in an inline module is modeled, with
-//!   the inline modules' directories applied, #19984);
+//! - a `#[path]` on an inline module, or on an out-of-line declaration
+//!   nested in one (the directory rules there differ and are not modeled);
 //! - an out-of-line `mod name;` outside the item tree (inside a function);
 //! - a `mod` keyword or an `include` inside a macro token tree (`cfg_if!`,
 //!   `macro_rules!`), where edges only exist after expansion;
@@ -42,7 +41,7 @@ use ra_ap_syntax::{
     ast::{self, HasAttrs, HasName},
 };
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use super::nesting::parse_clean_source_file;
@@ -105,15 +104,21 @@ pub(crate) enum RustModuleTreeEdge {
     /// `mod name;` with default resolution. `inline` names the enclosing
     /// inline modules, outermost first (`mod a { mod b; }` → `["a"]`).
     Default { inline: Vec<String>, name: String },
-    /// `#[path = "..."] mod name;` at item level, relative to the declaring
-    /// file's directory with any enclosing inline modules' directories
-    /// already applied (#19984).
+    /// Top-level `#[path = "..."] mod name;`, relative to the declaring
+    /// file's directory.
     Path(PathBuf),
+    /// Item-level `#[path = "..."] mod name;` inside one or more inline
+    /// modules. rustc resolves the literal below the directory those
+    /// modules own: the declaring file's module directory, then each inline
+    /// module name (#19984). Unlike `BlockPath`, the loaded file's tests
+    /// are ordinary module tests libtest runs.
+    InlinePath { inline: Vec<String>, path: PathBuf },
     /// `#[path = "..."] mod name;` outside the item tree (function body,
-    /// `const` block, …), with inline-module directories applied the same
-    /// way. The file compiles but libtest never runs tests in the loaded
-    /// module.
-    BlockPath(PathBuf),
+    /// `const` block, …). The file compiles but libtest never runs tests in
+    /// the loaded module. `inline` names the inline modules that enclose the
+    /// block, outermost first: rustc resolves the path below the directory
+    /// those modules own, not beside the declaring file (#19984).
+    BlockPath { inline: Vec<String>, path: PathBuf },
     /// `include!("...")`, relative to the including file's directory.
     Include(PathBuf),
     /// Out-of-line `mod name;` whose `#[path]` target is unresolved (a
@@ -173,52 +178,14 @@ static SCAN_MEMO: Mutex<Option<ScanMemo>> = Mutex::new(None);
 /// second parse. The memo is keyed by the full text (equality, never a hash)
 /// and keeps only the tiny scan result plus the key; when the key budget is
 /// spent the memo starts over, so a long-lived editor process stays bounded.
-/// The stem directory a non-root, non-`mod.rs` declaring file contributes
-/// to an inline `#[path]` resolution: `src/foo.rs` resolves an inline
-/// literal below `foo/`, while a crate root (`lib.rs`, `main.rs`, a file
-/// directly under `tests`/`benches`/`examples` or `src/bin`), a `mod.rs`,
-/// contributes none (#20040). `None` when no stem applies.
-pub(crate) fn declaring_stem_prefix(file: &Path) -> Option<String> {
-    let file_name = file.file_name()?.to_str()?;
-    if matches!(file_name, "mod.rs" | "lib.rs" | "main.rs") {
-        return None;
-    }
-    let parent = file.parent()?;
-    let parent_name = parent.file_name().and_then(|name| name.to_str());
-    if matches!(parent_name, Some("tests" | "benches" | "examples")) {
-        return None;
-    }
-    if parent_name == Some("bin")
-        && parent
-            .parent()
-            .and_then(|grand| grand.file_name())
-            .and_then(|name| name.to_str())
-            == Some("src")
-    {
-        return None;
-    }
-    file.file_stem()?.to_str().map(str::to_string)
-}
-
-/// Like [`rust_module_tree_scan`], but for a known declaring file: an
-/// inline `#[path]` in a non-root file resolves below
-/// `<stem>/<inline>/`, not just `<inline>/` (#20040). A stem-prefixed scan
-/// is a function of text and stem, so it bypasses the text-only memo.
-pub(crate) fn rust_module_tree_scan_for_file(text: &str, file: &Path) -> RustModuleTreeScan {
-    match declaring_stem_prefix(file) {
-        Some(stem) => scan_module_tree(text, Some(&stem)),
-        None => rust_module_tree_scan(text),
-    }
-}
-
 pub(crate) fn rust_module_tree_scan(text: &str) -> RustModuleTreeScan {
     if text.len() > SCAN_MEMO_MAX_TEXT_BYTES {
-        return scan_module_tree(text, None);
+        return scan_module_tree(text);
     }
     if let Some(found) = scan_memo_lookup(text) {
         return found;
     }
-    let scan = scan_module_tree(text, None);
+    let scan = scan_module_tree(text);
     scan_memo_insert(text, &scan);
     scan
 }
@@ -256,7 +223,7 @@ fn module_disabled_in_every_build(node: &ra_ap_syntax::SyntaxNode) -> bool {
         })
 }
 
-fn scan_module_tree(text: &str, stem_prefix: Option<&str>) -> RustModuleTreeScan {
+fn scan_module_tree(text: &str) -> RustModuleTreeScan {
     #[cfg(test)]
     tests::UNCACHED_SCANS.with(|count| count.set(count.get() + 1));
     let Some(parse) = parse_clean_source_file(text) else {
@@ -289,25 +256,13 @@ fn scan_module_tree(text: &str, stem_prefix: Option<&str>) -> RustModuleTreeScan
             scan.items_complete = false;
             continue;
         };
-        let (inline, block_level) = inline_module_context(&module);
-        // An inline literal in a non-root file resolves below the stem too.
-        let inline_prefix = |target: &mut PathBuf| {
-            if !inline.is_empty() {
-                if let Some(stem) = stem_prefix {
-                    target.push(stem);
-                }
-                for part in &inline {
-                    target.push(part);
-                }
-            }
-        };
-        if block_level {
-            match path_target {
-                ModulePathTarget::Literal(path) if !path.contains('\\') => {
-                    let mut target = PathBuf::new();
-                    inline_prefix(&mut target);
-                    target.push(path);
-                    scan.edges.push(RustModuleTreeEdge::BlockPath(target));
+        let Some(inline) = enclosing_inline_modules(&module) else {
+            match (path_target, block_inline_modules(&module)) {
+                (ModulePathTarget::Literal(path), Some(inline)) if !path.contains('\\') => {
+                    scan.edges.push(RustModuleTreeEdge::BlockPath {
+                        inline,
+                        path: PathBuf::from(path),
+                    });
                 }
                 _ => {
                     scan.complete = false;
@@ -315,14 +270,14 @@ fn scan_module_tree(text: &str, stem_prefix: Option<&str>) -> RustModuleTreeScan
                 }
             }
             continue;
-        }
+        };
         match path_target {
             ModulePathTarget::Default => scan.edges.push(RustModuleTreeEdge::Default {
                 inline,
                 // `mod r#type;` resolves to `type.rs`.
                 name: name.text().trim_start_matches("r#").to_string(),
             }),
-            ModulePathTarget::Literal(path) => {
+            ModulePathTarget::Literal(path) if inline.is_empty() => {
                 // A backslash separates components on Windows and is a plain
                 // file-name character elsewhere, so which file the edge names
                 // depends on the build host: the edge is kept, but the scan
@@ -331,12 +286,24 @@ fn scan_module_tree(text: &str, stem_prefix: Option<&str>) -> RustModuleTreeScan
                     scan.complete = false;
                     scan.items_complete = false;
                 }
-                // rustc resolves the literal below the inline modules'
-                // directories, not beside the declaring file (#19984).
-                let mut target = PathBuf::new();
-                inline_prefix(&mut target);
-                target.push(path);
-                scan.edges.push(RustModuleTreeEdge::Path(target));
+                scan.edges
+                    .push(RustModuleTreeEdge::Path(PathBuf::from(path)));
+            }
+            ModulePathTarget::Literal(path) => {
+                // An item-level `#[path]` inside inline modules names a
+                // file below the directory those modules own (#19984). A
+                // backslash separates components only on Windows, so which
+                // file it names depends on the build host: the scan can no
+                // longer prove a file unreached then, as above.
+                if path.contains('\\') {
+                    scan.complete = false;
+                    scan.items_complete = false;
+                } else {
+                    scan.edges.push(RustModuleTreeEdge::InlinePath {
+                        inline,
+                        path: PathBuf::from(path),
+                    });
+                }
             }
             ModulePathTarget::Unknown => {
                 scan.complete = false;
@@ -608,31 +575,6 @@ fn introduced_path_literals(body: &[(SyntaxKind, String)], candidates: &mut Vec<
     introduced
 }
 
-/// The inline modules enclosing a declaration, outermost first, and whether
-/// it sits outside the item tree (a function body or other block). Inline
-/// names above a block still count: rustc resolves a block-level `#[path]`
-/// inside `mod m { fn f() { .. } }` below `m/` (#19984).
-pub(crate) fn inline_module_context(module: &ast::Module) -> (Vec<String>, bool) {
-    let mut names = Vec::new();
-    let mut block_level = false;
-    for ancestor in module.syntax().ancestors().skip(1) {
-        match ancestor.kind() {
-            SyntaxKind::SOURCE_FILE => break,
-            SyntaxKind::ITEM_LIST => {}
-            SyntaxKind::MODULE => {
-                if let Some(inline) = ast::Module::cast(ancestor)
-                    && let Some(name) = inline.name()
-                {
-                    names.push(name.text().trim_start_matches("r#").to_string());
-                }
-            }
-            _ => block_level = true,
-        }
-    }
-    names.reverse();
-    (names, block_level)
-}
-
 /// The inline modules enclosing an out-of-line declaration, outermost first,
 /// or `None` when the declaration sits outside the item tree (a function body
 /// or other block).
@@ -653,6 +595,37 @@ pub(crate) fn enclosing_inline_modules(module: &ast::Module) -> Option<Vec<Strin
         }
     }
     None
+}
+
+/// The inline modules enclosing a `mod` declaration that sits in a block (a
+/// function body, a `const` initializer), outermost first; empty when no
+/// inline module encloses the block. rustc resolves the declaration's
+/// `#[path]` below the directory those modules own (`mod m { fn f() {
+/// #[path = "x.rs"] mod x; } }` in a crate root loads `m/x.rs`).
+///
+/// `None` when an enclosing inline module is unnamed or carries an outer
+/// `#[path]` of its own, in any spelling: that attribute moves the directory,
+/// so this reading cannot place the target. The inner form
+/// (`mod m { #![path = "dir"] .. }`) is not read: the block is then placed
+/// below `m/`, where rustc loads nothing.
+pub(crate) fn block_inline_modules(module: &ast::Module) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for ancestor in module.syntax().ancestors().skip(1) {
+        if ancestor.kind() != SyntaxKind::MODULE {
+            continue;
+        }
+        let inline = ast::Module::cast(ancestor)?;
+        let attributes = inline
+            .attrs()
+            .map(|attr| attr.syntax().text().to_string())
+            .collect::<Vec<_>>();
+        if path_target_from_attributes(&attributes) != ModulePathTarget::Default {
+            return None;
+        }
+        names.push(inline.name()?.text().trim_start_matches("r#").to_string());
+    }
+    names.reverse();
+    Some(names)
 }
 
 #[cfg(test)]

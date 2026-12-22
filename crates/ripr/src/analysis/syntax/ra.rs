@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::module_tree::{declaring_stem_prefix, inline_module_context};
+use super::module_tree::{block_inline_modules, enclosing_inline_modules};
 
 use super::super::extract::ShadowAuthority;
 use super::super::extract::arrow_row_oracles_for_fn;
@@ -940,7 +940,7 @@ fn summarize_file_with_collectors(
     // below share spans of it instead of copying substrings.
     let shared_source: Arc<str> = Arc::from(text);
     let empty_invocations = super::owner_pin::empty_local_macro_invocation_ranges(source.syntax());
-    let module_declarations = module_declaration_facts(&source, &line_index, Some(path));
+    let module_declarations = module_declaration_facts(&source, &line_index);
     let mut functions = Vec::new();
     let mut tests = Vec::new();
     let mut file_returns = Vec::new();
@@ -1135,15 +1135,14 @@ fn summarize_file_with_collectors(
 /// role is granted from them):
 /// - inline `mod name { ... }` bodies — their members are classified by the
 ///   same-file cfg-test membership walk;
-/// - default `mod name;` inside an inline module stays on the inline walk;
-/// - literal `#[path] mod` inside an inline module is recorded with the
-///   inline modules' directories prepended to the literal, because rustc
-///   resolves it below those directories, not beside the declaring file
-///   (#19984); consumers then resolve it beside the declaring file as usual;
-/// - block modules (`fn f() { #[path = "..."] mod inner; }`, including a
-///   block inside an inline module) — recorded with
-///   [`ModuleDeclarationFact::block_level`] so downstream loaders refuse
-///   libtest credit (#19920), with the same inline-directory prefix.
+/// - out-of-line declarations that are items of an inline module — cross-file
+///   resolution through inline nesting has no producer yet.
+///
+/// A literal `#[path] mod` in a block (`fn f() { #[path = "..."] mod inner;
+/// }`) is recorded with [`ModuleDeclarationFact::block_level`], and with the
+/// inline modules around the block, so downstream readers refuse libtest
+/// credit for the file it names (#19920, #19984). It is dropped again when
+/// the item tree of the same source file loads that file too (#19985).
 ///
 /// The lexical fallback producer emits no module declarations at all: without
 /// a parse, the facts layer cannot see declarations, and guessing from line
@@ -1151,9 +1150,9 @@ fn summarize_file_with_collectors(
 fn module_declaration_facts(
     source: &SourceFile,
     line_index: &LineIndex,
-    declaring_file: Option<&Path>,
 ) -> Vec<ModuleDeclarationFact> {
     let mut declarations = Vec::new();
+    let mut item_level_nested_targets = BTreeSet::new();
     for module in source.syntax().descendants().filter_map(ast::Module::cast) {
         // Out-of-line only: `mod name;` carries no item list.
         if module.item_list().is_some() {
@@ -1170,35 +1169,52 @@ fn module_declaration_facts(
             .attrs()
             .map(|attr| attr.syntax().text().to_string())
             .collect::<Vec<_>>();
-        let mut path_target = path_target_from_attributes(&attributes);
-        let (inline, block_level) = inline_module_context(&module);
-        if block_level || !inline.is_empty() {
-            match &path_target {
-                // rustc resolves a literal `#[path]` below the enclosing
-                // inline modules' directories; store it with that prefix so
-                // every consumer resolving beside the declaring file lands
-                // on the file rustc loads (#19984).
-                ModulePathTarget::Literal(literal) => {
-                    if !inline.is_empty() {
-                        // A non-root declaring file contributes its stem
-                        // too: `src/foo.rs` loads `src/foo/m/x.rs` (#20040).
-                        let mut parts: Vec<&str> = Vec::new();
-                        let stem = declaring_file.and_then(declaring_stem_prefix);
-                        if let Some(stem) = &stem {
-                            parts.push(stem);
+        let path_target = path_target_from_attributes(&attributes);
+        let (block_level, block_inline) = match enclosing_inline_modules(&module) {
+            // A top-level item: the one shape composition grants a role from.
+            Some(inline) if inline.is_empty() => (false, Vec::new()),
+            // An item of an inline module. Not recorded; a literal `#[path]`
+            // there still names a file the item tree loads, which a
+            // block-level declaration of the same file must not hide.
+            Some(_) => {
+                // Counted only when the load is certain: no enclosing inline
+                // module moves the directory, and neither the declaration
+                // nor a module around it carries a `cfg` other than a plain
+                // `#[cfg(test)]`, which every libtest build satisfies.
+                if !declared_under_a_cfg(&module)
+                    && let Some(inline) = block_inline_modules(&module)
+                {
+                    match &path_target {
+                        ModulePathTarget::Literal(literal) => {
+                            item_level_nested_targets
+                                .extend(module_relative_target(&inline, literal));
                         }
-                        parts.extend(inline.iter().map(String::as_str));
-                        let mut prefixed = parts.join("/");
-                        prefixed.push('/');
-                        prefixed.push_str(literal);
-                        path_target = ModulePathTarget::Literal(prefixed);
+                        // `mod s;` loads `s.rs` or `s/mod.rs` there; rustc
+                        // refuses a module with both.
+                        ModulePathTarget::Default => {
+                            let stem = name.text().trim_start_matches("r#").to_string();
+                            item_level_nested_targets
+                                .extend(module_relative_target(&inline, &format!("{stem}.rs")));
+                            item_level_nested_targets
+                                .extend(module_relative_target(&inline, &format!("{stem}/mod.rs")));
+                        }
+                        ModulePathTarget::Unknown => {}
                     }
                 }
-                // Default/unknown declarations inside an inline module or a
-                // block stay off this fact list, as before.
-                ModulePathTarget::Default | ModulePathTarget::Unknown => continue,
+                continue;
             }
-        }
+            // In a block. Only a literal `#[path]` loads a file from there,
+            // and only when no enclosing inline module moves the directory.
+            None => {
+                if !matches!(path_target, ModulePathTarget::Literal(_)) {
+                    continue;
+                }
+                let Some(inline) = block_inline_modules(&module) else {
+                    continue;
+                };
+                (true, inline)
+            }
+        };
         declarations.push(ModuleDeclarationFact {
             name: name.text().to_string(),
             line,
@@ -1208,29 +1224,52 @@ fn module_declaration_facts(
             ),
             cfg_guard: simple_cfg_guard(&attributes),
             block_level,
+            block_inline,
         });
     }
-    // A block-level loader is redundant only when an item-level loader of
-    // the same file resolves to the same target; the same literal text can
-    // name different files once inline directories and `./`/`../` segments
-    // are applied, so compare resolved targets, not literals (#19984).
-    let item_level_path_targets = declarations
+    // A block-level declaration adds no loader to a file the item tree of
+    // this same source file also loads (#19985): the file then reads as it
+    // does without the block. The two are compared by the file they name,
+    // not by their spelling, because the same literal names different files
+    // at the top level and inside an inline module (#19984). A top-level
+    // literal that climbs out with `..` is compared by spelling alone.
+    let item_level_targets = declarations
         .iter()
         .filter(|declaration| !declaration.block_level)
         .filter_map(|declaration| match &declaration.path_target {
-            ModulePathTarget::Literal(literal) => Some(normalized_path_literal(literal)),
+            ModulePathTarget::Literal(literal) => Some(literal.clone()),
             ModulePathTarget::Default | ModulePathTarget::Unknown => None,
         })
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<Vec<_>>();
+    let top_level_targets = item_level_targets
+        .iter()
+        .filter_map(|literal| module_relative_target(&[], literal))
+        .collect::<BTreeSet<_>>();
+    let top_level_spellings = item_level_targets
+        .iter()
+        .map(|literal| normalized_path_literal(literal))
+        .collect::<BTreeSet<_>>();
     declarations.retain(|declaration| {
         if !declaration.block_level {
             return true;
         }
-        match &declaration.path_target {
-            ModulePathTarget::Literal(literal) => {
-                !item_level_path_targets.contains(&normalized_path_literal(literal))
+        let ModulePathTarget::Literal(literal) = &declaration.path_target else {
+            return true;
+        };
+        match module_relative_target(&declaration.block_inline, literal) {
+            // Below the module directory: every item-level target there is
+            // comparable. A top-level one is beside the file, which is the
+            // module directory only for a crate root, a `mod.rs` or a file
+            // loaded through `#[path]`; elsewhere the two differ and the
+            // block-level declaration is kept by the composition pass.
+            Some(target) if !declaration.block_inline.is_empty() => {
+                !item_level_nested_targets.contains(&target)
             }
-            ModulePathTarget::Default | ModulePathTarget::Unknown => true,
+            Some(target) => !top_level_targets.contains(&target),
+            None => {
+                !(declaration.block_inline.is_empty()
+                    && top_level_spellings.contains(&normalized_path_literal(literal)))
+            }
         }
     });
     declarations.sort_by(|left, right| left.line.cmp(&right.line).then(left.name.cmp(&right.name)));
@@ -1238,10 +1277,55 @@ fn module_declaration_facts(
     declarations
 }
 
+/// Whether the declaration, or an inline module around it, carries a `cfg`
+/// other than exactly `#[cfg(test)]`, or a `cfg_attr` that can add a `cfg`
+/// or a `path`. Read from the attribute's own name, so a `#[path]` whose
+/// file is called `cfg_helpers.rs` is not one.
+fn declared_under_a_cfg(module: &ast::Module) -> bool {
+    module
+        .syntax()
+        .ancestors()
+        .filter_map(ast::Module::cast)
+        .any(|enclosing| {
+            // Inner attributes (`#![cfg(..)]`) sit on the item list.
+            let inner = enclosing
+                .item_list()
+                .into_iter()
+                .flat_map(|items| items.attrs().collect::<Vec<_>>());
+            enclosing.attrs().chain(inner).any(|attr| {
+                let text = attr
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect::<String>()
+                    .replacen("#![", "#[", 1);
+                // The attribute's name is the identifier after `#[`.
+                let Some(body) = text.strip_prefix("#[") else {
+                    return true;
+                };
+                let name = body
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#'))
+                    .next()
+                    .unwrap_or_default();
+                match cfg_predicates::rust_ident_name(name) {
+                    "cfg" => text != "#[cfg(test)]",
+                    "cfg_attr" => {
+                        let rest = &body[name.len()..];
+                        rest.contains("cfg") || rest.contains("path")
+                    }
+                    // A name this cannot read may be either.
+                    "" => true,
+                    _ => false,
+                }
+            })
+        })
+}
+
 /// Lexically resolves `.` and `..` segments of a `/`-separated path literal,
 /// so two spellings of one target compare equal. A leading `..` that cannot
 /// be resolved lexically is kept, and a leading slash is kept so an absolute
-/// literal never compares equal to a relative one.
+/// literal never compares equal to a relative one (#20040).
 fn normalized_path_literal(literal: &str) -> String {
     let leading_slash = literal.starts_with(['/', '\\']);
     let mut parts: Vec<&str> = Vec::new();
@@ -1263,6 +1347,40 @@ fn normalized_path_literal(literal: &str) -> String {
     } else {
         parts.join("/")
     }
+}
+
+/// The file a literal `#[path]` names, relative to the directory the
+/// enclosing inline modules start from: the inline module names, then the
+/// literal, with `.` and `..` folded. `None` when the literal is absolute,
+/// spells a backslash or climbs above that directory.
+fn module_relative_target(inline: &[String], literal: &str) -> Option<PathBuf> {
+    if literal.contains('\\') {
+        return None;
+    }
+    let mut target = PathBuf::new();
+    let mut depth = 0usize;
+    for segment in inline {
+        target.push(segment);
+        depth += 1;
+    }
+    for component in Path::new(literal).components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => {
+                target.push(part);
+                depth += 1;
+            }
+            std::path::Component::ParentDir => {
+                if depth == 0 {
+                    return None;
+                }
+                target.pop();
+                depth -= 1;
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    (depth > 0).then_some(target)
 }
 
 /// Returns `(X, negated)` when the attributes contain exactly one cfg-like
@@ -1494,7 +1612,7 @@ pub(crate) fn module_path_targets(source: &str) -> Option<Vec<ModulePathTarget>>
     let parse = parse_clean_source_file(source)?;
     let line_index = LineIndex::new(source);
     Some(
-        module_declaration_facts(&parse.tree(), &line_index, None)
+        module_declaration_facts(&parse.tree(), &line_index)
             .into_iter()
             .map(|declaration| declaration.path_target)
             .collect(),

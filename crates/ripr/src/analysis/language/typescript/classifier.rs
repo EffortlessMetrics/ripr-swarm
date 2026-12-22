@@ -2926,7 +2926,7 @@ pub(crate) fn plain_changed_return<'t>(
 /// a returned expression there can be evaluated on the call arguments: the
 /// owner declares parameters, never reassigns one, and opens no nested
 /// function before the changed line.
-fn evaluable_return_lines(
+pub(crate) fn evaluable_return_lines(
     line: usize,
     owner: &TypeScriptOwner,
     workspace_root: Option<&Path>,
@@ -4927,7 +4927,7 @@ fn observed_wraps_owner_call(
 }
 
 /// The expression of a complete one-line `return <expression>;`.
-fn returned_line_expression(line_text: &str) -> Option<&str> {
+pub(crate) fn returned_line_expression(line_text: &str) -> Option<&str> {
     let expression = line_text
         .trim()
         .strip_prefix("return ")?
@@ -12779,9 +12779,8 @@ fn classify_resolved_owner_once(
             // #14817: every related call this rule reads omits the changed
             // default, so the new default runs on those calls: infection is
             // `yes`. A filling call the body-only reader cannot see would
-            // not undo that. The class stays as the ladder read it; no value is
-            // evaluated, so an exact assertion is not credited as
-            // discriminating the old and new default.
+            // not undo that. Unless #17065 value-aware witness credits the
+            // assertion, the class stays as the ladder read it.
             infection = Some(TsInfectionVerdict {
                 state: StageState::Yes,
                 shape: "default_applied",
@@ -12820,6 +12819,38 @@ fn classify_resolved_owner_once(
                 ),
             });
         }
+    }
+    // #17065: after `default_applied` infection, promote to `exposed` when
+    // value-aware evaluation shows the exact assertion tracks the old vs new
+    // default on every omitting call read here.
+    if static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && strongest_strength >= OracleStrength::Strong.rank()
+        && infection
+            .as_ref()
+            .is_some_and(|infection| infection.shape == "default_applied")
+        && let (Some(old), Some(source)) = (old_line_text, owner.source_text.as_deref())
+        && let Some(changed) = line.checked_sub(owner.start_line)
+        && let Some(binding) = super::unused_default_guard::changed_default_binding(
+            &owner.file,
+            source,
+            changed,
+            line_text,
+            old,
+        )
+        && ts_default_applied(&post_ladder_context)
+        && let Some(witness) = super::default_parameter_witness::ts_changed_default_value_witness(
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+            &binding,
+        )
+    {
+        verdict.class = ExposureClass::Exposed;
+        verdict.observe_state = StageState::Yes;
+        verdict.discriminate_state = StageState::Yes;
+        verdict.missing = vec![witness];
     }
     // #19164: the input can reach the changed fallback, but direct equality
     // on the call alone does not establish discrimination of that value.

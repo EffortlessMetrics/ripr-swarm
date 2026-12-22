@@ -75,6 +75,22 @@ index 1111111..2222222 100644
 ",
 };
 
+/// An owner taking a string, for arguments that spell the word `as` in text.
+const OVER_STR: Owner = Owner {
+    changed: "pub fn over(s: &str) -> bool {\n    s.len() >= 10\n}\n",
+    original: "pub fn over(s: &str) -> bool {\n    s.len() > 10\n}\n",
+    diff: "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn over(s: &str) -> bool {
+-    s.len() > 10
++    s.len() >= 10
+ }
+",
+};
+
 const OTHER_TOP: &str =
     "\nmod other {\n    pub fn over(q: u32) -> bool {\n        q > 10\n    }\n}\n";
 
@@ -941,6 +957,44 @@ fn refusals() -> Vec<Case> {
             "",
             "        assert_eq!(over(-1i64 as u32), true);",
         ),
+        // (#19606) a word `as` in a string never hides a real cast, and a
+        // comment keeps the raw reading.
+        case(
+            "e: cast beside a string that says as",
+            &OVER,
+            "",
+            "        assert_eq!(over((\"as\", -1i64 as u32).1), true);",
+        ),
+        case(
+            "e: cast after a comment that says as",
+            &OVER,
+            "",
+            "        assert_eq!(over(/* as */ -1i64 as u32), true);",
+        ),
+        case(
+            "e: cast after a comment holding a comma",
+            &OVER,
+            "",
+            "        assert_eq!(over(/* a, as */ -1i64 as u32), true);",
+        ),
+        case(
+            "e: cast of the length of a raw string that says as",
+            &OVER,
+            "",
+            "        assert_eq!(over(r\"a as b\".len() as u32 + 100), true);",
+        ),
+        case(
+            "e: cast hidden behind a comment holding a comma and a quote",
+            &OVER,
+            "",
+            "        assert_eq!(over(/* a, \" */ -1i64 as u32 /* \" */), true);",
+        ),
+        case(
+            "e: cast after a line comment holding a comma and a quote",
+            &OVER,
+            "",
+            "        assert_eq!(\n            over(\n                // a, \"\n                -1i64 as u32 // \"\n            ),\n            true\n        );",
+        ),
         // (f) the other operand of `&&` decides the result.
         case(
             "f: short-circuit operand decides",
@@ -1083,6 +1137,14 @@ fn controls() -> Vec<Case> {
             BOTH,
             FINISH,
             "        let finish = 3;\n        let _unused = finish;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        // (#19606) the confusing element is not what the refusal is for.
+        control(
+            "string argument that says as",
+            &OVER_STR,
+            BOTH,
+            "",
+            "        assert_eq!(over(\"sold as is\"), true);\n        assert_eq!(over(\"sold as i\"), false);",
         ),
     ]
 }

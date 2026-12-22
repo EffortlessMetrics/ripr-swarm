@@ -90,10 +90,7 @@ pub(crate) use macro_scope::{
     ImportedMacros, MacroScope, SPLICED_LINES, first_macro_call, generator_calls, macro_scope,
     splice_imported_macros,
 };
-pub(crate) use module_tree::{
-    RustModuleTreeEdge, RustModuleTreeScan, declaring_stem_prefix, rust_module_tree_scan,
-    rust_module_tree_scan_for_file,
-};
+pub(crate) use module_tree::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
 pub(crate) use name_scope::{
     NameScope, NameScopes, UseBinding, expansion_declares_items, file_exports_a_std_macro,
     fn_call_has_local_binding, function_type_param_names, function_with_name_scopes,

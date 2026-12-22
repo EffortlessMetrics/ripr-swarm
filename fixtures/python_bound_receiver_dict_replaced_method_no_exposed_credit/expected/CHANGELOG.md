@@ -25,3 +25,28 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_bound_receiver_dict_replaced_method_no_exposed_credit (3)
+
+Reason:
+RIPR-SPEC-0238: the related tests replace the method on their receiver, so the finding has no runnable repair target (#11058)
+
+Command:
+`cargo xtask goldens bless python_bound_receiver_dict_replaced_method_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — python_bound_receiver_dict_replaced_method_no_exposed_credit (4)
+
+Reason:
+RIPR-SPEC-0238: next step asks for a test bound to the changed class when no related test is (#19943)
+
+Command:
+`cargo xtask goldens bless python_bound_receiver_dict_replaced_method_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

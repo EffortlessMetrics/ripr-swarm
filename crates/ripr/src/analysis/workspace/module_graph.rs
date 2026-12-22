@@ -61,11 +61,7 @@ use super::source_role::SourceRoleContext;
 use crate::analysis::seam_cache::{
     MODULE_TREE_SCAN_CACHE_MAX_ENTRIES, RepoModuleTreeScanCache, module_tree_scan_key,
 };
-#[cfg(test)]
-use crate::analysis::syntax::rust_module_tree_scan;
-use crate::analysis::syntax::{
-    RustModuleTreeEdge, RustModuleTreeScan, declaring_stem_prefix, rust_module_tree_scan_for_file,
-};
+use crate::analysis::syntax::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
 
 /// Files one package walk may visit before it stops and reports itself
 /// incomplete.
@@ -888,7 +884,7 @@ impl EscapingReach {
             {
                 continue;
             }
-            let scan = scan_store(workspace_root).scan(&source, file);
+            let scan = scan_store(workspace_root).scan(&source);
             // Any unresolved construct (a dependency's item macro can expand
             // to `#[path = "../../b/src/x.rs"] mod x;` without spelling it)
             // leaves every verdict unknown.
@@ -898,8 +894,35 @@ impl EscapingReach {
             let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
             for edge in scan.edges {
                 match edge {
-                    RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::BlockPath(target) => {
+                    RustModuleTreeEdge::Path(target) => {
                         roots.push((lexical(&directory.join(target)), ChildAnchor::Directory));
+                    }
+                    RustModuleTreeEdge::InlinePath { inline, path } => {
+                        // An item-level loader's target is one file: seed
+                        // the base the declaring file's layout names
+                        // (#19984), not both, or a decoy at the other base
+                        // would block every orphan verdict for it.
+                        let anchor = if inline.is_empty() {
+                            ChildAnchor::Directory
+                        } else {
+                            inline_seed_anchor(file)
+                        };
+                        for target in block_path_targets(file, &directory, anchor, &inline, &path) {
+                            roots.push((target, ChildAnchor::Directory));
+                        }
+                    }
+                    RustModuleTreeEdge::BlockPath { inline, path } => {
+                        // This scan does not know how the file is loaded, so
+                        // a block inside an inline module seeds both places
+                        // its directory can be (#19984).
+                        let anchor = if inline.is_empty() {
+                            ChildAnchor::Directory
+                        } else {
+                            ChildAnchor::Included
+                        };
+                        for target in block_path_targets(file, &directory, anchor, &inline, &path) {
+                            roots.push((target, ChildAnchor::Directory));
+                        }
                     }
                     RustModuleTreeEdge::Include(target) => {
                         roots.push((lexical(&directory.join(target)), ChildAnchor::Included));
@@ -2179,9 +2202,37 @@ impl PackageWalk {
                         pending.extend(default_module_files(base, &inline, &name));
                     }
                 }
-                RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::BlockPath(target) => {
+                RustModuleTreeEdge::Path(target) => {
                     self.seen_load_edge = true;
                     pending.push((lexical(&directory.join(target)), ChildAnchor::Directory));
+                }
+                RustModuleTreeEdge::BlockPath { inline, path } => {
+                    self.seen_load_edge = true;
+                    // A block inside an inline module of an `include!`d
+                    // fragment reaches nothing here. The fragment need not
+                    // be an indexed Rust file, and then no declaration fact
+                    // marks the load as block-level; reaching the target
+                    // would read its tests as an ordinary module's, which
+                    // libtest never runs (#19984).
+                    if anchor == ChildAnchor::Included && !inline.is_empty() {
+                        continue;
+                    }
+                    for target in block_path_targets(&file, &directory, anchor, &inline, &path) {
+                        pending.push((target, ChildAnchor::Directory));
+                    }
+                }
+                RustModuleTreeEdge::InlinePath { inline, path } => {
+                    self.seen_load_edge = true;
+                    // An item-level `#[path]` inside an inline module of
+                    // an `include!`d fragment resolves against the
+                    // including module, which this walk does not place, so
+                    // it reaches nothing here (as `BlockPath` above).
+                    if anchor == ChildAnchor::Included && !inline.is_empty() {
+                        continue;
+                    }
+                    for target in block_path_targets(&file, &directory, anchor, &inline, &path) {
+                        pending.push((target, ChildAnchor::Directory));
+                    }
                 }
                 RustModuleTreeEdge::Include(target) => {
                     self.seen_load_edge = true;
@@ -2399,6 +2450,61 @@ fn shared_plain_prefix_len(left: &[u8], right: &[u8]) -> usize {
     shared
 }
 
+/// The files a block-level or inline-module `#[path = "<path>"] mod` in
+/// `file` can load (#19984). Outside an inline module the path is read
+/// beside the file.
+/// Inside `mod a { mod b { .. } }` rustc reads it below the directory those
+/// modules own, `<module directory>/a/b/`, where the module directory is the
+/// one the file's default children live in. An `include!`d fragment has two
+/// possible module directories, so both targets are named.
+fn block_path_targets(
+    file: &Path,
+    directory: &Path,
+    anchor: ChildAnchor,
+    inline: &[String],
+    path: &Path,
+) -> Vec<PathBuf> {
+    if inline.is_empty() {
+        return vec![lexical(&directory.join(path))];
+    }
+    child_bases(file, directory, anchor)
+        .into_iter()
+        .map(|base| {
+            let base = inline.iter().fold(base, |base, segment| base.join(segment));
+            lexical(&base.join(path))
+        })
+        .collect()
+}
+
+/// The anchor the escaping scan seeds an `InlinePath` edge of `file`
+/// from. That scan does not know how the file is loaded, so it reads the
+/// layout: a crate root, a `mod.rs`, a `src/bin` file or a file directly
+/// in a target directory owns its directory, and an ordinary module file
+/// owns its stem directory (#19984). A `#[path]`-loaded file looks
+/// ordinary here and seeds the stem base; a package walk that loads such
+/// a file still resolves its beside-file target with the right anchor.
+fn inline_seed_anchor(file: &Path) -> ChildAnchor {
+    let file_name = file.file_name().and_then(|name| name.to_str());
+    if matches!(
+        file_name,
+        Some("mod.rs" | "lib.rs" | "main.rs" | "build.rs")
+    ) {
+        return ChildAnchor::Directory;
+    }
+    let parent = file.parent().unwrap_or_else(|| Path::new(""));
+    let parent_name = parent.file_name().and_then(|name| name.to_str());
+    let grandparent_name = parent
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str());
+    if matches!(parent_name, Some("tests" | "benches" | "examples"))
+        || (parent_name == Some("bin") && grandparent_name == Some("src"))
+    {
+        return ChildAnchor::Directory;
+    }
+    ChildAnchor::Stem
+}
+
 /// The directories a file's default `mod name;` children resolve under.
 fn child_bases(file: &Path, directory: &Path, anchor: ChildAnchor) -> Vec<PathBuf> {
     let stem_dir = file
@@ -2456,21 +2562,15 @@ impl ScanStore {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn scan(&self, text: &str, file: &Path) -> RustModuleTreeScan {
-        // A stem-prefixed scan depends on the declaring file too, so its
-        // cache key names the stem; the text-only disk bundle stays valid
-        // for the unprefixed key (#20040).
-        let key = match declaring_stem_prefix(file) {
-            Some(stem) => format!("{}|stem:{stem}", module_tree_scan_key(text)),
-            None => module_tree_scan_key(text),
-        };
+    fn scan(&self, text: &str) -> RustModuleTreeScan {
+        let key = module_tree_scan_key(text);
         {
             let state = self.state();
             if let Some(found) = state.used.get(&key).or_else(|| state.loaded.get(&key)) {
                 return found.clone();
             }
         }
-        let scan = rust_module_tree_scan_for_file(text, file);
+        let scan = rust_module_tree_scan(text);
         let mut state = self.state();
         // A write that keeps failing must not let this run's scans grow
         // without bound; past the cap the scan is simply not kept.
@@ -2540,9 +2640,7 @@ enum ModuleRead {
 
 fn read_module(workspace_root: &Path, file: &Path) -> ModuleRead {
     match read_source(workspace_root, file) {
-        SourceRead::Text(source) => {
-            ModuleRead::Scanned(scan_store(workspace_root).scan(&source, file))
-        }
+        SourceRead::Text(source) => ModuleRead::Scanned(scan_store(workspace_root).scan(&source)),
         SourceRead::Absent => ModuleRead::Absent,
         SourceRead::Unreadable => ModuleRead::Unreadable,
     }
