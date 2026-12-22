@@ -1,5 +1,8 @@
-//! #19948: sibling-module withhold stands down when the rival method forwards
-//! to the owner, and stays for a closed non-forwarding rival body (#19641).
+//! #19948: a test that calls `demo::b::C::check(..)` is a test of the changed
+//! `a::C::check` when `b`'s method only passes its arguments on to it. Any
+//! other body keeps the credit withheld (#19641), also when it spells a call
+//! of the owner: the call may name another item, never run, take another
+//! input, or have its result dropped.
 
 use ripr::domain::RelationReason;
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
@@ -35,8 +38,12 @@ impl Drop for Scratch {
     }
 }
 
+/// The predicate finding on `a`'s comparison and its test's relation, with
+/// `lib` appended to `mod a` in `src/lib.rs`, the `files` beside it, and the
+/// one test in `tests/t.rs` or in a `#[cfg(test)]` module of the library.
 fn check_owner(
     lib: &str,
+    files: &[(&str, &str)],
     test_body: &str,
     integration: bool,
 ) -> Result<(ExposureClass, Vec<Option<RelationReason>>), String> {
@@ -53,6 +60,9 @@ fn check_owner(
         &root.0.join("Cargo.toml"),
         "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
     )?;
+    for (path, text) in files {
+        write(&root.0.join(path), text)?;
+    }
     let mut source = String::from(MODULE_A);
     source.push_str(lib);
     write(&root.0.join("src/lib.rs"), &source)?;
@@ -92,169 +102,322 @@ fn check_owner(
     Ok((finding.class, relations))
 }
 
-const CLOSED_RIVAL: &str = "pub mod b {
+const OWNER_CALL: &str = "super::a::C::check";
+
+/// `pub mod b` with `items` beside a `C` whose `check(qty)` has `body`.
+fn sibling(items: &str, body: &str) -> String {
+    format!(
+        "pub mod b {{
+{items}
     pub struct C;
 
-    impl C {
-        pub fn check(qty: u32) -> bool {
-            qty > 99
-        }
-    }
+    impl C {{
+        pub fn check(qty: u32) -> bool {{
+            {body}
+        }}
+    }}
+}}
+"
+    )
 }
-";
 
-const FORWARD_SUPER: &str = "pub mod b {
-    pub struct C;
-
-    impl C {
-        pub fn check(qty: u32) -> bool {
-            super::a::C::check(qty)
-        }
-    }
-}
-";
-
-const FORWARD_FREE_FN: &str = "pub mod b {
-    fn forward(qty: u32) -> bool {
-        super::a::C::check(qty)
+/// A module whose every item answers `qty > 99` and never runs the owner.
+const MODULE_Z: &str = "pub mod z {
+    pub fn forward(qty: u32) -> bool {
+        qty > 99
     }
 
-    pub struct C;
+    pub mod a {
+        pub struct C;
 
-    impl C {
-        pub fn check(qty: u32) -> bool {
-            forward(qty)
-        }
-    }
-}
-";
-
-const FORWARD_CLOSURE: &str = "pub mod b {
-    pub struct C;
-
-    impl C {
-        pub fn check(qty: u32) -> bool {
-            let call = |q: u32| super::a::C::check(q);
-            call(qty)
-        }
-    }
-}
-";
-
-const FORWARD_FILE_MODULE: &str = "pub mod b {
-    mod inner {
-        pub fn forward(qty: u32) -> bool {
-            super::super::a::C::check(qty)
-        }
-    }
-
-    pub struct C;
-
-    impl C {
-        pub fn check(qty: u32) -> bool {
-            inner::forward(qty)
-        }
-    }
-}
-";
-
-const NON_FORWARDING_IF: &str = "pub mod b {
-    pub struct C;
-
-    impl C {
-        pub fn check(qty: u32) -> bool {
-            if qty > 0 {
+        impl C {
+            pub fn check(qty: u32) -> bool {
                 qty > 99
-            } else {
-                false
             }
         }
     }
 }
 ";
 
-const FORWARD_CFG: &str = "pub mod b {
+const FORWARD_FN: &str = "    pub fn forward(qty: u32) -> bool { super::a::C::check(qty) }";
+
+/// Both tests fail when `a`'s `>` becomes `>=`: `b` hands `10` on and hands
+/// the answer back.
+#[test]
+fn a_method_that_only_forwards_to_the_owner_keeps_the_direct_relation() -> Result<(), String> {
+    let in_file = |items: &str, body: &str| (sibling(items, body), Vec::new());
+    let cases = [
+        ("super path", in_file("", "super::a::C::check(qty)")),
+        ("crate path", in_file("", "crate::a::C::check(qty)")),
+        (
+            "imported module",
+            in_file("    use super::a;", "a::C::check(qty)"),
+        ),
+        (
+            "renamed type",
+            in_file("    use super::a::C as A;", "A::check(qty)"),
+        ),
+        ("free fn", in_file(FORWARD_FN, "forward(qty)")),
+        (
+            "fn of an inner module",
+            in_file(
+                "    mod inner {
+        pub fn forward(q: u32) -> bool { super::super::a::C::check(q) }
+    }",
+                "inner::forward(qty)",
+            ),
+        ),
+        (
+            "imported fn",
+            (
+                format!(
+                    "{}pub mod h {{\n{FORWARD_FN}\n}}\n",
+                    sibling("    use super::h::forward;", "forward(qty)")
+                ),
+                Vec::new(),
+            ),
+        ),
+        (
+            "file module",
+            (
+                "pub mod b;\n".to_string(),
+                vec![(
+                    "src/b.rs",
+                    "pub struct C;
+
+impl C {
+    #[inline]
+    pub fn check(qty: u32) -> bool {
+        super::a::C::check(qty)
+    }
+}
+",
+                )],
+            ),
+        ),
+    ];
+    for (label, (lib, files)) in &cases {
+        for (test, integration) in [
+            ("assert_eq!(demo::b::C::check(10), false);", true),
+            ("assert_eq!(crate::b::C::check(10), false);", false),
+        ] {
+            let (class, relations) = check_owner(lib, files, test, integration)?;
+            assert_eq!(
+                (class, relations),
+                (
+                    ExposureClass::Exposed,
+                    vec![Some(RelationReason::DirectOwnerCall)]
+                ),
+                "{label}: {test}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn assert_withheld(label: &str, lib: &str, test: &str) -> Result<(), String> {
+    let (class, relations) = check_owner(lib, &[], test, true)?;
+    assert_eq!(
+        (class, relations),
+        (
+            ExposureClass::ReachableUnrevealed,
+            vec![Some(RelationReason::WeakTokenSubstring)]
+        ),
+        "{label}"
+    );
+    Ok(())
+}
+
+/// Each test passes with `a`'s `>` and with its `>=`, though every body but
+/// the first two spells a call that looks like one of the owner.
+#[test]
+fn a_method_that_does_not_pass_the_owners_answer_on_stays_withheld() -> Result<(), String> {
+    let owner_call = |rest: &str| rest.replace("OWNER", OWNER_CALL);
+    let answers_false = [
+        ("closed body", "", "qty > 99"),
+        ("control flow", "", "if qty > 0 { qty > 99 } else { false }"),
+        // The path names something else.
+        (
+            "nested module of the owner's name",
+            "    mod a {
+        pub struct C;
+        impl C { pub fn check(qty: u32) -> bool { qty > 99 } }
+    }",
+            "a::C::check(qty)",
+        ),
+        (
+            "other module under the owner's name",
+            "    use super::z as a;",
+            "a::C::check(qty)",
+        ),
+        (
+            "glob that supplies the owner's module name",
+            "    use super::z::*;",
+            "a::C::check(qty)",
+        ),
+        (
+            "gated import",
+            "    #[cfg(any())]
+    use super::a;
+    #[cfg(all())]
+    use super::z as a;",
+            "a::C::check(qty)",
+        ),
+        (
+            "path that ends like the owner's",
+            "",
+            "super::z::a::C::check(qty)",
+        ),
+        (
+            "helper of another module",
+            FORWARD_FN,
+            "super::z::forward(qty)",
+        ),
+        (
+            "local that shadows the helper",
+            FORWARD_FN,
+            "let forward = |q: u32| q > 99; forward(qty)",
+        ),
+        (
+            "helper of an inner module",
+            "    pub mod inner {
+        pub fn forward(q: u32) -> bool { super::super::a::C::check(q) }
+    }
+    fn forward(q: u32) -> bool { q > 99 }",
+            "forward(qty)",
+        ),
+        (
+            "gated helper",
+            "    #[cfg(any())]
+    fn forward(q: u32) -> bool { super::a::C::check(q) }
+    #[cfg(all())]
+    fn forward(q: u32) -> bool { q > 99 }",
+            "forward(qty)",
+        ),
+        // The owner never runs for this input.
+        (
+            "closure nothing calls",
+            "",
+            "let _f = |q: u32| OWNER(q); qty > 99",
+        ),
+        (
+            "nested fn nothing calls",
+            "",
+            "fn inner(q: u32) -> bool { super::a::C::check(q) } qty > 99",
+        ),
+        (
+            "dead branch",
+            "",
+            "if false { return OWNER(qty); } qty > 99",
+        ),
+        (
+            "statement compiled out",
+            "",
+            "#[cfg(any())] return OWNER(qty); qty > 99",
+        ),
+        (
+            "early return",
+            "",
+            "if qty < 50 { return false; } OWNER(qty)",
+        ),
+        (
+            "other match arm",
+            "",
+            "match qty { 10 => false, _ => OWNER(qty) }",
+        ),
+        (
+            "other branch",
+            "",
+            "if qty > 0 { qty > 99 } else { OWNER(qty) }",
+        ),
+        ("short circuit", "", "qty > 99 && OWNER(qty)"),
+        // The owner runs, but its answer is dropped or its input is another.
+        ("dropped result", "", "let _ = OWNER(qty); qty > 99"),
+        (
+            "result only branched on",
+            "",
+            "if OWNER(qty) { let _n = 1; } qty > 99",
+        ),
+        ("constant argument", "", "OWNER(5) && qty > 99"),
+    ];
+    for (label, items, body) in answers_false {
+        let lib = format!("{}{MODULE_Z}", sibling(items, &owner_call(body)));
+        assert_withheld(label, &lib, "assert_eq!(demo::b::C::check(10), false);")?;
+    }
+    for (label, body) in [
+        ("shifted argument", "OWNER(qty + 5)"),
+        ("rebound parameter", "let qty = qty + 5; OWNER(qty)"),
+    ] {
+        let lib = sibling("", &owner_call(body));
+        assert_withheld(label, &lib, "assert_eq!(demo::b::C::check(10), true);")?;
+    }
+    Ok(())
+}
+
+/// The call may run another function than the forwarding method: a trait's,
+/// because the method is private or compiled out.
+#[test]
+fn a_forwarding_method_the_call_does_not_reach_stays_withheld() -> Result<(), String> {
+    for (label, gate, visibility) in [
+        ("private method", "", ""),
+        ("gated impl", "#[cfg(any())]", "pub "),
+    ] {
+        let lib = format!(
+            "pub trait Check {{
+    fn check(qty: u32) -> bool {{
+        qty > 99
+    }}
+}}
+
+pub mod b {{
     pub struct C;
 
-    #[cfg(any())]
-    impl C {
-        pub fn check(qty: u32) -> bool {
-            qty > 99
-        }
-    }
-
-    #[cfg(not(any()))]
-    impl C {
-        pub fn check(qty: u32) -> bool {
+    {gate}
+    impl C {{
+        {visibility}fn check(qty: u32) -> bool {{
             super::a::C::check(qty)
-        }
+        }}
+    }}
+
+    impl super::Check for C {{}}
+}}
+"
+        );
+        assert_withheld(
+            label,
+            &lib,
+            "use demo::Check as _;\n    assert_eq!(demo::b::C::check(10), false);",
+        )?;
     }
-}
-";
-
-#[test]
-fn non_forwarding_control_flow_sibling_still_withholds_credit() -> Result<(), String> {
-    let (class, relations) = check_owner(
-        NON_FORWARDING_IF,
-        "assert_eq!(demo::b::C::check(10), false);",
-        true,
-    )?;
-    assert_eq!(relations, vec![Some(RelationReason::WeakTokenSubstring)]);
-    assert_ne!(class, ExposureClass::Exposed);
     Ok(())
 }
 
+/// These tests do notice the change, but the body is outside the form that is
+/// read, so the credit stays withheld (#19948 residuals).
 #[test]
-fn closed_sibling_rival_still_withholds_credit() -> Result<(), String> {
-    let (class, relations) = check_owner(
-        CLOSED_RIVAL,
-        "assert_eq!(demo::b::C::check(10), false);",
-        true,
-    )?;
-    assert_eq!(relations, vec![Some(RelationReason::WeakTokenSubstring)]);
-    assert_ne!(class, ExposureClass::Exposed);
-    Ok(())
-}
-
-#[test]
-fn forwarding_sibling_restores_direct_owner_credit() -> Result<(), String> {
-    for (label, lib) in [
-        ("super path", FORWARD_SUPER),
-        ("free fn", FORWARD_FREE_FN),
-        ("closure", FORWARD_CLOSURE),
-        ("file module", FORWARD_FILE_MODULE),
-        ("cfg sibling impl", FORWARD_CFG),
+fn a_forward_outside_the_read_form_stays_withheld() -> Result<(), String> {
+    for (label, items, body) in [
+        (
+            "called closure",
+            "",
+            "let call = |q: u32| super::a::C::check(q); call(qty)",
+        ),
+        (
+            "fn pointer",
+            "    const F: fn(u32) -> bool = super::a::C::check;",
+            "F(qty)",
+        ),
+        (
+            "live branch",
+            "",
+            "if qty > 0 { super::a::C::check(qty) } else { false }",
+        ),
     ] {
-        let (class, relations) =
-            check_owner(lib, "assert_eq!(demo::b::C::check(10), false);", true)?;
-        assert_eq!(
-            relations,
-            vec![Some(RelationReason::DirectOwnerCall)],
-            "{label}"
-        );
-        if label == "cfg sibling impl" {
-            assert!(
-                matches!(class, ExposureClass::Exposed | ExposureClass::WeaklyExposed),
-                "cfg sibling impl: {class:?}"
-            );
-        } else {
-            assert_eq!(class, ExposureClass::Exposed, "{label}");
-        }
-        let (class, relations) =
-            check_owner(lib, "assert_eq!(crate::b::C::check(10), false);", false)?;
-        assert_eq!(
-            relations,
-            vec![Some(RelationReason::DirectOwnerCall)],
-            "unit {label}"
-        );
-        if label == "cfg sibling impl" {
-            assert!(
-                matches!(class, ExposureClass::Exposed | ExposureClass::WeaklyExposed),
-                "unit cfg sibling impl: {class:?}"
-            );
-        } else {
-            assert_eq!(class, ExposureClass::Exposed, "unit {label}");
-        }
+        assert_withheld(
+            label,
+            &sibling(items, body),
+            "assert_eq!(demo::b::C::check(10), false);",
+        )?;
     }
     Ok(())
 }
