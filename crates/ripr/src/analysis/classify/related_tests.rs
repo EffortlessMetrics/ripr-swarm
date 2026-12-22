@@ -2440,8 +2440,10 @@ pub(super) fn order_related(
 /// #5334: the tests that only a helper-built value connects to the changed
 /// function: they call no function of the chain by name, and format the value
 /// of a `fmt` hop only through the helper typing. Such a test is reach
-/// evidence only, so no effect observer of it is credited: `fmt` may take a
-/// branch that never calls the changed function.
+/// evidence only, so it confirms no observation: `fmt` may take a branch that
+/// never calls the changed function. A `fmt` hop's own name is not counted
+/// as a call of the chain: a bare `fmt(..)` names any impl's method. Another
+/// same-named call keeps the ordinary reading, as a name relation does.
 pub(in crate::analysis) fn helper_value_only_tests<'t>(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -2475,7 +2477,11 @@ pub(in crate::analysis) fn helper_value_only_tests<'t>(
         .map(|(test, _)| *test)
         .filter(|test| {
             !test.calls.iter().any(|call| {
-                call.name == owner.name || chain.hops.iter().any(|hop| call.name == hop.caller.name)
+                call.name == owner.name
+                    || chain.hops.iter().any(|hop| {
+                        call.name == hop.caller.name
+                            && !fmt_dispatch::is_fmt_dispatch_owner(&hop.caller)
+                    })
             }) && !entries.iter().any(|(caller, ids, context)| {
                 fmt_dispatch::test_dispatches_to_fmt(test, caller, ids, context)
             }) && entries.iter().any(|(caller, ids, context)| {

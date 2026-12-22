@@ -166,6 +166,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// the changed effect writes (`EffectStateCarrier::admits`). Consulted
     /// only for effect families after `effect_observer_confirms`.
     pub(in crate::analysis) effect_state_carried: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #5334: the only relation of this test to the change is a helper-built
+    /// value it formats. It is reach evidence: none of its assertions
+    /// confirms observation, pins the owner, or rises above weak.
+    pub(in crate::analysis) reach_only: &'a dyn Fn(&TestSummary) -> bool,
     /// RIPR-SPEC-0040 builder override (#6613): whether the owner type's
     /// method `(type, setter, field)` plainly stores its argument in the
     /// field (`builder_override::setter_plainly_writes`). Only a verified
@@ -299,6 +303,7 @@ fn reveal_evidence_closed_constant(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            reach_only: &|_| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -361,6 +366,7 @@ fn reveal_evidence_with_exit(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            reach_only: &|_| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -443,6 +449,7 @@ fn reveal_evidence_proximity_reach_pinning(
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
+            reach_only: &|_| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -604,6 +611,12 @@ pub(in crate::analysis) fn reveal_outcome(
             Confidence::Medium,
             ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
         )
+    } else if analysis.strongest_reach_only {
+        StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            HELPER_VALUE_REACH_ONLY,
+        )
     } else if needs_token_confirmation(&probe.family)
         && analysis.matched_any
         && !analysis.observation_unverified
@@ -671,6 +684,10 @@ const BUILDER_OVERRIDE_UNOBSERVED_SUMMARY: &str = "Discriminator unconfirmed: th
 
 const PROXIMITY_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: no assertion in a test that calls or otherwise reaches this function names the changed arm; a test that only shares its file or module, and calls nothing that reaches the function, cannot confirm the arm (observation_unverified)";
 
+/// #5334: the wording when the best related assertion is in a test that
+/// reaches the change only by formatting a helper-built value.
+const HELPER_VALUE_REACH_ONLY: &str = "Discriminator unconfirmed: the related test reaches this change only by formatting a helper-built value, which does not show which branches run, so its assertions cannot confirm the change (observation_unverified)";
+
 /// #14206: the wording when the best related assertion calls the changed
 /// function but its compared value does not carry the call's result.
 const OWNER_VALUE_MASKED: &str = "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)";
@@ -713,6 +730,9 @@ struct RevealAssertionAnalysis {
     /// #14206: the selected oracle is an assertion that calls the owner and
     /// discards or masks the call's value before comparing.
     strongest_owner_value_masked: bool,
+    /// #5334: the selected oracle is in a test connected to the change only
+    /// through a helper-built value.
+    strongest_reach_only: bool,
     /// True when a matched assertion's only confirming tokens were struct
     /// fields the test overwrote on the owner's result before reading them
     /// (`builder_override`, #6613). Names the downgrade only; the class is
@@ -4919,6 +4939,7 @@ fn analyze_related_assertions(
     let mut strongest_kind = OracleKind::Unknown;
     let mut strongest_proximity_only = false;
     let mut strongest_observation_confirmed = false;
+    let mut strongest_reach_only = false;
     let mut matched_any = false;
     let mut owner_pin_credited = false;
     let mut removed_variant_pin_credited = false;
@@ -5001,6 +5022,9 @@ fn analyze_related_assertions(
             && !invokes_opaque_macro(&test.body)
             && !(return_admission.proximity_may_reach_owner)(test);
         let credits_oracle = credits(*reason) && !unrelated_proximity;
+        // #5334: one gate for every confirmation route below (token, effect
+        // observer, field or argument read, pin, raised strength).
+        let reach_only = (return_admission.reach_only)(test);
         // #18943: `proximity_may_reach_owner` stays true for any unindexed
         // lowercase call (`units.len()`), so a same-file test calling no
         // indexed function still credits strength above. Its shared token
@@ -5822,10 +5846,13 @@ fn analyze_related_assertions(
             // that matched, from a test that may supply the oracle, with the
             // pin surviving the reveal-side defeats. The missing-field
             // cleanup in `ClassifiedProbeEvidence::gather` reads this.
-            removed_variant_pin_credited |=
-                matched && credits_oracle && assertion_context.removed_variant_selected;
+            removed_variant_pin_credited |= matched
+                && credits_oracle
+                && !reach_only
+                && assertion_context.removed_variant_selected;
             owner_pin_credited |= matched
                 && credits_oracle
+                && !reach_only
                 && !self_computed
                 && owner_return_pin_holds(
                     &match_context,
@@ -5836,6 +5863,7 @@ fn analyze_related_assertions(
                 );
             fixture_receiver_credited |= matched
                 && credits_oracle
+                && !reach_only
                 && !self_computed
                 && owner_return_pin_holds(
                     &match_context,
@@ -5946,6 +5974,7 @@ fn analyze_related_assertions(
                     matches!(probe.family, ProbeFamily::SideEffect)
                         && (return_admission.self_copy_comparison_admitted)(test, assertion);
                 let observation_confirmed = !self_computed
+                    && !reach_only
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
                     && (implicit_observer != Some(false)
@@ -6048,7 +6077,9 @@ fn analyze_related_assertions(
                 relative_strength = self_computed_cap(relative_strength, self_computed);
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.
-                if owner_value_masked && relative_strength.rank() > OracleStrength::Weak.rank() {
+                if (owner_value_masked || reach_only)
+                    && relative_strength.rank() > OracleStrength::Weak.rank()
+                {
                     relative_strength = OracleStrength::Weak;
                 }
                 // Keep strength, kind, and confirmation on one assertion.
@@ -6056,14 +6087,15 @@ fn analyze_related_assertions(
                 // one regardless of encounter order; a weaker oracle cannot.
                 if relative_strength.rank() > strongest.rank()
                     || (relative_strength.rank() == strongest.rank()
-                        && observation_confirmed
-                        && !strongest_observation_confirmed)
+                        && ((observation_confirmed && !strongest_observation_confirmed)
+                            || (strongest_reach_only && !reach_only)))
                 {
                     strongest = relative_strength.clone();
                     strongest_kind = assertion.kind.clone();
                     strongest_proximity_only = is_proximity_only(*reason);
                     strongest_observation_confirmed = observation_confirmed;
                     strongest_owner_value_masked = owner_value_masked;
+                    strongest_reach_only = reach_only;
                 }
                 related.push(RelatedTest {
                     name: test.name.clone(),
@@ -6075,6 +6107,7 @@ fn analyze_related_assertions(
                     relation_reason,
                     relation_confidence,
                     miss: (owner_value_masked
+                        || reach_only
                         || ((!effect_kind_confirms || return_admission.owner_return_pin_required)
                             && !observation_confirmed
                             && (return_admission.owner_return_pin_required
@@ -6139,6 +6172,7 @@ fn analyze_related_assertions(
         proximity_confirmation_withheld,
         proximity_token_withheld: proximity_token_named_expression,
         strongest_owner_value_masked,
+        strongest_reach_only,
         override_defeated,
     }
 }

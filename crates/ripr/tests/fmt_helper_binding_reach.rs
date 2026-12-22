@@ -624,3 +624,141 @@ fn a_reexported_module_type_is_the_owner_type() -> Result<(), String> {
     assert!(files.relates()?);
     Ok(())
 }
+
+/// `fmt` hands the value to `pad`, which writes it after `body`.
+fn padding_lib(body: &str) -> String {
+    format!(
+        "{}
+fn pad(formatter: &mut fmt::Formatter, major: u64) -> fmt::Result {{
+{body}    write!(formatter, \"{{}}\", major)
+}}
+",
+        LIB.replace(
+            "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
+            "        pad(formatter, self.major)\n",
+        )
+    )
+}
+
+/// The findings of a diff that deletes `deleted`, which stood before the line
+/// `following` of `lib`.
+fn read_deletion(
+    lib: &str,
+    deleted: &str,
+    following: &str,
+    body: &str,
+) -> Result<Vec<Finding>, String> {
+    let mut files = Files::with_test(&format!("#[test]\nfn {TEST_NAME}() {{\n{body}}}\n"));
+    for (name, text) in &mut files.0 {
+        if name == "src/lib.rs" {
+            *text = lib.to_string();
+        }
+    }
+    let repo = TempRepo::create_changing(&files.0, deleted, following)?;
+    let line = repo.changed_line;
+    std::fs::write(
+        repo.root.join("diff.patch"),
+        format!(
+            "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -{line},2 +{line},1 @@
+-{deleted} {following}"
+        ),
+    )
+    .map_err(|error| format!("write diff failed: {error}"))?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    Ok(output.findings)
+}
+
+/// Reach only: the helper value relates the test, and no finding of the
+/// change reads `exposed` through any assertion it makes.
+fn assert_reach_only(findings: &[Finding]) {
+    assert!(
+        findings.iter().any(|finding| finding
+            .related_tests
+            .iter()
+            .any(|test| test.name == TEST_NAME)),
+        "premise: the helper value relates the test: {findings:?}"
+    );
+    for finding in findings {
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "a helper-built value confirms nothing: {finding:?}"
+        );
+    }
+}
+
+/// The write sits behind `major > 1000`, which `123` never takes: the test
+/// passes with and without it, whatever digits it shares with the output.
+const UNRUN_DIGITS: &str = "    if major > 1000 {\n        let _ = major;\n    }\n";
+
+#[test]
+fn a_shared_literal_does_not_confirm_a_deleted_write_the_test_never_runs() -> Result<(), String> {
+    let findings = read_deletion(
+        &padding_lib(UNRUN_DIGITS),
+        "        formatter.write_str(\"123\")?;\n",
+        "        let _ = major;\n",
+        "    let version = version(\"123\");\n    assert_eq!(\"123\", format!(\"{}\", version));\n",
+    )?;
+    assert_reach_only(&findings);
+    Ok(())
+}
+
+#[test]
+fn a_shared_literal_does_not_confirm_a_deleted_write_through_to_string() -> Result<(), String> {
+    let findings = read_deletion(
+        &padding_lib(UNRUN_DIGITS),
+        "        formatter.write_str(\"123\")?;\n",
+        "        let _ = major;\n",
+        "    assert_eq!(\"123\", version(\"123\").to_string());\n",
+    )?;
+    assert_reach_only(&findings);
+    Ok(())
+}
+
+const UNRUN_WORD: &str =
+    "    if major < 1000 {\n        return write!(formatter, \"{}\", major);\n    }\n";
+
+#[test]
+fn a_false_contains_does_not_confirm_a_deleted_write_the_test_never_runs() -> Result<(), String> {
+    let findings = read_deletion(
+        &padding_lib(UNRUN_WORD),
+        "    formatter.write_str(\"big\")?;\n",
+        "    write!(formatter, \"{}\", major)\n",
+        "    let text = version(\"123\").to_string();\n    assert_eq!(false, text.contains(\"big\"));\n",
+    )?;
+    assert_reach_only(&findings);
+    Ok(())
+}
+
+#[test]
+fn a_shared_literal_does_not_confirm_a_modified_write_the_test_never_runs() -> Result<(), String> {
+    let lib = padding_lib(&format!(
+        "{UNRUN_WORD}    formatter.write_str(\"huge\")?;\n"
+    ));
+    let findings = read(
+        &lib,
+        "    formatter.write_str(\"big\")?;\n",
+        "    formatter.write_str(\"huge\")?;\n",
+        "    let text = version(\"123\").to_string();\n    assert_eq!(false, text.contains(\"huge\"));\n",
+    )?;
+    assert!(
+        !findings.is_empty()
+            && findings.iter().all(|(class, related)| {
+                *class != ExposureClass::Exposed && related == &[TEST_NAME]
+            }),
+        "{findings:?}"
+    );
+    Ok(())
+}

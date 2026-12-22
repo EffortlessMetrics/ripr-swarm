@@ -126,10 +126,18 @@ This route applies only **below** `fmt`: the changed owner is a function
 `fmt` calls, directly or through further direct calls, and is not itself a
 `Display`/`Debug` `fmt`. It adds reach only. The pinned-output route below
 never reads a helper-built receiver, and the production-caller hop does not
-either. A test that only a helper value connects to the change (it calls no
-function of the chain by name) has no effect observer credited: `fmt` may
-take a branch that never calls the changed function. Its other evidence is
-read by the ordinary rules.
+either.
+
+A test that only a helper value connects to the change (it calls no function
+of the chain by name; a bare `fmt(..)` call does not count, since it names any
+impl's method) is reach evidence and nothing more: it **never confirms
+observation**. `fmt` may take a branch that never calls the changed function,
+and ripr does not read which. No assertion of such a test confirms through a
+shared token or literal, an effect observer, a field or argument read, or a
+pin; none counts above a weak oracle for the change, so a finding it is the
+only confirmation for does not read `exposed`. Another test related by a call
+is read by the ordinary rules, as is a helper-value test that also calls a
+function of the chain by name.
 
 A change inside `fmt` itself is **not** related through a helper value and
 reads as if the helper were unknown. The typing shows that `fmt` runs, not
@@ -357,8 +365,9 @@ relates in either package.
   truth `discriminated`, verdict `credited`).
 - `crates/ripr/tests/fmt_helper_binding_reach.rs`: public-API controls for the
   helper-built value (let binding, `to_string()`, format argument), its
-  refusals, the change inside `fmt` that stays unrelated, the uncredited
-  effect observer below `fmt` and the absent display-string pin.
+  refusals, the change inside `fmt` that stays unrelated, the absent
+  display-string pin, and the reach-only rule below `fmt` (effect observer,
+  shared literal on a deleted or modified write, false `contains`).
 
 ## Implementation Mapping
 

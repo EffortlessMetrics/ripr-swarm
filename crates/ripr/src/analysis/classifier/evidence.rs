@@ -1932,7 +1932,7 @@ impl ClassifiedProbeEvidence {
             )
         });
         // #5334: tests that only a helper-built value connects to the change.
-        // Read on the first effect observer that asks.
+        // Computed on the first ask.
         let helper_value_only = std::cell::OnceCell::new();
         let is_helper_value_only = |test: &TestSummary| {
             helper_value_only
@@ -2161,11 +2161,11 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
-                    !is_helper_value_only(test)
-                        && effect_carrier
-                            .as_ref()
-                            .is_none_or(|carrier| carrier.admits(test, assertion))
+                    effect_carrier
+                        .as_ref()
+                        .is_none_or(|carrier| carrier.admits(test, assertion))
                 },
+                reach_only: &is_helper_value_only,
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
                 },
