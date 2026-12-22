@@ -87,6 +87,10 @@ pub(super) struct MessagePinGap {
     pub(super) reason: String,
     /// What a distinguishing assertion must do.
     pub(super) action: &'static str,
+    /// Every strong assertion carries a pattern that matches neither message.
+    /// Where an argument call can raise first, `argument_raise` names that
+    /// cause instead.
+    pub(super) matches_neither_only: bool,
 }
 
 /// Evidence that every strong error-variant assertion pins the changed
@@ -259,6 +263,7 @@ pub(super) fn python_message_pin_gap(
         action: "Add a `match=` pattern that the old message does not satisfy.",
         discriminator: format!("message {new_message:?}"),
         reason,
+        matches_neither_only: both.is_empty() && other_class.is_empty(),
     })
 }
 
@@ -844,6 +849,7 @@ pub(super) fn python_raised_type_pin_gap(
             reason: format!(
                 "the raised class changed from `{old_type}` to `{new_type}` and a strong related error assertion expects `{new_type}` exactly, though static evidence cannot show that its defining module binds `{new_type}` as a class of its own over builtin exceptions (the module was not read, the name is not bound by one class statement, or a base is imported or unread), so it cannot show that the old raise fails that assertion (an alias such as `{new_type} = {old_type}` accepts both)"
             ),
+            matches_neither_only: false,
         });
     }
     seen.then(|| MessagePinGap {
@@ -852,6 +858,7 @@ pub(super) fn python_raised_type_pin_gap(
         reason: format!(
             "the raised class changed from `{old_type}` to `{new_type}`, and no strong related error assertion expects `{new_type}` exactly, so each passes for the old class as well (a base class, the old class or `Exception` accepts the new raise)"
         ),
+        matches_neither_only: false,
     })
 }
 
