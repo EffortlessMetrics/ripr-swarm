@@ -74,3 +74,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (7)
+
+Reason:
+RIPR-SPEC-0238: withhold the Packaged repair card - pkg/__init__ replaces the method under a runtime name in the import closure (#19982)
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

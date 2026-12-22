@@ -41,7 +41,10 @@ promotion after an incorrect re-bless.
 Each of the five refused bare asserts leaves its finding `weakly_exposed` with a
 smoke oracle. The `Workspace` test calls `is_dir` on a pytest fixture receiver
 (`tmp_path`), which is not an instance of the changed class, so that finding has
-no runnable repair target (RIPR-SPEC-0238, #11058). The other four findings keep
-their `no_strong_oracle` Python repair card, each pointing at the test that calls
-its own class: the fixture carries four cards (pinned in this fixture's
+no runnable repair target (RIPR-SPEC-0238, #11058). The `Packaged` finding also
+carries no card: the package `pkg/__init__.py` replaces the method under a
+runtime name inside the owner's import closure, so the card is withheld
+(RIPR-SPEC-0238, #19982). The other three findings keep their
+`no_strong_oracle` Python repair card, each pointing at the test that calls
+its own class: the fixture carries three cards (pinned in this fixture's
 `repair_cards.toml`).

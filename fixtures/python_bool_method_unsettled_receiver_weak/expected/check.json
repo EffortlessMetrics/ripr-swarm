@@ -237,7 +237,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"return self.at == \"/\"","line":6}
       ],
-      "evidence": ["owner: Packaged.is_dir", "owner_kind: method", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_rules.py", "suggested_test_name: test_package_init_rewrites_the_method", "suggested_test_node_id: tests/test_rules.py::test_package_init_rewrites_the_method", "suggested_verify_command: python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_fake_constructor_argument)", "test_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument (test_fake_constructor_argument)", "related_test_relation: syntactic_call (test_fake_constructor_argument)", "test_oracle: smoke_only smoke (test_fake_constructor_argument)", "test_oracle_shape: broad_smoke_assertion (test_fake_constructor_argument)", "test_framework: pytest (test_fixture_receiver)", "test_fixtures: tmp_path (test_fixture_receiver)", "test_verify_command: python -m pytest tests/test_rules.py::test_fixture_receiver (test_fixture_receiver)", "related_test_relation: syntactic_call (test_fixture_receiver)", "test_oracle: smoke_only smoke (test_fixture_receiver)", "test_oracle_shape: broad_smoke_assertion (test_fixture_receiver)", "test_framework: pytest (test_new_rewritten_outside_the_class)", "test_verify_command: python -m pytest tests/test_rules.py::test_new_rewritten_outside_the_class (test_new_rewritten_outside_the_class)", "related_test_relation: syntactic_call (test_new_rewritten_outside_the_class)", "test_oracle: smoke_only smoke (test_new_rewritten_outside_the_class)", "test_oracle_shape: broad_smoke_assertion (test_new_rewritten_outside_the_class)", "test_framework: pytest (test_package_init_rewrites_the_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method (test_package_init_rewrites_the_method)", "related_test_relation: syntactic_call (test_package_init_rewrites_the_method)", "test_oracle: smoke_only smoke (test_package_init_rewrites_the_method)", "test_oracle_shape: broad_smoke_assertion (test_package_init_rewrites_the_method)", "test_framework: pytest (test_replaced_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_replaced_method (test_replaced_method)", "related_test_relation: syntactic_call (test_replaced_method)", "test_oracle: smoke_only smoke (test_replaced_method)", "test_oracle_shape: broad_smoke_assertion (test_replaced_method)"],
+      "evidence": ["owner: Packaged.is_dir", "owner_kind: method", "missing_discriminator: return value == <expected value>", "test_framework: pytest (test_fake_constructor_argument)", "test_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument (test_fake_constructor_argument)", "related_test_relation: syntactic_call (test_fake_constructor_argument)", "test_oracle: smoke_only smoke (test_fake_constructor_argument)", "test_oracle_shape: broad_smoke_assertion (test_fake_constructor_argument)", "test_framework: pytest (test_fixture_receiver)", "test_fixtures: tmp_path (test_fixture_receiver)", "test_verify_command: python -m pytest tests/test_rules.py::test_fixture_receiver (test_fixture_receiver)", "related_test_relation: syntactic_call (test_fixture_receiver)", "test_oracle: smoke_only smoke (test_fixture_receiver)", "test_oracle_shape: broad_smoke_assertion (test_fixture_receiver)", "test_framework: pytest (test_new_rewritten_outside_the_class)", "test_verify_command: python -m pytest tests/test_rules.py::test_new_rewritten_outside_the_class (test_new_rewritten_outside_the_class)", "related_test_relation: syntactic_call (test_new_rewritten_outside_the_class)", "test_oracle: smoke_only smoke (test_new_rewritten_outside_the_class)", "test_oracle_shape: broad_smoke_assertion (test_new_rewritten_outside_the_class)", "test_framework: pytest (test_package_init_rewrites_the_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method (test_package_init_rewrites_the_method)", "related_test_relation: syntactic_call (test_package_init_rewrites_the_method)", "test_oracle: smoke_only smoke (test_package_init_rewrites_the_method)", "test_oracle_shape: broad_smoke_assertion (test_package_init_rewrites_the_method)", "test_framework: pytest (test_replaced_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_replaced_method (test_replaced_method)", "related_test_relation: syntactic_call (test_replaced_method)", "test_oracle: smoke_only smoke (test_replaced_method)", "test_oracle_shape: broad_smoke_assertion (test_replaced_method)"],
       "missing": ["Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value."],
       "assertion_texts": {
       },
@@ -314,44 +314,6 @@
           "why": "assertion too weak to tell the old behavior from the new"
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_rules.py",
-        "suggested_test_name": "test_package_init_rewrites_the_method",
-        "suggested_test_node_id": "tests/test_rules.py::test_package_init_rewrites_the_method",
-        "verify_command": "python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method",
-        "verify_command_confidence": "high"
-       },
-      "python_repair_card": {
-        "card_version": "python_repair_card.v1",
-        "source": "check_python_preview",
-        "canonical_gap_id": "gap:python:pkg/impl.py:Packaged.is_dir:return_value:return_value:self.at==/",
-        "language": "python",
-        "language_status": "preview",
-        "authority_boundary": "preview_advisory_only",
-        "repair_action": "strengthen_existing_test",
-        "changed_owner": "Packaged.is_dir",
-        "changed_behavior": "return_value changed at pkg/impl.py:6: `return self.at == \"/\"`",
-        "current_test_evidence": "tests/test_rules.py:29 test_package_init_rewrites_the_method currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Packaged(\"\").is_dir()",
-        "missing_discriminator": "return value == <expected value>",
-        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
-        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
-        "suggested_location": {
-          "test_file": "tests/test_rules.py",
-          "test_name": "test_package_init_rewrites_the_method",
-          "pytest_node_id": "tests/test_rules.py::test_package_init_rewrites_the_method"
-         },
-        "verify": {
-          "command": "python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method",
-          "confidence": "high"
-         },
-        "receipt": {
-          "command": null,
-          "status": "unavailable_until_python_gap_ledger",
-          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
-         },
-        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
-        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
-       },
       "stop_reasons": [],
       "oracle_kind": "smoke_only",
       "oracle_strength": "smoke",
