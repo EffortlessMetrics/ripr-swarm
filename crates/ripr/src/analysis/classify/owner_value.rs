@@ -1662,10 +1662,29 @@ impl ClosedChange {
         if [&after, &before, &pinned].contains(&&Outcome::Err) {
             return false;
         }
+        // #20058: a spelled `f64` may really be `f32` (a type alias, a
+        // macro-emitted alias or a `use .. as f64`, in any file of the
+        // crate), and no alias scan closes every such route. Two float
+        // literals therefore count as different only when they also differ
+        // after rounding to `f32`; a change that collapses at that width
+        // passes the pin on both versions under the alias.
+        let floats_separate = match (&after, &before) {
+            (Outcome::Lit(Lit::Float(after_bits)), Outcome::Lit(Lit::Float(before_bits))) => {
+                // Bit comparison: the literals are finite, so one `f32` bit
+                // pattern is one value once zero's sign is folded. A literal
+                // below `f32` range rounds to `-0.0`, which equals `0.0`.
+                let narrow = |bits: u64| {
+                    let value = f64::from_bits(bits) as f32;
+                    (if value == 0.0 { 0.0f32 } else { value }).to_bits()
+                };
+                narrow(*after_bits) != narrow(*before_bits)
+            }
+            _ => true,
+        };
         after_exit == before_exit
             && after != before
+            && floats_separate
             && (pinned == after || pinned == before)
-            && float_pin_holds_at_f32(&pinned, &after, &before)
     }
 
     /// RIPR-SPEC-0197 (#19534): the `f64` each version returns for `call`
@@ -2332,35 +2351,6 @@ fn call_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
         }
     }
     tokens.next().is_none().then_some(arguments)
-}
-
-/// #20058: a file can give the spelled `f64` the meaning `f32` (an alias, a
-/// `use .. as`, a macro that emits one), where `1.0` and `1.00000001` are one
-/// value. A float pin counts only when `assert_eq!` gives the same answer on
-/// each version at `f32` width as at `f64`. Outcomes that are not all float
-/// literals are not this rule's.
-fn float_pin_holds_at_f32(pinned: &Outcome, after: &Outcome, before: &Outcome) -> bool {
-    let (
-        Outcome::Lit(Lit::Float(pinned)),
-        Outcome::Lit(Lit::Float(after)),
-        Outcome::Lit(Lit::Float(before)),
-    ) = (pinned, after, before)
-    else {
-        return true;
-    };
-    // A tiny negative literal narrows to `-0.0`, which `assert_eq!` reads as
-    // equal to `0.0`: fold the sign of zero as `float_bits` does.
-    let narrow = |bits: &u64| {
-        super::tolerance_macro::narrowed(f64::from_bits(*bits))
-            .map(|value| (if value == 0.0 { 0.0f32 } else { value }).to_bits())
-    };
-    let (Some(narrow_pinned), Some(narrow_after), Some(narrow_before)) =
-        (narrow(pinned), narrow(after), narrow(before))
-    else {
-        return false;
-    };
-    (pinned == after) == (narrow_pinned == narrow_after)
-        && (pinned == before) == (narrow_pinned == narrow_before)
 }
 
 /// The pinned value as a literal: `4`, `-4`, `Ok(4)`, `Some(4)`, `Err(..)`

@@ -314,35 +314,6 @@ fn controls() -> Vec<Row> {
             "0.0",
             "assert_eq!(normalized(\"a\", \"b\"), 1.0);",
         ),
-        // #20058: one value at `f32` width, which a file can make the
-        // spelled `f64` mean; both versions pass under the alias.
-        plain(
-            "float_pair_is_one_value_at_f32",
-            BOTH,
-            "1.0",
-            "1.00000001",
-            "assert_eq!(normalized(\"\", \"\"), 1.0);",
-        ),
-        Row {
-            extra: format!("{DIST}#[allow(non_camel_case_types)]\npub type f64 = f32;\n"),
-            ..plain(
-                "float_pair_under_an_f32_alias",
-                BOTH,
-                "1.0",
-                "1.00000001",
-                "assert_eq!(1.0, normalized(\"\", \"\"));",
-            )
-        },
-        Row {
-            extra: format!("{DIST}#[allow(non_camel_case_types)]\npub type f64 = f32;\n"),
-            ..plain(
-                "float_below_f32_range_is_zero_under_an_alias",
-                BOTH,
-                "-0.00000000000000000000000000000000000000000000000001",
-                "0.0",
-                "assert_eq!(normalized(\"\", \"\"), 0.0);",
-            )
-        },
         plain(
             "and_one_empty_only",
             BOTH,
@@ -370,6 +341,15 @@ fn controls() -> Vec<Row> {
             "1.0",
             "1.00",
             "assert_eq!(normalized(\"\", \"\"), 1.0);",
+        ),
+        // #20058 item 1: 1.0 and 1.00000001 collapse at `f32`, so a spelled
+        // `f64` that is really `f32` makes the pin pass on both versions.
+        plain(
+            "float_literals_collapse_at_f32",
+            BOTH,
+            "1.0",
+            "1.00000001",
+            "assert_eq!(1.0, normalized(\"\", \"\"));",
         ),
         plain(
             "not_an_exact_pin",
@@ -449,6 +429,31 @@ fn controls() -> Vec<Row> {
             "assert_eq!(normalized(\"\", \"\"), 1.0);",
         ),
     ];
+    // #20058 item 1: a literal below `f32` range is `-0.0` there, equal to
+    // `0.0`, so under the alias the pin passes on both versions.
+    rows.push(Row {
+        name: "f64_alias_to_f32_rounds_a_tiny_negative_to_zero",
+        before: before(
+            BOTH,
+            "-0.00000000000000000000000000000000000000000000000001",
+        ),
+        after: before(BOTH, "0.0"),
+        extra: format!("{DIST}#[allow(non_camel_case_types)]\npub type f64 = f32;\n"),
+        asserts: "assert_eq!(normalized(\"\", \"\"), 0.0);",
+        test_attrs: "",
+        expression: "return",
+    });
+    // #20058 item 1 with the alias spelled out: the pin passes on both
+    // versions at `f32` width, so it must not read `exposed`.
+    rows.push(Row {
+        name: "f64_alias_to_f32_collapses_the_change",
+        before: before(BOTH, "1.0"),
+        after: before(BOTH, "1.00000001"),
+        extra: format!("{DIST}#[allow(non_camel_case_types)]\npub type f64 = f32;\n"),
+        asserts: "assert_eq!(1.0, normalized(\"\", \"\"));",
+        test_attrs: "",
+        expression: "return",
+    });
     // The guard itself changes in the same diff.
     rows.push(Row {
         name: "guard_changed_in_the_same_diff",

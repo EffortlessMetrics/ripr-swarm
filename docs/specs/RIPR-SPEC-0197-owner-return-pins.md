@@ -3341,7 +3341,17 @@ The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
   with `!`, `&&`, `||` and parentheses, and `LIT` is an integer, a float
   `digits.digits`, `true`, `false` or a plain string literal, optionally signed.
   A float needs the `f64` return type, and two float spellings are one value
-  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`);
+  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`). Two
+  float literals count as different values for a pin only when they also
+  differ after rounding to `f32` (#20058): a file can give the spelled `f64`
+  the meaning `f32` (a `type f64 = f32;` alias, a macro-emitted alias, or a
+  `use .. as f64` import, in the owner's file or another file of the crate),
+  and no alias scan closes every such route, so a change such as `1.0` to
+  `1.00000001` that collapses at `f32` width keeps its earlier reading (zero's
+  sign is folded at that width too, so a literal below `f32` range and `0.0`
+  are one value). This
+  same two-width rule applies to the integer-guard reading below, whose
+  float payloads share this pin rule;
 - the sequence of guards ends at the first statement that is not such a guard
   (a `let`, a macro, a loop, a call, an `else`, `.len() == 0`, `a == b`, a call
   inside the condition, a computed return); everything after is the tail, which
@@ -3387,7 +3397,8 @@ empty argument under `&&`, a negated guard that the input does not take, a
 guard changed in the same diff, a second early return the input takes first,
 `let` and macro statements before the guard, other parameter types, variable
 and const arguments, a user trait `is_empty`, a pinned literal neither version
-returns, equal float spellings, a non-exact assertion, an assertion inside a
+returns, equal float spellings, float literals that collapse at `f32` (with and
+without a spelled `type f64 = f32;` alias), a non-exact assertion, an assertion inside a
 branch or loop, `#[should_panic]`, `#[ignore]`, a test-local same-named
 function, two changed lines, a non-literal early return, a nested or `else`
 return, and the real strsim `sorensen_dice` shape). Fixtures
@@ -3517,12 +3528,7 @@ Every part fails closed (anything unproven keeps the row's earlier class):
   closes every route, so `fails(v)` is computed at both widths and a version
   counts only when `f32` and `f64` arithmetic agree (`1.1` to `1.25000000001`
   under a `0.25` delta separates in `f64` only and stays uncredited; a value
-  on an `f32` rounding tie or outside `f32` range is refused). The `assert_eq!`
-  exact pin of a float literal follows the same rule (#20058): it counts only
-  when equality with the pinned literal gives the same answer on each version
-  at `f32` width as at `f64`, so `1.0` to `1.00000001` pinned at `1.0` stays
-  uncredited by this reading. A pin that shares a digit run with the changed
-  literal can still be credited by the token match (#20083);
+  on an `f32` rounding tie or outside `f32` range is refused);
 - the test-level gates of the exact-pin route apply unchanged: both versions'
   literal exit must be the same guard (equal exits), the assertion must be on
   the eager path and reached, no other macro call in the test may be one
@@ -4516,8 +4522,11 @@ assertions. This repair shares the existing callback without that larger migrati
     receiver (`.wrapping_mul(0)` and its siblings, `.pow(0)` and its
     siblings, `.clamp(5, 5)` with one literal spelled twice, `.min(0)` on an
     unsigned cast, `.checked_shl(8)` on a `u8`); a helper whose exit sits inside a
-    tuple, array, struct literal, cast or non-short-circuit operand (not an
-    `[x; n]` repeat or the right side of `&&` / `||`), a helper that ends in
+    tuple, array, struct literal, cast, range or non-short-circuit operand
+    (not an `[x; n]` repeat or the right side of `&&` / `||`), a helper
+    whose exit sits in the part a construct evaluates first (the left side
+    of `&&` / `||`, an `if` / `while` condition, an `if let` value, a
+    `match` scrutinee or a `for` iterable; #19988), a helper that ends in
     `while true { exit }` or in a labeled `loop { exit }` (a `break` out of
     it is read first), `Some(1).map(f)` and `Ok(1).and_then(f)` for an
     exiting `f` (an iterator adaptor is lazy and is not read), an associated
@@ -4527,7 +4536,11 @@ assertions. This repair shares the existing callback without that larger migrati
     imported by
     `use super::h::f` or `use m::f`, a function-pointer alias bound once by
     `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
-    (`let r: Result<(), &str> = Err("x"); r?;`). After a root `panic!`,
+    (`let r: Result<(), &str> = Err("x"); r?;`). An exiting method of a unit
+    struct called by its type name at the test root (`S.finish()`) does not
+    read `exposed` either, while a unit struct's quiet method or another unit
+    struct's method of the same name stays `exposed` (#19988). After a root
+    `panic!`,
     `unreachable!`, an always-failing `?`, a process exit, a root `return` or
     a call of an exiting helper, the return-value family no longer credits a
     boundary literal pinned in an assertion that follows it, as the predicate
@@ -4536,7 +4549,13 @@ assertions. This repair shares the existing callback without that larger migrati
     `unsafe` block whose own statements diverge (`{ std::process::exit(0); }`,
     `{ panic!("x"); }`, nested to any depth) and a root `let` whose
     initializer diverges (`let _x: u32 = std::process::exit(0);`) end the run
-    like a root statement; a block holding only quiet statements does not,
+    like a root statement, and so does a root formatting, `vec!` or `dbg!`
+    macro whose argument calls a process exit on a path that always runs
+    (`println!("{}", ::std::process::exit(0));`,
+    `let _v = vec![1u32, std::process::exit(0)];`; #19988). An assertion
+    macro's message runs only when it fails and is not read this way, nor is
+    a macro argument holding a `?`, `return`, `break`, closure, nested macro
+    or `async` block; a block holding only quiet statements does not,
     and a `let` bound to a `todo!()` or `unimplemented!()` placeholder that a
     later statement reads keeps the unfilled-placeholder reading
     (RIPR-SPEC-0231). Pins inside a plain block before its exit still run. A
@@ -4551,7 +4570,9 @@ assertions. This repair shares the existing callback without that larger migrati
     only on a branch, a function-pointer alias of a quiet helper, a labeled
     loop that breaks before its exit, `x && finish()` called with `false`, and
     a lazy iterator adaptor, a nested module's quiet function called next to
-    an exiting sibling, and a renamed module's quiet function (#19988).
+    an exiting sibling, a renamed module's quiet function, an exit right of
+    a `&&` whose left side is false, and an exit in the body of a `for` over
+    an empty slice or of a `while` whose condition is false (#19988).
     Residual limits that remain, each a missed refusal rather than a
     downgrade: the return-value family still credits a boundary literal
     pinned in an assertion that only a branch, a `match` arm, a loop or a
