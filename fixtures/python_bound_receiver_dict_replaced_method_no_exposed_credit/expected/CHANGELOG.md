@@ -37,3 +37,16 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_bound_receiver_dict_replaced_method_no_exposed_credit (4)
+
+Reason:
+RIPR-SPEC-0238: next step asks for a test bound to the changed class when no related test is (#19943)
+
+Command:
+`cargo xtask goldens bless python_bound_receiver_dict_replaced_method_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

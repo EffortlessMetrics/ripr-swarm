@@ -42,9 +42,9 @@ use super::probe_shape::{
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
-    prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
-    related_tests_for_candidates, sort_related_candidates, unfollowed_method_caller,
-    verify_command_for_test,
+    prefer_candidates_passing_changed_parameters, python_method_owner_has_no_bound_test,
+    python_repair_placement, related_test_candidates, related_tests_for_candidates,
+    sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
@@ -3648,6 +3648,8 @@ fn classify_change_for_owner_inner<'a>(
             owner,
             &repair_family,
             has_oracle_eligible_relation,
+            python_method_owner_has_no_bound_test(owner, &related_candidates)
+                .then_some(owner.qualified_name.as_str()),
             &missing_discriminators,
         )
     };

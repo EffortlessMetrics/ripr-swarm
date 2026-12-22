@@ -3,8 +3,8 @@ use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::{PythonOwner, PythonTest};
 use super::{
     PythonRelatedCandidate, PythonRelationKind, TestLookup, apply_class_facts,
-    python_repair_placement_on, strong_test_calls_owner_method_on_bound_receiver,
-    test_calls_method_on_bound_receiver,
+    python_method_owner_has_no_bound_test, python_repair_placement_on,
+    strong_test_calls_owner_method_on_bound_receiver, test_calls_method_on_bound_receiver,
 };
 use crate::domain::{ExposureClass, OracleKind, OracleStrength, RelatedTest, RelatedTestRole};
 use std::path::Path;
@@ -1050,4 +1050,66 @@ fn a_direct_generic_construction_starts_a_repair_only_for_the_owner_class() -> R
             "def test_it():\n    assert Target[int].total(1)\n",
         ),
     ])
+}
+
+/// #19943: the "no related test is bound to the changed class" wording
+/// follows the placement filter. It holds only for a method owner with a
+/// related test, none of which the filter accepts.
+#[test]
+fn the_unbound_wording_holds_only_when_no_related_test_runs_the_method_owner() -> Result<(), String>
+{
+    let owners = owners()?;
+    let owner_named = |name: &str| {
+        owners
+            .iter()
+            .find(|owner| owner.qualified_name == name)
+            .ok_or_else(|| format!("missing {name}"))
+    };
+    let method = owner_named("Target.total")?;
+    let function = owner_named("make_target")?;
+    let unbound = |owner: &PythonOwner, test_source: &str| -> Result<bool, String> {
+        let tests = extract_tests(
+            Path::new("tests/test_rules.py"),
+            &format!("{HEAD}{test_source}"),
+        );
+        assert!(!tests.is_empty(), "no test parsed from {test_source:?}");
+        let candidates: Vec<_> = tests
+            .iter()
+            .map(|test| PythonRelatedCandidate {
+                test,
+                relation: PythonRelationKind::SyntacticCall,
+                forwarder: None,
+            })
+            .collect();
+        let placed = python_repair_placement_on(
+            &ExposureClass::WeaklyExposed,
+            &candidates,
+            Some(owner),
+            false,
+        )
+        .is_some();
+        let unbound = python_method_owner_has_no_bound_test(owner, &candidates);
+        assert!(
+            !(placed && unbound),
+            "a placed repair and the unbound wording contradict each other: {test_source:?}"
+        );
+        Ok(unbound)
+    };
+    let bound = "def test_it():\n    assert Target().total(1)\n";
+    let foreign = "def test_it():\n    assert Rival().total(1)\n";
+    let opaque = "def test_it(thing):\n    assert thing.total(1)\n";
+    assert!(!unbound(method, bound)?);
+    assert!(unbound(method, foreign)?);
+    assert!(unbound(method, opaque)?);
+    // One bound test among unbound ones is enough to name a test.
+    let mixed = format!("{foreign}\n\ndef test_own():\n    assert Target().total(1)\n");
+    assert!(!unbound(method, &mixed)?);
+    // A function owner has no class to bind, and a method owner with no
+    // related test has no test the old wording could point at.
+    assert!(!unbound(
+        function,
+        "def test_it():\n    assert make_target()\n"
+    )?);
+    assert!(!python_method_owner_has_no_bound_test(method, &[]));
+    Ok(())
 }

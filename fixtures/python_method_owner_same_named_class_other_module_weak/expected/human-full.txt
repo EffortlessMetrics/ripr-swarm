@@ -52,7 +52,7 @@ Weakness
   - missing discriminator return value == <expected value>: changed Python returned-value at line 7 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
+  Python preview: ripr cannot tie the related test's call to the changed class; add a test that calls `Manager.is_blocked` on its own class with an exact return-value assertion for the missing check `return value == <expected value>`
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/input --diff <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/diff.patch --mode fast probe:src_pkg_manager.py:python_preview:ae1c0825
