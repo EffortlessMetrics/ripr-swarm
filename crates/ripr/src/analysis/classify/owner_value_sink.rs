@@ -154,7 +154,9 @@ enum Sink {
     Payload,
 }
 
-/// The column of a confirmed read when an overwrite follows on the same line.
+/// The column just past a confirmed read when more text follows the
+/// assertion on its line (a later write, usually). The diff reading pairs
+/// boundaries with it too, so a same-line write no longer hides the read there.
 /// Boundary pairing already accepts a byte-column cutoff for helper calls.
 /// Reuse the owner-value proof before narrowing its ordinary assertion scan.
 pub(super) fn initial_boolean_read_column(
@@ -272,13 +274,30 @@ fn initial_boolean_at_call(
         return None;
     }
     // A block item, including a use after the assertion, can shadow
-    // the apparent callee throughout the block. Macro item expansions
-    // may introduce such a binding as well.
+    // the apparent callee throughout the block.
     if block
         .syntax()
         .children()
         .filter_map(ast::Item::cast)
         .any(|item| item.syntax() != call.syntax())
+    {
+        return Some(false);
+    }
+    // A statement macro anywhere in the block may expand to such an item
+    // (`make!(over);`), so one that spells the owner's name refuses.
+    if block
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|other| other.syntax() != call.syntax())
+        .any(|other| {
+            other.token_tree().is_some_and(|tree| {
+                tree.syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .any(|token| token.text().trim_start_matches("r#") == owner)
+            })
+        })
     {
         return Some(false);
     }
@@ -1778,7 +1797,7 @@ impl Reader<'_> {
         // initial value must therefore withhold credit, rather than return
         // Absent and leave the original oracle grade in place.
         // Only the repo reading masks a mutable local below, so only it
-        // needs this proof; the diff reading keeps its own grade. Line
+        // needs this proof here; this block leaves the diff reading alone. Line
         // numbers hold for the body's own parse, not the wrapped fallback.
         if initial.reaches()
             && mutable_binding

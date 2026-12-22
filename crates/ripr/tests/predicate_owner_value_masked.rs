@@ -473,6 +473,8 @@ fn repo_exact_boolean_read_before_a_later_write_keeps_the_owner_value() -> Resul
         "let mut got = over(10); let mut set = || { got = true; assert_eq!(got, true); }; set();",
         "let mut got = over(10); assert_eq!({ got = true; got }, true);",
         "let mut got = over(10); #[cfg(any())] assert_eq!(got, true); got = false; let _ = got;",
+        // A statement macro may define a function that shadows the owner.
+        "let mut got = over(10); assert_eq!(got, true); got = false; let _ = got; mk!(over);",
         // A nested function may never be called, so its read proves nothing.
         "fn unused() { let mut got = over(10); assert_eq!(got, true); got = false; let _ = got; }",
         "let mut got = over(10); #[cfg_attr(test, cfg(any()))] ::std::assert_eq!(got, true); got = false; let _ = got;",
