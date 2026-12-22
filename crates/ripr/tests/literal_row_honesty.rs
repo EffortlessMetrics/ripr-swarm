@@ -535,6 +535,17 @@ fn residual_refusals() -> Vec<Case> {
         after_halt("c: exit inside a struct literal", STRUCT_EXIT, "halt();"),
         after_halt("c: exit inside a cast", CAST_EXIT, "halt();"),
         after_halt("c: exit inside a binary operand", BINARY_EXIT, "halt();"),
+        // #19988: an eager macro's argument runs whenever the macro does.
+        after_halt(
+            "c: exit in a println argument",
+            "",
+            "println!(\"{}\", 1u32.max(::std::process::exit(0)));",
+        ),
+        after_halt(
+            "c: exit in a vec element",
+            "",
+            "let _v = vec![1u32, std::process::exit(0)];",
+        ),
         after_halt(
             "c: helper passed to Some map",
             MAPPED_EXIT,
@@ -760,6 +771,21 @@ fn residual_controls() -> Vec<Case> {
             "H::f(0);",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
+        after_halt(
+            "exit in an assertion message",
+            "",
+            "assert!(true, \"{}\", 1u32.max(std::process::exit(0)));",
+        ),
+        after_halt(
+            "exit on the right of a false && in a println argument",
+            "",
+            "let b = false;\n        println!(\"{}\", b && std::process::exit(0));",
+        ),
+        after_halt(
+            "exit in a branch of a println argument",
+            "",
+            "let b = false;\n        println!(\"{}\", if b { std::process::exit(0) } else { 1 });",
+        ),
         after_halt(
             "function-pointer alias of a quiet helper",
             QUIET,

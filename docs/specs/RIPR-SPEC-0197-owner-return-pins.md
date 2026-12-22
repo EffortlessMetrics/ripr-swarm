@@ -4434,7 +4434,13 @@ assertions. This repair shares the existing callback without that larger migrati
     `unsafe` block whose own statements diverge (`{ std::process::exit(0); }`,
     `{ panic!("x"); }`, nested to any depth) and a root `let` whose
     initializer diverges (`let _x: u32 = std::process::exit(0);`) end the run
-    like a root statement; a block holding only quiet statements does not,
+    like a root statement, and so does a root formatting, `vec!` or `dbg!`
+    macro whose argument calls a process exit on a path that always runs
+    (`println!("{}", ::std::process::exit(0));`,
+    `let _v = vec![1u32, std::process::exit(0)];`; #19988). An assertion
+    macro's message runs only when it fails and is not read this way, nor is
+    a macro argument holding a `?`, `return`, `break`, closure, nested macro
+    or `async` block; a block holding only quiet statements does not,
     and a `let` bound to a `todo!()` or `unimplemented!()` placeholder that a
     later statement reads keeps the unfilled-placeholder reading
     (RIPR-SPEC-0231). Pins inside a plain block before its exit still run. A
