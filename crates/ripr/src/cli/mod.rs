@@ -654,12 +654,13 @@ fn persist_before_repair_attempt(
     } else {
         root.join(WORKFLOW_AGENT_PACKET_ARTIFACT)
     };
-    let packet_bytes = crate::bounded_input::read(&agent_packet).map_err(|error| {
-        format!(
-            "read {} failed: {error}; rerun the before phase to regenerate the packet",
-            agent_packet.display()
-        )
-    })?;
+    let packet_bytes =
+        crate::bounded_input::read_regular_bytes(&agent_packet).map_err(|error| {
+            format!(
+                "read {} failed: {error}; rerun the before phase to regenerate the packet",
+                agent_packet.display()
+            )
+        })?;
     let packet_text = String::from_utf8(packet_bytes.clone()).map_err(|error| {
         format!(
             "agent packet is not UTF-8: {error}; rerun the before phase to regenerate the packet"

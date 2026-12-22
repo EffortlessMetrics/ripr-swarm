@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — typescript_replace_all_one_match (1)
+
+Reason:
+RIPR-SPEC-0243: rule 18 folds replace/replaceAll and slice on literal inputs (#19680)
+
+Command:
+`cargo xtask goldens bless typescript_replace_all_one_match --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -688,7 +688,7 @@ fn repair_with_changed_non_rust_code_says_rust_only() -> Result<(), String> {
         stderr.contains(
             "Python and TypeScript preview gaps start with the `ripr agent repair --gap-id ...` command that `ripr check --root .` prints when one is ready."
         ) && stderr.contains(
-            "Otherwise, add the test by hand: `ripr check --root .` names the test and its verify command."
+            "Otherwise, follow the finding's safe next action in `ripr check --root .`. Run the focused test when one is named."
         ),
         "must point at the check finding's start and manual route:\n{stderr}"
     );
@@ -740,6 +740,127 @@ fn repair_with_changed_javascript_names_javascript_gap_start() -> Result<(), Str
     Ok(())
 }
 
+/// A strong existing assertion can detect a boundary the Python adapter cannot
+/// evaluate. Keep the diagnostic, test placement and packet authority independent.
+#[test]
+#[cfg(feature = "lang-python")]
+fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() -> Result<(), String>
+{
+    for (name, operand, call, class) in [
+        (
+            "computed",
+            "len(value)",
+            r#"budget("abc", 3)"#,
+            "weakly_exposed",
+        ),
+        ("missing", "value", "budget(1, 3)", "weakly_exposed"),
+        ("witnessed", "value", "budget(3, 3)", "exposed"),
+    ] {
+        let fixture = Fixture::dir(name)?;
+        let root = &fixture.root;
+        init_repo(root)?;
+        std::fs::create_dir_all(root.join("tests")).map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.join("pyproject.toml"),
+            "[project]\nname = 'budget'\nversion = '0.1.0'\n",
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.join("tests/test_budget.py"),
+            format!("from pricing import budget\n\ndef test_budget():\n    assert {call} == 1\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        for operator in ["<", "<="] {
+            std::fs::write(root.join("pricing.py"), format!("def budget(value, maximum):\n    if {operand} {operator} maximum:\n        return 1\n    return 0\n"))
+                .map_err(|e| e.to_string())?;
+            run_git(root, &["add", "-A"])?;
+            git_commit(root, operator)?;
+        }
+        let output = run_ripr(
+            root,
+            &[
+                "check",
+                "--base",
+                "HEAD~1",
+                "--committed",
+                "--format",
+                "json",
+            ],
+        )?;
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let finding = &report["findings"][0];
+        assert_eq!(finding["classification"], class, "{name}: {finding}");
+        let cap = "boundary_input_not_established";
+        assert_eq!(
+            finding["confidence_basis"].to_string().contains(cap),
+            name == "computed"
+        );
+        let node = "tests/test_budget.py::test_budget";
+        if name == "missing" {
+            assert_eq!(
+                finding["missing_discriminators"][0]["value"],
+                "value == maximum"
+            );
+            assert!(finding.get("python_repair_card").is_some(), "{finding}");
+            let gap = finding["canonical_gap_id"]
+                .as_str()
+                .ok_or("missing gap id")?;
+            let human = stdout_text(&run_ripr(
+                root,
+                &["check", "--base", "HEAD~1", "--committed"],
+            )?);
+            assert!(human.contains("Missing check:"), "{human}");
+            assert!(
+                human
+                    .lines()
+                    .any(|line| line.contains("ripr agent repair --gap-id") && line.contains(gap)),
+                "{human}"
+            );
+        } else if name == "computed" {
+            assert!(finding.get("python_repair_card").is_none());
+            assert!(
+                finding["missing_discriminators"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            );
+            assert_eq!(finding["repair_placement"]["suggested_test_node_id"], node);
+            assert!(
+                finding["recommended_next_step"]
+                    .as_str()
+                    .is_some_and(|step| step.contains("run the focused test")),
+                "{finding}"
+            );
+            let human = stdout_text(&run_ripr(
+                root,
+                &["check", "--base", "HEAD~1", "--committed"],
+            )?);
+            assert!(
+                human.contains("Analyzer limit:") && !human.contains("Missing check:"),
+                "{human}"
+            );
+            assert!(
+                human.contains("Why weak: static evidence cannot tell whether"),
+                "{human}"
+            );
+            assert!(
+                human.contains(node) && human.contains("inspect the related test inputs"),
+                "{human}"
+            );
+            assert!(
+                !human.contains("add the missing check") && !human.contains("add or strengthen"),
+                "{human}"
+            );
+            let id = finding["id"].as_str().ok_or("missing finding id")?;
+            let context = run_ripr(root, &["context", "--base", "HEAD~1", "--at", id, "--json"])?;
+            let packet: serde_json::Value =
+                serde_json::from_slice(&context.stdout).map_err(|e| e.to_string())?;
+            assert_eq!(packet["confidence_basis"], finding["confidence_basis"]);
+        }
+    }
+    Ok(())
+}
+
 /// #13790: a Python project whose committed change edits a two-comparison
 /// predicate (`rate < 0 or rate >= 1`) and a single-boundary one
 /// (`amount >= 100`) in the same function.
@@ -775,9 +896,9 @@ fn python_two_boundary_fixture(label: &str) -> Result<Fixture, String> {
     Ok(fixture)
 }
 
-/// #13790: when the shared readiness owner refuses a Python gap whose
+/// #13790/#14345: when the shared readiness owner refuses a Python gap whose
 /// predicate holds several comparisons, the refusal names that reason and the
-/// by-hand shape (one row per boundary), and `ripr check` still offers no
+/// conditional inspect-and-run step, and `ripr check` still offers no
 /// start for it (fail-closed). Control: the single-boundary gap in the same
 /// file keeps its start and its refusal-free check route.
 #[test]
@@ -811,16 +932,118 @@ fn agent_repair_refusal_names_a_multi_comparison_predicate() -> Result<(), Strin
             "agent", "repair", "--gap-id", multi, "--base", "HEAD~1", "--phase", "before",
         ],
     )?;
-    assert_exit(&refused, 2, "agent repair on a multi-comparison gap");
+    assert_exit(&refused, 3, "agent repair on a multi-comparison gap");
+    assert!(
+        stdout_text(&refused).is_empty(),
+        "without --json the refusal writes nothing on stdout:\n{}",
+        stdout_text(&refused)
+    );
+    let stderr = stderr_text(&refused);
+    // #14345: the producer cannot tell which comparison a test call places,
+    // so the refusal names the compound predicate and the conditional
+    // inspect-and-run step, and no longer proposes a row per boundary (that
+    // shape named the unchanged arm too, e.g. `mask == 32`).
+    assert!(
+        !stderr.contains("not_repairable")
+            && !stderr.contains("agent-packet eligible")
+            && stderr.contains("ripr has no bounded repair route and verify command for this gap")
+            && stderr.contains(
+                "The changed predicate `rate < 0 or rate >= 1` holds 2 relational comparisons; static evidence cannot establish which boundary a related test call pins"
+            )
+            && stderr.contains("By hand: inspect the related test inputs and run the focused test.")
+            && !stderr.contains("row per boundary")
+            && stderr.contains("no repair attempt was started"),
+        "the refusal must name the reason and the conditional by-hand step:\n{stderr}"
+    );
+    Ok(())
+}
+
+/// #19533: the gap-bound start refused because the gap's packet is not ready
+/// is a typed not-started refusal like `ripr repair`: exit 3, and under
+/// `--json` one `cli_refusal` document on stdout with the code and
+/// disposition. The stderr prose says why in plain words and keeps the manual
+/// route. Controls: a malformed gap id is still a usage error (exit 2, no
+/// typed document), and a stale gap id keeps its own exit-2 refusal.
+#[test]
+#[cfg(feature = "lang-python")]
+fn agent_repair_gap_not_ready_is_a_typed_refusal_under_json() -> Result<(), String> {
+    let fixture = python_two_boundary_fixture("facade-python-gap-not-ready-json")?;
+    let root = &fixture.root;
+    let multi =
+        "gap:python:shop/pricing.py:discount:predicate_boundary:predicate:rate<0_or_rate>=1";
+
+    let refused = run_ripr(
+        root,
+        &[
+            "agent", "repair", "--gap-id", multi, "--base", "HEAD~1", "--phase", "before", "--json",
+        ],
+    )?;
+    assert_exit(&refused, 3, "agent repair --json on a not-ready gap");
+    let document: serde_json::Value = serde_json::from_str(&stdout_text(&refused))
+        .map_err(|error| format!("stdout must be one cli_refusal document: {error}"))?;
+    assert_eq!(document["error"]["code"], "seam_not_repair_eligible");
+    assert_eq!(document["error"]["disposition"], "not_started");
+    assert_eq!(document["status"], "refused");
+    assert!(
+        document["error"]["next"].is_null(),
+        "a not-ready gap has no next command to offer: {document}"
+    );
     let stderr = stderr_text(&refused);
     assert!(
-        stderr.contains("not_repairable")
-            && stderr.contains(
-                "the changed predicate `rate < 0 or rate >= 1` holds 2 comparisons, so static evidence cannot tell which boundary a test pins"
-            )
-            && stderr.contains("By hand: add one test row per boundary (`rate == 0`, `rate == 1`)")
-            && stderr.contains("no repair attempt was started"),
-        "the refusal must name the reason and the by-hand shape:\n{stderr}"
+        !stderr.contains("not_repairable")
+            && !stderr.contains("agent-packet eligible")
+            && stderr.contains("the repair packet is not ready: ripr has no bounded repair route")
+            && stderr.contains("remain the manual route")
+            && stderr.contains("refusal code=seam_not_repair_eligible disposition=not_started"),
+        "the refusal must say why in plain words and keep the manual route:\n{stderr}"
+    );
+
+    // Negative control: a malformed gap id is an invocation error, not a
+    // typed refusal.
+    let malformed = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--gap-id",
+            "not-a-gap-id",
+            "--base",
+            "HEAD~1",
+            "--phase",
+            "before",
+            "--json",
+        ],
+    )?;
+    assert_exit(&malformed, 2, "agent repair --json on a malformed gap id");
+    assert!(
+        !stderr_text(&malformed).contains("refusal code=seam_not_repair_eligible"),
+        "a malformed gap id must not be the typed not-ready refusal:\n{}",
+        stderr_text(&malformed)
+    );
+
+    // Negative control at the same boundary: a well-formed gap id the
+    // analysis does not hold reaches the gap-bound start and keeps its own
+    // exit-2 refusal, with no typed code.
+    let stale = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--gap-id",
+            "gap:python:shop/pricing.py:discount:predicate_boundary:predicate:amount>=999",
+            "--base",
+            "HEAD~1",
+            "--phase",
+            "before",
+            "--json",
+        ],
+    )?;
+    assert_exit(&stale, 2, "agent repair --json on a stale gap id");
+    let stale_stderr = stderr_text(&stale);
+    assert!(
+        stale_stderr.contains("names no current Python gap")
+            && !stale_stderr.contains("refusal code=seam_not_repair_eligible"),
+        "a stale gap id must keep its own unknown-gap refusal, not the typed not-ready one:\n{stale_stderr}"
     );
     Ok(())
 }
@@ -1149,6 +1372,156 @@ fn repair_explicit_eligible_seam_starts_one_attempt() -> Result<(), String> {
     let ids = attempt_ids(root);
     assert_eq!(ids.len(), 1, "exactly one attempt must be created");
     assert_eq!(read_manifest(root, &ids[0])?["seam_id"], FIXTURE_SEAM);
+    Ok(())
+}
+
+/// #17670: on a branch named `trunk` with no `origin/HEAD`, no default
+/// base resolves. The facade's handoff card must still render (without a
+/// changed-line witness) instead of exiting 3 after the attempt started.
+#[test]
+fn repair_explicit_seam_without_a_default_base_still_prints_its_card() -> Result<(), String> {
+    let fixture = Fixture::boundary("facade-no-default-base")?;
+    let root = &fixture.root;
+    run_git(root, &["branch", "-M", "trunk"])?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let repair = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", &root_arg])?;
+    assert_exit(&repair, 0, "repair with no resolvable default base");
+    let ids = attempt_ids(root);
+    assert_eq!(ids.len(), 1, "exactly one attempt must be created");
+    assert_eq!(read_manifest(root, &ids[0])?["seam_id"], FIXTURE_SEAM);
+    let stdout = stdout_text(&repair);
+    assert!(
+        stdout.contains(FIXTURE_SEAM),
+        "the handoff card must still name the seam:\n{stdout}"
+    );
+    Ok(())
+}
+
+/// A topic branch whose production edit is two commits back and whose tip
+/// commit only adds a README, with `main` before the production edit. Against
+/// `main` the boundary seam is on changed lines; against `HEAD~1` nothing in
+/// Rust changed.
+fn populate_docs_tip_topic_fixture(root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("Cargo.toml"), FIXTURE_CARGO_TOML).map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        FIXTURE_LIB.replace(
+            "amount >= discount_threshold",
+            "amount > discount_threshold",
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(root.join("tests/pricing.rs"), FIXTURE_WEAK_TEST).map_err(|e| e.to_string())?;
+    init_repo(root)?;
+    run_git(root, &["add", "Cargo.toml", "src", "tests"])?;
+    git_commit(root, "fixture base")?;
+    run_git(root, &["branch", "-M", "main"])?;
+    run_git(root, &["checkout", "-q", "-b", "topic"])?;
+    std::fs::write(root.join("src/lib.rs"), FIXTURE_LIB).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "production edit")?;
+    std::fs::write(root.join("README.md"), "docs\n").map_err(|e| e.to_string())?;
+    run_git(root, &["add", "README.md"])?;
+    git_commit(root, "docs only")?;
+    Ok(())
+}
+
+/// The card line only a changed-line witness adds (its limits).
+const WITNESS_LIMITS_LINE: &str = "Limits: The producer did not provide an exact assertion";
+
+/// #17681 review: the handoff card compares against the base `ripr repair`
+/// was given, never silently against the default base. With `--base HEAD~1`
+/// (a docs-only change) the card binds no witness, on the first start and on
+/// the retry that resumes the same attempt; without `--base` the default
+/// base (`main`, which sees the production edit) gives the card its witness.
+#[test]
+fn repair_card_compares_against_the_requested_base_on_start_and_retry() -> Result<(), String> {
+    let requested = Fixture::dir("facade-card-requested-base")?;
+    populate_docs_tip_topic_fixture(&requested.root)?;
+    let root = &requested.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    let args = ["repair", "--root", root_arg.as_str(), "--base", "HEAD~1"];
+    for label in ["first start", "retry"] {
+        let repair = run_ripr(root, &args)?;
+        assert_exit(&repair, 0, label);
+        let stdout = stdout_text(&repair);
+        assert!(
+            stdout.contains(FIXTURE_SEAM),
+            "{label}: the card must name the seam:\n{stdout}"
+        );
+        assert!(
+            !stdout.contains(WITNESS_LIMITS_LINE),
+            "{label}: a witness from a base other than HEAD~1 was shown:\n{stdout}"
+        );
+    }
+    assert_eq!(attempt_ids(root).len(), 1, "the retry resumes the attempt");
+
+    let default_base = Fixture::dir("facade-card-default-base")?;
+    populate_docs_tip_topic_fixture(&default_base.root)?;
+    let root = &default_base.root;
+    let root_arg = root.to_string_lossy().into_owned();
+    let repair = run_ripr(root, &["repair", "--root", &root_arg])?;
+    assert_exit(&repair, 0, "control: default base");
+    let stdout = stdout_text(&repair);
+    assert!(
+        stdout.contains(WITNESS_LIMITS_LINE),
+        "control: against main the card must carry the witness:\n{stdout}"
+    );
+    Ok(())
+}
+
+/// #17681 review: the card's detail routes replay the comparison its witness
+/// came from. On a repository with no default base (`trunk`, no
+/// `origin/HEAD`), `ripr repair --base trunk` binds a witness, and the
+/// verbose card's `ripr explain` and `ripr check` routes carry `--base trunk`
+/// on the first start and on the retry; without it they could not run.
+#[test]
+fn repair_card_detail_routes_keep_the_requested_base() -> Result<(), String> {
+    let fixture = Fixture::dir("facade-card-routes-base")?;
+    populate_docs_tip_topic_fixture(&fixture.root)?;
+    let root = &fixture.root;
+    run_git(root, &["branch", "-m", "main", "trunk"])?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let args = [
+        "repair",
+        "--root",
+        root_arg.as_str(),
+        "--base",
+        "trunk",
+        "--verbose",
+    ];
+    for label in ["first start", "retry"] {
+        let repair = run_ripr(root, &args)?;
+        assert_exit(&repair, 0, label);
+        let stdout = stdout_text(&repair);
+        assert!(
+            stdout.contains("(finding probe:"),
+            "{label}: against trunk the card must bind a finding:\n{stdout}"
+        );
+        let routes: Vec<&str> = stdout
+            .lines()
+            .filter(|line| line.contains("detail [") && line.contains("ripr "))
+            .collect();
+        for needle in [
+            "ripr explain --base trunk ",
+            "ripr check --base trunk --json",
+        ] {
+            assert!(
+                routes.iter().any(|line| line.contains(needle)),
+                "{label}: no detail route has `{needle}`:\n{stdout}"
+            );
+        }
+        assert!(
+            !routes
+                .iter()
+                .any(|line| line.contains("ripr explain probe:")
+                    || line.ends_with("ripr check --json")),
+            "{label}: a detail route dropped the requested base:\n{stdout}"
+        );
+    }
+    assert_eq!(attempt_ids(root).len(), 1, "the retry resumes the attempt");
     Ok(())
 }
 
@@ -3208,6 +3581,91 @@ fn repair_refuses_an_ambiguous_probe_id() -> Result<(), String> {
         attempt_ids(root).is_empty(),
         "an ambiguous probe ID must create no attempt"
     );
+    Ok(())
+}
+
+const TWIN_ARMS_LIB: &str = "pub fn later(minor: Option<u32>, patch: Option<u32>) -> bool {\n    match minor {\n        None => return false,\n        Some(m) if m > 1 => return true,\n        Some(_) => {}\n    }\n    match patch {\n        None => return false,\n        Some(p) => p > 0,\n    }\n}\n";
+
+/// The `match_arm` probe id `ripr check --worktree --json` reports.
+fn match_arm_probe_id(root: &Path, root_arg: &str) -> Result<String, String> {
+    let check = run_ripr(root, &["check", "--root", root_arg, "--worktree", "--json"])?;
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&check)).map_err(|e| e.to_string())?;
+    json["findings"]
+        .as_array()
+        .and_then(|findings| {
+            findings
+                .iter()
+                .filter_map(|finding| finding["id"].as_str())
+                .find(|id| id.starts_with("probe:src_lib.rs:match_arm:"))
+        })
+        .map(str::to_string)
+        .ok_or_else(|| format!("check must report a match_arm probe:\n{json}"))
+}
+
+/// #18062: two `None => return false,` arms in one function re-mint one
+/// `match_arm` probe id. When only the first arm changed, the id names the
+/// arm on the change instead of refusing as ambiguous; when both changed,
+/// the refusal stays and each candidate carries its line.
+#[test]
+fn a_probe_id_shared_by_identical_arms_names_the_changed_arm() -> Result<(), String> {
+    let fixture = Fixture::dir("facade-probe-twin-arms")?;
+    let root = &fixture.root;
+    std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("Cargo.toml"), FIXTURE_CARGO_TOML).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), TWIN_ARMS_LIB).map_err(|e| e.to_string())?;
+    init_repo(root)?;
+    run_git(root, &["add", "Cargo.toml", "src"])?;
+    git_commit(root, "twin arms")?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let lib = root.join("src/lib.rs");
+
+    // Control: both arms changed, so the shared id stays ambiguous, and the
+    // two candidates read differently through their lines.
+    std::fs::write(
+        &lib,
+        TWIN_ARMS_LIB.replace("None => return false", "None => return true"),
+    )
+    .map_err(|e| e.to_string())?;
+    let both = match_arm_probe_id(root, &root_arg)?;
+    let card = run_ripr(
+        root,
+        &["agent", "card", "--seam-id", &both, "--root", &root_arg],
+    )?;
+    let refusal = stderr_text(&card);
+    assert!(refusal.contains("names 2 gaps"), "{refusal}");
+    // Each candidate reads `<id> (match_arm `None =>` in <owner>, line N)`.
+    let candidate_on = |line: usize| {
+        let end = refusal.find(&format!(", line {line})"))?;
+        let head = &refusal[..end];
+        let open = head.rfind(" (")?;
+        head[..open].rsplit(' ').next().map(str::to_string)
+    };
+    assert!(
+        refusal.contains(", line 3)") && refusal.contains(", line 8)"),
+        "{refusal}"
+    );
+
+    // Only the first arm changed: the same id names the line-3 arm.
+    std::fs::write(
+        &lib,
+        TWIN_ARMS_LIB.replacen("None => return false", "None => return true", 1),
+    )
+    .map_err(|e| e.to_string())?;
+    let first = match_arm_probe_id(root, &root_arg)?;
+    assert_eq!(first, both, "both arms re-mint one probe id");
+    let card = run_ripr(
+        root,
+        &["agent", "card", "--seam-id", &first, "--root", &root_arg],
+    )?;
+    let text = format!("{}{}", stdout_text(&card), stderr_text(&card));
+    assert!(!text.contains("names 2 gaps"), "{text}");
+    let changed_arm =
+        candidate_on(3).ok_or_else(|| format!("no line-3 candidate in:\n{refusal}"))?;
+    let unchanged_arm =
+        candidate_on(8).ok_or_else(|| format!("no line-8 candidate in:\n{refusal}"))?;
+    assert!(text.contains(&changed_arm), "{text}");
+    assert!(!text.contains(&unchanged_arm), "{text}");
     Ok(())
 }
 
