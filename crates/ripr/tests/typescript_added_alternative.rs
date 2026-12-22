@@ -544,12 +544,44 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'ab'",
             "weakly_exposed",
         ),
-        // Known under-credit (the test notices the mutant, but the reading stays withheld as on main).
+        // #20047: `s + "b"` completes `ab` for an input ending in `a`.
         (
             "concat-join-a",
             r#"(s + "b")"#,
             r#"(s + "b").replace(/ab/g, "X")"#,
             "'a'",
+            "exposed",
+        ),
+        // The join completes `ab` only after a lowercase `a` at the very end.
+        (
+            "concat-join-A",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'A'",
+            "weakly_exposed",
+        ),
+        // A case change sees the whole join: `ΑΣ` lowercases to `ας` alone
+        // but to `ασb` before the `b`, so `ςb` never forms (#20047 review).
+        (
+            "concat-join-final-sigma",
+            r#"(s + "b").toLowerCase()"#,
+            r#"(s + "b").toLowerCase().replace(/ςb/g, "X")"#,
+            "'ΑΣ'",
+            "weakly_exposed",
+        ),
+        // Through a lowercase step an uppercase head still completes `ab`.
+        (
+            "concat-join-lower-A",
+            r#"(s + "B").toLowerCase()"#,
+            r#"(s + "B").toLowerCase().replace(/ab/g, "X")"#,
+            "'A'",
+            "exposed",
+        ),
+        (
+            "concat-join-a-dash",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'a-'",
             "weakly_exposed",
         ),
         (

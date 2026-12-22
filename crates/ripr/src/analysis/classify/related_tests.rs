@@ -10832,6 +10832,10 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
     }
 }
 
+/// How far [`primitive_name_in_type_position`] looks back for a `//` on the
+/// name's line (#20012).
+const LINE_COMMENT_LOOKBACK: usize = 1024;
+
 /// Whether an unqualified primitive-type spelling (`f32`) whose preceding
 /// text ends at `before` (whitespace skipped) and which ends at `after`
 /// stands where only a type can: a return type (`-> f32`), a cast target
@@ -10874,11 +10878,20 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
     if next_at.is_some_and(|at| matches!(bytes.get(at..at + 2), Some(b"/*" | b"//"))) {
         return false;
     }
-    let head_line = head
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |newline| newline + 1);
-    if head[head_line..].windows(2).any(|pair| pair == b"//") {
+    // Look back over the name's own line for a `//`, at most
+    // `LINE_COMMENT_LOOKBACK` bytes: an unbounded scan made a one-line file
+    // quadratic in its length (#20012). A line longer than that keeps the
+    // naming, as a comment would.
+    let window_start = before
+        .min(bytes.len())
+        .saturating_sub(LINE_COMMENT_LOOKBACK);
+    let window = &head[window_start..];
+    let line_start = window.iter().rposition(|byte| *byte == b'\n');
+    if line_start.is_none() && window_start > 0 {
+        return false;
+    }
+    let line = &window[line_start.map_or(0, |newline| newline + 1)..];
+    if line.windows(2).any(|pair| pair == b"//") {
         return false;
     }
     // `f32::` reads as a path through the type only when a plain segment
