@@ -267,7 +267,8 @@ wrong credits.
    path-qualified `pretty_assertions` assertion the file calls must pass
    that check, not only the credited one, because an unverified one may
    expand to an early return; a call in another test does not affect a
-   test that never names the crate. A macro definition's body is tokens the
+   test that never names the crate. Any mention in the body counts as naming
+   it, a comment included. A macro definition's body is tokens the
    check cannot read as calls, so a file whose `macro_rules!` or `macro`
    definitions name the crate admits no path-qualified call, and a test
    written by a macro, a property block and a doc example (which has no

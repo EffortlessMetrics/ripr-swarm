@@ -5001,11 +5001,12 @@ fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -
             == BTreeSet::from(["assert", "matches"])
 }
 
-/// `whole_file` says `source` is a test file's own text, the only reading
-/// whose consumer proves a crate-qualified drop-in assertion against the
-/// file's bindings and the crate's manifests (#19683). A macro expansion, a
-/// property block or a doc example shows none of the file's imports, so a
-/// qualified drop-in stays refused there.
+/// `whole_file` says `source` is a test file's text, with the tests its own
+/// macros write expanded in place: the only reading whose consumer proves a
+/// crate-qualified drop-in assertion against the file's bindings and the
+/// crate's manifests (#19683). A lone macro expansion, a property block or a
+/// doc example shows none of the file's imports, so a qualified drop-in stays
+/// refused there.
 fn owner_pin_assertions_with_matches(
     source: &str,
     trusted: &[&str],
