@@ -4352,7 +4352,8 @@ fn single_pass_inventory_entry_points_skip_hash_pass_reads() -> Result<(), Strin
         let _ = std::fs::remove_dir_all(&root);
     }
     #[cfg(unix)]
-    for path in ["full"] {
+    {
+        let path = "full";
         let root = make_tempdir(&format!("hash-pass-skip-gated-{path}"))?;
         write_file(
             &root.join("Cargo.toml"),
@@ -5258,14 +5259,13 @@ fn fallible_literal_full_warm_cache_invalidates_changed_inputs() -> Result<(), S
             item.class = SeamGripClass::Intentional;
         }
         full_cache.store_classified_seams_with_limit(&key, &marked_full, None, 10)?;
-        for inventory in [inventory_classified_seams_at(&root)?] {
-            assert!(
-                inventory
-                    .iter()
-                    .all(|s| s.class == SeamGripClass::Intentional)
-            );
-            assert_eq!(inventory.len(), 1, "actual marked warm entry");
-        }
+        let inventory = inventory_classified_seams_at(&root)?;
+        assert!(
+            inventory
+                .iter()
+                .all(|s| s.class == SeamGripClass::Intentional)
+        );
+        assert_eq!(inventory.len(), 1, "actual marked warm entry");
         if mutation == "replacement" {
             write_file(
                 &root.join(".cargo/config.toml"),
@@ -5277,18 +5277,17 @@ fn fallible_literal_full_warm_cache_invalidates_changed_inputs() -> Result<(), S
             write_file(&file, &source.replace("actual == 7", "actual == 8"))?;
         }
         assert_ne!(key, workspace_cache_key_at_with_config(&root, &config)?);
-        for inventory in [inventory_classified_seams_at(&root)?] {
-            let answer = inventory
-                .iter()
-                .filter(|s| s.seam.owner() == "src/lib.rs::answer")
-                .collect::<Vec<_>>();
-            assert_eq!(answer.len(), 1, "mutation still analyzed");
-            assert_ne!(
-                answer[0].class,
-                SeamGripClass::Intentional,
-                "{mutation}: stale marked cache entry"
-            );
-        }
+        let inventory = inventory_classified_seams_at(&root)?;
+        let answer = inventory
+            .iter()
+            .filter(|s| s.seam.owner() == "src/lib.rs::answer")
+            .collect::<Vec<_>>();
+        assert_eq!(answer.len(), 1, "mutation still analyzed");
+        assert_ne!(
+            answer[0].class,
+            SeamGripClass::Intentional,
+            "{mutation}: stale marked cache entry"
+        );
         std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
     }
     Ok(())
