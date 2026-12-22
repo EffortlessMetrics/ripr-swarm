@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A helper that only a dunder of its own class calls through `self.` may be
 //! reached by a test that references the class through an import and uses
 //! that dunder's protocol syntax somewhere in its body (#13776). cachetools:
@@ -80,12 +81,15 @@ fn finding_at_path(
 fn assert_reached_without_credit(finding: &Finding) {
     assert_ne!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // #17855: a reach-only row may show its test's assertion, but never
+    // grades it.
     assert!(
-        finding
-            .related_tests
-            .iter()
-            .all(|row| row.oracle.is_none() && row.oracle_strength == OracleStrength::Unknown),
-        "transitive reach must not carry an oracle: {:?}",
+        finding.related_tests.iter().all(|row| {
+            row.oracle_strength == OracleStrength::Unknown
+                && (row.oracle.is_none()
+                    || row.miss == Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed))
+        }),
+        "transitive reach must not carry a graded oracle: {:?}",
         finding.related_tests
     );
 }
@@ -647,11 +651,12 @@ const INIT_HELPER_PY: &str = "class Cache:
 ";
 
 #[test]
-fn given_helper_called_only_from_init_when_class_constructed_then_reading_unchanged()
+fn given_helper_called_only_from_init_when_class_constructed_then_related_through_init()
 -> Result<(), String> {
     // Constructor dunders start no dunder search: `_check` has no reaching
-    // dunder, so construction alone neither relates it through a
-    // `helper_owner_call` row nor withdraws the same-class limitation.
+    // dunder. Construction runs `__init__`, which calls `self._check`, so the
+    // same-class caller relation (#18332) relates the test through
+    // `Cache.__init__`: weak reach, no oracle, never `exposed`.
     let mut owners = extract_owners(Path::new("src/cachetools/__init__.py"), INIT_HELPER_PY);
     apply_class_facts(&mut owners);
     let check = owners
@@ -663,13 +668,13 @@ fn given_helper_called_only_from_init_when_class_constructed_then_reading_unchan
 
     let finding = finding_at(INIT_HELPER_PY, tests, "if m < 0:")?;
 
-    assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
-    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_reached_without_credit(&finding);
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     assert!(
-        !finding
+        finding
             .evidence
             .iter()
-            .any(|line| line.starts_with("helper_owner_call:")),
+            .any(|line| line.starts_with("helper_owner_call: Cache.__init__ calls")),
         "{:?}",
         finding.evidence
     );
@@ -678,7 +683,6 @@ fn given_helper_called_only_from_init_when_class_constructed_then_reading_unchan
         Some(StaticLimitKind::DynamicDispatch),
         "{finding:?}"
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
     Ok(())
 }
 
@@ -774,5 +778,86 @@ fn given_no_dunder_use_when_repo_mode_then_helper_stays_no_static_path() -> Resu
 
     assert_eq!(diff.class, ExposureClass::NoStaticPath, "{diff:?}");
     assert_eq!(repo.class, diff.class, "{repo:?}");
+    Ok(())
+}
+
+/// python-semver's shape (#17472): `Version(1) < Version(2)` runs `__lt__`,
+/// which calls `self.compare`, which bare-calls the module helper `_cmp`.
+const SEMVER_HELPER_PY: &str = "def _cmp(a, b):
+    return (a < b) - (a > b)
+
+
+class Version:
+    def __init__(self, major):
+        self.major = major
+
+    def compare(self, other):
+        return _cmp(self.major, other.major)
+
+    def __lt__(self, other):
+        return self.compare(other) < 0
+";
+
+#[test]
+fn given_operator_reaches_module_helper_through_a_method_then_weakly_reached() -> Result<(), String>
+{
+    let tests =
+        "from semver import Version\n\n\ndef test_lt():\n    assert Version(1) < Version(2)\n";
+    let finding = finding_at_path(
+        Path::new("src/semver/__init__.py"),
+        "tests/test_compare.py",
+        SEMVER_HELPER_PY,
+        tests,
+        "return (a < b) - (a > b)",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_reached_without_credit(&finding);
+    assert!(
+        finding
+            .evidence
+            .iter()
+            // #17855: the reach names the method between the operator and
+            // the helper.
+            .any(|line| line
+                .starts_with("helper_owner_call: Version.__lt__ calls _cmp through compare (")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// Negative controls (#17472): an operator the class does not route to the
+/// calling method, a method that does not call the helper, and a test that
+/// never names the class keep `no_static_path`.
+#[test]
+fn given_operator_that_does_not_reach_the_calling_method_then_no_static_path() -> Result<(), String>
+{
+    let other_operator = "from semver import Version\n\n\ndef test_add():\n    assert Version(1) + Version(2) is not None\n";
+    let unrelated_dunder = SEMVER_HELPER_PY.replace(
+        "        return self.compare(other) < 0\n",
+        "        return self.major < other.major\n",
+    );
+    let no_class = "def test_ints():\n    assert 1 < 2\n";
+    for (source, tests) in [
+        (SEMVER_HELPER_PY, other_operator),
+        (
+            unrelated_dunder.as_str(),
+            "from semver import Version\n\n\ndef test_lt():\n    assert Version(1) < Version(2)\n",
+        ),
+        (SEMVER_HELPER_PY, no_class),
+    ] {
+        let finding = finding_at_path(
+            Path::new("src/semver/__init__.py"),
+            "tests/test_compare.py",
+            source,
+            tests,
+            "return (a < b) - (a > b)",
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{tests}\n{finding:?}"
+        );
+    }
     Ok(())
 }

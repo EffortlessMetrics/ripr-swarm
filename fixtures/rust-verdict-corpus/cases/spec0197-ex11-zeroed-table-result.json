@@ -1,0 +1,47 @@
+{
+  "case_id": "spec0197-ex11-zeroed-table-result",
+  "subject_id": "authored-spec0197-11",
+  "diff": "cases/spec0197-ex11-zeroed-table-result.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 2
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "literal_row_table_zeroed_owner_result",
+  "hard_case": "Trap: the table reaches the boundary row, but `as u32 * 0` collapses both owner results to 0.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "qty > 10",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "survives: `over(q) as u32 * 0` is 0 for both versions, so every row still equals its expected 0. Run under rustc 1.100.0 with `cargo test` on the edited subject: tests_passed."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "RIPR-SPEC-0197 example 11 (#19523): `assert_eq!(over(q) as u32 * 0, e)` over `[(10, 0), (9, 0)]` must not read exposed, because the asserted value cannot differ between owner versions. Authored for #20011, which found the example in scope with no case.",
+  "labeling_observation": {
+    "ripr_commit": "606496c2",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "spec_examples": [
+    "RIPR-SPEC-0197#11"
+  ]
+}
