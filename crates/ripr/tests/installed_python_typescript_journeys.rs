@@ -1788,7 +1788,7 @@ fn typescript_incomplete_analysis_withholds_the_gap_bound_start() -> Result<(), 
         .map_err(|error| format!("read {}: {error}", test_path.display()))?;
     let guarded = test_text.replace(
         "    expect(discountedTotal(9999)).toBe(9999);",
-        "    if (process.env.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
+        "    if (globalThis.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
     );
     if guarded == test_text {
         return Err("fixture construction: the guarded assertion was not applied".to_string());
@@ -4033,7 +4033,7 @@ fn gap_currentness_survives_only_proven_workflow_projection_cleanup() -> Result<
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn gap_projection_cleanup_ignores_the_derived_scan_bundle() -> Result<(), String> {
-    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.1/scans.json";
+    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.2/scans.json";
     let attempt = GapAttempt::start("gap-projection-cleanup-bundle")?;
     let bundle = attempt.root.join(BUNDLE);
     let parent = bundle.parent().ok_or("bundle has no parent")?;

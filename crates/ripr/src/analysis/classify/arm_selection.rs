@@ -148,14 +148,104 @@ pub(in crate::analysis) use witness::{
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
 };
 
+mod tuple_scrutinee;
+
+mod reference_scrutinee;
+use reference_scrutinee::ReferenceForm;
+
 mod conditional_body;
 use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
 
 mod constant_name;
+mod let_bound_input;
+mod parent_scope;
+use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
 mod literal_payload;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
+
+/// #18663: the guard a test's input must enter to run the owner's changed
+/// unconditional `return Err(..)` line, for a free or inherent owner whose
+/// name no other indexed function shares. `old_line` is the whole removed
+/// line of the owner's sole change. `None` is "not established".
+pub(in crate::analysis) fn removed_exit_guard(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    old_line: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<GuardEntry> {
+    if !matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+            | crate::analysis::facts::FunctionContainer::Inherent { .. }
+    ) || !super::helper_transfer::callee_is_unique(&owner.name, index)
+    {
+        return None;
+    }
+    // A function named `Err` or `Ok` anywhere in the workspace may shadow the
+    // prelude constructor the pin spells, so the pin is not read.
+    if index
+        .functions()
+        .iter()
+        .any(|function| matches!(function.name.as_str(), "Err" | "Ok" | "r#Err" | "r#Ok"))
+    {
+        return None;
+    }
+    if !removed_exit_variants_declared(probe, owner, old_line, index) {
+        return None;
+    }
+    GuardEntry::establish_exit(probe, owner, old_line, |name| {
+        named_integer_bound(index, owner, name)
+    })
+}
+
+/// #18663: whether the removed and the new variant names are both declared
+/// variants of the one enum `<qualifier>` that the owner's own file declares
+/// (`declared_enum_variants`: no second item, import, glob or item macro
+/// that may rebind the name), and no `const` of either name exists in the
+/// file (an associated const `E::Legacy` aliasing `E::Other` is not a
+/// different variant). An enum declared in another file earns no credit.
+fn removed_exit_variants_declared(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    old_line: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let split = |text: &str| {
+        let path = super::text::changed_error_variant(text)?;
+        let mut segments = path.rsplit("::");
+        let variant = segments.next()?.to_string();
+        let qualifier = segments.next()?.to_string();
+        Some((qualifier, variant))
+    };
+    let (Some((qualifier, new)), Some((old_qualifier, removed))) =
+        (split(&probe.expression), split(old_line))
+    else {
+        return false;
+    };
+    if qualifier != old_qualifier || new == removed {
+        return false;
+    }
+    let Some(source) = index
+        .files()
+        .get(&owner.file)
+        .filter(|facts| !facts.used_lexical_fallback)
+        .map(|facts| facts.source.clone())
+    else {
+        return false;
+    };
+    let Some(variants) = declared_enum_variants(&source, &qualifier, &owner.name) else {
+        return false;
+    };
+    let masked = mask_comments_and_strings(&source);
+    let aliased = |name: &str| {
+        whole_word_offsets(&masked, name)
+            .into_iter()
+            .any(|offset| masked[..offset].trim_end().ends_with("const"))
+    };
+    variants.contains(&new) && variants.contains(&removed) && !aliased(&new) && !aliased(&removed)
+}
 
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
 /// parameter by one division or remainder by a positive integer literal
@@ -184,6 +274,15 @@ enum ScrutineeBinding {
     /// `match <param> { .. }`: the call's argument at this index (the
     /// `self` receiver, if any, is not counted).
     Parameter(usize),
+    /// `match *<param> { .. }` with `param: &T` (#19663): the call's
+    /// argument at this index, read only when it is exactly `&<expr>`.
+    DerefParameter(usize),
+    /// `match (a, b) { .. }` on plain parameters: the call's arguments at
+    /// these indexes, in the scrutinee's order (#17419).
+    /// A projected component reads entry `N` of a tuple-literal argument;
+    /// a deref component reads only an argument that is exactly `&<expr>`
+    /// (#19663).
+    Tuple(Vec<(usize, Option<usize>, Option<ReferenceForm>)>),
 }
 
 /// The changed arm, the scrutinee binding, and the owner call shape that
@@ -218,6 +317,12 @@ pub(in crate::analysis) struct ArmSelector {
     arithmetic: Option<ScrutineeArithmetic>,
     owner: String,
     method: bool,
+    /// #18029: the owner's impl type when the caller (the repo seam arm gate)
+    /// verifies receiver identity itself and so also admits the UFCS call
+    /// `Type::owner(&value, ..)` and a call-expression receiver
+    /// (`Type::new(..).owner(..)`) to the call reading. `None` reads only
+    /// `<path>.owner(..)`, as every other consumer needs.
+    method_forms: Option<String>,
     /// Whether every call of the owner runs the enclosing `match`: it is
     /// the first thing the body does, after `let` statements with no
     /// control flow. A match nested in another arm, an `if`, a loop, or
@@ -273,9 +378,23 @@ pub(in crate::analysis) struct ArmSelector {
     /// names the scrutinee's variant only when no import in the test's
     /// file binds that name from another enum.
     test_imports: Option<std::collections::BTreeMap<std::path::PathBuf, Vec<UsePath>>>,
+    /// #19659: each related test file's scoped imports and the `use` items of
+    /// the module its `use super::*` provably names.
+    test_scopes: std::collections::BTreeMap<std::path::PathBuf, TestFileScopes>,
     /// The source of each test file, for the skip list a table loop opens
     /// with (`syntax::skipping_table_column`).
     test_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
+    /// #17419: for a tuple scrutinee, the related test files whose bare
+    /// assertion macros `in_workspace` found in a namespace their own parse
+    /// can see (`classifier::assertion_namespace_verified`, the rule the
+    /// tuple witness already applies). A call in any other file selects
+    /// nothing: its `assert_eq!` may be a parent module's macro. Empty until
+    /// `in_workspace` runs, so an unread workspace credits no tuple call.
+    tuple_namespace_verified: std::collections::BTreeSet<std::path::PathBuf>,
+    /// Each related test file (and the owner's file) that declares a
+    /// `const`/`static` item, keyed by file: a bare input of such a name
+    /// is that constant, not the variant it is named like (#19656).
+    constant_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
     /// The variants of the scrutinee's enum, once `in_workspace` finds its
     /// declaration in the owner's file (`declared_enum_variants`) or in the
     /// one workspace file the owner's import of it names
@@ -362,6 +481,8 @@ enum PatternHead {
         bare: bool,
         literals: Option<literal_payload::LiteralPayload>,
     },
+    /// A tuple pattern or input of two or more components (#17419).
+    Tuple(Vec<PatternHead>),
     /// `_`: matches every input.
     CatchAll,
     /// A bare lowercase name (`other`, `ref v`): a binding that matches
@@ -526,10 +647,12 @@ impl ArmSelector {
             arms_from_changed,
             match_is_tail,
             result_remapped,
-        } = enclosing_match(
+            borrow_ignored,
+        } = enclosing_match_reading(
             owner,
             probe.location.line,
             matches!(changed_from, Some(Some(_))),
+            true,
         )?;
         let (scrutinee, arithmetic) = match integer_scrutinee(&scrutinee) {
             Some((name, arithmetic)) => (name.to_string(), Some(arithmetic)),
@@ -564,8 +687,10 @@ impl ArmSelector {
             .iter()
             .map(|pattern| earlier_arm(pattern))
             .collect::<Vec<_>>();
-        let field = scrutinee
-            .split_once('.')
+        let field = tuple_scrutinee::scrutinee_parameters(&scrutinee)
+            .is_none()
+            .then(|| scrutinee.split_once('.'))
+            .flatten()
             .map(|(parameter, field)| (parameter.to_string(), field.to_string()));
         if field.is_some()
             && unresolved_parameter_field_selector(probe, owner).as_deref() != Some(&scrutinee)
@@ -590,16 +715,94 @@ impl ArmSelector {
                     .filter(|name| is_identifier(name))
                     .map(str::to_string);
                 (ScrutineeBinding::Receiver, self_type, bare)
+            } else if let Some(components) = tuple_scrutinee::scrutinee_parameters(&scrutinee) {
+                let parameters = function_parameters(owner);
+                let signature = owner.body.lines().next().unwrap_or_default();
+                let mut positions = Vec::with_capacity(components.len());
+                let mut declared = Vec::with_capacity(components.len());
+                for component in &components {
+                    let name = component.name;
+                    positions.push((
+                        parameters
+                            .iter()
+                            .position(|candidate| parameter_name(candidate) == name)?,
+                        component.projection,
+                        component.reference,
+                    ));
+                    if component.projection.is_some()
+                        && !tuple_scrutinee::parameter_is_tuple(signature, name)
+                    {
+                        return None;
+                    }
+                    // #19663: a deref or borrow component reads its
+                    // parameter under the same closed forms as a plain
+                    // `match *p` / `match &p`: never `mut`, a shared
+                    // reference for a deref, and a by-value parameter whose
+                    // arms do not see through the borrow for a borrow.
+                    if let Some(form) = component.reference {
+                        let declared = parameter_declaration(owner, name)?;
+                        if declared.mutable
+                            || !match form {
+                                ReferenceForm::Deref => declared.shared_reference,
+                                ReferenceForm::Borrow => declared.by_value && borrow_ignored,
+                            }
+                        {
+                            return None;
+                        }
+                    }
+                    let mutable = parameter_declaration(owner, name)?.mutable;
+                    if !declared.contains(&(name, mutable)) {
+                        declared.push((name, mutable));
+                    }
+                }
+                if tuple_scrutinee::parameters_may_change(
+                    &owner_body_after_signature(owner),
+                    &scrutinee,
+                    &declared,
+                ) {
+                    return None;
+                }
+                (ScrutineeBinding::Tuple(positions), None, None)
             } else {
-                let parameter = field
-                    .as_ref()
-                    .map_or(scrutinee.as_str(), |(parameter, _)| parameter.as_str());
+                let reference = reference_scrutinee::scrutinee_reference(&scrutinee);
+                let parameter = reference.map_or_else(
+                    || {
+                        field
+                            .as_ref()
+                            .map_or(scrutinee.as_str(), |(parameter, _)| parameter.as_str())
+                    },
+                    |(_, name)| name,
+                );
                 let parameters = function_parameters(owner);
                 let index = parameters
                     .iter()
                     .position(|candidate| parameter_name(candidate) == parameter)?;
                 let declared = parameter_declaration(owner, parameter)?;
-                if parameter_may_change(owner, parameter, declared.mutable) {
+                let may_change = match reference {
+                    Some((ReferenceForm::Borrow, _)) => parameter_may_change_in(
+                        &reference_scrutinee::blank_borrow_scrutinee(
+                            &owner_body_after_signature(owner),
+                            parameter,
+                        ),
+                        parameter,
+                        declared.mutable,
+                    ),
+                    _ => parameter_may_change(owner, parameter, declared.mutable),
+                };
+                if may_change {
+                    return None;
+                }
+                // #19663: `*p` reads a `&T` parameter and `&p` a by-value one
+                // whose arms do not see through the borrow; any other
+                // declaration leaves the scrutinee unread.
+                if let Some((form, _)) = reference
+                    && (declared.mutable
+                        || arithmetic.is_some()
+                        || !match form {
+                            ReferenceForm::Deref => declared.shared_reference,
+                            ReferenceForm::Borrow => declared.by_value && borrow_ignored,
+                        })
+                {
                     return None;
                 }
                 // Arithmetic is evaluated only on a primitive integer
@@ -630,7 +833,11 @@ impl ArmSelector {
                     )
                 } else {
                     let bare = declared.type_name.clone().filter(|_| !declared.qualified);
-                    (ScrutineeBinding::Parameter(index), declared.type_name, bare)
+                    let binding = match reference {
+                        Some((ReferenceForm::Deref, _)) => ScrutineeBinding::DerefParameter(index),
+                        _ => ScrutineeBinding::Parameter(index),
+                    };
+                    (binding, declared.type_name, bare)
                 }
             };
         let self_is_scrutinee_type = match &owner.impl_context {
@@ -665,6 +872,7 @@ impl ArmSelector {
             arithmetic,
             owner: owner.name.clone(),
             method,
+            method_forms: None,
             reached,
             changed_from,
             result,
@@ -676,10 +884,25 @@ impl ArmSelector {
             local_roots,
             owner_file: owner.file.clone(),
             test_imports: None,
+            test_scopes: std::collections::BTreeMap::new(),
             test_sources: std::collections::BTreeMap::new(),
+            tuple_namespace_verified: std::collections::BTreeSet::new(),
+            constant_sources: std::collections::BTreeMap::new(),
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
         })
+    }
+
+    /// #18029: also read the UFCS call `Type::owner(&value, ..)` and a
+    /// call-expression receiver (`Type::new(..).owner(..)`) of a method
+    /// owner whose impl type is `entry_type`. The caller must establish the
+    /// receiver's identity itself (`receivers_are_entry_type`); the reading
+    /// alone ties neither form to the type.
+    pub(in crate::analysis) fn with_method_call_forms(mut self, entry_type: &str) -> Self {
+        if self.method {
+            self.method_forms = Some(entry_type.to_string());
+        }
+        self
     }
 
     /// Reads the workspace around the owner and its related tests:
@@ -719,6 +942,7 @@ impl ArmSelector {
         });
         self.resolve_uncased_variants(declared);
         let mut imports = std::collections::BTreeMap::new();
+        let mut parent_cache = ParentCache::default();
         for file in test_files {
             if file != self.owner_file
                 && let Some(field) = &mut self.field_selector
@@ -736,11 +960,32 @@ impl ArmSelector {
                 imports
                     .entry(file.to_path_buf())
                     .or_insert_with(|| flattened_use_paths(&facts.source));
+                if self.bare_scrutinee_type.is_some() && !self.test_scopes.contains_key(file) {
+                    let is_owner_file = file == self.owner_file;
+                    let scopes = TestFileScopes::read(&facts.source, is_owner_file, |depth| {
+                        mounted_modules(index, file, depth, &mut parent_cache)
+                    });
+                    self.test_scopes.insert(file.to_path_buf(), scopes);
+                }
+                if facts.source.contains("const") || facts.source.contains("static") {
+                    self.constant_sources
+                        .entry(file.to_path_buf())
+                        .or_insert_with(|| std::sync::Arc::clone(&facts.source));
+                }
                 if facts.source.contains("contains(&") {
                     self.test_sources
                         .entry(file.to_path_buf())
                         .or_insert_with(|| std::sync::Arc::clone(&facts.source));
                 }
+            }
+            if matches!(self.binding, ScrutineeBinding::Tuple(_))
+                && crate::analysis::classifier::assertion_namespace_verified(
+                    index,
+                    &self.owner_file,
+                    file,
+                )
+            {
+                self.tuple_namespace_verified.insert(file.to_path_buf());
             }
         }
         self.test_imports = Some(imports);
@@ -774,16 +1019,18 @@ impl ArmSelector {
         };
         let demote = |heads: &mut Vec<PatternHead>| {
             for head in heads.iter_mut() {
-                let constant = match head {
-                    PatternHead::Binding(name) => resolves(name),
-                    PatternHead::Variant {
-                        name, bare: true, ..
-                    } => bare_resolves(name),
-                    _ => false,
-                };
-                if constant {
-                    *head = PatternHead::Opaque;
-                }
+                tuple_scrutinee::for_each_head(head, &mut |head| {
+                    let constant = match head {
+                        PatternHead::Binding(name) => resolves(name),
+                        PatternHead::Variant {
+                            name, bare: true, ..
+                        } => bare_resolves(name),
+                        _ => false,
+                    };
+                    if constant {
+                        *head = PatternHead::Opaque;
+                    }
+                });
             }
         };
         demote(&mut self.alternatives);
@@ -804,7 +1051,9 @@ impl ArmSelector {
         self.declared_variants = declared;
         let resolve = |heads: &mut Vec<PatternHead>, selector: &Self| {
             for head in heads.iter_mut() {
-                *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
+                tuple_scrutinee::for_each_head(head, &mut |head| {
+                    *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
+                });
             }
         };
         let mut alternatives = std::mem::take(&mut self.alternatives);
@@ -875,6 +1124,20 @@ impl ArmSelector {
     /// variants, or of the scrutinee type's name from outside the
     /// workspace. A file whose imports were not read is ambiguous.
     fn input_import_ambiguous(&self, test: &TestSummary, input: &str) -> bool {
+        if self.test_imports.is_none() {
+            return false;
+        }
+        if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
+            return tuple_scrutinee::components_of(input).is_none_or(|components| {
+                components
+                    .iter()
+                    .any(|component| self.input_import_ambiguous_one(test, component))
+            });
+        }
+        self.input_import_ambiguous_one(test, input)
+    }
+
+    fn input_import_ambiguous_one(&self, test: &TestSummary, input: &str) -> bool {
         let Some(test_imports) = &self.test_imports else {
             return false;
         };
@@ -883,12 +1146,92 @@ impl ArmSelector {
         else {
             return false;
         };
+        // #19656: a bare input named by a `const`/`static` in the test's
+        // file (or the owner's, which a `use super::*` brings in) is that
+        // constant, compared by value, even when a variant shares its name:
+        // the item shadows a glob-imported variant.
+        if input_qualifier(input).is_none()
+            && [&test.file, &self.owner_file].into_iter().any(|file| {
+                self.constant_sources
+                    .get(file)
+                    .is_some_and(|source| declares_constant(source, &name))
+            })
+        {
+            return true;
+        }
+        let bare = input_qualifier(input).is_none();
+        if bare && let Some(paths) = test_imports.get(&test.file) {
+            // The file imports the name as a variant of the scrutinee's type
+            // (`use demo::Kind::*`, `use demo::Kind::Beta`): a module glob
+            // bringing a same-named constant too would not compile.
+            let scrutinee_type = self.bare_scrutinee_type.as_deref();
+            let imports_as_variant = |import: &UsePath| {
+                let mut segments = import.path.rsplit("::");
+                let last = segments.next().unwrap_or("");
+                import.alias.is_none()
+                    && (last == "*" || last == name)
+                    && scrutinee_type.is_some()
+                    && segments.next() == scrutinee_type
+            };
+            // #19659: only an import whose scope holds the test counts.
+            let scopes = self.test_scopes.get(&test.file);
+            let as_variant = match scopes
+                .and_then(|scopes| scopes.imports_in_scope(test.start_line, test.end_line))
+            {
+                Some(mut scoped) => scoped.any(imports_as_variant),
+                None => paths.iter().any(imports_as_variant),
+            };
+            let module_glob = |with_super: bool| {
+                paths.iter().any(|import| {
+                    let mut segments = import.path.rsplit("::");
+                    segments.next() == Some("*")
+                        && import.alias.is_none()
+                        && (with_super || import.path != "super::*")
+                        && !segments.next().is_some_and(is_variant_name)
+                })
+            };
+            let refused = match self.bare_input_is_variant(&name) {
+                // Unknown variants (an alias such as `type Opt =
+                // Option<u32>`): a module glob may bring a constant of the
+                // input's name from any file (#19656 review). A tuple
+                // scrutinee records no component type, so a prelude
+                // variant there (`Some(0)`, `None`) keeps the reading a
+                // plain `Option`/`Result` scrutinee gives it.
+                None => {
+                    !(matches!(self.binding, ScrutineeBinding::Tuple(_))
+                        && matches!(name.as_str(), "Some" | "None" | "Ok" | "Err"))
+                        && module_glob(true)
+                }
+                // A known variant name reaching the test through a module
+                // glob may be a constant instead (`use demo::consts::*` with
+                // `pub const Beta: Kind = Kind::Alpha`). The owner's own
+                // module (`use super::*`) is read above.
+                Some(true) => {
+                    (self.declared_variants.is_some() && module_glob(false))
+                        || scopes.is_some_and(|scopes| {
+                            scopes.parent_binds_outside_enum(
+                                test.start_line,
+                                test.end_line,
+                                &ParentQuery {
+                                    name: &name,
+                                    scrutinee_type,
+                                    module_glob_counts: self.declared_variants.is_some()
+                                        && PARENT_MODULE_GLOB,
+                                },
+                            )
+                        })
+                }
+                Some(false) => false,
+            };
+            if refused && !as_variant {
+                return true;
+            }
+        }
         let lead = match input_qualifier(input) {
             Some(_) if input_path_root(input).is_some() => return false,
             Some(qualifier) => qualifier.to_string(),
             None => name,
         };
-        let bare = input_qualifier(input).is_none();
         let Some(paths) = test_imports.get(&test.file) else {
             return true;
         };
@@ -992,13 +1335,13 @@ impl ArmSelector {
     /// input selects this arm.
     fn operand_selects(&self, operand: &str) -> bool {
         let operand = operand.trim();
-        owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+        owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
             .into_iter()
             .any(|call| {
                 call.span == (0, operand.len())
                     && self
-                        .call_input(&call)
-                        .is_some_and(|input| self.judge(input) == ArmSelection::Selects)
+                        .call_input_text(&call)
+                        .is_some_and(|input| self.judge(&input) == ArmSelection::Selects)
             })
     }
 
@@ -1115,7 +1458,7 @@ impl ArmSelector {
         };
         operands.iter().any(|operand| {
             let operand = operand.trim();
-            owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+            owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
                 .into_iter()
                 .filter(|call| call.span == (0, operand.len()))
                 .filter_map(|call| self.call_input(&call))
@@ -1195,7 +1538,7 @@ impl ArmSelector {
         };
         let Some(position) = operands.iter().find_map(|operand| {
             let operand = operand.trim();
-            owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+            owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
                 .into_iter()
                 .find(|call| call.span == (0, operand.len()))
                 .and_then(|call| self.call_input(&call))
@@ -1245,6 +1588,15 @@ impl ArmSelector {
         })
     }
 
+    /// #17419: whether `test` sits in a file whose bare assertion macros
+    /// were not verified for a tuple scrutinee (`tuple_namespace_verified`).
+    /// Its calls are then unreadable: an inherited `assert_eq!` may observe
+    /// nothing, so selection must not certify the arm through it.
+    fn tuple_namespace_unverified(&self, test: &TestSummary) -> bool {
+        matches!(self.binding, ScrutineeBinding::Tuple(_))
+            && !self.tuple_namespace_verified.contains(&test.file)
+    }
+
     /// Every direct owner call in a test body, judged against this arm.
     /// `None` when the body names the owner anywhere other than a call
     /// this module can read (a function pointer, a multi-line call, a
@@ -1253,6 +1605,9 @@ impl ArmSelector {
         &self,
         test: &TestSummary,
     ) -> Option<ObservedArmInputs> {
+        if self.tuple_namespace_unverified(test) {
+            return None;
+        }
         let masked = mask_comments_and_strings(&test.body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if mentions.is_empty() {
@@ -1265,7 +1620,13 @@ impl ArmSelector {
                 .find('\n')
                 .map_or(test.body.len(), |offset| line_start + offset);
             let line = &test.body[line_start..line_end];
-            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+            let calls = owner_calls_in(
+                line,
+                &self.owner,
+                self.method,
+                &self.local_roots,
+                self.method_forms.as_deref(),
+            );
             let line_mentions = mentions
                 .iter()
                 .filter(|offset| (line_start..line_end).contains(*offset))
@@ -1274,12 +1635,12 @@ impl ArmSelector {
                 return None;
             }
             for call in calls {
-                let input = self.call_input(&call)?;
-                if self.input_import_ambiguous(test, input) {
+                let input = self.call_input_text(&call)?;
+                if self.input_import_ambiguous(test, &input) {
                     return None;
                 }
                 inputs.push(input.to_string());
-                selection = combine(selection, self.judge(input));
+                selection = combine(selection, self.judge(&input));
             }
         }
         Some(ObservedArmInputs { inputs, selection })
@@ -1293,6 +1654,9 @@ impl ArmSelector {
     /// a call nor a plain value use may rebind the name
     /// (`let price_cents = |s| 450;`), so then no call is credited.
     pub(in crate::analysis) fn some_call_selects(&self, test: &TestSummary) -> bool {
+        if self.tuple_namespace_unverified(test) {
+            return false;
+        }
         let masked = mask_comments_and_strings(&test.body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if !mentions
@@ -1308,25 +1672,49 @@ impl ArmSelector {
                     .find('\n')
                     .map_or(test.body.len(), |offset| line_start + offset);
                 let line = &test.body[line_start..line_end];
-                let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+                let calls = owner_calls_in(
+                    line,
+                    &self.owner,
+                    self.method,
+                    &self.local_roots,
+                    self.method_forms.as_deref(),
+                );
                 let line_mentions = mentions
                     .iter()
                     .filter(|offset| (line_start..line_end).contains(*offset))
                     .count();
                 calls.len() == line_mentions
                     && calls.iter().any(|call| {
-                        self.call_input(call).is_some_and(|input| {
-                            !self.input_import_ambiguous(test, input)
-                                && self.judge(input) == ArmSelection::Selects
+                        self.call_input_text(call).is_some_and(|input| {
+                            !self.input_import_ambiguous(test, &input)
+                                && self.judge(&input) == ArmSelection::Selects
                         })
                     })
             })
     }
 
+    /// The scrutinee input a call passes, as one text: the argument (or
+    /// receiver, or projected field) itself, or for a tuple scrutinee the
+    /// arguments at its positions written as one tuple.
+    fn call_input_text<'a>(&self, call: &OwnerCall<'a>) -> Option<std::borrow::Cow<'a, str>> {
+        if let ScrutineeBinding::Tuple(positions) = &self.binding {
+            return tuple_scrutinee::call_tuple_input(&call.arguments, positions)
+                .map(std::borrow::Cow::Owned);
+        }
+        self.call_input(call).map(std::borrow::Cow::Borrowed)
+    }
+
+    /// The one argument text a single scrutinee reads; `None` for a tuple
+    /// scrutinee, whose input spans several arguments.
     fn call_input<'a>(&self, call: &OwnerCall<'a>) -> Option<&'a str> {
-        let input = match self.binding {
+        let input = match &self.binding {
             ScrutineeBinding::Receiver => call.receiver,
-            ScrutineeBinding::Parameter(index) => call.arguments.get(index).copied(),
+            ScrutineeBinding::Parameter(index) => call.arguments.get(*index).copied(),
+            ScrutineeBinding::DerefParameter(index) => call
+                .arguments
+                .get(*index)
+                .and_then(|argument| reference_scrutinee::borrowed_argument(argument)),
+            ScrutineeBinding::Tuple(_) => None,
         }?;
         match &self.field_selector {
             Some(field) => field.project(input),
@@ -1340,6 +1728,9 @@ impl ArmSelector {
     /// with a provably unequal result is `Selects` (it discriminates the
     /// change), and everything else is `Unknown`.
     fn judge(&self, input: &str) -> ArmSelection {
+        if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
+            return self.judge_head(tuple_scrutinee::tuple_input(input));
+        }
         // `Priority::Low` is not `Level::Low`: a qualifier other than the
         // scrutinee's type (or `Self`) names another enum's variant.
         if let Some(qualifier) = input_qualifier(input)
@@ -1365,6 +1756,14 @@ impl ArmSelector {
             PatternHead::UncasedVariant { qualifier, .. } if qualifier == "Self" => {
                 PatternHead::Opaque
             }
+            // #19656: a bare name that is no variant of the scrutinee's type
+            // (`Zero` for an `Option<u32>`) can only be a constant, compared
+            // by value, so it does not rule an arm in or out.
+            PatternHead::Variant {
+                ref name,
+                bare: true,
+                ..
+            } if self.bare_input_is_variant(name) == Some(false) => PatternHead::Opaque,
             head => self.resolve_head(head),
         };
         let input = match (self.arithmetic, input) {
@@ -1376,6 +1775,10 @@ impl ArmSelector {
                 }),
             (Some(_), _) => PatternHead::Opaque,
         };
+        self.judge_head(input)
+    }
+
+    fn judge_head(&self, input: PatternHead) -> ArmSelection {
         if input == PatternHead::Opaque {
             return ArmSelection::Unknown;
         }
@@ -1393,6 +1796,38 @@ impl ArmSelector {
                 }
             }
             Some(None) => ArmSelection::Unknown,
+        }
+    }
+
+    /// Whether a bare input name (`Zero`, `None`) is a variant of the
+    /// scrutinee's type (#19656): one of the enum the owner's file declares
+    /// for it, or a prelude variant of an `Option`/`Result` scrutinee
+    /// (`&Option<u32>` and `std::option::Option<u32>` too). `None` when the
+    /// scrutinee's variants are not known (another type, an alias).
+    fn bare_input_is_variant(&self, name: &str) -> Option<bool> {
+        if let Some(variants) = &self.declared_variants {
+            return Some(variants.contains(name));
+        }
+        let scrutinee = self.scrutinee_type.as_deref()?;
+        let mut head = scrutinee.split('<').next().unwrap_or(scrutinee).trim();
+        loop {
+            let rest = head.trim_start_matches('&').trim_start();
+            let rest = match rest.strip_prefix('\'') {
+                Some(lifetime) => lifetime
+                    .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    .trim_start(),
+                None => rest,
+            };
+            let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+            if rest == head {
+                break;
+            }
+            head = rest;
+        }
+        match head.rsplit("::").next().unwrap_or(head) {
+            "Option" => Some(matches!(name, "Some" | "None")),
+            "Result" => Some(matches!(name, "Ok" | "Err")),
+            _ => None,
         }
     }
 
@@ -1546,9 +1981,12 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
                 ArmSelection::SelectsOther
             }
         }
+        (PatternHead::Tuple(patterns), PatternHead::Tuple(inputs)) => {
+            tuple_scrutinee::judge_tuple(patterns, inputs)
+        }
         (
             PatternHead::CatchAll | PatternHead::Binding(_),
-            PatternHead::Literal(_) | PatternHead::Variant { .. },
+            PatternHead::Literal(_) | PatternHead::Variant { .. } | PatternHead::Tuple(_),
         ) => ArmSelection::Selects,
         _ => ArmSelection::Unknown,
     }
@@ -1683,6 +2121,9 @@ fn top_level_alternatives(pattern: &str) -> Option<Vec<&str>> {
 }
 
 fn pattern_head(alternative: &str) -> PatternHead {
+    if let Some(tuple) = tuple_scrutinee::tuple_pattern(alternative, pattern_head) {
+        return tuple;
+    }
     if let Some(literal) = literal_value(alternative) {
         return PatternHead::Literal(literal);
     }
@@ -1743,8 +2184,8 @@ fn variant_head(
 }
 
 /// An integer range pattern with literal bounds (`1..=9`, `0..10`,
-/// `..=9`, `10..`). A char range, a path bound (`MIN..=MAX`) or a bare
-/// `..` is not one.
+/// `..=9`, `10..`, or byte bounds `b'a'..=b'z'`). A char range, a path
+/// bound (`MIN..=MAX`) or a bare `..` is not one.
 fn integer_range(alternative: &str) -> Option<PatternHead> {
     let text = alternative.trim();
     let (start, end, inclusive) = match text.split_once("..=") {
@@ -1757,13 +2198,13 @@ fn integer_range(alternative: &str) -> Option<PatternHead> {
     let (start, end) = (start.trim(), end.trim());
     let start = match start {
         "" => None,
-        start => Some(integer_value(start)?),
+        start => Some(integer_value(start).or_else(|| byte_literal_value(start))?),
     };
     let end = match end {
         "" if inclusive => return None,
         "" => None,
         end => {
-            let end = integer_value(end)?;
+            let end = integer_value(end).or_else(|| byte_literal_value(end))?;
             Some(if inclusive { end } else { end.checked_sub(1)? })
         }
     };
@@ -1900,11 +2341,13 @@ pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
     may_rebind || parent_glob_may_rebind(source)
 }
 
-/// Whether the file declares a `const`/`static` item named `name`.
+/// Whether the file declares a `const`/`static` item named `name`, spelled
+/// plainly or as a raw identifier (`const r#Beta`, #20056).
 fn declares_constant(source: &str, name: &str) -> bool {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, name).into_iter().any(|offset| {
-        let before = masked[..offset].trim_end();
+        let before = &masked[..offset];
+        let before = before.strip_suffix("r#").unwrap_or(before).trim_end();
         let before = before.strip_suffix("mut").map_or(before, str::trim_end);
         before.ends_with("const") || before.ends_with("static")
     })
@@ -2663,6 +3106,281 @@ fn is_identifier(text: &str) -> bool {
 /// lowercase names are bindings or functions. `variant_parts`,
 /// `variant_head` and `result_value` all branch on this rule, so a change
 /// to it moves them together.
+/// #19659: whether a module glob (`use consts::*;`) in the module `super`
+/// names makes a known variant name ambiguous.
+const PARENT_MODULE_GLOB: bool = true;
+
+/// An established parent module: the file that holds it, its own binding items,
+/// and the scopes above it in that same file (immediate parent first).
+#[derive(Clone)]
+struct MountedModule {
+    file: std::path::PathBuf,
+    module: ParentModule,
+    ancestors: Vec<ParentModule>,
+}
+
+/// Per-selector parent facts: the parent found for each mounted file, and
+/// each declaring file's root module and `mod name;` items, parsed once
+/// however many test files it mounts (#20074).
+#[derive(Default)]
+struct ParentCache {
+    parents: std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+    declarations: std::collections::BTreeMap<std::path::PathBuf, FileDeclarations>,
+}
+
+/// A declaring file's root module and `mod name;` items; `None` inside when
+/// the file does not parse cleanly.
+type FileDeclarations = std::rc::Rc<Option<(ParentModule, Vec<parent_scope::MountedDeclaration>)>>;
+
+impl ParentCache {
+    fn declarations(&mut self, path: &std::path::Path, source: &str) -> FileDeclarations {
+        std::rc::Rc::clone(
+            self.declarations
+                .entry(path.to_path_buf())
+                .or_insert_with(|| std::rc::Rc::new(ParentModule::file_declarations(source))),
+        )
+    }
+}
+
+fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut normalized = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// The parent of a file whose declaring `mod` sits inside an inline module:
+/// provenance records no edge for such declarations, so the unique indexed
+/// declaration whose default (or `#[path]`) layout names `file` proves it.
+/// Ambiguous or missing layouts leave the reading as it was.
+fn mounted_parent_by_search(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    cache: &mut ParentCache,
+) -> Option<MountedModule> {
+    if let Some(cached) = cache.parents.get(file) {
+        let (parent_file, mut scopes) = cached.clone()?;
+        if scopes.is_empty() {
+            return None;
+        }
+        let module = scopes.remove(0);
+        return Some(MountedModule {
+            file: parent_file,
+            module,
+            ancestors: scopes,
+        });
+    }
+    let stem = file.file_stem()?.to_str()?;
+    let name = if stem == "mod" {
+        file.parent()?.file_name()?.to_str()?
+    } else {
+        stem
+    };
+    let target = normalize_path(file);
+    let item = format!("mod {name}");
+    let mut matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    for (candidate_path, facts) in index.files().iter() {
+        if candidate_path == file || !facts.source.contains(&item) {
+            continue;
+        }
+        let declarations = cache.declarations(candidate_path, &facts.source);
+        let Some((_, declarations)) = declarations.as_ref() else {
+            continue;
+        };
+        for declaration in declarations {
+            if declaration.name != name
+                || declaration.inline_names.is_empty()
+                || !declaration.in_module_scope()
+            {
+                continue;
+            }
+            let Some(mut directory) = candidate_path.parent().map(std::path::Path::to_path_buf)
+            else {
+                continue;
+            };
+            let candidate_stem = candidate_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("");
+            if !matches!(candidate_stem, "lib" | "main" | "mod") {
+                directory.push(candidate_stem);
+            }
+            for inline in &declaration.inline_names {
+                directory.push(inline);
+            }
+            let mut children = match &declaration.path_literal {
+                Some(literal) => vec![
+                    normalize_path(&directory.join(literal)),
+                    normalize_path(
+                        &candidate_path
+                            .parent()
+                            .map(|parent| parent.join(literal))
+                            .unwrap_or_default(),
+                    ),
+                ],
+                None => vec![
+                    normalize_path(&directory.join(format!("{name}.rs"))),
+                    normalize_path(&directory.join(name).join("mod.rs")),
+                ],
+            };
+            children.sort();
+            children.dedup();
+            if children.contains(&target) {
+                matches.push((candidate_path.clone(), declaration.scopes()));
+            }
+        }
+    }
+    // The same layout declared under more than one crate root (for
+    // example an inline `mod outer { mod tests; }` in both `lib.rs` and
+    // `main.rs`) names the same test file from each root. When every
+    // root's scope chain binds the same names, that chain is the parent
+    // whichever root compiled the test; when any scope in the chain
+    // differs (the immediate parent or an ancestor a `super` glob can
+    // climb to), no single parent is established and the layout must
+    // not credit a bare input as the variant (#20074).
+    let mut unique: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    for matched in matches {
+        if !unique.iter().any(|existing| existing.1 == matched.1) {
+            unique.push(matched);
+        }
+    }
+    let found = match unique.as_slice() {
+        [single] => Some(single.clone()),
+        [] => None,
+        [first, ..] => Some((first.0.clone(), vec![ParentModule::ambiguous_layout()])),
+    };
+    cache.parents.insert(file.to_path_buf(), found.clone());
+    let (parent_file, mut scopes) = found?;
+    if scopes.is_empty() {
+        return None;
+    }
+    let module = scopes.remove(0);
+    Some(MountedModule {
+        file: parent_file,
+        module,
+        ancestors: scopes,
+    })
+}
+
+fn mounted_parent_from_provenance(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    cache: &mut ParentCache,
+) -> Option<MountedModule> {
+    use crate::analysis::facts::SourceRoleProvenanceEdgeKind;
+    let provenance = &index.files().get(file)?.role_provenance;
+    if provenance.earliest_unresolved_reason.is_some()
+        || provenance
+            .edges
+            .iter()
+            .any(|edge| edge.kind != SourceRoleProvenanceEdgeKind::Module)
+    {
+        return None;
+    }
+    let edge = provenance.edges.last()?.clone();
+    let cached = match cache.parents.get(file) {
+        Some(cached) => cached.clone(),
+        None => {
+            let found = index.files().get(&edge.parent).and_then(|facts| {
+                let declarations = cache.declarations(&edge.parent, &facts.source);
+                let (root, declarations) = declarations.as_ref().as_ref()?;
+                let scopes =
+                    ParentModule::declaring_scopes(declarations, &edge.declaration, edge.line)
+                        .unwrap_or_else(|| vec![root.clone()]);
+                Some((edge.parent.clone(), scopes))
+            });
+            cache.parents.insert(file.to_path_buf(), found.clone());
+            found
+        }
+    }?;
+    let (parent_file, mut scopes) = cached;
+    if scopes.is_empty() {
+        return None;
+    }
+    let module = scopes.remove(0);
+    Some(MountedModule {
+        file: parent_file,
+        module,
+        ancestors: scopes,
+    })
+}
+
+/// The parent of the module `file`'s root represents: its provenance
+/// declaring scope when an edge proves it, otherwise the unique inline
+/// declaration found by layout. `None` leaves the reading as it was.
+fn mounted_parent_of_file(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    cache: &mut ParentCache,
+) -> Option<MountedModule> {
+    mounted_parent_from_provenance(index, file, cache)
+        .or_else(|| mounted_parent_by_search(index, file, cache))
+}
+
+fn mounted_parent_module(
+    index: &crate::analysis::rust_index::RustIndex,
+    current: &MountedModule,
+    cache: &mut ParentCache,
+) -> Option<MountedModule> {
+    if let Some((module, rest)) = current.ancestors.split_first() {
+        return Some(MountedModule {
+            file: current.file.clone(),
+            module: module.clone(),
+            ancestors: rest.to_vec(),
+        });
+    }
+    mounted_parent_of_file(index, &current.file, cache)
+}
+
+/// The modules a file-root `use super::*` of `file` provably names: the
+/// module that `depth` file-root `super` segments name, and, while that
+/// module itself globs `super::*`, the modules above it. A segment may stay
+/// in the same file when the parent is an inline module. Requires every
+/// provenance edge of each stepped-from file to be a resolved module edge
+/// (`#[path]` included); `None` leaves the reading as it was.
+fn mounted_modules(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    depth: usize,
+    cache: &mut ParentCache,
+) -> Option<Vec<ParentModule>> {
+    if depth == 0 {
+        return None;
+    }
+    let mut current = mounted_parent_of_file(index, file, cache)?;
+    for _ in 1..depth {
+        current = mounted_parent_module(index, &current, cache)?;
+    }
+    let mut chain = Vec::new();
+    // Bounded: a glob chain deeper than this is read no further.
+    for _ in 0..4 {
+        let next = current.module.super_glob_depth();
+        chain.push(current.module.clone());
+        let Some(next_depth) = next else {
+            break;
+        };
+        let mut stepped = current.clone();
+        for _ in 0..next_depth {
+            let Some(parent) = mounted_parent_module(index, &stepped, cache) else {
+                return Some(chain);
+            };
+            stepped = parent;
+        }
+        current = stepped;
+    }
+    Some(chain)
+}
+
 fn is_variant_name(name: &str) -> bool {
     name.starts_with(|ch: char| ch.is_ascii_uppercase())
         && name.chars().any(|ch| ch.is_ascii_lowercase())
@@ -2695,7 +3413,23 @@ fn literal_value(text: &str) -> Option<LiteralValue> {
     {
         return decoded_char_literal_inner(inner).map(|ch| LiteralValue::Char(ch.to_string()));
     }
-    integer_value(text).map(LiteralValue::Int)
+    integer_value(text)
+        .or_else(|| byte_literal_value(text))
+        .map(LiteralValue::Int)
+}
+
+/// A byte literal (`b'a'`, `b'\\'`) is a `u8`, so it is the integer with
+/// the same value: `b'a'` and `97` take the same inputs (#18957). Only an
+/// ASCII byte is read; `b'\xFF'` and anything else is not a byte literal
+/// here, so the judgment stays unknown.
+fn byte_literal_value(text: &str) -> Option<i128> {
+    let inner = text.trim().strip_prefix("b'")?.strip_suffix('\'')?;
+    // A byte literal has no unicode escape.
+    if inner.starts_with("\\u") {
+        return None;
+    }
+    let ch = decoded_char_literal_inner(inner)?;
+    ch.is_ascii().then(|| i128::from(u32::from(ch)))
 }
 
 /// The one scalar inside a `'…'` literal after the outer quotes are removed.
@@ -2779,6 +3513,10 @@ fn integer_value(text: &str) -> Option<i128> {
     } else {
         (10, digits)
     };
+    // A decimal literal starts with a digit: `_1` is an identifier.
+    if radix == 10 && !digits.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return None;
+    }
     let digits = strip_integer_suffix(digits, radix);
     let cleaned = digits.replace('_', "");
     if cleaned.is_empty() || !cleaned.chars().all(|ch| ch.is_digit(radix)) {
@@ -2854,6 +3592,10 @@ struct EnclosingMatch {
     /// or a `let` binding that the owner does not return as its bare tail.
     /// Such a consumer may map unequal arm results to one value (#12143).
     result_remapped: bool,
+    /// Whether no arm pattern uses `&` or `ref` (#19663): a `match &p` then
+    /// sees `p`'s own variants. Computed only for a reference-reading
+    /// `enclosing_match`.
+    borrow_ignored: bool,
 }
 
 /// `with_later_arms` asks for the changed and later arms' bodies, which only
@@ -2862,6 +3604,17 @@ fn enclosing_match(
     owner: &FunctionSummary,
     arm_line: usize,
     with_later_arms: bool,
+) -> Option<EnclosingMatch> {
+    enclosing_match_reading(owner, arm_line, with_later_arms, false)
+}
+
+/// `enclosing_match`; `reading_references` also admits a `*param` or
+/// `&param` scrutinee (#19663), which only the arm selector reads.
+fn enclosing_match_reading(
+    owner: &FunctionSummary,
+    arm_line: usize,
+    with_later_arms: bool,
+    reading_references: bool,
 ) -> Option<EnclosingMatch> {
     let relative = arm_line.checked_sub(owner.start_line)?;
     let masked = mask_comments_and_strings(&owner.body);
@@ -2900,6 +3653,8 @@ fn enclosing_match(
     if !(scrutinee == "*self"
         || is_identifier(scrutinee) && !is_variant_name(scrutinee)
         || integer_scrutinee(scrutinee).is_some()
+        || tuple_scrutinee::scrutinee_parameters(scrutinee).is_some()
+        || reading_references && reference_scrutinee::scrutinee_reference(scrutinee).is_some()
         || scrutinee.split_once('.').is_some_and(|(base, field)| {
             is_identifier(base) && !is_variant_name(base) && is_identifier(field)
         }))
@@ -2908,6 +3663,14 @@ fn enclosing_match(
     }
     let earlier_patterns = earlier_arm_patterns(&masked, &source, brace + 1, arm_offset)?;
     let close = matching_close_brace(&masked, brace);
+    let borrow_ignored = reading_references
+        && close
+            .and_then(|close| arms_with_bodies(&masked, &source, brace + 1, close))
+            .is_some_and(|arms| {
+                reference_scrutinee::patterns_ignore_borrow(
+                    arms.iter().map(|(pattern, _)| pattern.as_str()),
+                )
+            });
     let arms_from_changed = with_later_arms
         .then_some(close)
         .flatten()
@@ -2932,6 +3695,7 @@ fn enclosing_match(
         arms_from_changed,
         match_is_tail,
         result_remapped,
+        borrow_ignored,
     })
 }
 
@@ -3296,6 +4060,10 @@ struct ParameterDeclaration {
     type_name: Option<String>,
     /// Whether the type is written as a path (`other::Kind`).
     qualified: bool,
+    /// Whether the type is exactly `&T` / `&'a T` (#19663).
+    shared_reference: bool,
+    /// Whether the type does not start with `&` (#19663).
+    by_value: bool,
 }
 
 /// How `name` is declared in the owner's one-line signature: whether it is
@@ -3332,6 +4100,8 @@ fn parameter_declaration(owner: &FunctionSummary, name: &str) -> Option<Paramete
         mutable,
         type_name,
         qualified: base.contains("::"),
+        shared_reference: reference_scrutinee::is_shared_reference_type(ty),
+        by_value: reference_scrutinee::is_by_value_type(ty),
     })
 }
 
@@ -3352,8 +4122,12 @@ fn owner_body_after_signature(owner: &FunctionSummary) -> String {
 /// inside call arguments (`f(x)`) also refuses: telling it from a pattern
 /// position needs a parser.
 fn parameter_may_change(owner: &FunctionSummary, name: &str, mutable: bool) -> bool {
-    let body = owner_body_after_signature(owner);
-    whole_word_offsets(&body, name).into_iter().any(|offset| {
+    parameter_may_change_in(&owner_body_after_signature(owner), name, mutable)
+}
+
+/// `parameter_may_change` over an owner body after its signature, masked.
+fn parameter_may_change_in(body: &str, name: &str, mutable: bool) -> bool {
+    whole_word_offsets(body, name).into_iter().any(|offset| {
         let prefix = body[..offset].trim_end();
         let suffix = body[offset + name.len()..].trim_start();
         if prefix.ends_with("match") && suffix.starts_with('{') {
@@ -3430,6 +4204,7 @@ fn owner_calls_in<'a>(
     owner: &str,
     method: bool,
     local_roots: &[String],
+    method_forms: Option<&str>,
 ) -> Vec<OwnerCall<'a>> {
     let masked = mask_comments_and_strings(text);
     let mut calls = Vec::new();
@@ -3451,10 +4226,46 @@ fn owner_calls_in<'a>(
             .collect::<Vec<_>>();
         let prefix = masked[..offset].trim_end();
         if method {
+            if let Some(entry_type) = method_forms
+                && prefix.ends_with("::")
+            {
+                // UFCS: `Type::owner(&value, ..)` reads as `value.owner(..)`.
+                let start = path_start(&masked[..prefix.len()]);
+                let mut segments = masked[start..prefix.len() - 2]
+                    .split("::")
+                    .collect::<Vec<_>>();
+                let type_segment = segments.pop();
+                let rooted = segments
+                    .first()
+                    .is_none_or(|root| local_roots.iter().any(|local| local == root));
+                if type_segment == Some(entry_type)
+                    && rooted
+                    && let Some((first, rest)) = arguments.split_first()
+                    && let Some(receiver) = ufcs_receiver(first)
+                {
+                    calls.push(OwnerCall {
+                        span: (start, close + 1),
+                        receiver: Some(receiver),
+                        arguments: rest.to_vec(),
+                    });
+                }
+                continue;
+            }
             let Some(receiver_end) = prefix.strip_suffix('.').map(str::len) else {
                 continue;
             };
-            let receiver_start = path_start(&masked[..receiver_end]);
+            let mut receiver_start = path_start(&masked[..receiver_end]);
+            if method_forms.is_some()
+                && receiver_start == receiver_end
+                && masked[..receiver_end].ends_with(')')
+            {
+                // `Type::new(..).owner(..)`: the receiver is a constructor
+                // call. Its type is the caller's to establish.
+                let Some(open_paren) = matching_open_parenthesis(&masked, receiver_end - 1) else {
+                    continue;
+                };
+                receiver_start = path_start(&masked[..open_paren]);
+            }
             // Masking keeps byte length but not character boundaries inside
             // strings and comments, so the original text is sliced checked.
             let Some(receiver) = text.get(receiver_start..receiver_end).map(str::trim) else {
@@ -3491,6 +4302,32 @@ fn owner_calls_in<'a>(
         }
     }
     calls
+}
+
+/// The `(` matching the `)` at `close`, scanning back through `masked`.
+fn matching_open_parenthesis(masked: &str, close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, byte) in masked.as_bytes()[..=close].iter().enumerate().rev() {
+        match byte {
+            b')' => depth += 1,
+            b'(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The receiver a UFCS call's first argument passes: a plain path or
+/// constructor call, optionally behind `&`/`&mut`. Anything else (a cast,
+/// a field, a method chain) is not read.
+fn ufcs_receiver(argument: &str) -> Option<&str> {
+    let argument = super::helper_transfer::strip_borrow_prefix(argument);
+    (!argument.is_empty()).then_some(argument)
 }
 
 /// Where the ASCII path (`a::B`) that ends `text` starts: just past the last

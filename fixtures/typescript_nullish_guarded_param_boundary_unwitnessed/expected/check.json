@@ -45,11 +45,11 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related test(s) found for owner `inRange`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return minimum <= value && value <= maximum; (line 6)", "related test test/inRange.test.ts:4 accepts values inside uses strong exact value oracle: expect(...).toBe(...)", "related test test/inRange.test.ts:8 rejects values above uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator return value == minimum <= value && value <= maximum: changed TypeScript returned-value at line 6 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 2 related test(s) found for owner `inRange`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return minimum <= value && value <= maximum; (line 6)", "related test test/inRange.test.ts:4 accepts values inside uses strong exact value oracle: expect(...).toBe(...)", "related test test/inRange.test.ts:8 rejects values above uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator return value == (minimum <= value && value <= maximum): changed TypeScript returned-value at line 6 lacks a concrete preview discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return minimum <= value && value <= maximum;","line":6}
       ],
-      "evidence": ["owner: inRange", "missing_discriminator: return value == minimum <= value && value <= maximum", "typescript_oracle_observed: inRange(7, 0, 5)", "typescript_oracle_expected: false", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/inRange.test.ts:9", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == minimum <= value && value <= maximum` in the related test, shaped like `expect(inRange(7, 0, 5)).toBe(expected)`", "raw_evidence_ref: file=src/inRange.ts;line=6;kind=typescript_preview_probe;source_id=probe:src_inRange.ts:typescript_preview:efee0f60;owner=inRange", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/inRange.test.ts"],
+      "evidence": ["owner: inRange", "missing_discriminator: return value == (minimum <= value && value <= maximum)", "typescript_oracle_observed: inRange(7, 0, 5)", "typescript_oracle_expected: false", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/inRange.test.ts:9", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)` in the related test, shaped like `expect(inRange(7, 0, 5)).toBe(expected)`", "raw_evidence_ref: file=src/inRange.ts;line=6;kind=typescript_preview_probe;source_id=probe:src_inRange.ts:typescript_preview:efee0f60;owner=inRange", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/inRange.test.ts"],
       "missing": ["Every related assertion calls `inRange` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm."],
       "assertion_texts": {
       },
@@ -58,7 +58,7 @@
         ],
         "missing_discriminators": [
           {
-            "value": "return value == minimum <= value && value <= maximum",
+            "value": "return value == (minimum <= value && value <= maximum)",
             "reason": "changed TypeScript returned-value at line 6 lacks a concrete preview discriminator",
             "flow_sink": {"kind":"return_value","text":"return minimum <= value && value <= maximum;","line":6}
           }
@@ -68,7 +68,7 @@
       ],
       "missing_discriminators": [
         {
-          "value": "return value == minimum <= value && value <= maximum",
+          "value": "return value == (minimum <= value && value <= maximum)",
           "reason": "changed TypeScript returned-value at line 6 lacks a concrete preview discriminator",
           "flow_sink": {"kind":"return_value","text":"return minimum <= value && value <= maximum;","line":6}
         }
@@ -108,7 +108,7 @@
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
         ],
-        "missing_discriminator": "return value == minimum <= value && value <= maximum",
+        "missing_discriminator": "return value == (minimum <= value && value <= maximum)",
         "oracle_kind": "exact_value",
         "oracle_strength": "strong",
         "owner": "inRange",
@@ -120,7 +120,7 @@
           "name": "accepts values inside"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == minimum <= value && value <= maximum` in the related test, shaped like `expect(inRange(7, 0, 5)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)` in the related test, shaped like `expect(inRange(7, 0, 5)).toBe(expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
@@ -144,7 +144,7 @@
         "language": "typescript",
         "language_status": "preview",
         "line": 6,
-        "missing_discriminator": "return value == minimum <= value && value <= maximum",
+        "missing_discriminator": "return value == (minimum <= value && value <= maximum)",
         "must_not_change": [
           "Do not edit production code unless the focused proof exposes a real product defect.",
           "Do not broaden the change beyond this GapRecord and its repair route.",
@@ -180,15 +180,15 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == minimum <= value && value <= maximum` in the related test, shaped like `expect(inRange(7, 0, 5)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)` in the related test, shaped like `expect(inRange(7, 0, 5)).toBe(expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == minimum <= value && value <= maximum`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
-      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == minimum <= value && value <= maximum`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",

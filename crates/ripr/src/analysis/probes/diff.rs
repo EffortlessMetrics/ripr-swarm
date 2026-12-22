@@ -1001,7 +1001,9 @@ pub(crate) fn probes_for_file_with_relations(
                 if let Some(removed_arm) = &shape.removed_arm {
                     probe.location.column = removed_arm.column;
                 }
-                probes.push(SeededProbe::maybe_with_span(probe, parser_span));
+                let mut seeded = SeededProbe::maybe_with_span(probe, parser_span);
+                seeded.whole_function_arm = shape.removed_arm.and_then(|arm| arm.whole_function);
+                probes.push(seeded);
             }
             continue;
         }
@@ -3625,6 +3627,14 @@ fn has_matching_added_line(
                 && !added_static_only[index]
                 && is_accumulator_rewrite_of(&removed_line.text, &line.text);
             if !accumulator_rewrite && !added_families.iter().any(|family| family == removed_family)
+            {
+                return false;
+            }
+            if *removed_family == ProbeFamily::CallDeletion
+                && !super::lexical::wildcard_discard_call_may_cover_removed_call(
+                    line.text.trim(),
+                    removed_line.text.trim(),
+                )
             {
                 return false;
             }

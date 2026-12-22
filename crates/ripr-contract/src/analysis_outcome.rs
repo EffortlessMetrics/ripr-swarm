@@ -35,6 +35,10 @@ pub const RUST_NOT_UTF8_RECOVERY: &str = "Save the file as UTF-8, then re-run th
 /// Recovery text for a Python source file that could not be parsed.
 pub const PYTHON_PARSE_FAILURE_RECOVERY: &str =
     "Fix the file so it parses as Python, then re-run the analysis.";
+/// Recovery attached to the TypeScript workspace-discovery limit. Its wire kind
+/// is shared with oversized diffs, which have a different human explanation.
+pub const TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY: &str =
+    "Raise RIPR_TS_MAX_WORKSPACE_FILES, then re-run the analysis.";
 /// Recovery text for a Python source file whose syntax error sits on a
 /// Python 3.14 `except A, B:` clause without parentheses (PEP 758): valid
 /// Python the preview parser does not read yet, so "fix the file" would be
@@ -306,6 +310,7 @@ impl AnalysisRecoveryKind {
             Self::RenameGeneratedMarkedSource => "rename_generated_marked_source",
             Self::VerifySeparately => "verify_separately",
             Self::EditSource => "edit_source",
+            Self::InspectUnindexedTests => "inspect_unindexed_tests",
         }
     }
 
@@ -324,6 +329,7 @@ impl AnalysisRecoveryKind {
             Self::RenameGeneratedMarkedSource => "rename the generated-marked source",
             Self::VerifySeparately => "check these changes another way",
             Self::EditSource => "edit the file or diff as described",
+            Self::InspectUnindexedTests => "check the tests ripr could not index",
         }
     }
 }
@@ -444,6 +450,11 @@ pub enum AnalysisRecoveryKind {
     /// unresolvable `#[path]`, a non-UTF-8 file name, a binary or Git LFS
     /// pointer source). The recovery detail names the edit (#17623).
     EditSource,
+    /// Some test files register tests in shapes the language's extractor does
+    /// not index (#18347). Nothing failed and a re-run cannot change it: the
+    /// reader checks whether those tests exercise the change, or rewrites
+    /// them in an indexed shape.
+    InspectUnindexedTests,
 }
 
 /// Portable identities of the exact inputs an outcome describes.
@@ -598,6 +609,13 @@ impl AnalysisLimitation {
     pub fn plain_label(&self) -> &'static str {
         if self.is_non_text_only() {
             return NON_TEXT_ONLY_LABEL;
+        }
+        if self.kind == AnalysisLimitationKind::DiffScopeOversized
+            && self.producer_stage == AnalysisStage::LanguageAdapter
+            && self.recovery.kind == AnalysisRecoveryKind::IncreaseConfiguredLimit
+            && self.recovery.detail == TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY
+        {
+            return "TypeScript workspace discovery reached its scan limit";
         }
         self.kind.plain_label()
     }

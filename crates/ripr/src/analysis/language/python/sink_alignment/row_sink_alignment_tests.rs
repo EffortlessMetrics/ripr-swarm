@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use crate::domain::{OracleKind, OracleStrength, RelatedTestRole};
 use std::path::PathBuf;
@@ -29,8 +30,14 @@ fn row_align_owner(name: &str) -> PythonOwner {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        opaque_callees: Vec::new(),
+        opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
+        alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -44,6 +51,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -69,15 +77,18 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
         value_helpers: Vec::new(),
+        replacing_helpers: Vec::new(),
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
         constant_rebinding: Default::default(),
+        taken_exit: None,
         name: name.to_string(),
         qualified_name: name.to_string(),
         file: PathBuf::from("tests/test_fees.py"),
         line: 1,
         body_text: String::new(),
+        dead_ranges: Vec::new(),
         imports: vec![super::super::PythonImport {
             imported: imported.to_string(),
             alias: imported.to_string(),
@@ -116,7 +127,7 @@ fn mixed_rows_do_not_donate_changed_sink_observation() {
         None,
         &related,
         &prep,
-        false,
+        Default::default(),
         super::AlignmentSite::default(),
     );
     assert_eq!(rows.len(), 2);
@@ -150,7 +161,7 @@ fn row_sink_alignment_permutation_is_invariant() {
         None,
         &[a.clone(), b.clone()],
         &prep,
-        false,
+        Default::default(),
         super::AlignmentSite::default(),
     );
     let reverse = row_sink_alignments_prepared(
@@ -159,7 +170,7 @@ fn row_sink_alignment_permutation_is_invariant() {
         None,
         &[b.clone(), a.clone()],
         &prep,
-        false,
+        Default::default(),
         super::AlignmentSite::default(),
     );
     assert_eq!(forward[0].state, reverse[1].state);
@@ -208,7 +219,7 @@ fn unresolved_helper_row_is_not_affirmatively_other() -> Result<(), String> {
         None,
         &related,
         &prep,
-        false,
+        Default::default(),
         super::AlignmentSite::default(),
     );
     assert_eq!(rows.len(), 1);

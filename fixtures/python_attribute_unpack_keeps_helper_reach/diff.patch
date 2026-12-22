@@ -1,0 +1,11 @@
+diff --git a/src/geo/__init__.py b/src/geo/__init__.py
+index 064d001..c8fbcad 100644
+--- a/src/geo/__init__.py
++++ b/src/geo/__init__.py
+@@ -3,5 +3,5 @@ def _explode(f):
+ 
+ 
+ def _check_lat(lat):
+-    if lat < -90 or lat > 90:
++    if lat < -90 or lat >= 90:
+         raise ValueError("bad latitude")
