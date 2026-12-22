@@ -4557,6 +4557,11 @@ assertions. This repair shares the existing callback without that larger migrati
     and a `let` bound to a `todo!()` or `unimplemented!()` placeholder that a
     later statement reads keeps the unfilled-placeholder reading
     (RIPR-SPEC-0231). Pins inside a plain block before its exit still run. A
+    free helper whose every path exits or calls itself again
+    (`if n == 0 { exit(0) } else { halt(n - 1) }`) ends the run too, while a
+    recursive helper with a path that returns or yields a value, an `impl`
+    function calling a free function of its own name, and a call of a
+    nested item that shadows the helper's name do not (#19988). A
     `?` or `return` inside a macro argument of a helper leaves it, so such a
     helper is no longer read as exiting, unless the outermost macro argument
     holds a closure-like token (`|`, `||`, `move`, `async`, `fn`, `static`)
