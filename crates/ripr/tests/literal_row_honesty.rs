@@ -725,6 +725,14 @@ fn residual_refusals() -> Vec<Case> {
             "",
             "        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
+        // #19988: an item of the same name in an earlier block is not the
+        // binding the `?` reads.
+        case(
+            "c: Err question mark before the pins beside a same-named inner const",
+            &OVER,
+            "",
+            "        {\n            const r: u32 = 1;\n            assert_eq!(r, 1);\n        }\n        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
         // #19988: an alias of an always-Err value questioned before the pins.
         case(
             "c: aliased Err question mark before the pins",
