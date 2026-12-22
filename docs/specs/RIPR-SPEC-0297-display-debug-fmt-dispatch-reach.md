@@ -122,21 +122,30 @@ A `let` initialized by such a call keeps the binding typed when the only extra
 occurrence of its name is that callee (`let version = version("1.2");`). The
 other guards of this spec are unchanged.
 
-This route types a value and so adds reach only. The pinned-output route below
+This route applies only **below** `fmt`: the changed owner is a function
+`fmt` calls, directly or through further direct calls, and is not itself a
+`Display`/`Debug` `fmt`. It adds reach only. The pinned-output route below
 never reads a helper-built receiver, and the production-caller hop does not
-either. It adds no evidence rule of its own: a changed private helper under
-`fmt` stays without propagation (`helper_result_not_forwarded` or an unknown
-stage), while a changed `fmt` itself is related exactly as for a literal-built
-value, so the ordinary classification rules read that test's assertions and may
-report `exposed`, as they already do for the literal.
+either. A test that only a helper value connects to the change (it calls no
+function of the chain by name) has no effect observer credited: `fmt` may
+take a branch that never calls the changed function. Its other evidence is
+read by the ordinary rules.
 
-Named limits (each leaves the test unrelated): a helper declared in the test
-file itself; a helper returning a wrapper the test unwraps, or a call followed
-by anything (`?`, `.unwrap()`, a field or method); a path-qualified or
-turbofish call; a `use krate::module::T;` or renamed import; a type declared
-in an inline module, a custom `[lib] path` root, or a root with a glob
-`pub use` beside a module declaration; a test in another package than the
-owner; the production-caller hop (#18342).
+A change inside `fmt` itself is **not** related through a helper value and
+reads as if the helper were unknown. The typing shows that `fmt` runs, not
+which of its branches do (a `width()` branch a test never takes), so it is no
+evidence for a changed line of that body.
+
+Named limits (each leaves the test unrelated): a change inside `fmt` itself;
+a helper declared in the test file itself; a helper returning a wrapper the
+test unwraps, or a call followed by anything (`?`, `.unwrap()`, a field or
+method); a path-qualified or turbofish call; a `use krate::module::T;` or
+renamed import; a type declared in an inline module, a custom `[lib] path`
+root, or a root with a glob `pub use` beside a module declaration; a test in
+another package than the owner; the production-caller hop (#18342). In a
+virtual workspace with more than one member, a private function under `fmt`
+is related to no formatting test, whether the value is helper-built or a
+struct literal.
 
 ### Pinned Display output (#9608)
 
@@ -348,7 +357,8 @@ relates in either package.
   truth `discriminated`, verdict `credited`).
 - `crates/ripr/tests/fmt_helper_binding_reach.rs`: public-API controls for the
   helper-built value (let binding, `to_string()`, format argument), its
-  refusals and the absent display-string pin.
+  refusals, the change inside `fmt` that stays unrelated, the uncredited
+  effect observer below `fmt` and the absent display-string pin.
 
 ## Implementation Mapping
 

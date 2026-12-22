@@ -1687,7 +1687,6 @@ fn find_related_tests_with_candidates<'a>(
                         owner,
                         &indexed_same_name_ids,
                         context,
-                        index,
                     )
                 })
             });
@@ -2108,18 +2107,30 @@ fn find_related_tests_with_candidates<'a>(
                     test, owner, index,
                 )
             });
+        // #5334: a helper-built value counts only below `fmt`. A changed
+        // `fmt` (called by another `fmt`) reads it as no formatted value.
+        let helper_values_count = !owner_fn.is_some_and(fmt_dispatch::is_fmt_dispatch_owner);
         let dispatches_to_helper_fmt_entry = !calls_helper_entry
             && !property_only_owner_call
             && test_in_owner_package
             && fmt_entry_hops.iter().any(|entry| {
                 Option::as_ref(&entry.context).is_some_and(|context| {
-                    fmt_dispatch::test_dispatches_to_fmt(
-                        test,
-                        entry.caller,
-                        &entry.same_name_ids,
-                        context,
-                        index,
-                    )
+                    if helper_values_count {
+                        fmt_dispatch::test_dispatches_to_fmt_with_helpers(
+                            test,
+                            entry.caller,
+                            &entry.same_name_ids,
+                            context,
+                            index,
+                        )
+                    } else {
+                        fmt_dispatch::test_dispatches_to_fmt(
+                            test,
+                            entry.caller,
+                            &entry.same_name_ids,
+                            context,
+                        )
+                    }
                 }) && !impl_identity_is_shadowed(
                     test,
                     entry.caller,
@@ -2424,6 +2435,54 @@ pub(super) fn order_related(
             .then_with(|| a.file.cmp(&b.file))
             .then_with(|| a.start_line.cmp(&b.start_line))
     });
+}
+
+/// #5334: the tests that only a helper-built value connects to the changed
+/// function: they call no function of the chain by name, and format the value
+/// of a `fmt` hop only through the helper typing. Such a test is reach
+/// evidence only, so no effect observer of it is credited: `fmt` may take a
+/// branch that never calls the changed function.
+pub(in crate::analysis) fn helper_value_only_tests<'t>(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    chain: &super::helper_transfer::HelperChain,
+    tests: &[(&'t TestSummary, RelationReason)],
+) -> Vec<&'t TestSummary> {
+    if fmt_dispatch::is_fmt_dispatch_owner(owner) {
+        return Vec::new();
+    }
+    // One context per `fmt` hop, shared by every test.
+    let entries: Vec<_> = chain
+        .hops
+        .iter()
+        .filter(|hop| fmt_dispatch::is_fmt_dispatch_owner(&hop.caller))
+        .filter_map(|hop| {
+            let context = fmt_dispatch::FmtContext::new(index, &hop.caller)?;
+            let same_name_ids: Vec<&str> = index
+                .functions()
+                .iter()
+                .filter(|function| function.name == hop.caller.name)
+                .map(|function| function.id.0.as_str())
+                .collect();
+            Some((&hop.caller, same_name_ids, context))
+        })
+        .collect();
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    tests
+        .iter()
+        .map(|(test, _)| *test)
+        .filter(|test| {
+            !test.calls.iter().any(|call| {
+                call.name == owner.name || chain.hops.iter().any(|hop| call.name == hop.caller.name)
+            }) && !entries.iter().any(|(caller, ids, context)| {
+                fmt_dispatch::test_dispatches_to_fmt(test, caller, ids, context)
+            }) && entries.iter().any(|(caller, ids, context)| {
+                fmt_dispatch::test_dispatches_to_fmt_with_helpers(test, caller, ids, context, index)
+            })
+        })
+        .collect()
 }
 
 /// Sort rank of a relation: higher confidence ranks first.

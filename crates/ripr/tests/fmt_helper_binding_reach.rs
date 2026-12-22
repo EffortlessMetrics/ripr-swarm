@@ -4,7 +4,8 @@
 //! The shape is the semver crate: `tests/util/mod.rs` holds `fn version(text)
 //! -> Version`, a test says `let version = version("1.2.3"); format!("{}",
 //! version)`, and `fmt` calls the changed private `digits`. The typing adds
-//! reach: a change below `fmt` never reads `exposed` through it.
+//! reach below `fmt` only: a change below `fmt` never reads `exposed` through
+//! it, and a change inside `fmt` itself is not related through it.
 //!
 //! Every refusal differs from an accepted form by one stated thing, and each
 //! asserts the accepted form relates first, so it cannot pass for another
@@ -81,6 +82,16 @@ struct TempRepo {
 
 impl TempRepo {
     fn create(files: &[(String, String)]) -> Result<Self, String> {
+        Self::create_changing(files, OLD_LINE, NEW_LINE)
+    }
+
+    /// A repo whose `src/lib.rs` holds `new_line` where the diff says it held
+    /// `old_line`.
+    fn create_changing(
+        files: &[(String, String)],
+        old_line: &str,
+        new_line: &str,
+    ) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-fmt-helper-{}-{}",
@@ -100,7 +111,7 @@ impl TempRepo {
             if relative == "src/lib.rs" {
                 changed = text
                     .lines()
-                    .position(|line| line == NEW_LINE.trim_end_matches('\n'))
+                    .position(|line| line == new_line.trim_end_matches('\n'))
                     .map(|index| index + 1);
             }
         }
@@ -113,7 +124,7 @@ index 1111111..2222222 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -{changed_line},1 +{changed_line},1 @@
--{OLD_LINE}+{NEW_LINE}"
+-{old_line}+{new_line}"
             ),
         )
         .map_err(|error| format!("write diff failed: {error}"))?;
@@ -439,78 +450,149 @@ fn a_root_that_exports_a_foreign_type_of_the_name_is_refused() -> Result<(), Str
     )
 }
 
-/// The pinned-output route never reads a helper-built receiver: the same
-/// assertion over a struct literal confirms the changed literal, over a helper
-/// value it only relates the test.
+const STRUCT_LITERAL_IMPORT: &str = "use semver_mirror::Version;\n\n";
+
+/// Each way the test crate formats a value, none with a width.
+const NO_WIDTH_FORMS: [&str; 3] = [
+    "    let version = version(\"123\");\n    assert_eq!(\"123\", format!(\"{}\", version));\n",
+    "    assert_eq!(\"123\", format!(\"{}\", version(\"123\")));\n",
+    "    assert_eq!(\"123\", version(\"123\").to_string());\n",
+];
+
+/// The class and related test names of the changed line, with `lib` as the
+/// library and `body` as the one test.
+fn read(
+    lib: &str,
+    old_line: &str,
+    new_line: &str,
+    body: &str,
+) -> Result<Vec<(ExposureClass, Vec<String>)>, String> {
+    let mut files = Files::with_test(&format!("#[test]\nfn {TEST_NAME}() {{\n{body}}}\n"));
+    for (name, text) in &mut files.0 {
+        if name == "src/lib.rs" {
+            *text = lib.to_string();
+        }
+    }
+    let findings = TempRepo::create_changing(&files.0, old_line, new_line)?.findings()?;
+    Ok(findings
+        .into_iter()
+        .map(|finding| {
+            let related = finding.related_tests.into_iter().map(|test| test.name);
+            (finding.class, related.collect())
+        })
+        .collect())
+}
+
+/// `body` with the helper call replaced by the struct literal it returns.
+fn literal_form(body: &str) -> String {
+    format!(
+        "    {}{}",
+        STRUCT_LITERAL_IMPORT,
+        body.replace("version(\"123\")", "Version { major: 123 }")
+    )
+}
+
+/// A change inside `fmt` sits behind a width branch the test never takes: a
+/// helper value must read as if it were not there.
+#[test]
+fn a_change_inside_fmt_is_not_related_through_a_helper_value() -> Result<(), String> {
+    let lib = LIB.replace(
+        "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
+        "        if formatter.width().is_none() {
+            write!(formatter, \"{}\", self.major)
+        } else {
+            let len = digits(self.major)
+                - 1;
+            write!(formatter, \"{}:{}\", len, self.major)
+        }
+",
+    );
+    for body in NO_WIDTH_FORMS {
+        let findings = read(
+            &lib,
+            "                + 1;\n",
+            "                - 1;\n",
+            body,
+        )?;
+        assert_eq!(
+            findings,
+            vec![(ExposureClass::StaticUnknown, Vec::new())],
+            "{body}"
+        );
+    }
+    let literal = read(
+        &lib,
+        "                + 1;\n",
+        "                - 1;\n",
+        &literal_form(NO_WIDTH_FORMS[2]),
+    )?;
+    assert!(
+        literal.iter().all(|(_, related)| related == &[TEST_NAME]),
+        "premise: a struct literal relates the test: {literal:?}"
+    );
+    Ok(())
+}
+
+/// The changed function writes to the formatter, but only under a width: the
+/// test relates through the helper value and observes nothing of the change.
+#[test]
+fn a_helper_value_confirms_no_effect_below_fmt() -> Result<(), String> {
+    let lib = LIB.replace(
+        "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n    }\n}\n",
+        "        if formatter.width().is_none() {
+            write!(formatter, \"{}\", self.major)
+        } else {
+            emit(formatter, self.major)
+        }
+    }
+}
+
+fn emit(formatter: &mut fmt::Formatter, major: u64) -> fmt::Result {
+    formatter.write_str(\"y\")?;
+    write!(formatter, \"{}\", major)
+}
+",
+    );
+    let old = "    formatter.write_str(\"x\")?;\n";
+    let new = "    formatter.write_str(\"y\")?;\n";
+    for body in NO_WIDTH_FORMS {
+        let findings = read(&lib, old, new, body)?;
+        assert!(
+            !findings.is_empty()
+                && findings.iter().all(|(class, related)| {
+                    *class != ExposureClass::Exposed && related == &[TEST_NAME]
+                }),
+            "{body}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The pinned-output route never reads a helper-built receiver: the struct
+/// literal confirms the changed literal inside `fmt`, the helper value does
+/// not even relate the test there.
 #[test]
 fn a_helper_built_receiver_pins_no_display_string() -> Result<(), String> {
-    let classes = |body: &str| -> Result<(Vec<ExposureClass>, bool), String> {
-        let files = Files::with_test(body).edit(
-            "src/lib.rs",
-            "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
-            "        write!(formatter, \"v{}\", self.major)\n",
-        )?;
-        let repo = TempRepo::create(&files.0)?;
-        let line = files.0[1]
-            .1
-            .lines()
-            .position(|line| line.contains("write!(formatter"))
-            .map(|index| index + 1)
-            .ok_or("premise: the write line")?;
-        let diff = format!(
-            "diff --git a/src/lib.rs b/src/lib.rs
-index 1111111..2222222 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -{line},1 +{line},1 @@
--        write!(formatter, \"{{}}\", self.major)
-+        write!(formatter, \"v{{}}\", self.major)
-"
-        );
-        std::fs::write(repo.root.join("diff.patch"), diff)
-            .map_err(|error| format!("write diff failed: {error}"))?;
-        let findings = TempRepo {
-            root: repo.root.clone(),
-            changed_line: line,
-        }
-        .findings()?;
-        let related = findings
-            .iter()
-            .flat_map(|finding| &finding.related_tests)
-            .any(|test| test.name == TEST_NAME);
-        Ok((
-            findings
-                .iter()
-                .map(|finding| finding.class.clone())
-                .collect(),
-            related,
-        ))
-    };
-    let (literal, related) = classes(
-        "use semver_mirror::Version;
-
-#[test]
-fn test_format() {
-    assert_eq!(Version { major: 1 }.to_string(), \"v1\");
-}
-",
-    )?;
-    assert!(related);
+    let lib = LIB.replace(
+        "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
+        "        write!(formatter, \"v{}\", self.major)\n",
+    );
+    let old = "        write!(formatter, \"{}\", self.major)\n";
+    let new = "        write!(formatter, \"v{}\", self.major)\n";
+    let body = "    assert_eq!(version(\"123\").to_string(), \"v123\");\n";
+    let literal = read(&lib, old, new, &literal_form(body))?;
     assert!(
-        literal.contains(&ExposureClass::Exposed),
+        literal
+            .iter()
+            .any(|(class, _)| *class == ExposureClass::Exposed),
         "premise: a struct literal receiver pins the output: {literal:?}"
     );
-    let (helper, related) = classes(
-        "#[test]
-fn test_format() {
-    assert_eq!(version(\"1\").to_string(), \"v1\");
-}
-",
-    )?;
-    assert!(related);
+    let helper = read(&lib, old, new, body)?;
     assert!(
-        !helper.contains(&ExposureClass::Exposed),
-        "a helper-built receiver pins nothing: {helper:?}"
+        helper
+            .iter()
+            .all(|(class, related)| *class != ExposureClass::Exposed && related.is_empty()),
+        "{helper:?}"
     );
     Ok(())
 }

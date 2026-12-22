@@ -271,6 +271,19 @@ pub(super) fn test_dispatches_to_fmt(
     owner: &FunctionSummary,
     same_name_ids: &[&str],
     context: &FmtContext,
+) -> bool {
+    body_dispatches_to_fmt(&test.body, owner, same_name_ids, context, &[])
+}
+
+/// [`test_dispatches_to_fmt`] that also types a value built by a test-side
+/// helper (#5334). Only for a change **below** `fmt`, where `owner` is the
+/// `fmt` caller of the changed function: the typing shows that `fmt` runs,
+/// not which of its branches do, so a change inside `fmt` never asks.
+pub(super) fn test_dispatches_to_fmt_with_helpers(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    same_name_ids: &[&str],
+    context: &FmtContext,
     index: &RustIndex,
 ) -> bool {
     let helpers = fmt_owner(owner).map_or_else(Vec::new, |(_, self_type)| {

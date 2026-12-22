@@ -15,7 +15,7 @@ use crate::analysis::classify::{
     error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
-    infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
+    helper_value_only_tests, infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
@@ -1931,6 +1931,27 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #5334: tests that only a helper-built value connects to the change.
+        // Read on the first effect observer that asks.
+        let helper_value_only = std::cell::OnceCell::new();
+        let is_helper_value_only = |test: &TestSummary| {
+            helper_value_only
+                .get_or_init(|| {
+                    context
+                        .owner_fn
+                        .zip(context.helper_chain.as_ref())
+                        .map_or_else(Vec::new, |(owner, chain)| {
+                            helper_value_only_tests(
+                                context.index,
+                                owner,
+                                chain,
+                                &context.related_tests,
+                            )
+                        })
+                })
+                .iter()
+                .any(|only| std::ptr::eq(*only, test))
+        };
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2140,9 +2161,10 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
-                    effect_carrier
-                        .as_ref()
-                        .is_none_or(|carrier| carrier.admits(test, assertion))
+                    !is_helper_value_only(test)
+                        && effect_carrier
+                            .as_ref()
+                            .is_none_or(|carrier| carrier.admits(test, assertion))
                 },
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
