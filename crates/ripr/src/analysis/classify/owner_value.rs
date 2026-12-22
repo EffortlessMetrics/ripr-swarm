@@ -269,9 +269,37 @@ enum Cond {
     Compare(Expr, &'static str, Expr),
     /// `<&str parameter>.is_empty()`: the parameter's position.
     Empty(usize),
+    /// `<rebuilt parameter>.len() <op> <bound>`: the parameter's position,
+    /// the comparison operator and the integer bound. Only read for a
+    /// parameter rebuilt by the exact whitespace-strip `let` (#19534), whose
+    /// argument is the rebuilt value's byte length.
+    LenCmp(usize, &'static str, i128),
     Not(Box<Cond>),
     And(Box<Cond>, Box<Cond>),
     Or(Box<Cond>, Box<Cond>),
+}
+
+fn compare_len(length: i128, operator: &str, bound: i128) -> Option<bool> {
+    Some(match operator {
+        "==" => length == bound,
+        "!=" => length != bound,
+        "<=" => length <= bound,
+        ">=" => length >= bound,
+        "<" => length < bound,
+        ">" => length > bound,
+        _ => return None,
+    })
+}
+
+fn cond_uses_len(cond: &Cond) -> bool {
+    match cond {
+        Cond::LenCmp(..) => true,
+        Cond::Not(inner) => cond_uses_len(inner),
+        Cond::And(left, right) | Cond::Or(left, right) => {
+            cond_uses_len(left) || cond_uses_len(right)
+        }
+        Cond::Compare(..) | Cond::Empty(_) => false,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -309,12 +337,21 @@ pub(super) struct ClosedOwner {
     /// type, the guards are comparisons of those parameters and integer
     /// literals, and the tail is opaque. Only owners the integer rule refuses.
     int_guards: bool,
+    /// Per parameter, whether the exact whitespace-strip rebuild `let`
+    /// (`let p: String = p.chars().filter(|&x| !char::is_whitespace(x)).collect();`)
+    /// shadowed it before the guards (#19534 len-guard reading). A rebuilt
+    /// parameter's call argument is its rebuilt byte length, not the raw
+    /// literal's. Empty for every non-`&str` reading.
+    rebuilt: Vec<bool>,
 }
 
 struct Parser<'a> {
     tokens: &'a [Token],
     at: usize,
     parameters: &'a [String],
+    /// Per parameter, whether the exact rebuild `let` has shadowed it so
+    /// far; only the `&str` reading fills it (empty otherwise).
+    rebuilt: Vec<bool>,
 }
 
 impl<'a> Parser<'a> {
@@ -462,6 +499,98 @@ impl<'a> Parser<'a> {
         Some(left)
     }
 
+    fn eat_other(&mut self) -> bool {
+        if matches!(self.peek(), Some(Token::Other)) {
+            self.at += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eat_plain_ident(&mut self) -> Option<String> {
+        let Some(Token::Ident(name)) = self.peek().cloned() else {
+            return None;
+        };
+        self.at += 1;
+        Some(name)
+    }
+
+    /// The exact whitespace-strip rebuild
+    /// `let p: String = p.chars().filter(|&x| !char::is_whitespace(x)).collect();`
+    /// shadowing parameter `p`, consumed and marked in `self.rebuilt`.
+    /// Anything else (a keeping-whitespace filter, another receiver, an
+    /// already-rebuilt or unknown name) is not consumed.
+    fn rebuild_let(&mut self) -> Option<()> {
+        let start = self.at;
+        let attempt = (|| {
+            if !self.eat_ident("let") {
+                return None;
+            }
+            let bound = self.eat_plain_ident()?;
+            let position = self.parameters.iter().position(|known| *known == bound)?;
+            if self.rebuilt.get(position).copied().unwrap_or(true) {
+                return None;
+            }
+            if !(self.eat_sym(":") && self.eat_ident("String") && self.eat_other()) {
+                return None;
+            }
+            // The receiver is the bound parameter itself.
+            if self.eat_plain_ident().as_deref() != Some(bound.as_str()) {
+                return None;
+            }
+            if !(self.eat_sym(".")
+                && self.eat_ident("chars")
+                && self.eat_sym("(")
+                && self.eat_sym(")"))
+            {
+                return None;
+            }
+            if !(self.eat_sym(".") && self.eat_ident("filter") && self.eat_sym("(")) {
+                return None;
+            }
+            if !self.eat_other() {
+                return None;
+            }
+            if !self.eat_sym("&") {
+                return None;
+            }
+            let closure_param = self.eat_plain_ident()?;
+            if !self.eat_other() {
+                return None;
+            }
+            if !(self.eat_sym("!")
+                && self.eat_ident("char")
+                && self.eat_sym(":")
+                && self.eat_sym(":")
+                && self.eat_ident("is_whitespace")
+                && self.eat_sym("("))
+            {
+                return None;
+            }
+            if self.eat_plain_ident().as_deref() != Some(closure_param.as_str()) {
+                return None;
+            }
+            if !(self.eat_sym(")") && self.eat_sym(")")) {
+                return None;
+            }
+            if !(self.eat_sym(".")
+                && self.eat_ident("collect")
+                && self.eat_sym("(")
+                && self.eat_sym(")")
+                && self.eat_sym(";"))
+            {
+                return None;
+            }
+            self.rebuilt[position] = true;
+            Some(())
+        })();
+        if attempt.is_none() {
+            self.at = start;
+        }
+        attempt
+    }
+
     fn str_unary(&mut self) -> Option<Cond> {
         if self.eat_sym("!") {
             return Some(Cond::Not(Box::new(self.str_unary()?)));
@@ -478,8 +607,29 @@ impl<'a> Parser<'a> {
             .iter()
             .position(|known| *known == parameter)?;
         self.at += 1;
-        (self.eat_sym(".") && self.eat_ident("is_empty") && self.eat_sym("(") && self.eat_sym(")"))
-            .then_some(Cond::Empty(position))
+        if !self.eat_sym(".") {
+            return None;
+        }
+        if self.eat_ident("is_empty") {
+            return (self.eat_sym("(") && self.eat_sym(")")).then_some(Cond::Empty(position));
+        }
+        // `p.len() < K` is read only for a rebuilt parameter: the plain
+        // `&str` reading keeps `a.len() == 0` outside its grammar.
+        if !self.rebuilt.get(position).copied().unwrap_or(false) || !self.eat_ident("len") {
+            return None;
+        }
+        if !(self.eat_sym("(") && self.eat_sym(")")) {
+            return None;
+        }
+        let operator = ["==", "!=", "<=", ">=", "<", ">"]
+            .into_iter()
+            .find(|operator| self.eat_sym(operator))?;
+        let Some(Token::Int(digits)) = self.peek().cloned() else {
+            return None;
+        };
+        self.at += 1;
+        let bound: i128 = digits.parse().ok()?;
+        Some(Cond::LenCmp(position, operator, bound))
     }
 
     /// A signed integer, a signed float, `true`, `false` or a plain string.
@@ -689,6 +839,7 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            rebuilt: Vec::new(),
         };
         let mut guards = Vec::new();
         let mut tail = None;
@@ -739,6 +890,7 @@ impl ClosedOwner {
             returns,
             strings: false,
             int_guards: false,
+            rebuilt: Vec::new(),
         })
     }
 
@@ -796,7 +948,14 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            rebuilt: vec![false; parameters.len()],
         };
+        // The rebuild `let`s, when present, precede the guards: each shadows
+        // one `&str` parameter with its whitespace-stripped `String`. A
+        // statement that is not one ends them (and the guards behind it are
+        // not read, as for any other leading statement).
+        while parser.rebuild_let().is_some() {}
+        let rebuilt = parser.rebuilt.clone();
         let guards = Self::leading_guards(&mut parser, body.len(), Parser::str_guard)?;
         let floats = guards
             .iter()
@@ -816,6 +975,7 @@ impl ClosedOwner {
             pointer_sized: false,
             strings: true,
             int_guards: false,
+            rebuilt,
         })
     }
 
@@ -911,6 +1071,7 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            rebuilt: Vec::new(),
         };
         let guards = Self::leading_guards(&mut parser, body.len(), Parser::int_guard)?;
         let fits = |ret: &Ret| match ret {
@@ -933,6 +1094,7 @@ impl ClosedOwner {
             pointer_sized: matches!(parameter_type, Some("isize" | "usize")),
             strings: false,
             int_guards: true,
+            rebuilt: Vec::new(),
         })
     }
 
@@ -940,6 +1102,7 @@ impl ClosedOwner {
     /// changed: the same parameters, conditions and tail, and one `return`.
     fn differs_in_one_guard_return(&self, other: &Self) -> bool {
         self.parameters == other.parameters
+            && self.rebuilt == other.rebuilt
             && self.range == other.range
             && self.returns == other.returns
             && self.tail == other.tail
@@ -1021,6 +1184,9 @@ impl ClosedOwner {
         Ok(match cond {
             // The `&str` reading's conditions hold no arithmetic.
             Cond::Empty(position) => *arguments.get(*position).ok_or(None)? == 0,
+            Cond::LenCmp(position, operator, bound) => {
+                compare_len(*arguments.get(*position).ok_or(None)?, operator, *bound).ok_or(None)?
+            }
             Cond::Not(inner) => !self.strict_holds(inner, arguments)?,
             Cond::Compare(left, operator, right) => {
                 let (left, right) = (
@@ -1143,7 +1309,7 @@ impl ClosedOwner {
     ) -> Option<bool> {
         Some(match cond {
             // The `&str` reading holds no arithmetic to wrap: not read here.
-            Cond::Empty(_) => return None,
+            Cond::Empty(_) | Cond::LenCmp(..) => return None,
             Cond::Not(inner) => !self.wrapped_holds(inner, arguments, overflowed)?,
             Cond::Compare(left, operator, right) => {
                 let left = self.wrapped(left, arguments, overflowed)?;
@@ -1213,6 +1379,9 @@ impl ClosedOwner {
     fn holds(&self, cond: &Cond, arguments: &[i128]) -> Option<bool> {
         Some(match cond {
             Cond::Empty(position) => *arguments.get(*position)? == 0,
+            Cond::LenCmp(position, operator, bound) => {
+                compare_len(*arguments.get(*position)?, operator, *bound)?
+            }
             Cond::Not(inner) => !self.holds(inner, arguments)?,
             Cond::Compare(left, operator, right) => {
                 let (left, right) = (self.eval(left, arguments)?, self.eval(right, arguments)?);
@@ -1283,10 +1452,15 @@ impl ClosedOwner {
     /// not read.
     fn call_arguments(&self, call: &str, name: &str) -> Option<Vec<i128>> {
         if self.strings {
-            call_string_arguments(call, name)
+            call_string_arguments(call, name, &self.rebuilt)
         } else {
             call_arguments(call, name)
         }
+    }
+
+    /// Whether any guard compares a rebuilt parameter's length (#19534).
+    fn uses_len_guard(&self) -> bool {
+        self.guards.iter().any(|(cond, _)| cond_uses_len(cond))
     }
 
     fn literal_outcome(&self, expected: &str) -> Option<Outcome> {
@@ -1386,6 +1560,12 @@ impl ClosedChange {
     /// guards), whose owner-level declaration checks the caller owes.
     pub(super) fn reads_strings(&self) -> bool {
         self.after.strings
+    }
+
+    /// Whether this is the rebuilt-parameter length-guard reading (#19534):
+    /// a `&str` reading whose guards compare a rebuilt parameter's `.len()`.
+    pub(super) fn reads_len_guards(&self) -> bool {
+        self.after.strings && self.after.uses_len_guard()
     }
 
     /// Whether this is the integer-guard reading (RIPR-SPEC-0197), whose
@@ -2379,9 +2559,12 @@ fn literal_outcome(expected: &str) -> Option<Outcome> {
 
 /// `name("", "abc")` (optionally with a trailing comma and line breaks) as the
 /// byte length of each plain string literal. A raw, byte or C string, an escape
-/// and any argument that is not a literal are not read, so a length is only
-/// ever compared with zero for the literal the test spelled.
-fn call_string_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
+/// and any argument that is not a literal are not read. For a parameter the
+/// owner rebuilt by stripping whitespace (#19534), the length is the rebuilt
+/// value's byte length: the literal's non-whitespace chars, by
+/// `char::is_whitespace` and UTF-8 byte length, so `"a "` counts as 1 and
+/// `"é"` as 2.
+fn call_string_arguments(call: &str, name: &str, rebuilt: &[bool]) -> Option<Vec<i128>> {
     let tokens = lex_source(call)?;
     let mut tokens = tokens.iter().peekable();
     if tokens.next()? != &Token::Ident(name.to_string()) || tokens.next()? != &Token::Sym("(") {
@@ -2391,7 +2574,18 @@ fn call_string_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
     loop {
         match tokens.next()? {
             Token::Sym(")") => break,
-            Token::Str(content) => arguments.push(i128::try_from(content.len()).ok()?),
+            Token::Str(content) => {
+                let length = if rebuilt.get(arguments.len()).copied().unwrap_or(false) {
+                    content
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace())
+                        .map(|ch| i128::try_from(ch.len_utf8()).ok())
+                        .sum::<Option<i128>>()?
+                } else {
+                    i128::try_from(content.len()).ok()?
+                };
+                arguments.push(length);
+            }
             _ => return None,
         }
         match tokens.next()? {
@@ -2600,8 +2794,11 @@ mod str_guard_tests;
 
 #[cfg(test)]
 mod float_guard_tests;
+
 #[cfg(test)]
 mod int_guard_tests;
+#[cfg(test)]
+mod len_guard_tests;
 
 #[cfg(test)]
 mod tests;

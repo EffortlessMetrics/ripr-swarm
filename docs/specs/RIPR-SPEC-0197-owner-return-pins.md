@@ -3470,6 +3470,71 @@ Controls and the integer-rule parity rows, each with the class it read before
 this reading, are in `crates/ripr/tests/early_return_int_guard.rs`; fixture
 `rust_int_guard_early_return_exposed` is the corpus case.
 
+#### Rebuilt-parameter length guards (#19534)
+
+A residual of the `&str` reading above: strsim's `sorensen_dice` first
+rebuilds both parameters and only then guards on their lengths, so neither
+the emptiness reading (the guard is not `is_empty()`) nor the
+rebuilt-parameter equality guard queued separately (the guard is not
+`a == b`) reads it. This reading extends the same `&str` owner, the same
+per-call rule and the same opaque tail with one more condition form:
+
+```rust
+pub fn sorensen_dice(a: &str, b: &str) -> f64 {
+    let a: String = a.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    if a.len() < 2 || b.len() < 2 {
+        return 0.99; // was 0.0
+    }
+    0.5 // opaque tail: similarity computation
+}
+// assert_eq!(sorensen_dice("a", "abc"), 0.0);  exposed: rebuilt "a" has length 1
+// assert_eq!(sorensen_dice("ab", "abc"), 0.0); weakly_exposed: the tail answers
+```
+
+The reading is the `&str` reading with these additions:
+
+- before the guards, the owner may hold the exact rebuild `let` for a
+  parameter, `let p: String = p.chars().filter(|&x| !char::is_whitespace(x)).collect();`,
+  binding `p` from `p` itself, once per parameter. A keeping-whitespace
+  filter (`char::is_whitespace(x)` without `!`), another receiver, another
+  statement before or between the rebuilds, or any other `let` ends the
+  rebuild sequence, and the guards behind it are not read, as for any other
+  leading statement;
+- a guard condition may then compare a rebuilt parameter's length,
+  `<rebuilt p>.len() <op> <integer bound>` with `<op>` one of
+  `== != < <= > >=`, joined with the emptiness forms by `!`, `&&`, `||` and
+  parentheses. A `.len()` comparison on a parameter that was not rebuilt
+  keeps its earlier reading (the plain `&str` grammar still refuses
+  `a.len() == 0`), and an equality guard `a == b` is not this reading;
+- a call argument for a rebuilt parameter is read from the literal's
+  contents, not its raw length: the rebuilt value is the literal's
+  non-whitespace chars (`char::is_whitespace`), and its length is that
+  value's byte length, as `String::len` counts. So `"a "` rebuilds to
+  length 1 though the raw literal has length 2, and `"é"` rebuilds to
+  length 2 though it is one char. An argument for a parameter that was not
+  rebuilt keeps the raw byte length the emptiness reading uses;
+- both versions are the one reading, the diff changes only the guard's
+  `return` line, and the pin (an exact `assert_eq!`, or a verified
+  same-file tolerance macro through `guard_float_returns`) credits only
+  where the rebuilt lengths provably take the guard in both versions, the
+  versions return different literals through that same exit, and the pin
+  tells those literals apart. Reaching the opaque tail is no evidence.
+
+The owner's declaration checks are the `&str` reading's, and the file may
+additionally bind neither `String` nor `char` as a type or module: the
+rebuild spells both, and a local type, import or module under either name
+could make the rebuild or its length another value.
+
+Controls that keep their earlier reading are in
+`crates/ripr/tests/early_return_len_guard.rs` and
+`crates/ripr/src/analysis/classify/owner_value/len_guard_tests.rs`: both
+rebuilt lengths reaching the bound (the tail answers), a wide tolerance
+delta that accepts both versions, the equality guard, a
+keeping-whitespace rebuild, a statement before the rebuilds, a rebuild
+whose receiver is not the bound parameter, raw/escaped/non-literal
+arguments, and a pinned literal neither version returns.
+
 #### Same-file tolerance macros on the closed guard route (#19534)
 
 strsim's tests compare floats through a file-local macro rather than

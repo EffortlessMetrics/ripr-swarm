@@ -10442,11 +10442,29 @@ fn guard_owner_established(
 ) -> bool {
     if change.reads_strings() {
         str_guard_owner_established(owner, index)
+            && (!change.reads_len_guards() || len_guard_owner_established(owner, index))
     } else if change.reads_int_guards() {
         int_guard_owner_established(owner, index)
     } else {
         true
     }
+}
+
+/// #19534 len-guard reading: the rebuild spells `String` and
+/// `char::is_whitespace`, and the guard reads `String::len`, so the owner's
+/// file may bind neither `String` nor `char` as a type (a local type or an
+/// import under that name could make the rebuild or the length another
+/// value). The `&str` reading's own `str` gate is the caller's.
+fn len_guard_owner_established(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    index.files().get(&owner.file).is_some_and(|facts| {
+        let masked = mask_comments_and_strings(&facts.source);
+        ["String", "char"].iter().all(|name| {
+            !source_binds_type_name(&facts.source, name)
+                && !whole_word_offsets(&masked, name)
+                    .into_iter()
+                    .any(|offset| masked[..offset].trim_end().ends_with("mod"))
+        })
+    })
 }
 
 /// Read the complete source declaration: indexed body slices start at `fn`
