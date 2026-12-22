@@ -586,7 +586,12 @@ implies but does not spell out:
   inline module's own items are read, not the declaring file's root. A
   declaration inside an inline module records no provenance edge; then the
   parent is established only when exactly one indexed inline declaration's
-  default (or `#[path]`) file layout names the test file. `super::super::*`
+  default (or `#[path]`) file layout names the test file. Only a declaration
+  that is provably present in a test build counts toward that uniqueness —
+  the declaration and every enclosing inline module must carry no `#[cfg]`
+  or a `#[cfg]` that `test` makes true — so a disabled `#[cfg(any())]` twin
+  of the mounted declaration does not make the real parent ambiguous
+  (#20074). `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
   that itself globs `super::*` is read up the chain (at most four modules).
   When the parent is not established, the earlier reading stands. A known variant name is then not

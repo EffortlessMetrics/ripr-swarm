@@ -693,3 +693,95 @@ fn importing_the_library_root_itself_keeps_the_exemption() -> Result<(), String>
     )?;
     assert_exposed("library root import", &classes)
 }
+
+/// #20074: an inline parent with `#[cfg]` twin declarations of the mounted
+/// test module. `decls` replaces the single `mod tests;` tail inside
+/// `pub mod outer`; the test file is `src/outer/tests.rs`.
+fn inline_twin_parent_classes(
+    decls: &[&str],
+    import: &str,
+    expected: u32,
+) -> Result<Vec<String>, String> {
+    let mut lines: Vec<String> = vec![
+        "pub mod consts;".into(),
+        "pub mod outer {".into(),
+        format!("    {import}"),
+        "    pub enum Kind {".into(),
+        "        Alpha,".into(),
+        "        Beta,".into(),
+        "    }".into(),
+        "    pub fn pick(k: Kind) -> u32 {".into(),
+        "        match k {".into(),
+        "            Kind::Alpha => 1,".into(),
+        "            Kind::Beta => 7,".into(),
+        "        }".into(),
+        "    }".into(),
+    ];
+    lines.extend(decls.iter().map(|line| format!("    {line}")));
+    lines.push("}".into());
+    let lib = lines.join("\n") + "\n";
+    let at = lines
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lines.len();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lines.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[("src/consts.rs", consts), ("src/outer/tests.rs", &tests)],
+    )
+}
+
+/// #20074: a disabled `#[cfg(any())]` twin of the mounted `mod tests;`
+/// declaration must not make the real parent ambiguous. The parent imports
+/// the constant `Beta`, so `pick(Beta)` takes `Kind::Alpha` and does not
+/// discriminate the changed `Kind::Beta` arm.
+#[test]
+fn a_disabled_cfg_twin_declaration_does_not_hide_an_inline_parent() -> Result<(), String> {
+    for (label, decls) in [
+        (
+            "test then disabled twin",
+            &["#[cfg(test)]", "mod tests;", "#[cfg(any())]", "mod tests;"][..],
+        ),
+        (
+            "disabled twin then test",
+            &["#[cfg(any())]", "mod tests;", "#[cfg(test)]", "mod tests;"][..],
+        ),
+    ] {
+        assert_not_exposed(
+            label,
+            &inline_twin_parent_classes(decls, "use crate::consts::Beta;", 1)?,
+        )?;
+    }
+    Ok(())
+}
+
+/// #20074 control: with the same cfg twins, a parent that imports the
+/// variant itself keeps `exposed`.
+#[test]
+fn a_variant_imported_by_a_cfg_twin_parent_keeps_its_reading() -> Result<(), String> {
+    assert_exposed(
+        "cfg twin variant",
+        &inline_twin_parent_classes(
+            &["#[cfg(test)]", "mod tests;", "#[cfg(any())]", "mod tests;"],
+            "use self::Kind::*;",
+            7,
+        )?,
+    )
+}

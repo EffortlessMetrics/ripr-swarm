@@ -21,7 +21,10 @@
 //! A parent that cannot be established leaves today's reading unchanged.
 
 use super::{UsePath, flattened_use_paths};
-use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, SyntaxNode, ast,
+    ast::{HasAttrs, HasName},
+};
 
 /// One `use` item: its flattened paths and the 1-based inclusive line range
 /// of the module or block holding it (`None` at the file root).
@@ -140,6 +143,10 @@ impl ParentModule {
     /// and the inline modules enclosing it. Inline declarations are not in
     /// the provenance facts, so a mounted file under an inline module is
     /// found by searching for its declaration and checking the file layout.
+    /// A declaration counts only when it and every enclosing inline module
+    /// are provably present in a test build (no `#[cfg]`, or a `#[cfg]` that
+    /// `test` makes true): a disabled `#[cfg(any())]` twin of the real
+    /// declaration must not make the parent ambiguous (#20074).
     pub(super) fn mounted_declarations(source: &str, name: &str) -> Vec<MountedDeclaration> {
         let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
             return Vec::new();
@@ -152,6 +159,7 @@ impl ParentModule {
                     .syntax()
                     .children()
                     .any(|child| ast::ItemList::can_cast(child.kind()))
+                || !cfg_present_in_test(&module)
             {
                 continue;
             }
@@ -167,14 +175,20 @@ impl ParentModule {
                 }
                 if ast::ItemList::can_cast(scope.kind()) {
                     scopes.push(Self::of_scope(&scope));
-                    match scope.parent().and_then(|parent| {
-                        ast::Module::cast(parent).and_then(|m| m.name().map(|n| plain(n.text())))
-                    }) {
-                        Some(enclosing) => {
-                            inline_names.push(enclosing);
-                            current = scope.parent().and_then(|m| m.parent());
+                    match scope.parent().and_then(ast::Module::cast) {
+                        Some(enclosing_module) if cfg_present_in_test(&enclosing_module) => {
+                            match enclosing_module.name().map(|n| plain(n.text())) {
+                                Some(enclosing) => {
+                                    inline_names.push(enclosing);
+                                    current = scope.parent().and_then(|m| m.parent());
+                                }
+                                None => {
+                                    valid = false;
+                                    break;
+                                }
+                            }
                         }
-                        None => {
+                        _ => {
                             valid = false;
                             break;
                         }
@@ -472,6 +486,112 @@ fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
                 })
                 && !(matches!(root, "std" | "core" | "alloc") && (extern_root || !rebound(root)))
         })
+}
+
+/// Whether an item is provably present in a test build: it carries no
+/// `#[cfg]`, or every `#[cfg]` on it is made true by `cfg(test)`. Any other
+/// `#[cfg]` (a platform, feature or negated-test gate) leaves presence
+/// unproven, so the declaration does not count (#20074).
+fn cfg_present_in_test(item: &impl HasAttrs) -> bool {
+    item.attrs().all(|attr| {
+        let text = attr.syntax().text().to_string();
+        let inner = text.trim_start_matches(|ch: char| {
+            ch == '#' || ch == '!' || ch == '[' || ch.is_whitespace()
+        });
+        let name = inner
+            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .next()
+            .unwrap_or_default();
+        if name != "cfg" {
+            return true;
+        }
+        let Some(open) = text.find('(') else {
+            return false;
+        };
+        let Some(close) = text.rfind(')') else {
+            return false;
+        };
+        if close <= open {
+            return false;
+        }
+        cfg_value_in_test(&text[open + 1..close]) == Some(true)
+    })
+}
+
+/// The value of a `#[cfg]` expression in a test build, when it is provable
+/// from `test` alone: `Some(true)`, `Some(false)`, or `None` when another
+/// name or a `key = "value"` option decides it.
+fn cfg_value_in_test(expr: &str) -> Option<bool> {
+    let expr = expr.trim();
+    for (operator, empty_value) in [("any", Some(false)), ("all", Some(true))] {
+        if let Some(inner) = cfg_call_args(expr, operator) {
+            if inner.trim().is_empty() {
+                return empty_value;
+            }
+            let values: Vec<Option<bool>> = split_cfg_args(inner)
+                .iter()
+                .map(|arg| cfg_value_in_test(arg))
+                .collect();
+            return if operator == "any" {
+                if values.contains(&Some(true)) {
+                    Some(true)
+                } else if values.contains(&None) {
+                    None
+                } else {
+                    Some(false)
+                }
+            } else if values.contains(&Some(false)) {
+                Some(false)
+            } else if values.iter().any(|value| value.is_none()) {
+                None
+            } else {
+                Some(true)
+            };
+        }
+    }
+    if let Some(inner) = cfg_call_args(expr, "not") {
+        return cfg_value_in_test(inner).map(|value| !value);
+    }
+    if expr.contains('=') {
+        return None;
+    }
+    if expr == "test" {
+        return Some(true);
+    }
+    None
+}
+
+/// The argument text of `any(..)`, `all(..)` or `not(..)` when `expr` is
+/// exactly that call.
+fn cfg_call_args<'a>(expr: &'a str, operator: &str) -> Option<&'a str> {
+    let inner = expr.strip_prefix(operator)?.trim_start();
+    let inner = inner.strip_prefix('(')?;
+    inner.strip_suffix(')')
+}
+
+/// The top-level comma-separated arguments of a `cfg` expression list.
+fn split_cfg_args(inner: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut start = 0usize;
+    for (at, ch) in inner.char_indices() {
+        match ch {
+            '"' => in_string = !in_string,
+            '(' if !in_string => depth += 1,
+            ')' if !in_string => depth = depth.saturating_sub(1),
+            ',' if !in_string && depth == 0 => {
+                args.push(inner[start..at].trim().to_string());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        args.push(tail.to_string());
+    }
+    args
 }
 
 fn line_starts(source: &str) -> Vec<usize> {
