@@ -6166,6 +6166,11 @@ fn hands_exit_through_pointer(
     let Some(path) = callee.path() else {
         return false;
     };
+    // Only a bare call names the same-file wrapper: a qualified callee
+    // (`std::mem::drop(..)`) names another item whatever its last segment.
+    if path.qualifier().is_some() {
+        return false;
+    }
     let Some(name) = path
         .segment()
         .and_then(|segment| segment.name_ref())
@@ -6173,6 +6178,20 @@ fn hands_exit_through_pointer(
     else {
         return false;
     };
+    if node_cfg_disabled(call.syntax(), test.syntax()) {
+        return false;
+    }
+    let Some(arguments) = call.arg_list() else {
+        return false;
+    };
+    // Cheap gate first: collect wrappers only for a call that actually
+    // hands an exiting helper to some position.
+    let hands_exiting = arguments.args().any(|argument| {
+        pointer_argument_path(&argument).is_some_and(|spelled| exiting.contains(&spelled))
+    });
+    if !hands_exiting {
+        return false;
+    }
     let root = test
         .syntax()
         .ancestors()
@@ -6191,38 +6210,66 @@ fn hands_exit_through_pointer(
     if wrappers.is_empty() {
         return false;
     }
-    let Some(arguments) = call.arg_list() else {
-        return false;
-    };
     arguments.args().enumerate().any(|(index, argument)| {
-        let mut value = argument;
-        loop {
-            match value {
-                ast::Expr::ParenExpr(paren) => match paren.expr() {
-                    Some(inner) => value = inner,
-                    None => return false,
-                },
-                ast::Expr::CastExpr(cast) => match cast.expr() {
-                    Some(inner) => value = inner,
-                    None => return false,
-                },
-                _ => break,
-            }
-        }
-        let ast::Expr::PathExpr(target) = value else {
+        let Some(spelled) = pointer_argument_path(&argument) else {
             return false;
         };
-        let spelled: String = target
-            .syntax()
-            .text()
-            .to_string()
-            .split_whitespace()
-            .collect();
-        exiting.contains(spelled.strip_prefix("::").unwrap_or(&spelled))
+        // A leading `::` names an external path, never a same-file helper,
+        // and a bare name the test itself binds is that binding's value,
+        // not the helper item.
+        if spelled.starts_with("::") || (!spelled.contains("::") && test_binds_name(test, &spelled))
+        {
+            return false;
+        }
+        exiting.contains(&spelled)
             && wrappers
                 .iter()
                 .all(|wrapper| wrapper_calls_pointer_param(wrapper, index))
     })
+}
+
+/// The path an argument spells under parentheses and casts, if it is one.
+fn pointer_argument_path(argument: &ast::Expr) -> Option<String> {
+    let mut value = argument.clone();
+    loop {
+        match value {
+            ast::Expr::ParenExpr(paren) => value = paren.expr()?,
+            ast::Expr::CastExpr(cast) => value = cast.expr()?,
+            _ => break,
+        }
+    }
+    let ast::Expr::PathExpr(target) = value else {
+        return None;
+    };
+    target.path()?;
+    Some(
+        target
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect(),
+    )
+}
+
+/// Whether `test` binds `name` with a `let` pattern anywhere in its body.
+fn test_binds_name(test: &ast::Fn, name: &str) -> bool {
+    test.syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .any(|pat| pat.name().is_some_and(|bound| unraw(bound.text()) == name))
+}
+
+/// Whether `node` sits under an attribute provably disabling it in test
+/// builds (`#[cfg(any())]`), up to `boundary`.
+fn node_cfg_disabled(node: &SyntaxNode, boundary: &SyntaxNode) -> bool {
+    node.ancestors()
+        .take_while(|ancestor| ancestor != boundary)
+        .any(|ancestor| {
+            ancestor.children().filter_map(ast::Attr::cast).any(|attr| {
+                attribute_test_build_availability(&attr.syntax().text().to_string()) == Some(false)
+            })
+        })
 }
 
 /// Whether `wrapper`'s parameter at `index` is callable (`fn(..)` or a
@@ -6256,12 +6303,36 @@ fn wrapper_calls_pointer_param(wrapper: &ast::Fn, index: usize) -> bool {
         }),
         _ => false,
     };
-    if !callable {
+    if !callable || wrapper.async_token().is_some() {
         return false;
     }
     let Some(body) = wrapper.body() else {
         return false;
     };
+    // The parameter must still be the parameter at the call: a `let` of
+    // the same name or an assignment to it in the body rebinds it.
+    let rebound = body.syntax().descendants().any(|node| {
+        ast::IdentPat::cast(node.clone()).is_some_and(|pat| {
+            pat.syntax() != param.syntax()
+                && pat
+                    .name()
+                    .is_some_and(|bound| unraw(bound.text()) == param_name)
+        }) || ast::BinExpr::cast(node).is_some_and(|binary| {
+            binary.op_kind() == Some(ast::BinaryOp::Assignment { op: None })
+                && binary.lhs().is_some_and(|lhs| {
+                    matches!(lhs, ast::Expr::PathExpr(target)
+                    if target.path().is_some_and(|path| {
+                        path.qualifier().is_none()
+                            && path.segment()
+                                .and_then(|segment| segment.name_ref())
+                                .is_some_and(|name| unraw(name.text()) == param_name)
+                    }))
+                })
+        })
+    });
+    if rebound {
+        return false;
+    }
     let Some(statements) = body.stmt_list() else {
         return false;
     };
@@ -6278,7 +6349,8 @@ fn wrapper_calls_pointer_param(wrapper: &ast::Fn, index: usize) -> bool {
             }))
         })
         .any(|inner| {
-            runs_whenever_entered(inner.syntax(), statements.syntax())
+            !node_cfg_disabled(inner.syntax(), body.syntax())
+                && runs_whenever_entered(inner.syntax(), statements.syntax())
                 && !may_leave(body.syntax(), Some(inner.syntax()))
         })
 }
