@@ -89,6 +89,11 @@ impl<'a> FoldScope<'a> {
         self.sees_declaration(&masked, at).then_some(value)
     }
 
+    /// The test's file source, when the scope knows it.
+    pub(super) fn file_source(self) -> Option<&'a str> {
+        self.file_source
+    }
+
     /// Whether the one `const` of the file named `name` has the literal
     /// initializer zero (#19595).
     pub(super) fn zero_const(self, name: &str) -> bool {
