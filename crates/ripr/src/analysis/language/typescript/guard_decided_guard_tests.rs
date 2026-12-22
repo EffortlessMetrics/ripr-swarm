@@ -137,7 +137,7 @@ fn declines_review_counterexamples() {
     let cases: Vec<(String, usize, String, String)> = vec![
         // The string "null" is truthy, not nullish.
         (
-            format!("export function label(hash?: string): string {{\n  if (!hash) {{\n    return \"none\";\n  }}\n  return hash === \"null\" ? \"Stryker was here!\" : \"#\" + hash;\n}}\n"),
+            "export function label(hash?: string): string {\n  if (!hash) {\n    return \"none\";\n  }\n  return hash === \"null\" ? \"Stryker was here!\" : \"#\" + hash;\n}\n".to_string(),
             5,
             "  return hash === \"null\" ? \"\" : \"#\" + hash;".into(),
             "  return hash === \"null\" ? \"Stryker was here!\" : \"#\" + hash;".into(),
@@ -225,6 +225,83 @@ fn declines_review_counterexamples() {
             "  return\u{a0}hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;",
         )
         .is_some()
+    );
+}
+
+#[test]
+fn declines_comparison_destructuring_and_conditional_call_shapes() {
+    // Regression (#20073 review): a loose comparison is not the bare
+    // variable on its right, a destructuring write still writes, and a
+    // call sharing a control line still runs. Each shape must decline.
+    let cases: Vec<(String, usize, String, String)> = vec![
+        // `n >= limit` is not bare `limit`; a `!limit` guard decides
+        // nothing about the comparison.
+        (
+            "export function label(n: number, limit: number): string {\n  if (!limit) {\n    return \"none\";\n  }\n  return n >= limit ? \"big\" : \"Stryker was here!\";\n}\n".into(),
+            5,
+            "  return n >= limit ? \"big\" : \"small\";".into(),
+            "  return n >= limit ? \"big\" : \"Stryker was here!\";".into(),
+        ),
+        // `x == hash` is not bare `hash`; a `!hash` guard decides nothing
+        // about the comparison.
+        (
+            "export function label(x: string, hash?: string): string {\n  if (!hash) {\n    return \"none\";\n  }\n  return x == hash ? \"eq\" : \"Stryker was here!\";\n}\n".into(),
+            5,
+            "  return x == hash ? \"eq\" : \"ne\";".into(),
+            "  return x == hash ? \"eq\" : \"Stryker was here!\";".into(),
+        ),
+        // A parenthesized destructuring write rebinds the variable.
+        (
+            "export function label(hash?: string, source: { hash: string }): string {\n  if (!hash || hash === \"#\") {\n    return \"none\";\n  }\n  ({ hash } = source);\n  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}\n".into(),
+            6,
+            "  return hash === \"\" ? \"\" : \"#\" + hash;".into(),
+            "  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;".into(),
+        ),
+        // A dotted destructuring write rebinds the member.
+        (
+            "export function label(parsed: { hash: string }, pair: string[]): string {\n  if (!parsed.hash || parsed.hash === \"#\") {\n    return \"none\";\n  }\n  [parsed.hash] = pair;\n  return parsed.hash === \"\" ? \"Stryker was here!\" : \"#\" + parsed.hash;\n}\n".into(),
+            6,
+            "  return parsed.hash === \"\" ? \"\" : \"#\" + parsed.hash;".into(),
+            "  return parsed.hash === \"\" ? \"Stryker was here!\" : \"#\" + parsed.hash;".into(),
+        ),
+        // A call on the same line as a control condition may write the
+        // variable through a closure.
+        (
+            "export function label(hash?: string, flag?: boolean): string {\n  if (!hash || hash === \"#\") {\n    return \"none\";\n  }\n  if (flag) reset();\n  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}\n".into(),
+            6,
+            "  return hash === \"\" ? \"\" : \"#\" + hash;".into(),
+            "  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;".into(),
+        ),
+    ];
+    for (source, line, old_line, new_line) in &cases {
+        assert!(
+            guard_decided_condition(source, 1, *line, old_line, new_line).is_none(),
+            "accepted: {source}"
+        );
+    }
+    // Control: a bare variable the guard decides still reads decided.
+    let bare = "export function label(hash?: string): string {\n  if (!hash) {\n    return \"none\";\n  }\n  const out = hash ? \"yes\" : \"Stryker was here!\";\n  return out;\n}\n";
+    assert!(
+        guard_decided_condition(
+            bare,
+            1,
+            5,
+            "  const out = hash ? \"no\" : \"Stryker was here!\";",
+            "  const out = hash ? \"yes\" : \"Stryker was here!\";",
+        )
+        .is_none(),
+        "live-arm edit on a bare decided condition must decline"
+    );
+    assert!(
+        guard_decided_condition(
+            bare,
+            1,
+            5,
+            "  const out = hash ? \"yes\" : \"gone\";",
+            "  const out = hash ? \"yes\" : \"Stryker was here!\";",
+        )
+        .is_some(),
+        "dead-arm edit on a bare decided condition must still read decided"
     );
 }
 

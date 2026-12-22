@@ -670,6 +670,33 @@ fn a_condition_an_earlier_guard_decides_reads_not_exposed() -> Result<(), String
         "reachable: {:?}",
         reachable.evidence
     );
+    // Regression (#20073 review): `flag == hash` is not bare `hash`, so a
+    // `!hash` guard decides nothing about it; the edit must stay revealed
+    // (exposed or weakly exposed), never guard-decided infection_unknown.
+    let comparison = guard_decided_change(
+        "guard-loose-comparison",
+        guard,
+        "flag == hash ? \"\" : \"#\" + hash",
+        "flag == hash ? \"\" : \"Stryker was here!\"",
+        test,
+    )?;
+    assert!(
+        matches!(
+            comparison.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+        ),
+        "comparison: {:?} {:?}",
+        comparison.class,
+        comparison.evidence
+    );
+    assert!(
+        !has_evidence(
+            &comparison,
+            "typescript_infection: unknown (guard_decided_condition)"
+        ),
+        "comparison: {:?}",
+        comparison.evidence
+    );
     Ok(())
 }
 

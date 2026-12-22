@@ -204,6 +204,13 @@ impl Condition {
             }
             return None;
         }
+        // A loose comparison the strict-equality branch did not claim
+        // (`==`, `!=`, `<=`, `>=`, a lone `<`/`>`) is not a bare variable:
+        // cutting the segment at its `=` would misread the right operand
+        // as one and let a guard on that operand decide the comparison.
+        if has_loose_comparison(trimmed) {
+            return None;
+        }
         // Bare `V` or `!V` as the whole condition segment.
         let segment_start = trimmed
             .rfind(|c: char| ['=', '(', ',', ';'].contains(&c))
@@ -409,11 +416,26 @@ fn reassigns(line: &str, variable: &str) -> bool {
     if targets.iter().any(|target| reassigns_exact(line, target)) {
         return true;
     }
+    // A destructuring write binds the variable without naming it as an
+    // assignment target, so inspect the pattern side of the write. The
+    // pattern may be parenthesized (`({ hash } = source)`), carry a
+    // declaration keyword, or write a member (`[parsed.hash] = pair`).
     let trimmed = line.trim();
-    (trimmed.starts_with('[') || trimmed.starts_with('{'))
-        && trimmed.split(['=', ';']).next().is_some_and(|lhs| {
-            lhs.split(['.', ',', '[', ']', '{', '}', ' '])
-                .any(|part| part == variable)
+    let pattern = trimmed
+        .strip_prefix("let ")
+        .or_else(|| trimmed.strip_prefix("const "))
+        .or_else(|| trimmed.strip_prefix("var "))
+        .unwrap_or(trimmed)
+        .trim_start()
+        .trim_start_matches('(')
+        .trim_start();
+    (pattern.starts_with('[') || pattern.starts_with('{'))
+        && pattern.split(['=', ';']).next().is_some_and(|lhs| {
+            lhs.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+                .any(|part| {
+                    !part.is_empty()
+                        && (targets.contains(&part) || variable.rsplit('.').next() == Some(part))
+                })
         })
 }
 
@@ -732,23 +754,52 @@ fn is_early_exit(text: &str) -> bool {
     })
 }
 
-fn has_call(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    if ["if", "for", "while", "switch", "catch"]
-        .iter()
-        .any(|word| {
-            trimmed.starts_with(&format!("{word} ")) || trimmed.starts_with(&format!("{word}("))
-        })
-    {
-        return false;
+/// Whether `text` holds a loose comparison (`==`, `!=`, `<=`, `>=`, a
+/// lone `<`/`>`) outside quotes. The strict `===`/`!==` case is claimed
+/// by the caller before this is consulted.
+fn has_loose_comparison(text: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut chars = text.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '<' | '>' => return true,
+            '=' | '!' if chars.peek().is_some_and(|(_, next)| *next == '=') => return true,
+            _ => {}
+        }
     }
+    false
+}
+
+fn has_call(line: &str) -> bool {
+    // A control keyword's own parens are not a call, but a call sharing
+    // the line still counts: `if (flag) reset();` may write the guarded
+    // variable through a closure, so it must decline like any other call.
     line.char_indices().any(|(index, ch)| {
-        ch == '('
-            && index > 0
-            && line[..index]
-                .chars()
-                .last()
-                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        if ch != '(' || index == 0 {
+            return false;
+        }
+        let callee: String = line[..index]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        !callee.is_empty()
+            && !["if", "for", "while", "switch", "catch", "return"].contains(&callee.as_str())
     })
 }
 
