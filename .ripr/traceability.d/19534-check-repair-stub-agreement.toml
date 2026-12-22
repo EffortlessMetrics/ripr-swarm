@@ -1,0 +1,13 @@
+# Registers the check/repair stub agreement gate (#19534 item 1) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/check_repair_agree.rs::gripped_disagreement_prints_no_stub_command",
+  "crates/ripr/tests/check_repair_agree.rs::ungripped_weak_boundary_keeps_its_stub_command",
+  "crates/ripr/tests/check_repair_agree.rs::gap_finding_on_a_whole_gripped_seam_names_the_disagreement_not_no_binding",
+]
+code = [
+  "crates/ripr/src/cli/commands/check.rs",
+]
+fixtures = [
+]

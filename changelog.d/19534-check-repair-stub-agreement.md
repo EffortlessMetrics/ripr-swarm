@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check`: when a change reads as a gap or limit but `ripr repair` has no gap to start from because the bound spot is already gripped as a whole, check no longer prints a `ripr agent stub` command for that finding (human screen and JSON routes). The conflicting-evidence advisory and its Next step are the whole follow-up; a weak gap no spot grips whole keeps its stub command (#19534).

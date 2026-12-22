@@ -2581,6 +2581,27 @@ fn check_inner(
                 );
                 (repair_route, stub_routes)
             });
+        // #19534 item 1: check and repair must agree. When the repair route
+        // refuses because the bound seam is gripped whole (`ripr repair` has
+        // no gap to start from), the stub route for that same selected
+        // finding is withheld at the producer, so neither the human screen
+        // nor the JSON `finding_routes` projection prints a stub command
+        // beside the conflicting-evidence advisory. Hidden rows keep their
+        // own routes: the refusal judges only the selected finding.
+        let stub_routes = if matches!(
+            repair_route,
+            app::CheckRepairRoute::Refused(app::RepairRouteRefusal::SeamGrippedFindingNot)
+        ) {
+            match crate::output::human::selected_triage_finding(&output, &config) {
+                Some(selected) => stub_routes
+                    .into_iter()
+                    .filter(|route| route.finding_id != selected.id)
+                    .collect(),
+                None => stub_routes,
+            }
+        } else {
+            stub_routes
+        };
         navigation
             .with_stub_routes(stub_routes)
             // #8166 Slice C: the repair line reuses the producer-owned
