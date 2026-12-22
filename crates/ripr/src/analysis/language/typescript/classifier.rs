@@ -12692,6 +12692,24 @@ fn classify_resolved_owner_once(
         } else {
             None
         };
+        // #18937: a ternary condition an earlier early-exit guard already
+        // decides, so its dead arm can never differ under any input that
+        // reaches the line.
+        let guard_decided = if context.single_line_replacement {
+            old_line_text.and_then(|old| {
+                owner.source_text.as_deref().and_then(|source| {
+                    super::guard_decided_guard::guard_decided_condition(
+                        source,
+                        owner.source_start_line(),
+                        line,
+                        old,
+                        line_text,
+                    )
+                })
+            })
+        } else {
+            None
+        };
         // A changed message can share a line with the condition. The
         // condition runs even when the guarded throw is never entered.
         if is_predicate
@@ -12770,6 +12788,24 @@ fn classify_resolved_owner_once(
                 state: StageState::Unknown,
                 shape: "query_getter_field_type",
                 summary: reason,
+            });
+        } else if let Some(decided) = &guard_decided
+            && (weak || exposed)
+        {
+            verdict.class = ExposureClass::InfectionUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            verdict.missing = vec![format!(
+                "The change to `{}` edits a condition an earlier guard already decides: `{}` is always {} past the guard `if ({})`, so the arm it selects can never run and no test input that reaches this line can tell the edit apart. No assertion is requested until a test input is shown to change the behavior.",
+                owner.name, decided.condition, decided.decided, decided.guard
+            )];
+            infection = Some(TsInfectionVerdict {
+                state: StageState::Unknown,
+                shape: "guard_decided_condition",
+                summary: format!(
+                    "The earlier guard `if ({})` already decides `{}` (always {} past it), so the edited condition or its dead arm is not established to change behavior for any input that reaches this line.",
+                    decided.guard, decided.condition, decided.decided
+                ),
             });
         } else if let Some(shape) = &unmodeled_shape
             && shape.shape == "default_parameter"
