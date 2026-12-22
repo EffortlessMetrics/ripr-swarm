@@ -43,7 +43,7 @@ index 0000000..1111111 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -6,7 +6,6 @@ pub struct Version {
- 
+\x20
  fn emit(f: &mut fmt::Formatter, major: u64) -> fmt::Result {
      if major > 1000 {
 -        f.write_str(\"123\")?;
