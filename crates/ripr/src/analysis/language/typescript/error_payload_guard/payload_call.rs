@@ -14,6 +14,7 @@ use super::super::related_tests::{
     BodyWalkEvent, declaration_line_declarators, declaration_line_local_initializer,
     declaration_scope_binds, scan_body_lexical_facts, walk_body_lexical,
 };
+use super::super::tests_extract::{byte_preserving_code_mask, identifier_writes};
 use super::*;
 
 /// Whether an error-payload assertion may observe the edited owner's throw.
@@ -22,7 +23,8 @@ pub(crate) enum PayloadCallReach {
     Reaches,
     /// The payload's callback was read and does not call the edited owner.
     ConfirmedMiss,
-    /// The callback or its binding could not be read (multiline, duplicate, …).
+    /// The callback or its binding could not be read (multiline, duplicate,
+    /// written again), or it uses a name that may lead back to the owner.
     Unresolved,
 }
 
@@ -32,21 +34,28 @@ pub(crate) enum PayloadCallReach {
 /// the owner under another name (`parse as parseHeader`,
 /// `{ parse: parseHeader }`).
 ///
-/// `true` when the test body never names the owner as a whole word (the
+/// `Reaches` when the test body never names the owner as a whole word (the
 /// owner is reached through another function or an alias, which this guard
 /// does not read), or when `observed` names the owner or one of its
 /// aliases (#19528: a direct call elsewhere in the test does not hide an
 /// aliased call in the payload). A plain local
-/// (`assert.throws(bad, ...)`) is read through its one-line binding in the
+/// (`assert.throws(bad, ...)`) is read through its binding line in the
 /// body, with or without a type annotation, also behind `.then(onFulfilled)`
-/// calls that forward its rejection. A string-literal member key
-/// (`lib['parse']`) names the owner too. Anything else, including an
-/// unread `observed`, is `false`.
+/// calls that forward its rejection. A binding that continues below that
+/// line still reaches when the visible part names the owner; a local written
+/// again is unresolved. A string-literal member key (`lib['parse']`) names
+/// the owner too.
+///
+/// A callback that was read without finding the owner is a confirmed miss
+/// only when `is_import` holds for every free name it uses that is not a
+/// global: a call through a helper the test or its file declares
+/// (`const run = () => parse('')`) may still run the owner.
 pub(crate) fn payload_call_reach_owner(
     test_body: &str,
     observed: Option<&str>,
     owner_name: &str,
     owner_aliases: &[&str],
+    is_import: &dyn Fn(&str) -> bool,
 ) -> PayloadCallReach {
     let body = ts_mask_literals_and_comments(test_body);
     if !names_word(&body, owner_name) {
@@ -73,9 +82,6 @@ pub(crate) fn payload_call_reach_owner(
     let local = strip_rejection_forwarding(observed.trim());
     if is_plain_identifier(local) {
         return match local_binding_initializer(test_body, local) {
-            Some(initializer) if !local_initializer_is_readable(initializer) => {
-                PayloadCallReach::Unresolved
-            }
             Some(initializer) if names_bracket_key(initializer, owner_name) => {
                 PayloadCallReach::Reaches
             }
@@ -83,8 +89,8 @@ pub(crate) fn payload_call_reach_owner(
                 let masked_initializer = ts_mask_literals_and_comments(initializer);
                 if names_owner(&masked_initializer) {
                     PayloadCallReach::Reaches
-                } else if inline_callback_expression_masked(&masked_initializer).is_some() {
-                    PayloadCallReach::ConfirmedMiss
+                } else if local_initializer_is_readable(&masked_initializer) {
+                    read_callback_miss(&body, &masked_initializer, is_import)
                 } else {
                     PayloadCallReach::Unresolved
                 }
@@ -92,11 +98,112 @@ pub(crate) fn payload_call_reach_owner(
             None => PayloadCallReach::Unresolved,
         };
     }
-    match inline_callback_expression_masked(&observed) {
-        Some(inline) if names_owner(inline) => PayloadCallReach::Reaches,
-        Some(_) => PayloadCallReach::ConfirmedMiss,
-        None => PayloadCallReach::Unresolved,
+    read_callback_miss(&body, &observed, is_import)
+}
+
+/// The reading of a masked expression that does not name the owner.
+fn read_callback_miss(
+    masked_body: &str,
+    masked: &str,
+    is_import: &dyn Fn(&str) -> bool,
+) -> PayloadCallReach {
+    if inline_callback_expression_masked(masked).is_some()
+        && uses_only_imports_and_globals(masked_body, masked, is_import)
+    {
+        PayloadCallReach::ConfirmedMiss
+    } else {
+        PayloadCallReach::Unresolved
     }
+}
+
+/// Keywords, literals and built-in globals a callback may use without leading
+/// back to a function the test or its file declares. `this` is not one.
+const KNOWN_WORDS: &[&str] = &[
+    "Array",
+    "BigInt",
+    "Boolean",
+    "Buffer",
+    "Date",
+    "Error",
+    "Infinity",
+    "JSON",
+    "Map",
+    "Math",
+    "NaN",
+    "Number",
+    "Object",
+    "Promise",
+    "RangeError",
+    "RegExp",
+    "Set",
+    "String",
+    "Symbol",
+    "SyntaxError",
+    "TypeError",
+    "URL",
+    "as",
+    "async",
+    "await",
+    "delete",
+    "else",
+    "false",
+    "function",
+    "if",
+    "in",
+    "instanceof",
+    "new",
+    "null",
+    "of",
+    "return",
+    "throw",
+    "true",
+    "typeof",
+    "undefined",
+    "void",
+];
+
+/// Whether every free name in `masked` is a known word, or an import the test
+/// body does not declare or write itself.
+fn uses_only_imports_and_globals(
+    masked_body: &str,
+    masked: &str,
+    is_import: &dyn Fn(&str) -> bool,
+) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut rest_at = 0;
+    while let Some(found) = masked[rest_at..].find(is_word) {
+        let start = rest_at + found;
+        let end = masked[start..]
+            .find(|c| !is_word(c))
+            .map_or(masked.len(), |length| start + length);
+        rest_at = end;
+        let word = &masked[start..end];
+        let before = masked[..start].trim_end();
+        let member = before.ends_with('.') && !before.ends_with("...");
+        let object_key =
+            before.ends_with(['{', ',']) && masked[end..].trim_start().starts_with(':');
+        let function_name = before.ends_with("function") || before.ends_with("function*");
+        if word.starts_with(|c: char| c.is_ascii_digit())
+            || member
+            || object_key
+            || function_name
+            || KNOWN_WORDS.contains(&word)
+        {
+            continue;
+        }
+        if !is_import(word) || body_binds(masked_body, word) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the masked test body declares or writes `name`.
+fn body_binds(masked_body: &str, name: &str) -> bool {
+    !local_bindings(masked_body, name).is_empty()
+        || identifier_writes(masked_body)
+            .iter()
+            .any(|(written, _)| written == name)
 }
 
 /// Masked assertion argument when an inline arrow or `function` body was
@@ -169,13 +276,13 @@ fn arrow_expression_separator(masked_observed: &str) -> Option<usize> {
     None
 }
 
-/// Whether a one-line declarator initializer is complete enough to read.
-fn local_initializer_is_readable(initializer: &str) -> bool {
-    let trimmed = initializer.trim_end();
-    if trimmed.ends_with("=>") {
+/// Whether a masked initializer, read from its declaration line, is complete.
+fn local_initializer_is_readable(masked: &str) -> bool {
+    let trimmed = masked.trim();
+    if trimmed.ends_with("=>") || (starts_with_function_keyword(trimmed) && !trimmed.contains('{'))
+    {
         return false;
     }
-    let masked = ts_mask_literals_and_comments(initializer);
     let mut depth = 0usize;
     for ch in masked.chars() {
         match ch {
@@ -194,7 +301,7 @@ pub(crate) fn payload_call_may_reach_owner(
     owner_aliases: &[&str],
 ) -> bool {
     matches!(
-        payload_call_reach_owner(test_body, observed, owner_name, owner_aliases),
+        payload_call_reach_owner(test_body, observed, owner_name, owner_aliases, &|_| false),
         PayloadCallReach::Reaches
     )
 }
@@ -294,14 +401,24 @@ fn is_plain_identifier(text: &str) -> bool {
 }
 
 struct LocalBinding<'a> {
+    /// Byte offset of the declared name in the body.
+    name_start: usize,
     scope: Option<usize>,
     initializer: Option<&'a str>,
 }
 
 /// The initializer for `local` at the assertion's bare reference sites, using
-/// the same scope rules as the #4117 shadow walk (#19535).
+/// the same scope rules as the #4117 shadow walk (#19535). `None` when the
+/// body writes `local` anywhere but in a declaration, since the declared
+/// value may not be the one the assertion runs.
 fn local_binding_initializer<'a>(body: &'a str, local: &str) -> Option<&'a str> {
     let bindings = local_bindings(body, local);
+    let code = byte_preserving_code_mask(body)?;
+    if identifier_writes(&code).iter().any(|(written, at)| {
+        written == local && !bindings.iter().any(|binding| binding.name_start == *at)
+    }) {
+        return None;
+    }
     let scan = scan_body_lexical_facts(body, local);
     if bindings.is_empty() || scan.uses.is_empty() {
         return None;
@@ -342,19 +459,23 @@ fn local_binding_initializer<'a>(body: &'a str, local: &str) -> Option<&'a str> 
 fn local_bindings<'a>(body: &'a str, local: &str) -> Vec<LocalBinding<'a>> {
     let mut bindings = Vec::new();
     walk_body_lexical(body, |event| {
-        let BodyWalkEvent::DeclarationLine { line, scope, .. } = event else {
+        let BodyWalkEvent::DeclarationLine {
+            line,
+            line_start,
+            scope,
+        } = event
+        else {
             return;
         };
-        if !declaration_line_declarators(line)
-            .iter()
-            .any(|(name, _)| *name == local)
-        {
-            return;
+        for (name, at) in declaration_line_declarators(line) {
+            if name == local {
+                bindings.push(LocalBinding {
+                    name_start: line_start + at,
+                    scope,
+                    initializer: declaration_line_local_initializer(line, local),
+                });
+            }
         }
-        bindings.push(LocalBinding {
-            scope,
-            initializer: declaration_line_local_initializer(line, local),
-        });
     });
     bindings
 }

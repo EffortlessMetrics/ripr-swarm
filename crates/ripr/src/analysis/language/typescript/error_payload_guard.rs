@@ -1463,6 +1463,11 @@ pub(crate) fn test_error_payload_callback_mismatch_owner(
                     assertion.observed_expression.as_deref(),
                     owner_name,
                     owner_aliases,
+                    &|name| {
+                        test.imports_in_file
+                            .iter()
+                            .any(|import| import.local == name)
+                    },
                 ),
                 PayloadCallReach::ConfirmedMiss
             )

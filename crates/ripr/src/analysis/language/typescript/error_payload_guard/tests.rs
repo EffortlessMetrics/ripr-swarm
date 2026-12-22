@@ -1022,7 +1022,8 @@ fn a_class_only_change_needs_the_same_other_tokens_and_built_in_classes() {
 fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
     use super::super::{
         OracleConfidence, OracleKind, OracleStrength, TypeScriptAssertion, TypeScriptErrorPayload,
-        TypeScriptErrorPayloadKind, TypeScriptTest, admission::TypeScriptAssertionAdmission,
+        TypeScriptErrorPayloadKind, TypeScriptImport, TypeScriptTest,
+        admission::TypeScriptAssertionAdmission,
     };
     use std::path::PathBuf;
 
@@ -1078,7 +1079,13 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         conditional_registration: None,
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        imports_in_file: vec![TypeScriptImport {
+            source: "../index.js".into(),
+            imported: Some("parseStrict".into()),
+            local: "parseStrict".into(),
+            namespace: false,
+        }]
+        .into(),
     };
 
     assert!(!test_error_payload_callback_mismatch_owner(
@@ -1095,6 +1102,16 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         &throws_local(concat!(
             "parse('a')\n",
             "const bad = () => parseStrict('')\n",
+            "assert.throws(bad, { message: 'x' })"
+        )),
+        "parse",
+        &[],
+    ));
+    // `runInFile` is not an import, so the file may route it to the owner.
+    assert!(!test_error_payload_callback_mismatch_owner(
+        &throws_local(concat!(
+            "parse('a')\n",
+            "const bad = () => runInFile('')\n",
             "assert.throws(bad, { message: 'x' })"
         )),
         "parse",

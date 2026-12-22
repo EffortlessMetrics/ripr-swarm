@@ -265,8 +265,9 @@ fn a_rejection_forwarding_chain_keeps_the_bound_owner_call() {
 
 #[test]
 fn a_same_line_trailing_statement_does_not_pollute_the_local_initializer() {
-    let reaches =
-        |body: &str| payload_call_reach_owner(&test_with_body(body), Some("bad"), "parse", &[]);
+    let reaches = |body: &str| {
+        payload_call_reach_owner(&test_with_body(body), Some("bad"), "parse", &[], &|_| true)
+    };
     assert!(matches!(
         reaches(
             "parse('a/b')\ntest('errors', () => { const bad = () => parseStrict(''); assert.throws(() => parse('')); assert.throws(bad, { message: 'empty' }); });"
@@ -283,8 +284,9 @@ fn a_same_line_trailing_statement_does_not_pollute_the_local_initializer() {
 
 #[test]
 fn a_nested_binding_does_not_shadow_an_outer_local_used_outside_the_block() {
-    let reaches =
-        |body: &str| payload_call_reach_owner(&test_with_body(body), Some("bad"), "parse", &[]);
+    let reaches = |body: &str| {
+        payload_call_reach_owner(&test_with_body(body), Some("bad"), "parse", &[], &|_| true)
+    };
     assert!(matches!(
         reaches(
             "parse('a/b')\nconst bad = () => parse('')\n{ const bad = () => parseStrict('') }\nassert.throws(bad, { message: 'x' })"
@@ -308,14 +310,16 @@ fn a_multiline_local_initializer_is_unresolved_not_a_confirmed_miss() {
         Some("bad"),
         "parse",
         &[],
+        &|_| true,
     );
     assert!(matches!(reach, Unresolved));
 }
 
 #[test]
 fn an_incomplete_arrow_initializer_on_one_line_is_unresolved() {
-    let reach =
-        |body: &str| payload_call_reach_owner(&test_with_body(body), Some("bad"), "parse", &[]);
+    let reach = |body: &str| {
+        payload_call_reach_owner(&test_with_body(body), Some("bad"), "parse", &[], &|_| true)
+    };
     assert!(matches!(
         reach("parse('a/b')\nconst bad = () =>\nassert.throws(bad, { message: 'x' })"),
         Unresolved
@@ -334,14 +338,14 @@ fn an_opaque_member_or_bind_callback_is_unresolved_not_a_confirmed_miss() {
     for observed in ["helpers.run", "this.fn", "cases[0].fn", "fn.bind(null, x)"] {
         assert!(
             matches!(
-                payload_call_reach_owner(&body, Some(observed), "parse", &[]),
+                payload_call_reach_owner(&body, Some(observed), "parse", &[], &|_| true),
                 Unresolved
             ),
             "{observed}"
         );
     }
     assert!(matches!(
-        payload_call_reach_owner(&body, Some("() => other()"), "parse", &[]),
+        payload_call_reach_owner(&body, Some("() => other()"), "parse", &[], &|_| true),
         ConfirmedMiss
     ));
     assert!(matches!(
@@ -351,7 +355,8 @@ fn an_opaque_member_or_bind_callback_is_unresolved_not_a_confirmed_miss() {
             ),
             Some("pending.catch(() => parseStrict(''))"),
             "parse",
-            &[]
+            &[],
+            &|_| true
         ),
         ConfirmedMiss
     ));
@@ -367,6 +372,7 @@ fn a_reference_whose_name_starts_with_function_is_unresolved() {
             Some(observed),
             "parse",
             &[],
+            &|_| true,
         )
     };
     for observed in [
@@ -404,6 +410,7 @@ fn a_local_bound_to_an_unread_reference_is_unresolved() {
             Some("bad"),
             "parse",
             &[],
+            &|_| true,
         )
     };
     for initializer in ["helpers.run", "functions.run", "other.bind(null, 'x')"] {
@@ -423,7 +430,121 @@ fn a_masked_comment_does_not_make_the_callback_reach_the_owner() {
             Some("bad"),
             "parse",
             &[],
+            &|_| true
         ),
         ConfirmedMiss
     ));
+}
+
+/// The reading of `body`'s `assert.throws(bad, ..)` when only `parseStrict`
+/// and `parse` are imports.
+fn read_bad(body: &str) -> PayloadCallReach {
+    payload_call_reach_owner(body, Some("bad"), "parse", &[], &|name| {
+        ["parse", "parseStrict"].contains(&name)
+    })
+}
+
+#[test]
+fn a_callback_that_continues_below_its_binding_line_reaches_an_owner_it_already_names() {
+    for binding in [
+        "const bad = () => parse([\n''\n].join(''))",
+        "const bad = () => { parse('')\n}",
+        "function bad () { parse('')\n}",
+        "const bad = parse([\n''\n].join(''))",
+        "const bad = () => lib['parse']([\n''\n].join(''))",
+    ] {
+        let body = format!("parse('a/b')\n{binding}\nassert.throws(bad, {{ message: 'x' }})");
+        assert!(matches!(read_bad(&body), Reaches), "{body}");
+    }
+    // The visible part names no owner, so the rest may.
+    for binding in [
+        "const bad = () => parseStrict([\n''\n].join(''))",
+        "const bad = () => {\nparse('')\n}",
+        "function bad () { parseStrict('')\n}",
+        "function bad ()\n{ parseStrict('') }",
+    ] {
+        let body = format!("parse('a/b')\n{binding}\nassert.throws(bad, {{ message: 'x' }})");
+        assert!(matches!(read_bad(&body), Unresolved), "{body}");
+    }
+}
+
+#[test]
+fn a_local_written_again_is_unresolved() {
+    for body in [
+        "parse('a/b'); let bad = () => parse(''); bad = () => parseStrict(''); assert.throws(bad, { message: 'x' })",
+        "parse('a/b')\nlet bad = () => parse('')\nbad = () => parseStrict('')\nassert.throws(bad, { message: 'x' })",
+        "parse('a/b')\nlet bad = () => parse('')\nif (a) { bad = () => parseStrict('') }\nassert.throws(bad, { message: 'x' })",
+        "parse('a/b')\nlet bad = () => parseStrict('')\nbad = () => parse('')\nassert.throws(bad, { message: 'x' })",
+    ] {
+        assert!(matches!(read_bad(body), Unresolved), "{body}");
+    }
+    // Controls: one value, one line; another local's write, or a property of
+    // the same name, is no write of this one.
+    for body in [
+        "parse('a/b'); let bad = () => parse(''); assert.throws(bad, { message: 'x' })",
+        "parse('a/b')\nlet bad = () => parse('')\nlet n = 0\nn = 1\nassert.throws(bad, { message: 'x' })",
+        "parse('a/b')\nconst bad = () => parse('')\nseen.bad = 1\nassert.throws(bad, { message: 'x' })",
+        "parse('a/b'); const a = '', bad = () => parse(a); assert.throws(bad, { message: 'x' })",
+    ] {
+        assert!(matches!(read_bad(body), Reaches), "{body}");
+    }
+}
+
+#[test]
+fn a_callback_that_uses_a_name_declared_in_the_test_or_its_file_is_unresolved() {
+    let inline = |prelude: &str, observed: &str| {
+        payload_call_reach_owner(
+            &format!("parse('a/b')\n{prelude}\nassert.throws({observed}, {{ message: 'x' }})"),
+            Some(observed),
+            "parse",
+            &[],
+            &|name| ["parse", "parseStrict", "lib"].contains(&name),
+        )
+    };
+    let run = "const run = () => parse('')";
+    assert!(matches!(inline(run, "() => run()"), Unresolved));
+    assert!(matches!(inline(run, "() => { run() }"), Unresolved));
+    assert!(matches!(
+        inline(run, "() => parseStrict(run())"),
+        Unresolved
+    ));
+    assert!(matches!(
+        inline(run, "() => parseStrict(...run())"),
+        Unresolved
+    ));
+    assert!(matches!(
+        inline(run, "() => parseStrict({ run })"),
+        Unresolved
+    ));
+    // Declared by the test file, outside the body.
+    assert!(matches!(inline("", "() => runInFile('')"), Unresolved));
+    // An import the test redeclares.
+    assert!(matches!(
+        inline("const parseStrict = () => lib()", "() => parseStrict('')"),
+        Unresolved
+    ));
+    // The promise before `.catch` counts too.
+    assert!(matches!(
+        inline(
+            "const pending = parse('')",
+            "pending.catch(() => parseStrict(''))"
+        ),
+        Unresolved
+    ));
+    assert!(matches!(
+        read_bad(&format!(
+            "parse('a/b')\n{run}\nconst bad = () => run()\nassert.throws(bad, {{ message: 'x' }})"
+        )),
+        Unresolved
+    ));
+    // Controls: only imports and globals, with members, keys and literals.
+    for observed in [
+        "() => parseStrict('')",
+        "() => lib.run('')",
+        "() => parseStrict({ run: 1 })",
+        "() => { return new Error(String(parseStrict('run'))) }",
+        "async function run () { await parseStrict('') }",
+    ] {
+        assert!(matches!(inline(run, observed), ConfirmedMiss), "{observed}");
+    }
 }

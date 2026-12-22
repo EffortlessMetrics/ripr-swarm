@@ -4283,13 +4283,15 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
             "})"
         )
         .to_string(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../index.js".to_string(),
-            imported: Some("parse".to_string()),
-            local: "parse".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        imports_in_file: ["parse", "parseStrict"]
+            .map(|name| TypeScriptImport {
+                source: "../index.js".to_string(),
+                imported: Some(name.to_string()),
+                local: name.to_string(),
+                namespace: false,
+            })
+            .to_vec()
+            .into(),
         ..fixture_with_assertions(vec![
             TypeScriptAssertion {
                 matcher: "strictEqual".to_string(),

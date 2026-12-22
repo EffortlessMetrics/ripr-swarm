@@ -10414,22 +10414,23 @@ fn declaration_line_declares_identifier(line: &str, identifier: &str) -> bool {
         .any(|(name, _)| *name == identifier)
 }
 
-/// Every name a declaration declares through a PLAIN declarator, with the byte
-/// offset of the declarator's name within `line`.
-/// `declaration_line_declares_identifier` is membership in this list, and the
-/// per-body shadow index (#10925) reads it once per line instead of once per
-/// candidate identifier. The offset keeps a declarator's own name from
-/// counting as a use of itself, including a non-first declarator.
 /// Initializer text for one plain `local` on a declaration line, bounded to
-/// that declarator (and for `function local`, through the function body's
-/// closing `}` before any later same-line statement).
+/// that declarator. For `function local`, the declaration itself through its
+/// closing `}`, or the rest of the line when the body continues below.
 pub(super) fn declaration_line_local_initializer<'a>(
     line: &'a str,
     local: &str,
 ) -> Option<&'a str> {
     if let Some(rest) = line.strip_prefix("function ") {
-        let rest = rest.trim_start().strip_prefix(local)?;
-        return function_local_initializer_suffix(rest);
+        let rest = rest.trim_start().strip_prefix(local)?.trim_start();
+        if !rest.starts_with('(') {
+            return None;
+        }
+        let end = line
+            .find('{')
+            .and_then(|open| matching_close_brace(line, open))
+            .map_or(line.len(), |close| close + 1);
+        return line.get(..end);
     }
     let after = ["const ", "let ", "var "]
         .into_iter()
@@ -10478,14 +10479,6 @@ fn initializer_after_type_annotation(annotated: &str) -> Option<&str> {
     })
 }
 
-fn function_local_initializer_suffix(rest: &str) -> Option<&str> {
-    let rest = rest.trim_start();
-    rest.starts_with('(').then_some(())?;
-    let open_brace = rest.find('{')?;
-    let close = matching_close_brace(rest, open_brace)?;
-    rest.get(..=close)
-}
-
 fn matching_close_brace(text: &str, open: usize) -> Option<usize> {
     let masked = super::tests_extract::byte_preserving_code_mask(text)?;
     let mut depth = 0usize;
@@ -10504,6 +10497,12 @@ fn matching_close_brace(text: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// Every name a declaration declares through a PLAIN declarator, with the byte
+/// offset of the declarator's name within `line`.
+/// `declaration_line_declares_identifier` is membership in this list, and the
+/// per-body shadow index (#10925) reads it once per line instead of once per
+/// candidate identifier. The offset keeps a declarator's own name from
+/// counting as a use of itself, including a non-first declarator.
 pub(super) fn declaration_line_declarators(line: &str) -> Vec<(&str, usize)> {
     // #7507: every PLAIN declarator of the list counts, not just the first:
     // `const x = 1, cost = (a) => 140` rebinds `cost` exactly like a
