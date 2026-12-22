@@ -588,7 +588,9 @@ implies but does not spell out:
   parent is established only when exactly one indexed inline declaration's
   default (or `#[path]`) file layout names the test file. The `#[path]` is
   the item's attribute, never text in a doc comment, and `mod r#tests;` is
-  `mod tests;` (#20074). `super::super::*`
+  `mod tests;` (#20074). Only `#[path = "..."]` moves a file: its first
+  occurrence, read by token, and an inline module's own `#[path]` replaces
+  the directory its name would add. `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
   that itself globs `super::*` is read up the chain (at most four modules).
   When the parent is not established, the earlier reading stands. A known variant name is then not

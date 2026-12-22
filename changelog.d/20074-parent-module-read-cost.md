@@ -5,5 +5,6 @@
   check on each of them. A tests module's `#[path]` is read from the
   attribute itself (a doc comment that mentions one is ignored), a renamed
   file (`#[path = "tz.rs"] mod tests;`) and `mod r#tests;` inside an inline
-  module are found, and a parent-bound constant there no longer reads as the
+  module are found, an inline module's own `#[path]` is followed the way
+  rustc resolves it, and a parent-bound constant there no longer reads as the
   variant (#20074).
