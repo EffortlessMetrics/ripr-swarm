@@ -134,10 +134,16 @@ impl Candidates {
 fn returned(index: &RustIndex, function: &FunctionSummary, self_type: &str) -> Option<Spelling> {
     let facts = index.files().get(&function.file)?;
     let source: &str = &facts.source;
-    if !source.contains(self_type) || source.contains(&format!("r#{self_type}")) {
+    // Cheap reading of the function's own text before any tree work: the
+    // return type it must declare is written there.
+    if !function.body.contains("->")
+        || !function.body.contains(self_type)
+        || source.contains(&format!("r#{self_type}"))
+    {
         return None;
     }
-    let tree = crate::analysis::syntax::parse_clean_source_file(source)?.tree();
+    // The file's shared parse: one tree however many of its functions ask.
+    let tree = index.source_syntax.get(index, &function.file)?.tree()?;
     let mut named = tree.items().filter_map(|item| match item {
         ast::Item::Fn(item) => item
             .name()

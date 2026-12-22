@@ -614,7 +614,7 @@ pub(in crate::analysis) fn reveal_outcome(
     let observe = if analysis.matched_any && analysis.strongest_reach_only {
         // #5334: the oracle is there, but nothing shows it observes the change.
         StageEvidence::new(
-            StageState::Yes,
+            StageState::Unknown,
             Confidence::Medium,
             HELPER_VALUE_REACH_ONLY_OBSERVE,
         )
@@ -704,7 +704,7 @@ const PROXIMITY_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: no ass
 /// reaches the change only by formatting a helper-built value.
 pub(crate) const HELPER_VALUE_REACH_ONLY: &str = "Discriminator unconfirmed: the related test reaches this change only by formatting a helper-built value, which does not show which branches run, so its assertions cannot confirm the change (observation_unverified)";
 
-const HELPER_VALUE_REACH_ONLY_OBSERVE: &str = "A related test formats a helper-built value; whether its assertion observes the changed behavior is not established";
+pub(super) const HELPER_VALUE_REACH_ONLY_OBSERVE: &str = "A related test formats a helper-built value; whether its assertion observes the changed behavior is not established";
 
 /// #5334: the `missing` entry and next step for such a finding, in place of
 /// the weak-assertion advice: the assertion may already be exact.
@@ -6179,6 +6179,10 @@ fn analyze_related_assertions(
                 relation_confidence,
                 miss: Some(if refused_here {
                     RelatedTestMiss::AssertionNotCredited
+                } else if reach_only {
+                    // #5334: a test connected only by a helper-built value is
+                    // not shown to assert on something else.
+                    RelatedTestMiss::ObservationUnconfirmed
                 } else {
                     RelatedTestMiss::AssertionNotObserving
                 }),

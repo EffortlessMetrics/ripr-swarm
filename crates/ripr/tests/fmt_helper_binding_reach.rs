@@ -11,6 +11,7 @@
 //! asserts the accepted form relates first, so it cannot pass for another
 //! reason.
 
+use ripr::domain::StageState;
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace, render_check};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -548,6 +549,10 @@ fn a_reach_only_finding_names_its_own_gap_and_next_step() -> Result<(), String> 
         finding.recommended_next_step.as_deref(),
         Some(REACH_ONLY_NEXT_STEP)
     );
+    // The observe stage does not claim what its summary says is open, and no
+    // entry says the oracle that was found is absent.
+    assert_eq!(finding.ripr.reveal.observe.state, StageState::Unknown);
+    assert_eq!(finding.missing, vec![REACH_ONLY_MISSING.to_string()]);
     assert!(
         !finding
             .ripr
@@ -1015,11 +1020,14 @@ index 1111111..2222222 100644
     })?;
     for line in [first, second] {
         assert!(
-            output
-                .findings
-                .iter()
-                .any(|finding| finding.probe.location.line == line),
-            "premise: line {line} yields a finding: {:?}",
+            output.findings.iter().any(|finding| {
+                finding.probe.location.line == line
+                    && finding
+                        .related_tests
+                        .iter()
+                        .any(|test| test.name == TEST_NAME)
+            }),
+            "line {line} relates {TEST_NAME}: {:?}",
             output.findings
         );
     }
