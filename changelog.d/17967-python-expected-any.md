@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Python: an equality whose expected side is made only of `unittest.mock.ANY` (`f(2) == ANY`, `assertEqual(f(2), mock.ANY)`, `f(2) == {"size": ANY}`, `f(2) == [ANY]`) is now a weak relational check and no longer credits a change as `exposed`. The wildcard is recognised by its import (`from unittest.mock import ANY [as X]`, `mock.ANY` after `from unittest import mock`), so an enum member or project constant named `ANY`, a project module named `mock` and a display that mixes `ANY` with pinned values keep the exact reading (#17967).

@@ -1068,6 +1068,23 @@ fn field_collection_wrapped_side_owner_dependent(
         return true;
     }
     let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
+    // #20020: a wrapped field read against literals alone is credited only
+    // when the read's receiver is the binding the test ran the owner on.
+    // A receiver built another way (`let other = Bag { items: vec![20] };`)
+    // passes on both versions, as does a helper parameter the test fed
+    // with such a receiver (`check(&other)`).
+    if wrapped_literal_field_read_unbound(
+        path,
+        &reads,
+        owner,
+        test,
+        assertion,
+        &text,
+        getter_reads_field,
+        callee_bodies,
+    ) {
+        return true;
+    }
     let unwrapped = OracleFact {
         text,
         ..assertion.clone()
@@ -1110,6 +1127,207 @@ fn field_compared_against_non_literal(
     };
     let literal = |side: &str| literal_only_operand(side) || bound_to_literals(side);
     (reads_field(left) && !literal(right)) || (reads_field(right) && !literal(left))
+}
+
+/// #20020: whether an unwrapped equality holds a field read against
+/// literals alone whose receiver ripr cannot bind to an owner call in the
+/// test, directly or through the same-file helper holding the assertion.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the unwrapped comparison groups the write identity (path, reads) with the test, assertion and resolver callbacks it judges"
+)]
+fn wrapped_literal_field_read_unbound(
+    path: &str,
+    reads: &[FieldCollectionRead],
+    owner: OwnerCall<'_>,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    text: &str,
+    getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> bool {
+    let Some(operands) = assertion_comparison_operands(text) else {
+        return false;
+    };
+    reads.iter().any(|read| {
+        let Some(side) = operands.iter().position(|side| {
+            super::propagation_witness::subject_field_collection_read(side, path)
+                .is_some_and(|found| found.binding == read.binding && found.getter == read.getter)
+        }) else {
+            return false;
+        };
+        if !literal_only_operand(operands[1 - side]) {
+            return false;
+        }
+        let bound = if assertion_outside_test(test, assertion) {
+            helper_parameter_owner_bound(path, read, owner, test, assertion, callee_bodies)
+        } else {
+            Some(
+                owner_call_reaches_read_unrewritten(
+                    test,
+                    &read.binding,
+                    owner.name(),
+                    assertion.line,
+                    read.getter.as_deref(),
+                    path,
+                    owner.impl_type(),
+                ) && read.getter.as_deref().is_none_or(|getter| {
+                    owner
+                        .impl_type()
+                        .is_some_and(|impl_type| getter_reads_field(impl_type, getter, path))
+                }),
+            )
+        };
+        bound == Some(false)
+    })
+}
+
+/// #20020: whether the helper parameter `read` names resolves, through the
+/// test's calls of the one helper holding `assertion`, to a receiver the
+/// test ran the owner on. `None` when no such helper can be identified, so
+/// the plain verdict stands; a resolved helper whose parameter is rebound
+/// or fed only with other receivers gives `Some(false)`.
+fn helper_parameter_owner_bound(
+    path: &str,
+    read: &FieldCollectionRead,
+    owner: OwnerCall<'_>,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> Option<bool> {
+    let masked = mask_comments_and_strings(&test.body);
+    let mut names: Vec<String> = Vec::new();
+    for (at, _) in masked.match_indices('(') {
+        let head = masked[..at].trim_end().trim_end_matches('!');
+        let start = head
+            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .map_or(0, |index| index + 1);
+        let name = &head[start..];
+        if !name.is_empty()
+            && head[..start].chars().next_back().is_none_or(|ch| ch != '.')
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    for name in names {
+        let bodies = callee_bodies(&name);
+        let [body] = bodies.as_slice() else {
+            continue;
+        };
+        if !body.contains(assertion.text.trim()) {
+            continue;
+        }
+        let masked_body = mask_comments_and_strings(body);
+        let Some(signature_at) = masked_body.find(&format!("fn {name}")) else {
+            continue;
+        };
+        let Some(open) = masked_body[signature_at..]
+            .find('(')
+            .map(|at| signature_at + at)
+        else {
+            continue;
+        };
+        let Some(close) = matching_parenthesis(&masked_body, open) else {
+            continue;
+        };
+        let Some(parameters) = split_top_level_arguments(&masked_body[open + 1..close]) else {
+            continue;
+        };
+        let Some(position) = parameters.iter().position(|parameter| {
+            parameter.split(':').next().is_some_and(|head| {
+                head.split_whitespace().next_back() == Some(read.binding.as_str())
+            })
+        }) else {
+            continue;
+        };
+        let tail = &masked_body[close + 1..];
+        let rebound = word_uses(tail, &read.binding).iter().any(|&at| {
+            let before = tail[..at].trim_end();
+            let after = tail[at + read.binding.len()..].trim_start();
+            before
+                .strip_suffix("let")
+                .is_some_and(|head| head.is_empty() || head.ends_with([' ', '\t', ';', '{', '}']))
+                || before.ends_with("let mut")
+                || (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
+        });
+        if rebound {
+            return Some(false);
+        }
+        let calls = free_call_argument_lists(&test.body, &name);
+        if calls.is_empty() {
+            return Some(false);
+        }
+        let masked = mask_comments_and_strings(&test.body);
+        return Some(calls.iter().any(|(at, arguments)| {
+            arguments.get(position).is_some_and(|argument| {
+                call_argument_binding(argument).is_some_and(|binding| {
+                    let call = format!("{binding}.{}(", owner.name());
+                    let line = test.start_line + masked[..*at].matches('\n').count();
+                    owner_calls_before_read(
+                        &test.body,
+                        test.start_line,
+                        binding,
+                        owner.name(),
+                        line,
+                        owner.impl_type(),
+                    )
+                    .into_iter()
+                    .any(|call_at| {
+                        let statement_start = masked[..call_at]
+                            .rfind([';', '{', '}'])
+                            .map_or(0, |index| index + 1);
+                        masked[statement_start..call_at].trim().is_empty()
+                            && bare_call_end(&masked, call_at, call.len()).is_some_and(|end| {
+                                only_field_reads_between(&masked, end, *at, binding, None, path)
+                            })
+                    })
+                })
+            })
+        }));
+    }
+    None
+}
+
+/// The bare binding a call argument names (`&c`, `&mut *c`), if it is one.
+fn call_argument_binding(argument: &str) -> Option<&str> {
+    let mut rest = argument.trim();
+    loop {
+        let stripped = rest
+            .strip_prefix('&')
+            .or_else(|| rest.strip_prefix('*'))
+            .or_else(|| rest.strip_prefix('('))
+            .map(str::trim_start)
+            .or_else(|| rest.strip_prefix("mut ").map(str::trim_start));
+        match stripped {
+            Some(next) => rest = next,
+            None => break,
+        }
+    }
+    let end = rest
+        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .unwrap_or(rest.len());
+    let binding = &rest[..end];
+    (end == rest.trim_end().len() && whole_binding_operand(binding)).then_some(binding)
+}
+
+/// Every argument list of a free call `name(..)` in `body`, with the
+/// call's byte offset in `body`.
+fn free_call_argument_lists(body: &str, name: &str) -> Vec<(usize, Vec<String>)> {
+    let masked = mask_comments_and_strings(body);
+    word_uses(&masked, name)
+        .into_iter()
+        .filter_map(|at| {
+            let rest = masked[at + name.len()..].trim_start();
+            if !rest.starts_with('(') {
+                return None;
+            }
+            let open = at + name.len() + (masked[at + name.len()..].len() - rest.len());
+            let close = matching_parenthesis(&masked, open)?;
+            split_top_level_arguments(&masked[open + 1..close])
+                .map(|args| (at, args.iter().map(|arg| (*arg).to_owned()).collect()))
+        })
+        .collect()
 }
 
 /// Whether `operand` holds only literals: numbers, strings, `true`/`false`
@@ -5696,6 +5914,15 @@ fn analyze_related_assertions(
                                 return_admission.callee_bodies,
                             )
                         });
+                // #20020: nor can it credit a comparison of values the owner
+                // cannot have written: literals, a struct literal of them, or
+                // a local bound once to one (`let other = Bag { items:
+                // vec![20] }`) and named nowhere else in the test.
+                let effect_operands_owner_independent = !assertion_outside_test(test, assertion)
+                    && owner_independent_operands::compares_only_owner_independent_values(
+                        &assertion.text,
+                        &test.body,
+                    );
                 let direct_collection_read = collection_observer_confirms(
                     &probe.expression,
                     collection_binding_reaches,
@@ -5743,6 +5970,7 @@ fn analyze_related_assertions(
                                             && effect_kind_confirms
                                             && effect_observer_confirms(assertion)
                                             && !effect_side_owner_dependent
+                                            && !effect_operands_owner_independent
                                             && (return_admission.effect_state_carried)(
                                                 test, assertion,
                                             )))))))
@@ -6741,6 +6969,8 @@ mod owner_selected_expected;
 mod kani_proofs;
 
 mod tuple_operand_read;
+
+mod owner_independent_operands;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
@@ -8211,24 +8441,153 @@ fn use_statements_import_foreign_callee_name(
     callee: &str,
     crate_names: &std::collections::BTreeSet<String>,
 ) -> bool {
+    use_statements_import_foreign_callee_name_in_test_file(
+        statements,
+        callee,
+        crate_names,
+        false,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// Like [`use_statements_import_foreign_callee_name`], but when
+/// `integration_test_file` is true a leading `crate::`, `self::`, or `super::`
+/// names the test crate, not the owner's library. `local_module_names` holds
+/// modules declared in that file; `inline_local_module_names` is the inline
+/// subset for bare `use common::item;` paths (#19892).
+/// `library_reexport_inline_modules` names inline modules that `pub use` the
+/// callee from a workspace package without defining their own item (#19892).
+pub(in crate::analysis) fn use_statements_import_foreign_callee_name_in_test_file(
+    statements: &[String],
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
+) -> bool {
     if callee.is_empty() {
         return false;
     }
     for statement in statements {
         let statement = statement.as_str();
-        let Some(first_segment) = use_statement_first_segment(statement) else {
+        if !use_statement_binds_name(statement, callee) {
+            continue;
+        }
+        if use_statement_import_of_callee_is_foreign(
+            statement,
+            callee,
+            crate_names,
+            integration_test_file,
+            local_module_names,
+            inline_local_module_names,
+            library_reexport_inline_modules,
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn segment_names_workspace_package(
+    segment: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+) -> bool {
+    crate_names
+        .iter()
+        .any(|name| name == segment || crate_identifier(name) == segment)
+}
+
+fn segment_names_owner_crate_in_unit_tests(segment: &str) -> bool {
+    segment == "crate" || segment == "self" || segment == "super"
+}
+
+fn use_path_binds_callee(path: &UsePath, callee: &str) -> bool {
+    if path.alias.as_deref() == Some(callee) {
+        return true;
+    }
+    let terminal = path.path.rsplit("::").next().unwrap_or(&path.path);
+    terminal == callee && terminal != "*" && terminal != "self"
+}
+
+fn use_statement_paths_binding_callee(statement: &str, callee: &str) -> Vec<String> {
+    let Some(rest) = statement.trim_start().strip_prefix("use") else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    flatten_use_items("", rest.trim(), &mut paths);
+    paths
+        .into_iter()
+        .filter(|path| use_path_binds_callee(path, callee))
+        .map(|path| path.path)
+        .collect()
+}
+
+fn use_statement_import_of_callee_is_foreign(
+    statement: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
+) -> bool {
+    for path in use_statement_paths_binding_callee(statement, callee) {
+        let segments: Vec<&str> = path
+            .split("::")
+            .filter(|segment| !segment.is_empty() && *segment != "*")
+            .collect();
+        let Some(first_segment) = segments.first().copied() else {
             continue;
         };
-        // Both sides compare in crate-identifier form (#3731 review F23):
-        // a hyphenated package name (`foo-bar`) is imported through its
-        // underscore identifier (`foo_bar`), so every stored crate name
-        // admits both spellings.
-        let own = crate_names
-            .iter()
-            .any(|name| name == first_segment || crate_identifier(name) == first_segment);
-        let foreign =
-            first_segment != "crate" && first_segment != "self" && first_segment != "super" && !own;
-        if foreign && use_statement_binds_name(statement, callee) {
+        if !integration_test_file {
+            let own = segment_names_owner_crate_in_unit_tests(first_segment)
+                || segment_names_workspace_package(first_segment, crate_names);
+            if !own {
+                return true;
+            }
+            continue;
+        }
+        if segment_names_workspace_package(first_segment, crate_names) {
+            continue;
+        }
+        if segment_names_owner_crate_in_unit_tests(first_segment) {
+            let rest = &segments[1..];
+            if let Some(&module) = rest.first()
+                && local_module_names.contains(module)
+            {
+                if library_reexport_inline_modules.contains(module) {
+                    continue;
+                }
+                if inline_local_module_names.contains(module) {
+                    return true;
+                }
+                // Out-of-line module: same as bare `use module::callee` (#14466).
+                continue;
+            }
+            if rest == [callee] {
+                return true;
+            }
+            if rest
+                .first()
+                .is_some_and(|module| segment_names_workspace_package(module, crate_names))
+            {
+                continue;
+            }
+            return true;
+        }
+        if inline_local_module_names.contains(first_segment) {
+            if library_reexport_inline_modules.contains(first_segment) {
+                continue;
+            }
+            return true;
+        }
+        if local_module_names.contains(first_segment) {
+            continue;
+        }
+        if !segment_names_workspace_package(first_segment, crate_names) {
             return true;
         }
     }
@@ -8243,8 +8602,37 @@ pub(in crate::analysis) fn file_imports_foreign_callee_name(
     callee: &str,
     crate_names: &std::collections::BTreeSet<String>,
 ) -> bool {
-    use_statements_import_foreign_callee_name(&file_use_statements(source), callee, crate_names)
-        // #7985: a macro that may define an item of the name rebinds it as
+    file_imports_foreign_callee_name_in_test_file(
+        source,
+        callee,
+        crate_names,
+        false,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// [`file_imports_foreign_callee_name`] with integration-test-file context
+/// (#19892).
+pub(in crate::analysis) fn file_imports_foreign_callee_name_in_test_file(
+    source: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
+) -> bool {
+    use_statements_import_foreign_callee_name_in_test_file(
+        &file_use_statements(source),
+        callee,
+        crate_names,
+        integration_test_file,
+        local_module_names,
+        inline_local_module_names,
+        library_reexport_inline_modules,
+    ) // #7985: a macro that may define an item of the name rebinds it as
         // an import does, for every direct caller of this shared gate.
         || super::macro_item_names::macro_may_define_item_named(source, callee)
 }

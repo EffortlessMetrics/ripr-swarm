@@ -852,17 +852,22 @@ fn a_byte_view_of_the_callers_literal_credits_infection() -> Result<(), String> 
 }
 
 #[test]
-fn a_byte_string_row_is_read_and_counts_for_neither_side() -> Result<(), String> {
-    // The discriminator stage does not pair a byte-string input, so a side
-    // held only by one stays unknown instead of reading as a gap.
+fn byte_string_rows_pair_like_string_rows_when_both_sides_are_asserted() -> Result<(), String> {
+    // `AsRef<[u8]>` views read byte-string arguments like string literals (#19887).
     let rows = BYTE_ROWS.replace("decode(\"6\")", "decode(b\"6\")");
     let findings = byte_findings(AS_REF, SHADOW, &rows)?;
-    assert!(!infection_credited(&findings), "{findings:?}");
-    // Beside string rows on both sides it takes nothing away.
-    let rows = BYTE_ROWS.replace("}\n", "    assert_eq!(decode(b\"6b6b\"), Ok(2));\n}\n");
-    let findings = byte_findings(AS_REF, SHADOW, &rows)?;
     assert!(infection_credited(&findings), "{findings:?}");
-    // A byte string the assertion expects is not an argument.
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.ripr.reveal.discriminate.state == StageState::Yes),
+        "byte-string rows pair with their assertions: {findings:?}"
+    );
+    // A mixed spelling on the two rows still credits when both sides assert.
+    let rows = "use empty_guard::decode;\n\n#[test]\nfn halves() {\n    assert_eq!(decode(b\"6b\"), Ok(1));\n    assert_eq!(decode(\"6\"), Err(1));\n}\n";
+    let findings = byte_findings(AS_REF, SHADOW, rows)?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    // A byte string the assertion expects is not an owner argument.
     let rows = "use empty_guard::decode;\n\n#[test]\nfn halves() {\n    assert_eq!(decode(\"6b\").map(|_| b\"k\"), Ok(b\"k\"));\n    assert_eq!(decode(\"6\"), Err(1));\n}\n";
     let findings = byte_findings(AS_REF, SHADOW, rows)?;
     assert!(infection_credited(&findings), "{findings:?}");
@@ -959,12 +964,97 @@ fn a_smoke_row_is_no_side_of_the_guard() -> Result<(), String> {
 }
 
 #[test]
-fn a_row_inside_a_wrapped_assertion_counts_for_neither_side() -> Result<(), String> {
-    // The discriminator stage pairs an assertion with a call on its own
-    // line, so the wrapped odd row is read and the odd side stays unheld.
+fn two_arg_owner_wrapped_odd_length_pairs_in_inline_tests() -> Result<(), String> {
+    let guard = "    if data.len() % 2 != 0 {";
+    let lib = format!(
+        "pub fn decode_to_slice(data: &[u8], out: &mut [u8]) -> Result<(), u8> {{\n    if data.len() / 2 > out.len() {{\n        return Err(2);\n    }}\n{guard}\n        return Err(1);\n    }}\n    Ok(())\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn halves() {{\n        let mut even = [0u8; 4];\n        decode_to_slice(b\"6b6b6b6b\", &mut even).unwrap();\n        let mut odd = [0u8; 4];\n        assert_eq!(\n            decode_to_slice(b\"6\", &mut odd),\n            Err(1)\n        );\n    }}\n}}\n"
+    );
+    let findings = findings_on_changed_line(&lib, guard, "    if data.len() % 2 == 1 {", "")?;
+    assert!(
+        findings.iter().any(|finding| {
+            finding.probe.family.as_str() == "predicate"
+                && finding.ripr.reveal.discriminate.state == StageState::Yes
+        }),
+        "two-arg wrapped odd row must pair: {findings:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn inline_cfg_test_module_wrapped_assertion_pairs() -> Result<(), String> {
+    let lib = format!(
+        "/// Half the length.\npub fn decode<T: AsRef<[u8]>>(data: T) -> Result<usize, u8> {{\n{SHADOW}{ODD}\n        return Err(1);\n    }}\n    Ok(data.len() / 2)\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn halves() {{\n        assert_eq!(decode(b\"6b\"), Ok(1));\n        assert_eq!(\n            decode(b\"6\"),\n            Err(1)\n        );\n    }}\n}}\n"
+    );
+    let findings = findings_on_changed_line(&lib, ODD, "    if data.len() % 2 == 1 {", "")?;
+    let predicates: Vec<_> = findings
+        .iter()
+        .filter(|f| f.probe.family.as_str() == "predicate")
+        .collect();
+    assert!(
+        predicates
+            .iter()
+            .any(|f| f.ripr.reveal.discriminate.state == StageState::Yes),
+        "inline #[cfg(test)] wrapped rows must pair: {findings:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn materialized_rust_hex_decode_to_slice_odd_credits() -> Result<(), String> {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ripr/verdict-corpus/rust/hex-decode-slice-odd");
+    let diff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rust-verdict-corpus/cases/hex-decode-slice-odd.diff");
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let output = check_workspace(CheckInput {
+        root,
+        diff_file: Some(diff),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let predicate = output
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding.probe.family.as_str() == "predicate" && finding.probe.location.line == 324
+        })
+        .ok_or_else(|| "missing changed predicate on decode_to_slice guard".to_string())?;
+    assert_eq!(
+        predicate.ripr.reveal.discriminate.state,
+        StageState::Yes,
+        "{predicate:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn smoke_rows_beside_wrapped_byte_assertion_still_pair() -> Result<(), String> {
+    let test = "use empty_guard::decode;\n\n#[test]\nfn halves() {\n    decode(b\"6b6b6b6b\").unwrap();\n    assert_eq!(decode(b\"6b\"), Ok(1));\n    assert_eq!(\n        decode(b\"6\"),\n        Err(1)\n    );\n}\n";
+    let findings = byte_findings(AS_REF, SHADOW, test)?;
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.ripr.reveal.discriminate.state == StageState::Yes),
+        "smoke rows beside a wrapped odd row must still pair: {findings:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_row_inside_a_wrapped_assertion_counts_with_its_assertion() -> Result<(), String> {
     let test = "use empty_guard::decode;\n\n#[test]\nfn halves() {\n    assert_eq!(decode(\"6b\"), Ok(1));\n    assert_eq!(\n        decode(\"6\"),\n        Err(1)\n    );\n}\n";
     let findings = byte_findings(AS_REF, SHADOW, test)?;
-    assert!(!infection_credited(&findings), "{findings:?}");
+    assert!(infection_credited(&findings), "{findings:?}");
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.ripr.reveal.discriminate.state == StageState::Yes),
+        "wrapped assertion must pair with boundary input: {findings:?}"
+    );
     Ok(())
 }
 
