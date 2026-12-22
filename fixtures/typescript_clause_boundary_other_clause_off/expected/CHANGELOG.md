@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_clause_boundary_other_clause_off (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_clause_boundary_other_clause_off --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

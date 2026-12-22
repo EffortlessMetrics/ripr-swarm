@@ -67,6 +67,30 @@ fn typescript_preview_card_projects_advisory_fields() -> Result<(), String> {
     Ok(())
 }
 
+/// #19729: the fixed limits line names no runner, so a `node:test`, Mocha
+/// or AVA project is not told the preview lacks a Jest/Vitest runtime.
+#[test]
+fn typescript_preview_card_limits_name_no_runner() -> Result<(), String> {
+    let finding = sample_finding(OracleKind::SmokeOnly, OracleStrength::Smoke);
+    let card = typescript_preview_card(&finding)
+        .ok_or_else(|| "expected TypeScript preview card".to_string())?;
+    assert!(
+        card.limits
+            .iter()
+            .any(|limit| limit.contains("test runtime")),
+        "limits: {:?}",
+        card.limits
+    );
+    assert!(
+        card.limits
+            .iter()
+            .all(|limit| !limit.contains("Jest/Vitest")),
+        "limits: {:?}",
+        card.limits
+    );
+    Ok(())
+}
+
 /// #17786: `toBe` is named only when the related test is written with
 /// Jest-style matchers. A `node:assert`, chai or AVA test has no such call.
 #[test]

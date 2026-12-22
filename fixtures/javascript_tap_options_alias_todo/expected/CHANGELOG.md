@@ -103,3 +103,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_tap_options_alias_todo (10)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless javascript_tap_options_alias_todo --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

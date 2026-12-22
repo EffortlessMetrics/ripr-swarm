@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_error_class_only_change_class_assertion (2)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_error_class_only_change_class_assertion --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

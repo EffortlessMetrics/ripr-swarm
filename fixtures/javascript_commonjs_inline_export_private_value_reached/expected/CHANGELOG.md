@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_commonjs_inline_export_private_value_reached (2)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless javascript_commonjs_inline_export_private_value_reached --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

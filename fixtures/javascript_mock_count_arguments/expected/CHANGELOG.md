@@ -102,3 +102,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_mock_count_arguments (10)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless javascript_mock_count_arguments --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

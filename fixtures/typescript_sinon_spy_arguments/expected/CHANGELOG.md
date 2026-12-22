@@ -105,3 +105,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_sinon_spy_arguments (10)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_sinon_spy_arguments --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

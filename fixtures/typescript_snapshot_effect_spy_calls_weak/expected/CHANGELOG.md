@@ -84,3 +84,15 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_snapshot_effect_spy_calls_weak (8)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_snapshot_effect_spy_calls_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

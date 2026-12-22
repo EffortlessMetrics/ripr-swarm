@@ -36,3 +36,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_jsx_untaken_ternary_arm (4)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_jsx_untaken_ternary_arm --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -77,3 +77,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — currentness_matrix_typescript_comment_replaced_code (8)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_typescript_comment_replaced_code --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

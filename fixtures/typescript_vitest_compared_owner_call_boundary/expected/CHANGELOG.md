@@ -85,3 +85,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_vitest_compared_owner_call_boundary (8)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_compared_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

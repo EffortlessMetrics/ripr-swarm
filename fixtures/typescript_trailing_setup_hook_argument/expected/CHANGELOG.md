@@ -156,3 +156,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_trailing_setup_hook_argument (14)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_trailing_setup_hook_argument --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

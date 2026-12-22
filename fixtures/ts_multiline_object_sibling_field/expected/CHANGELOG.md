@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — ts_multiline_object_sibling_field (2)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_multiline_object_sibling_field --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

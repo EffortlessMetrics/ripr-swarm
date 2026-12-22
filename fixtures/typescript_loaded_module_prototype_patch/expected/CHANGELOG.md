@@ -35,3 +35,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_loaded_module_prototype_patch (4)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_loaded_module_prototype_patch --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -526,3 +526,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_witness_nested_expression (45)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_witness_nested_expression --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -80,3 +80,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_renamed_import_off_boundary (8)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_renamed_import_off_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

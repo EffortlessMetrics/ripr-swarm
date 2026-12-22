@@ -376,3 +376,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_rewritten_local_whole_result (31)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_rewritten_local_whole_result --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

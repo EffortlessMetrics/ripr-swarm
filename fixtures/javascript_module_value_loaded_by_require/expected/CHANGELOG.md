@@ -23,3 +23,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_module_value_loaded_by_require (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless javascript_module_value_loaded_by_require --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

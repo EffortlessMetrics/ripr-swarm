@@ -233,3 +233,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_changed_boundary_dead_expected (20)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_changed_boundary_dead_expected --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -154,3 +154,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_seeded_state_update (14)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_seeded_state_update --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

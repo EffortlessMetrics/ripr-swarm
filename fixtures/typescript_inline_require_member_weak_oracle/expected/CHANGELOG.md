@@ -50,3 +50,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_inline_require_member_weak_oracle (5)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_inline_require_member_weak_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

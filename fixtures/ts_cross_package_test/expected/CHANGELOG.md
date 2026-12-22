@@ -712,3 +712,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/sarif.json`
+
+## Pending — ts_cross_package_test (42)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_cross_package_test --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/sarif.json`

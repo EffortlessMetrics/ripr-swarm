@@ -72,3 +72,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_typeof_guard_skipped_input (7)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_typeof_guard_skipped_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

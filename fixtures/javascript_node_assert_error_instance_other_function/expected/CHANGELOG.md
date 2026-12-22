@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — javascript_node_assert_error_instance_other_function (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless javascript_node_assert_error_instance_other_function --reason "..."`
+
+Updated:
+- `expected/check.json`
