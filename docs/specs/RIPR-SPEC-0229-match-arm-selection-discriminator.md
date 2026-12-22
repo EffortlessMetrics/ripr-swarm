@@ -586,7 +586,12 @@ implies but does not spell out:
   inline module's own items are read, not the declaring file's root. A
   declaration inside an inline module records no provenance edge; then the
   parent is established only when exactly one indexed inline declaration's
-  default (or `#[path]`) file layout names the test file. `super::super::*`
+  default (or `#[path]`) file layout names the test file. A declaring file
+  directly under `src/bin/` is a binary crate root, so its inline modules
+  resolve from `src/bin/` itself rather than from a directory named after
+  the file, exactly as `lib.rs` and `main.rs` roots do; the stem-directory
+  layout is still tried for the same file's module role, and two
+  declarations naming the same test file still establish no parent. `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
   that itself globs `super::*` is read up the chain (at most four modules).
   When the parent is not established, the earlier reading stands. A known variant name is then not

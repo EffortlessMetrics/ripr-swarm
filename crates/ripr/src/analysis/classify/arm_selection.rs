@@ -3171,34 +3171,55 @@ fn mounted_parent_by_search(
             if declaration.inline_names.is_empty() {
                 continue;
             }
-            let Some(mut directory) = candidate_path.parent().map(std::path::Path::to_path_buf)
-            else {
+            let Some(base) = candidate_path.parent().map(std::path::Path::to_path_buf) else {
                 continue;
             };
             let candidate_stem = candidate_path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
                 .unwrap_or("");
+            // A file directly under `src/bin/` is a binary crate root, so
+            // like `lib`/`main`/`mod` roots its inline modules resolve from
+            // its own directory, not from a stem directory (#20074). The
+            // stem directory is kept as a second layout because the same
+            // file can also be mounted as a module of another root; when
+            // both layouts name different files each stands on its own,
+            // and when two declarations name the same file the caller's
+            // unique-match rule stands down.
+            let is_bin_root = base.file_name().is_some_and(|dir| dir == "bin")
+                && base
+                    .parent()
+                    .and_then(|dir| dir.file_name())
+                    .is_some_and(|dir| dir == "src");
+            let mut directories = Vec::new();
+            if matches!(candidate_stem, "lib" | "main" | "mod") || is_bin_root {
+                directories.push(base.clone());
+            }
             if !matches!(candidate_stem, "lib" | "main" | "mod") {
-                directory.push(candidate_stem);
+                let mut stem_directory = base.clone();
+                stem_directory.push(candidate_stem);
+                directories.push(stem_directory);
             }
-            for inline in &declaration.inline_names {
-                directory.push(inline);
+            for directory in &mut directories {
+                for inline in &declaration.inline_names {
+                    directory.push(inline);
+                }
             }
-            let mut children = match &declaration.path_literal {
-                Some(literal) => vec![
-                    normalize_path(&directory.join(literal)),
-                    normalize_path(
-                        &candidate_path
-                            .parent()
-                            .map(|parent| parent.join(literal))
-                            .unwrap_or_default(),
-                    ),
-                ],
-                None => vec![
-                    normalize_path(&directory.join(format!("{name}.rs"))),
-                    normalize_path(&directory.join(name).join("mod.rs")),
-                ],
+            let mut children: Vec<std::path::PathBuf> = match &declaration.path_literal {
+                Some(literal) => directories
+                    .iter()
+                    .map(|directory| normalize_path(&directory.join(literal)))
+                    .chain(std::iter::once(normalize_path(&base.join(literal))))
+                    .collect(),
+                None => directories
+                    .iter()
+                    .flat_map(|directory| {
+                        [
+                            normalize_path(&directory.join(format!("{name}.rs"))),
+                            normalize_path(&directory.join(name).join("mod.rs")),
+                        ]
+                    })
+                    .collect(),
             };
             children.sort();
             children.dedup();
