@@ -575,6 +575,38 @@ implies but does not spell out:
   glob other than `use super::*`: `use demo::consts::*` may bring `pub const
   Beta: Kind = Kind::Alpha` instead. A CamelCase module name (`mod Consts`)
   is read as a type, a known limit;
+- the module `super` names can bind the input's name too (#19659). A test
+  file whose file-root `use super::*` provably names a parent module reads that
+  module's own `use` items and `const`/`static` items; a test module inline in
+  the owner's file reads the module enclosing the innermost module holding the
+  glob. The parent is established only when the workspace index records every
+  provenance edge of the test file as a resolved `mod` edge (`#[path]`
+  included), and the scope that holds that `mod` declaration is the parent:
+  when it sits inside an inline module (`pub mod outer { mod tests; }`), the
+  inline module's own items are read, not the declaring file's root. A
+  declaration inside an inline module records no provenance edge; then the
+  parent is established only when exactly one indexed inline declaration's
+  default (or `#[path]`) file layout names the test file. `super::super::*`
+  climbs that many modules (a climb may stay in the same file), and a parent
+  that itself globs `super::*` is read up the chain (at most four modules).
+  When the parent is not established, the earlier reading stands. A known variant name is then not
+  read as the variant when the parent declares a constant of that name, imports
+  the name (explicitly, in a `{..}` list, `pub use`, or `as` the name) from
+  anywhere but the scrutinee's enum, or globs a module (`use consts::*`)
+  without also bringing the name in from the enum (`use Kind::*`,
+  `use self::Kind::{Alpha, Beta}`). Imports from the enum keep the reading.
+  A glob rooted at `std`, `core` or `alloc`, or of another type's variants,
+  does not count, unless the parent itself rebinds that root (`mod std;`,
+  `use other as alloc;`); `::std` always names the library. `r#Beta` binds
+  the same name as `Beta`. The module-glob refusal is conservative:
+  `use prelude::*` where `prelude` re-exports the variants, or a glob of a
+  workspace module that brings nothing of that name, loses credit for a
+  discriminating test. Known limits that keep the earlier reading: a module
+  named like the scrutinee's enum or in CamelCase (`mod Consts`), and a
+  binding a macro generates in a parent other than the owner or test file;
+- an import counts as bringing the name in "as a variant" only when its
+  enclosing module or block holds the test, so a `use demo::Kind::*` inside a
+  sibling `mod m { .. }` does not exempt `use demo::consts::*` (#19659);
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
