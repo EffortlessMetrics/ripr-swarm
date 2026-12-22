@@ -1662,7 +1662,25 @@ impl ClosedChange {
         if [&after, &before, &pinned].contains(&&Outcome::Err) {
             return false;
         }
-        after_exit == before_exit && after != before && (pinned == after || pinned == before)
+        // #20058: a spelled `f64` may really be `f32` (a type alias, a
+        // macro-emitted alias or a `use .. as f64`, in any file of the
+        // crate), and no alias scan closes every such route. Two float
+        // literals therefore count as different only when they also differ
+        // after rounding to `f32`; a change that collapses at that width
+        // passes the pin on both versions under the alias.
+        let floats_separate = match (&after, &before) {
+            (Outcome::Lit(Lit::Float(after_bits)), Outcome::Lit(Lit::Float(before_bits))) => {
+                // Bit comparison: the literals are finite and zero is
+                // canonical, so one `f32` bit pattern is one value.
+                (f64::from_bits(*after_bits) as f32).to_bits()
+                    != (f64::from_bits(*before_bits) as f32).to_bits()
+            }
+            _ => true,
+        };
+        after_exit == before_exit
+            && after != before
+            && floats_separate
+            && (pinned == after || pinned == before)
     }
 
     /// RIPR-SPEC-0197 (#19534): the `f64` each version returns for `call`

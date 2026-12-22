@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Python: when a test reaches another module's function that reads a module-level dispatch table whose lambdas call an imported helper, `no_static_path` now names the `python_transitive_reach_unresolved` value-reference limitation instead of staying silent; reach and oracle credit are still withheld (#19922).
