@@ -14,19 +14,23 @@ Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
 
 Shared evidence and guidance
-  E1 [findings 1, 2]: reach yes: Related tests appear to reach add: compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach add: compares_a_fresh_literal_through_a_same_file_helper, compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal
   E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
   E3 [findings 1, 2]: propagation yes: Changed behavior appears to influence state write: self.items.push(x)
   E4 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
   E5 [findings 1, 2]: discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   E6 [findings 1, 2]: local flow reaches state write: self.items.push(x) (line 16)
-  E7 [findings 1, 2]: related test tests/api.rs:12 compares_a_fresh_literal_with_a_struct_literal uses strong whole object equality oracle: assert_eq!(other, Bag { items: vec![20] }); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  E8 [findings 1, 2]: related test tests/api.rs:4 compares_formatted_fields_of_a_fresh_literal uses strong whole object equality oracle: assert_eq!(format!("{:?}", other.items), format!("{:?}", vec![20])); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  E9 [findings 1, 2]: source function argument value x = 20 at line 6
-  E10 [findings 1, 2]: source assertion argument value "{:?}" at line 8
-  E11 [findings 1, 2]: source assertion argument value 20 at line 8
-  E12 [findings 1, 2]: source function argument value x = 20 at line 14
-  E13 [findings 1, 2]: source assertion argument value 20 at line 16
+  E7 [findings 1, 2]: related test tests/api.rs:24 compares_a_fresh_literal_through_a_same_file_helper uses strong whole object equality oracle: assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![20])); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  E8 [findings 1, 2]: related test tests/api.rs:12 compares_a_fresh_literal_with_a_struct_literal uses strong whole object equality oracle: assert_eq!(other, Bag { items: vec![20] }); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  E9 [findings 1, 2]: related test tests/api.rs:4 compares_formatted_fields_of_a_fresh_literal uses strong whole object equality oracle: assert_eq!(format!("{:?}", other.items), format!("{:?}", vec![20])); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  E10 [findings 1, 2]: source function argument value x = 20 at line 6
+  E11 [findings 1, 2]: source assertion argument value "{:?}" at line 8
+  E12 [findings 1, 2]: source assertion argument value 20 at line 8
+  E13 [findings 1, 2]: source function argument value x = 20 at line 14
+  E14 [findings 1, 2]: source assertion argument value 20 at line 16
+  E15 [findings 1, 2]: source assertion argument value "{:?}" at line 20
+  E16 [findings 1, 2]: source assertion argument value 20 at line 20
+  E17 [findings 1, 2]: source function argument value x = 20 at line 26
 
 Finding 1: WARNING ./src/lib.rs:16
   id: probe:src_lib.rs:call_deletion:e7829156
@@ -42,7 +46,7 @@ Change type
 Static exposure
   weakly_exposed (warning, confidence 0.92)
 Evidence
-  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12, E13
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12, E13, E14, E15, E16, E17
 Weakness
   - No strong discriminator was detected
 Next step
@@ -66,7 +70,7 @@ Change type
 Static exposure
   weakly_exposed (warning, confidence 0.92)
 Evidence
-  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12, E13
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12, E13, E14, E15, E16, E17
 Weakness
   - No strong discriminator was detected
 Next step
