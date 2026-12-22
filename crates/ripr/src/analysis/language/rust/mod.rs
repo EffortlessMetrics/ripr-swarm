@@ -3922,6 +3922,14 @@ impl RustAdapter {
         let classified: Vec<ClassifiedProbe> = if seeded_probes.is_empty() {
             Vec::new()
         } else {
+            // #15037: a scoped index leaves package files out, and a gated
+            // re-export in one of them can swap the owner a test reaches.
+            let omitted_gates = crate::analysis::diff::OmittedGateSources::read(
+                &options.root,
+                &index_files,
+                &analyzable_rust_files,
+                &mut rust_consumed_sources,
+            )?;
             let related_test_candidate_index = classify::RelatedTestCandidateIndex::new(&index)
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
@@ -3939,27 +3947,8 @@ impl RustAdapter {
                 // changed file's declarations on both sides, for the shared
                 // base-owner identity. #14952: also every file that may hold
                 // a gated `use`, an `include!` or a module-emitting macro.
-                .with_module_declarations({
-                    let indexed_paths = index
-                        .files()
-                        .iter()
-                        .map(|(path, _)| path.clone())
-                        .collect::<std::collections::BTreeSet<_>>();
-                    let (omitted_sources, omitted_budget_exhausted) =
-                        crate::analysis::diff::omitted_gate_declaration_sources(
-                            &options.root,
-                            &indexed_paths,
-                            &index_files,
-                            &analyzable_rust_files,
-                        );
-                    let unindexed_macro_transcribers =
-                        crate::analysis::diff::unindexed_macro_transcriber_sources(
-                            &options.root,
-                            &indexed_paths,
-                            &index_files,
-                            &analyzable_rust_files,
-                        );
-                    let mut declarations = crate::analysis::diff::ModuleDeclarations::read_with_transcribers(
+                .with_module_declarations(
+                    crate::analysis::diff::ModuleDeclarations::read_with_omitted(
                         index
                             .files()
                             .iter()
@@ -3970,20 +3959,12 @@ impl RustAdapter {
                                 // outside a declaration has its own lexical
                                 // superset, owned beside the scanner.
                                 !facts.module_declarations.is_empty()
-                                    || crate::analysis::diff::may_declare_module(&facts.source)
-                                    || crate::analysis::diff::ModuleDeclarations::may_hold_outside_gate(
-                                        &facts.source,
-                                    )
-                                    // #15037: macro transcribers may live in
-                                    // files with no out-of-line `mod` item.
-                                    || facts.source.contains("macro_rules")
+                                || crate::analysis::diff::may_declare_module(&facts.source)
+                                || crate::analysis::diff::ModuleDeclarations::may_hold_outside_gate(
+                                    &facts.source,
+                                )
                             })
-                            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref()))
-                            .chain(
-                                omitted_sources
-                                    .iter()
-                                    .map(|(path, source)| (path.as_path(), source.as_str())),
-                            ),
+                            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
                         changed_files.iter().map(|changed| {
                             (
                                 changed,
@@ -3991,16 +3972,9 @@ impl RustAdapter {
                                     .map(|facts| facts.data().source.as_ref()),
                             )
                         }),
-                        unindexed_macro_transcribers
-                            .iter()
-                            .map(|(path, source)| (path.as_path(), source.as_str())),
-                    );
-                    if omitted_budget_exhausted {
-                        declarations = declarations
-                            .with_omitted_gate_declaration_budget_exhausted();
-                    }
-                    declarations
-                });
+                        &omitted_gates,
+                    ),
+                );
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
             let graph_counter = classify::InheritedGraphCounter::capture();

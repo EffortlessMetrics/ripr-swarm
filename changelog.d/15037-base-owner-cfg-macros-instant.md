@@ -1,6 +1,6 @@
 <!-- section: Fixed -->
-- Base-owner identity now reads cfg gates inside multi-branch `cfg_if::cfg_if!`
-  blocks, macro transcribers (including cross-file and test-module
-  invocations), gated re-export facade aliases, and eligible unindexed package
-  files in Instant mode, refusing swapped owners without widening semantic
-  indexing (#15037).
+- A changed Rust function is no longer credited when a `cfg` can swap it for
+  another one through a `cfg_if!` branch, a `use` a macro emits, a gated alias
+  of a module that re-exports it, or a file that Instant mode does not index.
+  These read as `propagation_unknown`, as a `cfg` on the `use` itself does
+  (#15037).

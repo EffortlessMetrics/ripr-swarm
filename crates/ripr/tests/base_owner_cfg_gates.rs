@@ -1057,104 +1057,176 @@ fn a_shadowed_concat_include_path_is_opaque() -> Result<(), String> {
     })
 }
 
-const CFG_IF_USE: &str = "mod real;\nmod fake;\ncfg_if::cfg_if! {\n    if #[cfg(not(test))] { pub use real::ready; }\n    else { pub use fake::stub as ready; }\n}\n";
-
 const API_IMPORT: &str = "use super::api::ready;";
 
-fn cfg_if_tail(items: &'static str, import: &'static str) -> Run {
-    lib("src/real.rs", items, import, none)
+/// The owner's module, the stand-in's, and `items` after them.
+fn beside_the_stand_in(items: &str) -> String {
+    format!("mod real;\nmod fake;\n{items}")
 }
 
-/// #15037: macro-emitted and cfg_if outside gates read as gates on both tail paths.
+/// [`beside_the_stand_in`] with `use super::*` in the test module.
+fn swapped(items: &str) -> Run {
+    real(beside_the_stand_in(items))
+}
+
+/// The `cfg`-gated swap of `ready`, spelled with attributes.
+const PLAIN_SWAP: &str =
+    "#[cfg(not(test))]\npub use real::ready;\n#[cfg(test)]\npub use fake::stub as ready;\n";
+
+/// The same swap spelled as the branches of a `cfg_if!` call.
+const CFG_IF_SWAP: &str = "cfg_if::cfg_if! {\n    if #[cfg(not(test))] { pub use real::ready; }\n    else { pub use fake::stub as ready; }\n}\n";
+
+/// #15037: a `cfg_if!` branch gates the items in it as its attribute would,
+/// however the macro is named and however many branches it has.
 #[test]
-fn macro_emitted_cfg_gates_read_propagation_unknown() -> Result<(), String> {
-    const PICK: &str = "macro_rules! pick {\n    () => {\n        #[cfg(not(test))] pub use crate::real::ready;\n        #[cfg(test)] pub use crate::fake::stub as ready;\n    };\n}\n";
-    const TEST_IMPORTS: &str = "macro_rules! test_imports {\n    () => {\n        #[cfg(not(unix))] use crate::fake::stub as ready;\n    };\n}\n";
-    const FACADE: &str = "mod real;\nmod fake;\nmod real_api { pub use crate::real::ready; }\nmod fake_api { pub use crate::fake::stub as ready; }\n#[cfg(not(test))] use real_api as api;\n#[cfg(test)] use fake_api as api;\n";
-    let pick_lib = |extra: &str| {
-        lib(
-            "src/real.rs",
-            format!("mod real;\nmod fake;\n#[macro_use] mod macros;\npick!();\n{extra}"),
-            GLOB,
-            |_| vec![("src/macros.rs", PICK.to_string())],
-        )
-    };
-    let test_macro_lib = lib(
-        "src/real.rs",
-        format!("mod real;\nmod fake;\npub use real::ready;\n{TEST_IMPORTS}"),
-        "use super::*;\n    test_imports!();",
-        none,
-    );
+fn a_cfg_if_branch_gates_its_items() -> Result<(), String> {
     check(rows! {
-        gap("cfg_if use-only", cfg_if_tail(CFG_IF_USE, GLOB)),
-        gap("cfg_if module alias", cfg_if_tail(
-            "mod real;\nmod fake;\nmod alt;\ncfg_if::cfg_if! {\n    if #[cfg(not(test))] { use real as imp; }\n    else { use alt as imp; }\n}\n",
-            "use super::imp::ready;",
-        )),
-        gap("macro in another file", pick_lib("")),
-        gap("macro in the test module", test_macro_lib),
-        gap("gated re-export facade alias", cfg_if_tail(FACADE, API_IMPORT)),
+        gap("two branches", swapped(CFG_IF_SWAP)),
+        gap("bare macro name", swapped(&format!("use cfg_if::cfg_if;\n{}", CFG_IF_SWAP.replace("cfg_if::cfg_if!", "cfg_if!")))),
+        gap("one branch beside a gated stand-in", swapped("cfg_if::cfg_if! {\n    if #[cfg(not(test))] { pub use real::ready; }\n}\n#[cfg(test)]\npub use fake::stub as ready;\n")),
+        gap("else-if chain", swapped("cfg_if::cfg_if! {\n    if #[cfg(windows)] { pub use real::ready; }\n    else if #[cfg(test)] { pub use fake::stub as ready; }\n    else { pub use real::ready; }\n}\n")),
+        gap("module alias", lib("src/real.rs", "mod real;\nmod fake;\nmod alt;\ncfg_if::cfg_if! {\n    if #[cfg(not(test))] { use real as imp; }\n    else { use alt as imp; }\n}\n", ALIAS_IMPORT, alias_stand_in)),
     })
 }
 
-/// #15037: the same gated shapes read `propagation_unknown` in Instant and Ready.
+/// #15037: a `cfg_if!` call that does not name the owner changes nothing,
+/// for an ungated owner or for a swap gated by attributes beside it.
 #[test]
-fn macro_emitted_cfg_gates_read_propagation_unknown_in_every_mode() -> Result<(), String> {
-    let files = vec![
-        ("src/lib.rs", lib_with(CFG_IF_USE, GLOB, TailPath::Constant)),
-        ("src/real.rs", TailPath::Constant.owner()),
-        ("src/fake.rs", TailPath::Constant.stub()),
-    ];
-    let patch = TailPath::Constant.patch("src/real.rs");
-    for mode in [Mode::Instant, Mode::Draft, Mode::Ready] {
-        let (class, finding) =
-            class_at_mode(TailPath::Constant, &files, &patch, "src/real.rs", 2, &mode)?;
-        if class != PU || finding.ripr.propagate.state == StageState::Yes {
-            return Err(format!("{mode:?}: {class:?} {:?}", finding.ripr.propagate));
-        }
-    }
-    Ok(())
+fn an_unrelated_cfg_if_call_changes_no_other_item() -> Result<(), String> {
+    const UNGATED: &str = "pub use real::ready;\n";
+    const UNRELATED: &str = "cfg_if::cfg_if! {\n    if #[cfg(unix)] { pub fn unix_only() {} }\n    else { pub fn elsewhere() {} }\n}\n";
+    const ONE_BRANCH: &str =
+        "cfg_if::cfg_if! {\n    if #[cfg(unix)] { pub fn unix_only() {} }\n}\n";
+    const IN_A_BODY: &str = "pub fn pick() -> i32 {\n    cfg_if::cfg_if! {\n        if #[cfg(unix)] { 1 } else { 2 }\n    }\n}\n";
+    check(rows! {
+        // The unary reading refuses beside any module-level macro call.
+        row("ungated owner beside a cfg_if", swapped(&format!("{UNGATED}{UNRELATED}")), [W, PU]),
+        like("ungated owner beside a cfg_if expression", swapped(&format!("{UNGATED}{IN_A_BODY}")), swapped(UNGATED)),
+        gap("gated swap beside a one-branch cfg_if", swapped(&format!("{PLAIN_SWAP}{ONE_BRANCH}"))),
+        gap("gated swap beside a comment naming cfg_if", swapped(&format!("{PLAIN_SWAP}// cfg_if::cfg_if! is not used here\n"))),
+    })
 }
 
-/// #15037: Instant mode reads cfg gates in unindexed sibling wiring modules.
+/// `macro_rules! pick` with `matcher` and `transcriber`.
+fn pick_macro(matcher: &str, transcriber: &str) -> String {
+    format!("macro_rules! pick {{\n    ({matcher}) => {{\n        {transcriber}\n    }};\n}}\n")
+}
+
+/// #15037: a gated `use` in a macro's transcriber gates the name it spells.
 #[test]
-fn instant_mode_reads_cfg_gates_in_unindexed_sibling_modules() -> Result<(), String> {
-    let path = TailPath::Constant;
+fn a_gated_use_in_a_transcriber_is_a_gate() -> Result<(), String> {
+    const SWAP: &str = "#[cfg(not(test))] pub use crate::real::ready;\n        #[cfg(test)] pub use crate::fake::stub as ready;";
+    let other_file = lib(
+        "src/real.rs",
+        "mod real;\nmod fake;\n#[macro_use]\nmod macros;\npick!();\n",
+        GLOB,
+        |_| vec![("src/macros.rs", pick_macro("", SWAP))],
+    );
+    let test_module = lib(
+        "src/real.rs",
+        beside_the_stand_in(&format!(
+            "pub use real::ready;\n{}",
+            pick_macro("", "#[cfg(not(unix))] use crate::fake::stub as ready;")
+        )),
+        "use super::*;\n    pick!();",
+        none,
+    );
+    check(rows! {
+        gap("same file", swapped(&format!("{}pick!();\n", pick_macro("", SWAP)))),
+        gap("another file", other_file),
+        gap("test module", test_module),
+        gap("$crate paths", swapped(&format!("{}pick!();\n", pick_macro("", &SWAP.replace("crate::", "$crate::"))))),
+        gap("repetition", swapped(&format!("{}pick!(stub);\n", pick_macro("$($name:ident),*", &format!("$({})*", SWAP.replace("::stub", "::$name")))))),
+        gap("macro 2.0", swapped(&format!("macro pick() {{\n        {SWAP}\n}}\npick!();\n"))),
+    })
+}
+
+/// #15037: transcribers are read where the macro is defined, so a macro
+/// nothing invokes gates the names it spells too (as a module-emitting macro
+/// does), and one that spells other names gates nothing here.
+#[test]
+fn a_macro_definition_gates_only_the_names_it_spells() -> Result<(), String> {
+    const UNGATED: &str = "pub use real::ready;\n";
+    let defined = |gated: &str| swapped(&format!("{UNGATED}{}", pick_macro("", gated)));
+    check(rows! {
+        gap("uninvoked macro naming the owner", defined("#[cfg(unix)] use crate::real::ready;")),
+        like("macro naming another item", defined("#[cfg(unix)] use crate::other::g;"), swapped(UNGATED)),
+        like("macro with an ungated use of the owner", defined("#[cfg(unix)] use crate::other::g; use crate::real::ready;"), swapped(UNGATED)),
+    })
+}
+
+/// Two inline modules that re-export `real` and `fake`, and the gated alias
+/// that picks one of them.
+fn facades(real: &str, fake: &str) -> String {
+    beside_the_stand_in(&format!(
+        "pub mod helpers {{ pub fn h() {{}} }}\nmod real_api {{ {real} }}\nmod fake_api {{ {fake} }}\n#[cfg(not(test))]\nuse real_api as api;\n#[cfg(test)]\nuse fake_api as api;\n"
+    ))
+}
+
+/// #15037: a gated alias of an inline module gates what the module
+/// re-exports, by name, through a glob, or through another such module.
+#[test]
+fn a_gated_alias_of_a_facade_gates_its_re_exports() -> Result<(), String> {
+    const REAL: &str = "pub use crate::real::ready;";
+    const FAKE: &str = "pub use crate::fake::stub as ready;";
+    const HELPERS: &str = "pub use crate::helpers::*;";
+    let through = |items: String| lib("src/real.rs", items, API_IMPORT, none);
+    check(rows! {
+        gap("named", through(facades(REAL, FAKE))),
+        gap("named beside an unrelated glob", through(facades(&format!("{REAL} {HELPERS}"), &format!("{FAKE} {HELPERS}")))),
+        gap("glob", through(facades("pub use crate::real::*;", FAKE))),
+        gap("facade of a facade", through(format!("mod inner {{ {REAL} }}\n{}", facades("pub use crate::inner::*;", FAKE)))),
+        row("ungated alias", through(beside_the_stand_in(&format!("mod real_api {{ {REAL} }}\nuse real_api as api;\n"))), [W, W]),
+    })
+}
+
+/// The class of the changed `ready` in `src/real.rs`, imported by the test
+/// through `src/wiring.rs`, with `extra` files.
+fn through_wiring(
+    path: TailPath,
+    wiring: &str,
+    extra: &[(&'static str, String)],
+    mode: &Mode,
+) -> Result<(ExposureClass, bool), String> {
     let lib = format!(
         "mod real;\nmod fake;\nmod wiring;\n{}",
         tests_module("use crate::wiring::ready;", &path.pin())
     );
-    let wiring = "#[cfg(not(test))]\npub use crate::real::ready;\n#[cfg(test)]\npub use crate::fake::stub as ready;\n";
-    let files = [
+    let mut files = vec![
         ("src/lib.rs", lib),
-        ("src/wiring.rs", wiring.into()),
+        ("src/wiring.rs", wiring.to_string()),
         ("src/real.rs", path.owner()),
         ("src/fake.rs", path.stub()),
     ];
+    files.extend(extra.iter().cloned());
     let patch = path.patch("src/real.rs");
-    let (class, finding) = class_at_mode(path, &files, &patch, "src/real.rs", 2, &Mode::Instant)?;
-    if class != PU || finding.ripr.propagate.state == StageState::Yes {
-        return Err(format!("instant: {class:?} {:?}", finding.ripr.propagate));
-    }
-    let (control, control_finding) =
-        class_at_mode(path, &files, &patch, "src/real.rs", 2, &Mode::Ready)?;
-    if control != PU || control_finding.ripr.propagate.state == StageState::Yes {
-        return Err(format!(
-            "ready control: {control:?} {:?}",
-            control_finding.ripr.propagate
-        ));
-    }
-    Ok(())
+    let (class, finding) = class_at_mode(path, &files, &patch, "src/real.rs", 2, mode)?;
+    Ok((class, finding.ripr.propagate.state == StageState::Yes))
 }
 
-/// Controls beside #15037 gaps keep their credit (cfg_if without a stand-in twin).
+/// #15037: Instant mode indexes only some files. A gate in one it leaves out
+/// is still read, and a file it leaves out that holds no such gate, or a
+/// gate of another name, keeps the owner's credit.
 #[test]
-fn macro_emitted_cfg_gate_controls_keep_credit() -> Result<(), String> {
-    check(rows! {
-        row(
-            "ungated re-export without a stand-in twin",
-            lib("src/real.rs", "mod real;\npub use real::ready;\n", GLOB, none),
-            [W, W],
-        ),
-    })
+fn instant_mode_reads_the_gates_of_files_it_does_not_index() -> Result<(), String> {
+    const GATED: &str = "#[cfg(not(test))]\npub use crate::real::ready;\n#[cfg(test)]\npub use crate::fake::stub as ready;\n";
+    const UNGATED: &str = "pub use crate::real::ready;\n";
+    let elsewhere = [(
+        "src/platform.rs",
+        "#[cfg(unix)]\npub use crate::fake::stub as other;\n".to_string(),
+    )];
+    for path in [TailPath::Constant, TailPath::Unary] {
+        for mode in [Mode::Instant, Mode::Draft, Mode::Ready] {
+            let gated = through_wiring(path, GATED, &[], &mode)?;
+            assert_eq!(gated, (PU, false), "{path:?} {mode:?}");
+            for extra in [&[][..], &elsewhere] {
+                let (class, credited) = through_wiring(path, UNGATED, extra, &mode)?;
+                assert!(
+                    credited && matches!(class, W | E),
+                    "{path:?} {mode:?} {extra:?}: {class:?}"
+                );
+            }
+        }
+    }
+    Ok(())
 }

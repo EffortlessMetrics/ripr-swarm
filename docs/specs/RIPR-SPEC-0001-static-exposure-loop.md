@@ -339,18 +339,31 @@ names, and a touched module-emitting macro does not refuse a crate-root owner
 (#15035). Names approximate the module chain, so a name can only gate more
 owners than the exact chain would, except for these name-coincidence limits:
 a module of the same name in another directory satisfies the declaration
-check for a file reached only through a renamed `include!`); and a package
-scope is read from the path layout (a non-exported macro reaches every target
-of its package, no other). The reading also walks multi-branch `cfg_if::cfg_if!`
-blocks, `macro_rules!` / `macro` transcribers and their item-position
-invocations, gated aliases of inline re-export facades, and—when Instant mode
-does not semantically index a package file—a bounded declaration-only scan of
-that file's gates (#15037). Not read: a module or re-export emitted by a
-procedural macro; a private `use` gated only through its enclosing module; an
-`include!` whose
-path a forwarding macro passes through its arguments (a macro-emitted item);
-and an `include!` through a renamed macro (`use core::include as inc;`),
-whose owner file is still gated when no `mod` declares it.
+check for a file reached only through a renamed `include!`, or only through a
+`mod` inside a macro call the reading cannot expand; and a package scope is
+read from the path layout (a non-exported macro reaches every target of its
+package, no other).
+
+Gates outside an attribute on the item itself are read too (#15037). In a
+`cfg_if!` call, matched by its last path segment, each branch gates the `use`
+and out-of-line `mod` items in it, as the branch's attribute on the item
+would. In a `macro_rules!` or `macro` definition, a gated `use` in a
+transcriber gates the names it spells. The definition is read, not its
+invocations, so a macro nothing invokes gates those names too. A gated alias of
+an inline module also gates what that module re-exports with `pub use`, named
+or through a glob. When a mode indexes only part of a package, its other files
+are read for these gates alone, from the same committed or worktree content as
+the indexed ones. They can only add gates. Past 64 such files with a possible
+gate, or when one cannot be read, no owner is credited.
+
+Not read: a module or re-export emitted by a procedural macro; a private `use`
+gated only through its enclosing module; a gated `use` whose name reaches a
+macro as an argument; a plain `use` emitted by a macro call that itself carries
+the `cfg`; a gated alias of a module in another file that only re-exports the
+owner; an `include!` whose path a forwarding macro passes through its arguments
+(a macro-emitted item); and an `include!` through a renamed macro (`use
+core::include as inc;`), whose owner file is still gated when no `mod` declares
+it. These limits can credit on either tail path.
 
 ## Required Evidence
 
