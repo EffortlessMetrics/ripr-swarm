@@ -420,6 +420,10 @@ pub(crate) enum RepairRouteRefusal {
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
+        /// No statically linked test call was established (`no_static_path`),
+        /// so the Next step above asks for inspection of existing test calls
+        /// first and a new test only when none observes the change (#18347).
+        inspect_first: bool,
     },
     /// The finding's file belongs to a language adapter whose findings the
     /// seam inventory behind `ripr repair` cannot bind (#9102). The
@@ -581,6 +585,16 @@ impl RepairRouteRefusal {
                  finding ({reason}); a test change cannot clear that limit, so check the changed \
                  code by hand instead of adding a test (`ripr check --format human-full` prints \
                  the Static limitation guidance)"
+            ),
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                inspect_first: true,
+                ..
+            } => format!(
+                "no repair start offered: ripr has no complete repair packet for this \
+                 {language} finding ({reason}); inspect existing test calls as the Next step \
+                 above says; add a test only if none observes this change, then rerun `ripr check`"
             ),
             Self::PreviewPacketNotComplete {
                 language,

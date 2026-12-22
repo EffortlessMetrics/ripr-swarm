@@ -3980,6 +3980,10 @@ fn repair_route_lookup(
                     && finding
                         .static_limit_kind
                         .is_some_and(|kind| kind.is_production_side_in_typescript()),
+                // #18347: only `no_static_path` gets the inspect-first
+                // Next step (`no_static_path_recommendation`); every other
+                // class keeps the existing tail.
+                inspect_first: finding.class == crate::domain::ExposureClass::NoStaticPath,
             });
         }
         if finding.language == Some(crate::domain::LanguageId::Python)
@@ -3990,6 +3994,7 @@ fn repair_route_lookup(
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: false,
+                inspect_first: false,
             });
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoCanonicalGap);
@@ -4008,6 +4013,7 @@ fn repair_route_lookup(
             language: crate::domain::LanguageId::Python.display_name().to_string(),
             reason: crate::output::human::plain_internal_wording(&reason),
             production_side_limit: false,
+            inspect_first: false,
         });
     }
     // #9102: the seam inventory `ripr repair` binds from is built from the
@@ -4028,6 +4034,7 @@ fn repair_route_lookup(
                 language: language.to_string(),
                 reason,
                 production_side_limit: false,
+                inspect_first: false,
             });
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoSeamInventory {

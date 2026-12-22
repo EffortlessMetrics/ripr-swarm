@@ -1,0 +1,54 @@
+schema_version = "2.0"
+id = "ripr.slice.ts-no-path-repair-start-tail.v1"
+generation = 1
+
+source_issue = "issue:18347"
+design_reference = "RIPR-SPEC-0122"
+change_class = "wording_only"
+
+claim_boundary = """
+The `no repair start offered` advisory under a TypeScript or JavaScript
+`no_static_path` preview finding names the manual step its Next step names:
+inspect existing test calls first, and add a test only when none observes
+the change. The refusal gains one producer-set flag read from the finding's
+class; the rendered line is the only changed bytes.
+"""
+
+non_goals = [
+  "classification, repair_packet_ready, or validator changes",
+  "Next step, Safe next action, JSON, or agent-format wording changes",
+  "Python, Rust, or Perl wording changes",
+  "the static_unknown arm owned by the open #19440 candidate",
+]
+
+return_conditions = [
+  "Return to root if the tail names a stronger action than the finding's Next step.",
+  "Return to root if any class other than no_static_path changes rendered bytes.",
+  "Return to root if readiness or packet eligibility moves into the renderer.",
+]
+
+owned_seams = [
+  "seam:ripr:app:repair-route-refusal",
+]
+
+shared_seams = [
+  "seam:ripr:output:check-triage",
+]
+
+forbidden_seams = [
+  "seam:ripr:agent:command-runner",
+  "seam:ripr:repair:lifecycle",
+]
+
+[[requirement_delta]]
+requirement_id = "RIPR-SPEC-0122"
+requirement_generation = 1
+
+[implementation_claim]
+status = "implemented"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

@@ -996,7 +996,11 @@ completeness, with the shared repair-packet validator as the only authority:
   `infection_unknown`, `propagation_unknown`, for example a Bun-bridge
   visibility limit); otherwise add or strengthen a test by hand. The routing
   and manual-step parts are never truncated. The renderer only reads
-  readiness; it never decides it.
+  readiness; it never decides it. The `no repair start offered` line under a
+  `no_static_path` finding names the same step its Next step names —
+  inspection of existing test calls first, and a new test only when none
+  observes the change — instead of summarising it as adding or strengthening
+  a test (#18347).
 - A preview finding with no projected actionability (for example Perl, whose
   production findings do not yet carry the projected actionability evidence)
   keeps the generic line directing the operator to complete the missing
