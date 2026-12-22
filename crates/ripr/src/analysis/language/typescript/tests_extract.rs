@@ -7475,9 +7475,13 @@ fn find_conditional_assertion_credit(
         // any statement depth inside `stmt` (#18640), withholds what follows;
         // a guard on the test's own data keeps the credit and is disclosed
         // like a branch.
-        let follows_hold =
-            branch_statements_hold_assertion(&statements[index + 1..], source, sample);
-        if follows_hold && let Some(exit) = super::environment_gate::environment_exit(stmt, raw) {
+        // Probe the tail only for a statement that can guard it: probing it
+        // for every statement walked each following statement once per
+        // earlier one, quadratic in a file of many tests (#19963).
+        let tail = &statements[index + 1..];
+        if let Some(exit) = super::environment_gate::environment_exit(stmt, raw)
+            && branch_statements_hold_assertion(tail, source, sample)
+        {
             // Conditions inside `stmt` are still walked; the tail is empty,
             // so this exit is not recorded twice from there.
             find_conditional_assertion_credit(std::slice::from_ref(stmt), source, raw, sample);
@@ -7499,9 +7503,9 @@ fn find_conditional_assertion_credit(
             }
             break;
         }
-        if follows_hold
-            && let Some(test) = super::environment_gate::early_return_guard(stmt)
+        if let Some(test) = super::environment_gate::early_return_guard(stmt)
             && constant_condition_value(test).is_none()
+            && branch_statements_hold_assertion(tail, source, sample)
         {
             sample.record_site(
                 source.line_for_offset(stmt.span().start as usize),
