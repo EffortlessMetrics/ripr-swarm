@@ -2158,19 +2158,12 @@ fn classify_change_for_owner_inner<'a>(
         && matches!(family, ProbeFamily::ErrorPath | ProbeFamily::Predicate)
         && !no_behavior.multi_line_def_header_line)
         .then(|| {
-            message_pin::python_message_pin_gap(
-                line_text,
-                old_line_text,
-                owner,
-                owner_source,
-                line,
-                &related_candidates,
-                &focus,
-            )
-            .or_else(|| {
+            let argument_raise = || {
                 // #18850: the expected message is none the owner raises, and
                 // an argument call evaluated first can raise it instead. A
-                // changed raise line (#19721) also counts its old message.
+                // changed raise line (#19721) also counts its old message. Asked
+                // first: the message reading below would advise a pattern that
+                // still could not reach this raise.
                 use message_pin::argument_raise::ChangedLine;
                 let changed = match family {
                     ProbeFamily::Predicate => Some(ChangedLine::Guard),
@@ -2187,23 +2180,35 @@ fn classify_change_for_owner_inner<'a>(
                     &related_candidates,
                     &focus,
                 )
-            })
-            .or_else(|| {
-                // #15356: a raised-class swap that no assertion names exactly.
-                // The credited exception-variant read (below) already granted
-                // its own exact assertion, so it is not repeated here.
-                exception_variants.is_empty().then(|| {
-                    message_pin::python_raised_type_pin_gap(
+            };
+            argument_raise()
+                .or_else(|| {
+                    message_pin::python_message_pin_gap(
                         line_text,
                         old_line_text,
                         owner,
                         owner_source,
+                        line,
                         &related_candidates,
                         &focus,
-                        no_behavior.imported_raise_class_distinct,
                     )
-                })?
-            })
+                })
+                .or_else(|| {
+                    // #15356: a raised-class swap that no assertion names exactly.
+                    // The credited exception-variant read (below) already granted
+                    // its own exact assertion, so it is not repeated here.
+                    exception_variants.is_empty().then(|| {
+                        message_pin::python_raised_type_pin_gap(
+                            line_text,
+                            old_line_text,
+                            owner,
+                            owner_source,
+                            &related_candidates,
+                            &focus,
+                            no_behavior.imported_raise_class_distinct,
+                        )
+                    })?
+                })
         })
         .flatten();
     // Class-attribute text gate (#15294): a changed class-body string constant
