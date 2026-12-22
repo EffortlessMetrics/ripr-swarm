@@ -49,7 +49,10 @@ impl ReExportIndex {
         else {
             return;
         };
-        if parents.iter().any(|dir| !default_runner_directory(dir)) {
+        if parents
+            .iter()
+            .any(|dir| !default_runner_directory(dir, dir))
+        {
             return;
         }
         for file in files {
@@ -69,7 +72,7 @@ impl ReExportIndex {
                 crate::analysis::committed_source::snapshot_inputs_differ_in(root, ancestor)
                     || !*checked_dirs
                         .entry(ancestor.to_owned())
-                        .or_insert_with(|| default_runner_directory(&root.join(ancestor)))
+                        .or_insert_with(|| default_runner_directory(root, &root.join(ancestor)))
             }) {
                 continue;
             }
@@ -167,7 +170,9 @@ impl ReExportIndex {
 
 /// A runner can replace both module names with a single object. A config
 /// module can install custom resolvers or plugins without naming an alias.
-fn default_runner_directory(dir: &Path) -> bool {
+/// `workspace_root` scopes the committed-input read of `package.json`; a
+/// directory above the workspace is its own root.
+fn default_runner_directory(workspace_root: &Path, dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
@@ -176,7 +181,9 @@ fn default_runner_directory(dir: &Path) -> bool {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if name == "package.json" {
-            let Ok(text) = super::super::bounded_read::read_config_capped(&entry.path()) else {
+            let Ok(text) =
+                super::super::bounded_read::read_config_capped(workspace_root, &entry.path())
+            else {
                 return false;
             };
             let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
