@@ -51,12 +51,6 @@ Evidence
 
 Weakness
   - A strong Python oracle reaches `__init__`, but static evidence does not place a related test input at the changed predicate boundary. the related tests build `Config`, but static evidence cannot read the inputs those builds pass to `__init__` (for example through a base class or a build it cannot follow), so no call is established to reach the changed boundary of `self.retries <= 0`
-
-Repair placement
-  suggested file: tests/test_config.py
-  suggested test: test_kept
-  pytest node: tests/test_config.py::test_kept
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_constructor_base_default_hook_no_credit/input && python -m pytest tests/test_config.py::test_kept) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_constructor_base_default_hook_no_credit/input --diff <cwd>/fixtures/python_constructor_base_default_hook_no_credit/diff.patch --mode fast probe:src_config.py:python_preview:b80471fc

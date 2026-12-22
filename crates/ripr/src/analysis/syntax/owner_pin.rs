@@ -25,6 +25,8 @@ use super::ra::{
     LineIndex, expect_test_receiver, is_expect_test_comparison, slice_macro_call_text, slice_text,
     std_macro_root_is_unrebound,
 };
+pub(crate) use super::tolerance_macro::ToleranceCall;
+use super::tolerance_macro::tolerance_calls_in;
 use crate::analysis::facts::cfg_predicates::{
     attribute_carries_unestablished_cfg_gate, attribute_introduces_only_test,
     attribute_test_build_availability,
@@ -82,6 +84,23 @@ struct FunctionAssertions {
     /// The line of the first root statement that unconditionally ends the
     /// test run (#19595).
     unconditional_exit_line: Option<usize>,
+    /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
+    /// of this test, judged apart from every other assertion.
+    tolerance: Option<ToleranceFacts>,
+}
+
+/// The verified tolerance macro calls of one test function and the gates that
+/// decide whether each runs. The calls are keyed apart from `assertions`: the
+/// macro is no escape only for these calls, and the function-level scan that
+/// refuses its opaque macro keeps answering every other assertion.
+#[derive(Clone, Debug, Default)]
+struct ToleranceFacts {
+    /// The function-level refusal with the verified macro names read as plain.
+    refusal: Option<AssertionContextRefusal>,
+    assertions: BTreeMap<AssertionKey, Result<(), AssertionContextRefusal>>,
+    calls: Vec<ToleranceCall>,
+    /// The macros the function invokes; they must be unambiguous too.
+    macros: BTreeSet<String>,
 }
 
 /// The second text a test's facts may carry (#14558): each call through a
@@ -321,6 +340,23 @@ impl OwnerPinAssertions {
                 AssertionContextRefusal::UnparsedFile
             });
         };
+        // RIPR-SPEC-0197 (#19534): a verified tolerance macro call keeps its own
+        // function-level reading; every other gate below still applies to it.
+        let tolerance_key = (assertion.0, assertion.1.to_string());
+        if let Some(tolerance) = &facts.tolerance
+            && let Some(verdict) = tolerance.assertions.get(&tolerance_key)
+        {
+            if let Some(refusal) = &tolerance.refusal {
+                return Some(refusal.clone());
+            }
+            if facts.body != BodyFingerprint::of(body) {
+                return Some(AssertionContextRefusal::StaleSource);
+            }
+            if let Some(name) = tolerance.macros.intersection(ambiguous_macros).next() {
+                return Some(AssertionContextRefusal::MacroBinding(name.clone()));
+            }
+            return verdict.clone().err();
+        }
         if let Some(refusal) = &facts.refusal
             && !(trust_comparison_macros
                 && facts.comparison_clean
@@ -364,6 +400,21 @@ impl OwnerPinAssertions {
                 None => Some(AssertionContextRefusal::UnidentifiedTest),
             },
         }
+    }
+
+    /// RIPR-SPEC-0197 (#19534): the verified tolerance macro calls of
+    /// `function`, when the scan read the same function text. Whether a call
+    /// runs is [`Self::refusal`]'s answer for its key.
+    pub(crate) fn tolerance_calls(
+        &self,
+        function: (usize, usize, &str),
+        body: &str,
+    ) -> &[ToleranceCall] {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))
+            .filter(|facts| facts.body == BodyFingerprint::of(body))
+            .and_then(|facts| facts.tolerance.as_ref())
+            .map_or(&[], |tolerance| tolerance.calls.as_slice())
     }
 
     /// Whether some `use` or `extern crate` of the file binds `test`,
@@ -5010,6 +5061,13 @@ fn owner_pin_assertions_with_matches(
             .and_modify(|previous| *previous = ModuleDeclarationAdmission::default())
             .or_insert(admitted);
     }
+    // A file that spells a renaming import writes calls as other text than the
+    // source shows (#14558); no tolerance call is read there.
+    let tolerance_calls = if file_renames_imports {
+        Vec::new()
+    } else {
+        tolerance_calls_in(parse.tree().syntax(), source, &lines)
+    };
     let mut identities = BTreeMap::<FunctionKey, usize>::new();
     let mut fn_names = BTreeMap::<String, Vec<ast::Fn>>::new();
     for function in parse
@@ -5049,56 +5107,59 @@ fn owner_pin_assertions_with_matches(
         };
         // An outcome-settling attribute is named first wherever it sits: it
         // is evidence of a gap, which RIPR-SPEC-0240 must not withhold.
-        let refusal = if let Some(attr) = function.attrs().find(|attr| {
-            attribute_settles_test_outcome(&attr.syntax().text().to_string())
-                && !(matches_context && matches_preserves_assertion_execution(attr, &function))
-        }) {
-            Some(AssertionContextRefusal::TestAttribute(
-                attr.syntax().text().to_string(),
-            ))
-        } else if function.async_token().is_some()
-            && !function.attrs().any(|attr| {
-                let test = function.syntax();
-                tokio_test_runs_body(&attr, test)
-                    || argument_free_async_test_runs_body(&attr, test)
-                    || test_log_test_runs_body(&attr, test)
-            })
-        {
-            Some(AssertionContextRefusal::AsyncTest)
-        } else if let Some(refusal) = has_escape_among(
-            body.syntax(),
-            trusted,
-            &empty_macros,
-            &json_uses,
-            LITERAL_NESTED_EXPANSIONS,
-            matches_context,
-            operand_try,
-        ) {
-            if let AssertionContextRefusal::OpaqueMacro(ref path) = refusal {
-                if super::bolero::bolero_macro_escape_allowed(&function, source, path) {
-                    None
-                } else {
-                    Some(refusal)
-                }
-            } else {
-                Some(refusal)
-            }
-        } else if let Some(attr) = function.attrs().find(|attr| {
-            !(runs_body_unchanged(attr, function.syntax())
-                || default_enabled_gate(attr, default_features)
-                || matches_context && matches_preserves_assertion_execution(attr, &function))
-        }) {
-            // #14028: name the rebinding import, not the attribute itself.
-            if attr.simple_name().as_deref() == Some("test") {
-                Some(AssertionContextRefusal::TestRebound)
-            } else {
+        let ladder = |trusted: &[&str]| -> Option<AssertionContextRefusal> {
+            if let Some(attr) = function.attrs().find(|attr| {
+                attribute_settles_test_outcome(&attr.syntax().text().to_string())
+                    && !(matches_context && matches_preserves_assertion_execution(attr, &function))
+            }) {
                 Some(AssertionContextRefusal::TestAttribute(
                     attr.syntax().text().to_string(),
                 ))
+            } else if function.async_token().is_some()
+                && !function.attrs().any(|attr| {
+                    let test = function.syntax();
+                    tokio_test_runs_body(&attr, test)
+                        || argument_free_async_test_runs_body(&attr, test)
+                        || test_log_test_runs_body(&attr, test)
+                })
+            {
+                Some(AssertionContextRefusal::AsyncTest)
+            } else if let Some(refusal) = has_escape_among(
+                body.syntax(),
+                trusted,
+                &empty_macros,
+                &json_uses,
+                LITERAL_NESTED_EXPANSIONS,
+                matches_context,
+                operand_try,
+            ) {
+                if let AssertionContextRefusal::OpaqueMacro(ref path) = refusal {
+                    if super::bolero::bolero_macro_escape_allowed(&function, source, path) {
+                        None
+                    } else {
+                        Some(refusal)
+                    }
+                } else {
+                    Some(refusal)
+                }
+            } else if let Some(attr) = function.attrs().find(|attr| {
+                !(runs_body_unchanged(attr, function.syntax())
+                    || default_enabled_gate(attr, default_features)
+                    || matches_context && matches_preserves_assertion_execution(attr, &function))
+            }) {
+                // #14028: name the rebinding import, not the attribute itself.
+                if attr.simple_name().as_deref() == Some("test") {
+                    Some(AssertionContextRefusal::TestRebound)
+                } else {
+                    Some(AssertionContextRefusal::TestAttribute(
+                        attr.syntax().text().to_string(),
+                    ))
+                }
+            } else {
+                item_context_refusal(function.syntax(), default_features)
             }
-        } else {
-            item_context_refusal(function.syntax(), default_features)
         };
+        let refusal = ladder(trusted);
         // #19186: every other refusal names a limit of the reading or a shape
         // that can keep the assertion from running; this one is read last so
         // it never replaces them. An outcome-settling attribute above already
@@ -5110,6 +5171,18 @@ fn owner_pin_assertions_with_matches(
             always_failing::always_failing_statement(&body, &[])
                 .map(AssertionContextRefusal::AlwaysFailingStatement)
         });
+        let tolerance = (is_test_function(&function) && !is_test_case_function(&function))
+            .then(|| {
+                tolerance_function_facts(
+                    &function,
+                    &body,
+                    &tolerance_calls,
+                    &ladder,
+                    trusted,
+                    &process_names,
+                )
+            })
+            .flatten();
         // #10389: a function refused only for a nested comparison macro keeps
         // its per-assertion verdicts, so a caller that trusts those macros
         // still sees a dead context the function-level scan reported first.
@@ -5147,7 +5220,18 @@ fn owner_pin_assertions_with_matches(
                     &mut result.functions,
                     key,
                     FunctionAssertions {
+                        // The tolerance reading answers for this text only.
+                        body: tolerance
+                            .as_ref()
+                            .map_or_else(BodyFingerprint::default, |_| {
+                                BodyFingerprint::of(&slice_text(
+                                    source,
+                                    token.text_range().start(),
+                                    function.syntax().text_range().end(),
+                                ))
+                            }),
                         refusal: Some(refusal.clone()),
+                        tolerance,
                         ..FunctionAssertions::default()
                     },
                 );
@@ -5319,6 +5403,7 @@ fn owner_pin_assertions_with_matches(
                 aliased,
                 unconditional_exit_line: unconditional_exit_start(&function, &process_names)
                     .map(|start| lines.line(start)),
+                tolerance,
             },
         );
     }
@@ -5326,6 +5411,63 @@ fn owner_pin_assertions_with_matches(
         .functions
         .retain(|key, _| identities.get(key) == Some(&1));
     result
+}
+
+/// The verified tolerance macro calls of `function` (RIPR-SPEC-0197, #19534)
+/// and the verdicts for each. The macro's name is read as a plain, non-exiting
+/// macro only here, and only when every call of that name in the function is
+/// a verified one: a call before the definition, or in a shape the reader
+/// refuses, may be another macro that returns, so the name stays opaque.
+fn tolerance_function_facts(
+    function: &ast::Fn,
+    body: &ast::BlockExpr,
+    calls: &[(ToleranceCall, SyntaxNode)],
+    ladder: &dyn Fn(&[&str]) -> Option<AssertionContextRefusal>,
+    trusted: &[&str],
+    process_names: &StdProcessNames,
+) -> Option<ToleranceFacts> {
+    let own: Vec<&(ToleranceCall, SyntaxNode)> = calls
+        .iter()
+        .filter(|(_, node)| node.ancestors().find_map(ast::Fn::cast).as_ref() == Some(function))
+        .collect();
+    if own.is_empty() {
+        return None;
+    }
+    let names: BTreeSet<&str> = own
+        .iter()
+        .map(|(call, _)| call.macro_name.as_str())
+        .collect();
+    let every_call_verified = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|call| {
+            call.path()
+                .is_some_and(|path| names.contains(path.syntax().text().to_string().as_str()))
+        })
+        .all(|call| own.iter().any(|(_, node)| node == call.syntax()));
+    if !every_call_verified {
+        return None;
+    }
+    let plain: Vec<&str> = trusted.iter().copied().chain(names).collect();
+    let refusal = ladder(&plain).or_else(|| {
+        always_failing::always_failing_statement(body, &[])
+            .map(AssertionContextRefusal::AlwaysFailingStatement)
+    });
+    let first_return = first_execution_exit(body, function, process_names);
+    let mut candidates = MacroCandidates::new();
+    for (call, node) in &own {
+        candidates
+            .entry((call.line, call.text.clone()))
+            .or_default()
+            .push(node.clone());
+    }
+    Some(ToleranceFacts {
+        refusal,
+        assertions: admitted_assertions(candidates, function, first_return),
+        calls: own.iter().map(|(call, _)| call.clone()).collect(),
+        macros: invoked_macro_names(function.syntax()),
+    })
 }
 
 /// The earliest return from this function or root statement that diverges.
@@ -5548,6 +5690,56 @@ fn expression_diverges(
     function: &ast::Fn,
     process: &StdProcessNames,
 ) -> bool {
+    expression_diverges_itself(expression, function, process)
+        || operand_always_diverges(expression, process)
+}
+
+/// #19988: whether `expression` holds a process exit or a `panic!`-family
+/// macro in an operand that runs whenever the expression does: an element
+/// of a tuple or array, a call or method argument or receiver, a struct
+/// field, a cast, unary or reference operand, or a non-short-circuit binary
+/// operand (`(1, std::process::exit(0))`, `g(exit(0))`, `exit(0) as u8`,
+/// `S { a: panic!() }`). [`runs_whenever_entered`] decides which positions
+/// always run, so a closure, a short-circuit right side, a branch or an
+/// `[x; n]` repeat keeps its operand optional. Whatever runs before the exit
+/// (an earlier operand that panics or returns) also ends the run, so a later
+/// statement never runs either way.
+fn operand_always_diverges(expression: &ast::Expr, process: &StdProcessNames) -> bool {
+    let Some(boundary) = expression.syntax().parent() else {
+        return false;
+    };
+    expression
+        .syntax()
+        .descendants()
+        .skip(1)
+        .filter(|node| {
+            ast::Expr::cast(node.clone()).is_some_and(|nested| match nested {
+                ast::Expr::CallExpr(call) => call.expr().is_some_and(|callee| {
+                    let path: String = callee
+                        .syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect();
+                    process.diverges(path.strip_prefix("::").unwrap_or(&path))
+                }),
+                ast::Expr::MacroExpr(call) => call.macro_call().is_some_and(|call| {
+                    call.path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| DIVERGING_MACROS.contains(&name.text()))
+                }),
+                _ => false,
+            })
+        })
+        .any(|node| runs_whenever_entered(&node, &boundary))
+}
+
+fn expression_diverges_itself(
+    expression: &ast::Expr,
+    function: &ast::Fn,
+    process: &StdProcessNames,
+) -> bool {
     match expression {
         ast::Expr::LoopExpr(body) => !loop_is_left_by_break(body.syntax()),
         ast::Expr::WhileExpr(body) => {
@@ -5575,6 +5767,7 @@ fn expression_diverges(
                         .iter()
                         .any(|macro_name| *macro_name == name.text())
                 })
+                || eager_macro_argument_diverges(&call, process)
         }),
         ast::Expr::TryExpr(attempt) => attempt.expr().is_some_and(|operand| {
             always_fails(&operand) || bound_always_fails(&operand, function)
@@ -5787,12 +5980,38 @@ fn expression_may_leave(root: &SyntaxNode, upto: Option<&SyntaxNode>) -> bool {
 /// that reaches it: every construct between them evaluates its parts
 /// unconditionally (a statement list, `let` initializer, call, `?`, plain or
 /// `unsafe` block), and none is an `if`, `match`, loop, `&&` / `||`, closure,
-/// `async` block or nested function.
+/// `async` block or nested function, unless `node` sits in the part such a
+/// construct evaluates first (its condition, scrutinee, iterable or left
+/// operand).
 fn runs_whenever_entered(node: &SyntaxNode, body: &SyntaxNode) -> bool {
+    let mut child = node.clone();
     node.ancestors()
         .skip(1)
         .take_while(|up| up != body)
         .all(|up| {
+            let from = std::mem::replace(&mut child, up.clone());
+            // #19988: the operand a construct evaluates first runs whenever
+            // the construct does: the left side of `&&` / `||`, an `if` or
+            // `while` condition, a `match` scrutinee, a `for` iterable and
+            // the value of a `let` condition.
+            let is = |operand: Option<ast::Expr>| {
+                operand.is_some_and(|operand| *operand.syntax() == from)
+            };
+            if let Some(branch) = ast::IfExpr::cast(up.clone()) {
+                return is(branch.condition());
+            }
+            if let Some(repeat) = ast::WhileExpr::cast(up.clone()) {
+                return is(repeat.condition());
+            }
+            if let Some(arms) = ast::MatchExpr::cast(up.clone()) {
+                return is(arms.expr());
+            }
+            if let Some(each) = ast::ForExpr::cast(up.clone()) {
+                return is(each.iterable());
+            }
+            if let Some(condition) = ast::LetExpr::cast(up.clone()) {
+                return is(condition.expr());
+            }
             if let Some(binding) = ast::LetStmt::cast(up.clone()) {
                 return binding.let_else().is_none();
             }
@@ -5809,7 +6028,8 @@ fn runs_whenever_entered(node: &SyntaxNode, body: &SyntaxNode) -> bool {
             // evaluates `x` no times when `n` is zero, and `&&` / `||` skip
             // their right operand.
             if let Some(binary) = ast::BinExpr::cast(up.clone()) {
-                return !matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_)));
+                return !matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_)))
+                    || is(binary.lhs());
             }
             if let Some(array) = ast::ArrayExpr::cast(up.clone()) {
                 return array.semicolon_token().is_none();
@@ -5831,6 +6051,7 @@ fn runs_whenever_entered(node: &SyntaxNode, body: &SyntaxNode) -> bool {
                     | SyntaxKind::CAST_EXPR
                     | SyntaxKind::PREFIX_EXPR
                     | SyntaxKind::REF_EXPR
+                    | SyntaxKind::RANGE_EXPR
             )
         })
 }
@@ -5838,6 +6059,86 @@ fn runs_whenever_entered(node: &SyntaxNode, body: &SyntaxNode) -> bool {
 /// Macros that never return normally: a root statement invoking one ends
 /// the test before any later statement runs (#19523).
 const DIVERGING_MACROS: &[&str] = &["panic", "unreachable", "todo", "unimplemented"];
+
+/// #19988: macros that evaluate each of their arguments once, in order,
+/// whenever they run (formatting, `vec!` and `dbg!`). An assertion macro is
+/// not one: its message arguments run only when it fails.
+const EAGER_MACROS: &[&str] = &[
+    "dbg",
+    "eprint",
+    "eprintln",
+    "format",
+    "format_args",
+    "print",
+    "println",
+    "vec",
+    "write",
+    "writeln",
+];
+
+/// #19988: whether an argument of an eager macro calls a process exit that
+/// runs whenever the macro does (`println!("{}", ::std::process::exit(0))`).
+/// The arguments are parsed as the arguments of a call; an argument list that
+/// does not parse that way (`vec![x; n]`) is not read, nor is one spelling a
+/// `?`, `return`, `break`, closure or `async` block, whose control the
+/// reading does not follow.
+fn eager_macro_argument_diverges(call: &ast::MacroCall, process: &StdProcessNames) -> bool {
+    let eager = call
+        .path()
+        .and_then(|path| path.segment())
+        .and_then(|segment| segment.name_ref())
+        .is_some_and(|name| EAGER_MACROS.iter().any(|eager| *eager == name.text()));
+    if !eager {
+        return false;
+    }
+    let Some(tree) = call.token_tree() else {
+        return false;
+    };
+    let text = tree.syntax().text().to_string();
+    let Some(inner) = text.len().checked_sub(1).and_then(|end| text.get(1..end)) else {
+        return false;
+    };
+    let Some(parse) = parse_clean_source_file(&format!("fn arguments() {{ arguments({inner}); }}"))
+    else {
+        return false;
+    };
+    let Some(arguments) = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::CallExpr::cast)
+        .and_then(|outer| outer.arg_list())
+    else {
+        return false;
+    };
+    let boundary = arguments.syntax().clone();
+    let leaves = boundary.descendants().any(|node| {
+        matches!(
+            node.kind(),
+            SyntaxKind::TRY_EXPR
+                | SyntaxKind::RETURN_EXPR
+                | SyntaxKind::BREAK_EXPR
+                | SyntaxKind::CONTINUE_EXPR
+                | SyntaxKind::CLOSURE_EXPR
+                | SyntaxKind::MACRO_CALL
+        ) || ast::BlockExpr::cast(node).is_some_and(|block| block.async_token().is_some())
+    });
+    !leaves
+        && boundary
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .any(|inner| {
+                inner.expr().is_some_and(|callee| {
+                    let path: String = callee
+                        .syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect();
+                    process.diverges(path.strip_prefix("::").unwrap_or(&path))
+                }) && runs_whenever_entered(inner.syntax(), &boundary)
+            })
+}
 
 /// Whether `operand` is an `Err(..)` / `None` literal, so a `?` applied to
 /// it always returns early.
@@ -6131,6 +6432,16 @@ fn imported_exiting_helpers(
                     found.insert(unraw(bound).to_string());
                 }
             }
+            // #19988: `use m as mm;` (or `use m;`) renames an inline module
+            // this module declares, so `mm::f` names its exiting `f`.
+            if let (UseBinding::Name(bound), [target]) = (&leaf.binding, leaf.path.as_slice()) {
+                let prefix = format!("{target}::");
+                found.extend(scope_names(exiting, module).iter().filter_map(|declared| {
+                    declared
+                        .strip_prefix(&prefix)
+                        .map(|rest| format!("{}::{rest}", unraw(bound)))
+                }));
+            }
             continue;
         }
         let mut scope = Some(module.clone());
@@ -6167,6 +6478,7 @@ fn imported_exiting_helpers(
 /// declaration of that name, and not a value or variable spelled the same.
 fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     calls_qualified_exiting_helper(tokens, exiting)
+        || calls_exiting_unit_method(tokens, exiting)
         || tokens.iter().enumerate().any(|(at, token)| {
             if token.kind() != SyntaxKind::IDENT || !exiting.contains(unraw(token.text())) {
                 return false;
@@ -6237,6 +6549,38 @@ fn calls_qualified_exiting_helper(
             }
         }
         false
+    })
+}
+
+/// #19988: whether `tokens` hold `S.finish(..)`, a method call on a unit
+/// struct spelled by its type name, where `S::finish` is an exiting function
+/// of an inherent `impl S`. The receiver must be a bare capitalized name, so
+/// a variable or module (`s.finish()`, `m.f()`) and a longer receiver
+/// (`x.S.finish()`, `m::S.finish()`) are not read.
+fn calls_exiting_unit_method(
+    tokens: &[ra_ap_syntax::SyntaxToken],
+    exiting: &BTreeSet<String>,
+) -> bool {
+    let text_at = |index: usize| tokens.get(index).map(|token| token.text());
+    let ident_at = |index: usize| {
+        tokens
+            .get(index)
+            .filter(|token| token.kind() == SyntaxKind::IDENT)
+            .map(|token| unraw(token.text()))
+    };
+    tokens.iter().enumerate().any(|(at, _)| {
+        let Some(receiver) = ident_at(at) else {
+            return false;
+        };
+        let prior = at.checked_sub(1).and_then(text_at);
+        if matches!(prior, Some("." | ":" | "::" | "fn"))
+            || !receiver.starts_with(|first: char| first.is_ascii_uppercase())
+            || text_at(at + 1) != Some(".")
+            || text_at(at + 3) != Some("(")
+        {
+            return false;
+        }
+        ident_at(at + 2).is_some_and(|method| exiting.contains(&format!("{receiver}::{method}")))
     })
 }
 
@@ -6347,7 +6691,15 @@ impl StdProcessNames {
         loop {
             let mut grew = false;
             for (scope, name, function) in &functions {
-                let known = exiting.get(scope).cloned().unwrap_or_default();
+                // #19988: a call that spells a path to an exiting function of
+                // a module or inherent `impl` the scope declares (`k::inner()`)
+                // reaches it as well.
+                let mut known = exiting.get(scope).cloned().unwrap_or_default();
+                for (inner, declared) in &exiting {
+                    if let Some(path) = path_below(inner, scope) {
+                        known.extend(declared.iter().map(|name| format!("{path}::{name}")));
+                    }
+                }
                 if known.contains(name) || !self.exits_at_top_level(function, &known) {
                     continue;
                 }
@@ -6422,7 +6774,7 @@ impl StdProcessNames {
                     .and_then(|path| path.segment())
                     .and_then(|segment| segment.name_ref())
                     .is_some_and(|name| known.contains(unraw(name.text()))));
-                self.diverges(path) || named
+                self.diverges(path) || named || known.contains(path)
             })
             .any(|call| {
                 boundary
