@@ -275,10 +275,10 @@ use std::sync::Arc;
 
 #[test]
 fn unknown_attempt_remedy_leads_with_refresh_not_the_conditional_mention() {
-    let value = unknown_attempt("repair-attempt-x", true).value();
+    let value = unknown_attempt_identity("repair-attempt-x", true).value();
     assert_eq!(value["remedy"]["tool"], "ripr_refresh", "{value}");
     // The no-root variant states a real command and a retry.
-    let rootless = unknown_attempt("repair-attempt-x", false).value();
+    let rootless = unknown_attempt_identity("repair-attempt-x", false).value();
     assert_eq!(rootless["remedy"]["kind"], "command", "{rootless}");
     assert_eq!(rootless["remedy"]["retry_stated"], true, "{rootless}");
 }

@@ -652,10 +652,20 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["attempt_id"])?;
-        let attempt_id = crate::app::repair_attempt::RepairAttemptId::parse(
-            required_string_argument(&arguments, "attempt_id")?,
-        )
-        .map_err(|error| ErrorData::invalid_params(format!("attempt_id: {error}"), None))?;
+        let attempt_wire = required_string_argument(&arguments, "attempt_id")?;
+        let attempt_id =
+            match crate::app::repair_attempt::RepairAttemptId::parse(attempt_wire.clone()) {
+                Ok(id) => id,
+                Err(_) => {
+                    return self.typed_failure(
+                        repair::unknown_attempt_identity(
+                            &attempt_wire,
+                            self.analysis_root.is_some(),
+                        ),
+                        repair::REPAIR_ATTEMPT_SCHEMA_VERSION,
+                    );
+                }
+            };
         match self
             .repair_read_document(repair::RepairDurableReadId::Attempt(attempt_id.as_str()))
             .await
@@ -677,9 +687,16 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["receipt_id"])?;
-        let receipt_id = required_string_argument(&arguments, "receipt_id")?;
-        let receipt_id = crate::domain::ReceiptId::parse(&receipt_id)
-            .map_err(|error| ErrorData::invalid_params(format!("receipt_id: {error}"), None))?;
+        let receipt_wire = required_string_argument(&arguments, "receipt_id")?;
+        let receipt_id = match crate::domain::ReceiptId::parse(&receipt_wire) {
+            Ok(id) => id,
+            Err(_) => {
+                return self.typed_failure(
+                    repair::unknown_attempt_identity(&receipt_wire, self.analysis_root.is_some()),
+                    repair::RECEIPT_STATUS_SCHEMA_VERSION,
+                );
+            }
+        };
         match self
             .repair_read_document(repair::RepairDurableReadId::Receipt(&receipt_id))
             .await
@@ -1890,7 +1907,20 @@ impl ServerHandler for McpServer {
                 Err(failure) => Err(resource_failure("repair-attempt", &failure, None)),
             };
         }
-        if let Some(receipt_id) = repair::receipt_resource_id(&request.uri) {
+        if let Some(receipt_wire) = repair::receipt_resource_wire(&request.uri) {
+            let receipt_id = match crate::domain::ReceiptId::parse(receipt_wire) {
+                Ok(id) => id,
+                Err(_) => {
+                    return Err(resource_failure(
+                        "receipt",
+                        &repair::unknown_attempt_identity(
+                            receipt_wire,
+                            self.analysis_root.is_some(),
+                        ),
+                        None,
+                    ));
+                }
+            };
             return match self
                 .repair_read_document(repair::RepairDurableReadId::Receipt(&receipt_id))
                 .await

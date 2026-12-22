@@ -147,11 +147,14 @@ pub(crate) fn repair_attempt_resource_id(uri: &str) -> Option<&str> {
 /// Extract the receipt id from a `ripr://receipt/{receipt_id}` URI. Receipt
 /// ids are attempt-bound: one retained receipt per durable attempt identity.
 /// One trailing slash is normalized away (#9895, `trim_one_trailing_slash`).
-pub(crate) fn receipt_resource_id(uri: &str) -> Option<ReceiptId> {
-    let raw = uri
-        .strip_prefix("ripr://receipt/")
+pub(crate) fn receipt_resource_wire(uri: &str) -> Option<&str> {
+    uri.strip_prefix("ripr://receipt/")
         .map(super::gaps::trim_one_trailing_slash)
-        .filter(|id| !id.is_empty() && !id.contains('/'))?;
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
+pub(crate) fn receipt_resource_id(uri: &str) -> Option<ReceiptId> {
+    let raw = receipt_resource_wire(uri)?;
     ReceiptId::parse(raw).ok()
 }
 
@@ -514,7 +517,7 @@ fn durable_attempt_document(
     document
 }
 
-fn unknown_attempt(attempt_id: &str, root_present: bool) -> AttemptFailure {
+pub(crate) fn unknown_attempt_identity(attempt_id: &str, root_present: bool) -> AttemptFailure {
     let (detail, recovery) = if root_present {
         (
             format!(
@@ -2053,7 +2056,7 @@ impl WorkspaceSession {
             .with_data(json!({ "current_snapshot_id": current })));
         }
         let Some(root) = root else {
-            return Err(unknown_attempt(attempt_id, false));
+            return Err(unknown_attempt_identity(attempt_id, false));
         };
         let manifest = load_durable_attempt(root, attempt_id)?;
         bounded_document(
@@ -2115,7 +2118,7 @@ impl WorkspaceSession {
             .with_data(json!({ "current_snapshot_id": current })));
         }
         let Some(root) = root else {
-            return Err(unknown_attempt(receipt_id, false));
+            return Err(unknown_attempt_identity(receipt_id, false));
         };
         let manifest = load_durable_attempt(root, receipt_id)?;
         bounded_document(
