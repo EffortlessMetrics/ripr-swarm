@@ -1211,8 +1211,10 @@ fn single_element_container_observers_compare_the_actual_boolean_payload() -> Re
             "exposed",
         ),
         (
+            // A nested `fn` with a parameter refuses the owner pin (#19467),
+            // so the contradicting second assertion is not read. No credit.
             r#"fn Some(_: bool) -> u8 { 7 } assert_eq!(vec![over(10)].contains(&true), true); assert_eq!([over(10)].first(), None);"#,
-            "infection_unknown",
+            "weakly_exposed",
         ),
     ] {
         let finding = predicate_finding(body)?;
