@@ -3408,3 +3408,19 @@ fn a_direct_blanket_call_beside_a_nested_helper_still_establishes_reach() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn fmt_dispatch_types_follow_use_and_type_aliases() {
+    // #20090: a test that names an alias of the impl type formats it too.
+    let types = with_type_aliases(
+        vec!["Version".to_string()],
+        &[
+            "mod a { use super::Version as V; }",
+            "mod b { use crate::{Other, Version as W}; }",
+            "pub type X<'a> = &'a crate::Version;",
+            "type Y = X<'static>;",
+            "type Z = Vec<Version>; use super::Versions as Q;",
+        ],
+    );
+    assert_eq!(types, ["Version", "V", "W", "X", "Y"]);
+}

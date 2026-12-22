@@ -1253,6 +1253,99 @@ fn fmt_only_dispatch_types(
     Some(types)
 }
 
+/// `types` plus every name that aliases one of them anywhere in the
+/// workspace (#20090): `use path::Version as V;` (also inside a `{..}` group)
+/// and `type V = path::Version;`, followed through alias chains. A test that
+/// names `V` formats the impl's type as surely as one that names `Version`.
+/// Over-reading a name (`x as V` in an expression) only keeps more tests
+/// reaching, which is main's behavior.
+fn with_type_aliases(mut types: Vec<String>, sources: &[&str]) -> Vec<String> {
+    // Each round adds the aliases of the names known so far; a chain longer
+    // than the bound keeps the names found, which only withholds less.
+    for _ in 0..8 {
+        let mut added = false;
+        for source in sources {
+            for alias in aliases_in(source, &types) {
+                if !types.contains(&alias) {
+                    types.push(alias);
+                    added = true;
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    types
+}
+
+/// Names that `source` binds to one of `names` by `NAME as ALIAS` or by
+/// `type ALIAS = .. NAME;` / `type ALIAS<..> = .. NAME<..>;`.
+fn aliases_in(source: &str, names: &[String]) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for name in names {
+        let bytes = source.as_bytes();
+        for (at, _) in source.match_indices(name.as_str()) {
+            let end = at + name.len();
+            if (at > 0 && is_ident(bytes[at - 1])) || bytes.get(end).is_some_and(|&b| is_ident(b)) {
+                continue;
+            }
+            let rest = source[end..].trim_start();
+            if let Some(after_as) = rest.strip_prefix("as")
+                && after_as.starts_with(|c: char| c.is_ascii_whitespace())
+            {
+                let alias = leading_ident(after_as.trim_start());
+                if !alias.is_empty() && alias != "_" {
+                    aliases.push(alias.to_string());
+                }
+            }
+        }
+    }
+    for statement in source.split(';') {
+        let Some((head, rhs)) = statement.split_once('=') else {
+            continue;
+        };
+        let Some(at) = head.rfind("type") else {
+            continue;
+        };
+        let head_bytes = head.as_bytes();
+        let keyword_end = at + "type".len();
+        if (at > 0 && is_ident(head_bytes[at - 1]))
+            || !head_bytes
+                .get(keyword_end)
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            continue;
+        }
+        let alias = leading_ident(head[keyword_end..].trim_start());
+        let mut target = rhs.trim().trim_start_matches('&').trim_start();
+        // A reference alias: `&'a T`, `&mut T`.
+        if let Some(lifetime) = target.strip_prefix('\'') {
+            target = lifetime[leading_ident(lifetime).len()..].trim_start();
+        }
+        target = target.strip_prefix("mut ").unwrap_or(target).trim_start();
+        let target = target
+            .split(['<', ' ', '\n'])
+            .next()
+            .unwrap_or("")
+            .rsplit("::")
+            .next()
+            .unwrap_or("");
+        if !alias.is_empty() && names.iter().any(|name| name == target) {
+            aliases.push(alias.to_string());
+        }
+    }
+    aliases
+}
+
+fn leading_ident(text: &str) -> &str {
+    let end = text
+        .bytes()
+        .position(|byte| !is_ident(byte))
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
 /// Whether `body` contains `word` as a whole identifier.
 fn names_word(body: &str, word: &str) -> bool {
     let bytes = body.as_bytes();
@@ -2865,7 +2958,16 @@ impl<'a> TransitiveReachIndex<'a> {
             });
         let fmt_dispatch_types = implicit_dispatch
             .then(|| fmt_only_dispatch_types(graph, owner_name, &reaching))
-            .flatten();
+            .flatten()
+            .map(|types| {
+                let sources: Vec<&str> = self
+                    .index
+                    .files()
+                    .values()
+                    .map(|file| file.data().source.as_ref())
+                    .collect();
+                with_type_aliases(types, &sources)
+            });
         let trait_dispatch_reachable = std::iter::once(owner_name)
             .chain(reaching.iter().copied())
             .any(|name| {

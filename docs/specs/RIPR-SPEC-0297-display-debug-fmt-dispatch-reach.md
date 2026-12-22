@@ -228,7 +228,9 @@ relates in either package.
 Implicit dispatch is not reach for every test (#20090). An owner whose only
 path to a test runs through a trait `fmt` impl (`Display::fmt` calling a
 changed helper) is reached only through formatting. Such a test may supply the
-oracle only when it can run that `fmt`: it names one of the impl self types,
+oracle only when it can run that `fmt`: it names one of the impl self types
+(or a workspace alias of one, `use path::Version as V;` or `type V =
+path::Version;`, followed through alias chains),
 calls an indexed function, test helper or another test, or invokes an opaque
 macro. A same-file test that only formats a plain number names none of these
 and calls nothing the workspace defines, so its assertion is not credited. A
@@ -327,7 +329,8 @@ removes credit; it never raises a class.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:
   `assertion_pins_display_string`.
 - `crates/ripr/src/analysis/classify/transitive_reach.rs`:
-  `fmt_only_dispatch_types` and `OwnerReach::fmt_dispatch_may_run`.
+  `fmt_only_dispatch_types`, `with_type_aliases` and
+  `OwnerReach::fmt_dispatch_may_run`.
 - `crates/ripr/src/analysis/classify/propagation_witness.rs`:
   `format_tail_witness` reads the `write!(f, ..)` tail of a `fmt` owner.
 - `crates/ripr/src/analysis/classifier/evidence.rs`: admits the Display

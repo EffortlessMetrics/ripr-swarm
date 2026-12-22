@@ -164,3 +164,36 @@ fn a_same_file_test_formatting_the_type_keeps_its_credit() -> Result<(), String>
     );
     Ok(())
 }
+
+#[test]
+fn a_same_file_test_naming_the_type_through_an_alias_reads_like_the_plain_name()
+-> Result<(), String> {
+    // #20090 review: `cargo test` shows `formats_big` discriminates the
+    // deletion whether it spells `Version` or an alias of it, so an alias must
+    // not lose the reach that the plain name keeps.
+    let test = |prelude: &str, ty: &str| {
+        format!(
+            "{prelude}
+    #[test]
+    fn formats_big() {{
+        let v = {ty} {{ major: 2000 }};
+        assert_eq!(\"1232000\", format!(\"{{}}\", v));
+    }}
+"
+        )
+    };
+    let plain = deletion_finding(&repo(&test("    use super::*;\n", "Version"))?)?;
+    for (label, prelude) in [
+        ("use .. as", "    use super::Version as V;\n"),
+        ("grouped use .. as", "    use super::{Version as V};\n"),
+        ("type alias", "    type V = super::Version;\n"),
+    ] {
+        let aliased = deletion_finding(&repo(&test(prelude, "V"))?)?;
+        assert_eq!(
+            aliased.class, plain.class,
+            "{label}: {:?} vs {:?}",
+            aliased.related_tests, plain.related_tests
+        );
+    }
+    Ok(())
+}
