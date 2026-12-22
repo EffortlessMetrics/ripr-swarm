@@ -2759,7 +2759,10 @@ fn h_admission_refuses_unformatted_previews_before_the_queue() -> Result<(), Str
     let mutations = [
         in_job(step, "")?,
         in_job(step, &step.replace("cargo fmt --check", "true"))?,
-        in_job(step, &step.replace("cargo fmt --check", "cargo fmt --check || true"))?,
+        in_job(
+            step,
+            &step.replace("cargo fmt --check", "cargo fmt --check || true"),
+        )?,
         in_job(
             step,
             &step.replace("        run:", "        if: false\n        run:"),
@@ -2776,13 +2779,14 @@ fn h_admission_refuses_unformatted_previews_before_the_queue() -> Result<(), Str
             "components: llvm-tools-preview",
         )?,
         // Moved after the policy build.
-        in_job(&format!("{step}\n"), "")?.replacen(
-                "          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue\n        run: cargo run --locked -p xtask -- ci-policy\n",
-                &format!(
-                    "          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue\n        run: cargo run --locked -p xtask -- ci-policy\n\n{step}"
-                ),
-                1,
-            ),
+        {
+            let policy = "          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue\n        run: cargo run --locked -p xtask -- ci-policy\n";
+            let removed = in_job(&format!("{step}\n"), "")?;
+            if removed.matches(policy).count() != 1 {
+                return Err("policy build step not found once in the workflow".to_owned());
+            }
+            removed.replacen(policy, &format!("{policy}\n{step}"), 1)
+        },
     ];
     for mutated in &mutations {
         assert_ne!(mutated, ROUTED);
