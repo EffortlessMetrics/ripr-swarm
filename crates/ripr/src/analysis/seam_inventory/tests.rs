@@ -1,9 +1,12 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_inventory"))]
 #[path = "default_cap_tests.rs"]
 mod default_cap;
 #[path = "moved_tree_store_tests.rs"]
 mod moved_tree_store;
 #[path = "second_stage_budget_tests.rs"]
 mod second_stage_budget;
+#[path = "shared_origin_tests.rs"]
+mod shared_origin;
 
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
@@ -1224,17 +1227,31 @@ pub fn parse(value: &str) -> Result<i32, String> {
     Ok(())
 }
 
+/// The one indexed function of `source`, standing in for a seam's owner.
+fn owner_of(source: &str) -> Result<rust_index::FunctionSummary, String> {
+    let path = PathBuf::from("src/owner.rs");
+    let index = index_from_files(&[(path, source)])?;
+    index
+        .functions()
+        .first()
+        .cloned()
+        .ok_or_else(|| "premise: the owner source indexes one function".to_string())
+}
+
 #[test]
-fn error_variant_discriminator_stores_exact_variant_identity() {
+fn error_variant_discriminator_stores_exact_variant_identity() -> Result<(), String> {
+    let owner = owner_of("pub fn check() -> Result<(), AuthError> { Ok(()) }\n")?;
     assert_eq!(
         required_discriminator_for(
             SeamKind::ErrorVariant,
             "return Err(AuthError::RevokedToken);",
+            &owner,
         ),
         RequiredDiscriminator::ErrorVariant {
             variant: "AuthError::RevokedToken".to_string(),
         }
     );
+    Ok(())
 }
 
 #[test]
@@ -1290,8 +1307,9 @@ pub fn last_code(slot: Option<Result<u32, E>>) -> Result<u32, E> {
     // A closure-local `?` names no owner-level variant: the text stays
     // opaque and downstream variant checks stay fail-closed.
     let closure = "return |c| digit(c).ok_or(CodeError::NotDigit)?";
+    let owner = owner_of("pub fn code() -> Result<u32, CodeError> { Ok(0) }\n")?;
     assert_eq!(
-        required_discriminator_for(SeamKind::ErrorVariant, closure),
+        required_discriminator_for(SeamKind::ErrorVariant, closure, &owner),
         RequiredDiscriminator::ErrorVariant {
             variant: closure.to_string(),
         }
@@ -1300,14 +1318,105 @@ pub fn last_code(slot: Option<Result<u32, E>>) -> Result<u32, E> {
 }
 
 #[test]
-fn unparseable_error_variant_discriminator_stays_fail_closed() {
+fn unparseable_error_variant_discriminator_stays_fail_closed() -> Result<(), String> {
     let expression = "return Err(format!(\"failed: {reason}\"));";
+    let owner = owner_of("pub fn fail() -> Result<(), String> { Ok(()) }\n")?;
     assert_eq!(
-        required_discriminator_for(SeamKind::ErrorVariant, expression),
+        required_discriminator_for(SeamKind::ErrorVariant, expression, &owner),
         RequiredDiscriminator::ErrorVariant {
             variant: expression.to_string(),
         }
     );
+    Ok(())
+}
+
+/// #6915: `?` converts the `ok_or` variant through `From` when the owner
+/// returns another error type, so the variant is not what the owner returns
+/// and the seam's identity stays opaque, as diff mode's error-path sink does.
+/// An enum of the same name in another module is another type too.
+#[test]
+fn ok_or_question_mark_variant_of_another_error_type_stays_opaque() -> Result<(), String> {
+    let path = PathBuf::from("src/conv.rs");
+    let source = r#"
+pub enum Inner {
+    Bad,
+}
+
+pub enum Outer {
+    Missing,
+}
+
+impl From<Inner> for Outer {
+    fn from(_: Inner) -> Self {
+        Outer::Missing
+    }
+}
+
+pub mod other {
+    pub enum Outer {
+        Missing,
+    }
+}
+
+pub fn converted(slot: Option<Result<u32, Outer>>) -> Result<u32, Outer> {
+    slot.ok_or(Inner::Bad)?
+}
+
+pub fn same(slot: Option<Result<u32, Outer>>) -> Result<u32, Outer> {
+    slot.ok_or(Outer::Missing)?
+}
+
+pub fn elsewhere(slot: Option<Result<u32, Outer>>) -> Result<u32, Outer> {
+    slot.ok_or(other::Outer::Missing)?
+}
+"#;
+    let index = index_from_files(&[(path.clone(), source)])?;
+    let seams = inventory_seams_from_index(&[path], &index);
+    let variant_of = |owner: &str| -> Result<RequiredDiscriminator, String> {
+        seams
+            .iter()
+            .find(|seam| {
+                seam.kind() == SeamKind::ErrorVariant
+                    && seam.owner().ends_with(&format!("::{owner}"))
+            })
+            .map(|seam| seam.required_discriminator().clone())
+            .ok_or_else(|| {
+                format!(
+                    "premise: an ok_or ErrorVariant seam in `{owner}`, got {:?}",
+                    seams
+                        .iter()
+                        .map(|seam| format!(
+                            "{}:{}:{}",
+                            seam.owner(),
+                            seam.kind().as_str(),
+                            seam.expression()
+                        ))
+                        .collect::<Vec<_>>()
+                )
+            })
+    };
+    assert_eq!(
+        variant_of("converted")?,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "slot.ok_or(Inner::Bad)?".to_string(),
+        },
+        "a From-converted variant is not the owner's returned error"
+    );
+    assert_eq!(
+        variant_of("same")?,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "Outer::Missing".to_string(),
+        },
+        "the owner's own error enum keeps the variant identity"
+    );
+    assert_eq!(
+        variant_of("elsewhere")?,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "slot.ok_or(other::Outer::Missing)?".to_string(),
+        },
+        "a same-named enum in another module is another type"
+    );
+    Ok(())
 }
 
 #[test]
@@ -3585,6 +3694,96 @@ fn reuse_treats_bom_only_changed_file_as_current() -> Result<(), String> {
     Ok(())
 }
 
+/// #18343: the repair route classifies only the seams one owner holds. Those
+/// entries equal their whole-file entries, the other owners' seams get no
+/// evidence pass, and the returned count is the whole file's.
+#[test]
+fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Result<(), String> {
+    let root = make_tempdir("filtered-in-file")?;
+    write_file(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"filtered18343\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub fn discount(total: i32) -> i32 {\n    if total >= 100 { total / 10 } else { 0 }\n}\n\npub fn fee(total: i32) -> i32 {\n    if total > 5 { total + 1 } else { total }\n}\n\npub fn waived(total: i32) -> bool {\n    total == 0\n}\n",
+    )?;
+    write_file(
+        &root.join("tests/it.rs"),
+        "use filtered18343::{discount, fee, waived};\n\n#[test]\nfn integration() {\n    assert_eq!(discount(50), 0);\n    assert_eq!(fee(6), 7);\n    assert!(waived(0));\n}\n",
+    )?;
+    let config = RiprConfig::default();
+    let lib = PathBuf::from("src/lib.rs");
+    let evidence = vec![PathBuf::from("tests/it.rs")];
+    let whole =
+        classify_seams_in_file_with_shared_index(&root, &config, &lib, &evidence, &mut None)?;
+    let owners = whole
+        .iter()
+        .map(|entry| entry.seam.owner().to_string())
+        .collect::<BTreeSet<_>>();
+    let Some(kept_owner) = owners.iter().find(|owner| owner.ends_with("fee")).cloned() else {
+        return Err(format!(
+            "the fixture must hold a `fee` seam, got owners {owners:?}"
+        ));
+    };
+    if owners.len() < 2 {
+        return Err(format!(
+            "the fixture must hold several owners, got {owners:?}"
+        ));
+    }
+    let entry_text = |entries: &[ClassifiedSeam]| {
+        entries
+            .iter()
+            .map(|entry| format!("{entry:?}"))
+            .collect::<Vec<_>>()
+    };
+    let whole_kept = whole
+        .iter()
+        .filter(|entry| entry.seam.owner() == kept_owner)
+        .collect::<Vec<_>>();
+    let before =
+        crate::analysis::test_grip_evidence::EVIDENCE_SEAMS_EVALUATED.with(std::cell::Cell::get);
+    let (kept, seams_in_file) = classify_seams_in_file_with_shared_index_where(
+        &root,
+        &config,
+        &lib,
+        &evidence,
+        &mut None,
+        &|seams| {
+            seams
+                .iter()
+                .map(|seam| seam.owner() == kept_owner)
+                .collect()
+        },
+    )?;
+    let evaluated = crate::analysis::test_grip_evidence::EVIDENCE_SEAMS_EVALUATED
+        .with(std::cell::Cell::get)
+        - before;
+    let _ = std::fs::remove_dir_all(&root);
+    if seams_in_file != whole.len() {
+        return Err(format!(
+            "the count must be the whole file's: {seams_in_file} vs {}",
+            whole.len()
+        ));
+    }
+    if kept.is_empty() || evaluated != kept.len() || kept.len() >= whole.len() {
+        return Err(format!(
+            "only the kept owner's seams get evidence: evaluated {evaluated}, kept {}, whole {}",
+            kept.len(),
+            whole.len()
+        ));
+    }
+    if entry_text(&kept)
+        != whole_kept
+            .iter()
+            .map(|entry| format!("{entry:?}"))
+            .collect::<Vec<_>>()
+    {
+        return Err("kept entries must equal their whole-file entries".into());
+    }
+    Ok(())
+}
+
 /// #8547: one shared bounded seam index serves both check routes:
 /// classification populates it once, and the seam-shape consumer
 /// reuses it instead of building a second index, with results
@@ -3866,6 +4065,36 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
     if preparations != 1 {
         return Err(format!(
             "a lookup after the scope must prepare its own workspace, got {preparations}"
+        ));
+    }
+
+    // A nested scope joins the open one and leaves its preparation in place
+    // for the rest of the outer body. The corpus edit first makes every
+    // lookup below miss the earlier results.
+    write_file(
+        &root.join("tests/nested.rs"),
+        "use sharedprep::fees;\n\n#[test]\nfn nested() {\n    assert!(fees::waived(0));\n}\n",
+    )?;
+    let (nested, preparations) = diff_scoped_preparation_probe::observe(|| {
+        with_shared_complete_preparation(|| {
+            inventory_file_guidance_at_with_config(&root, &config, &lib)?;
+            with_shared_complete_preparation(|| {
+                inventory_file_guidance_at_with_config(&root, &config, &fees)
+            })?;
+            // A different identity than the nested lookup, so it misses the
+            // result store and must read the outer slot.
+            inventory_diff_scoped_seam_at_with_config(
+                &root,
+                &config,
+                std::slice::from_ref(&fees),
+                &first_fee_id,
+            )
+        })
+    });
+    nested?;
+    if preparations != 1 {
+        return Err(format!(
+            "a nested scope must keep the outer preparation, got {preparations}"
         ));
     }
 
@@ -5961,11 +6190,16 @@ fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), Str
     // chmod bumps ctime, so the stat witness no longer matches the
     // stored mapping even though the bytes are identical: the fast
     // path must decline rather than pair the key with a corpus no
-    // stored fingerprint witnesses (issue #3848).
+    // stored fingerprint witnesses (issue #3848). Whether the real
+    // chmod moves the real ctime depends on filesystem granularity
+    // (#18023), so the movement is injected into the witness instead.
     let source = root.join("src/lib.rs");
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000))
         .map_err(|err| format!("revoke source permissions: {err}"))?;
-    let outcome = try_no_impact_fast_path(&root, &config, &changed, &[]);
+    let outcome = {
+        let _ctime_moved = crate::analysis::seam_cache::ctime_skew_tests::apply(1);
+        try_no_impact_fast_path(&root, &config, &changed, &[])
+    };
     // Restore before asserting so the temp dir cleans up.
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644))
         .map_err(|err| format!("restore source permissions: {err}"))?;
@@ -5982,6 +6216,33 @@ fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), Str
             "permission-only change must decline, not error: {error}"
         )),
     }?;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// Negative control for the permission-only test: with an unmoved witness the
+/// same warm corpus takes the fast path, so the decline above is caused by the
+/// injected ctime movement alone. A fast path that accepted a moved ctime would
+/// fail the declining test; one that declined an unmoved witness fails here.
+#[cfg(unix)]
+#[test]
+fn no_impact_unmoved_ctime_witness_takes_fast_path_control() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let root = make_tempdir("no-impact-ctime-control")?;
+    no_impact_layout(&root)?;
+    let config = RiprConfig::default();
+    let changed = vec![PathBuf::from("docs/notes.md")];
+    workspace_cache_key_at_with_config(&root, &config)?;
+    let outcome = try_no_impact_fast_path(&root, &config, &changed, &[])?;
+    match outcome {
+        NoImpactOutcome::Fast(_) => {}
+        NoImpactOutcome::Declined(reason) => {
+            return Err(format!(
+                "unmoved witness must take the fast path, got fallback {}",
+                reason.as_str()
+            ));
+        }
+    }
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
@@ -8929,8 +9190,11 @@ pub fn check_b(x: i32) -> bool { x < 0 }
 
 #[test]
 fn built_in_inventory_default_is_the_product_cap_without_a_pilot_guard() {
-    // No lib test holds `PilotInventoryDefault`, so non-pilot callers keep
-    // the product default; an explicit value still wins and is configured.
+    // With no pilot guard held, non-pilot callers keep the product default;
+    // an explicit value still wins and is configured. Sibling lib tests do
+    // hold `PilotInventoryDefault` (the guard tests below), so read under the
+    // mutator lock: while it is free the cap is the restored base.
+    let _no_pilot_guard = hold_seam_limit_mutators();
     if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_none() {
         assert_eq!(
             repo_exposure_seam_limit(),
@@ -9128,6 +9392,7 @@ fn apply_pilot_seam_budget_inner_truncates_when_above_limit() -> Result<(), Stri
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: SeamGripClass::Ungripped,
         }
@@ -9212,6 +9477,7 @@ fn apply_pilot_seam_budget_inner_returns_none_when_at_or_below_limit() {
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: SeamGripClass::Ungripped,
         }
@@ -9435,7 +9701,6 @@ pub struct Alpha;
 impl Alpha { pub fn new() -> Self { Self } }
 pub struct Beta;
 impl Beta { pub fn new() -> Self { Self } }
-use std::collections::BTreeMap;
 #[test] fn selected() {
     let previous = BTreeMap::<usize, usize>::new();
     let plan = diagnostic_refresh_plan();
@@ -9508,6 +9773,7 @@ pub fn diagnostic_refresh_plan() -> Plan {
         &format!(
             r#"
 use super::{module}::{{diagnostic_refresh_plan}};
+use std::collections::BTreeMap;
 #[test] fn selected() {{
     let plan = diagnostic_refresh_plan();
     assert!(plan.published_payload_bytes > 0);

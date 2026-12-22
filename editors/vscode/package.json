@@ -105,7 +105,7 @@
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.4",
     "@types/vscode": "~1.91.0",
     "@vscode/test-electron": "^2.4.1",
     "@vscode/vsce": "^4.1.1",
@@ -122,6 +122,7 @@
       }
     },
     "mocha": {
+      "glob": "14.0.6",
       "serialize-javascript": "^7.0.5"
     },
     "vscode-languageclient": {
@@ -220,7 +221,7 @@
         "ripr.seamDiagnostics": {
           "type": "boolean",
           "default": true,
-          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed.",
+          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed. Takes effect only when ripr.diagnosticProfile is set to full, and runs on \"ripr: Refresh Full Analysis\" rather than on open or save.",
           "scope": "resource"
         },
         "ripr.diagnosticProfile": {
@@ -542,10 +543,6 @@
         },
         {
           "command": "ripr.openReport",
-          "when": "false"
-        },
-        {
-          "command": "ripr.showTopLimitation",
           "when": "false"
         },
         {

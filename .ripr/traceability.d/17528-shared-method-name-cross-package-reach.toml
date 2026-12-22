@@ -1,0 +1,27 @@
+# Another workspace member's integration test calling a method on a receiver
+# typed as the owner's type, when the method's name is shared with another
+# type (#17528 shared-name form).
+[[extend]]
+id = "RIPR-SPEC-0407"
+tests = [
+  "crates/ripr/tests/cross_crate_reach.rs::a_dependent_members_typed_receiver_call_reaches_the_owner_when_the_method_name_is_shared",
+  "crates/ripr/tests/cross_crate_reach.rs::a_dependent_members_call_on_the_other_type_of_a_shared_method_name_does_not_reach_the_owner",
+  "crates/ripr/tests/cross_crate_reach.rs::a_shared_method_name_is_not_reached_through_a_same_named_type_of_another_crate",
+  "crates/ripr/tests/cross_crate_reach.rs::a_shared_method_name_needs_a_callable_manifest_edge_to_the_owners_package",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/typed_dependency_receiver.rs",
+]
+fixtures = [
+  "fixtures/rust_cross_package_shared_method_typed_receiver",
+  "fixtures/rust_cross_package_shared_method_other_receiver",
+  "fixtures/evidence-promotion-honesty-corpus/cases/rust_cross_package_shared_method_typed_receiver.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/rust_cross_package_shared_method_other_receiver.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/evidence-promotion-honesty-corpus/cases/rust_cross_package_shared_method_typed_receiver.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/rust_cross_package_shared_method_other_receiver.json",
+]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the strip-side and `round`-digits gate (#16203): the edit is
 //! discriminated only by an argument the two versions treat differently.
 
@@ -1254,4 +1255,33 @@ fn a_parametrized_dict_keeps_a_get_fallback_change_exposed() -> Result<(), Strin
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
+}
+
+#[test]
+fn a_dropped_next_default_is_one_call_variant() {
+    for new in ["next(t3)", "next(t3, )"] {
+        assert!(
+            matches!(
+                call_variant("    next(t3, None)", &format!("    {new}")),
+                Some(CallVariant::NextDefault { .. })
+            ),
+            "{new}"
+        );
+    }
+    // A default that is computed, a changed default and another name are not
+    // the dropped-default shape.
+    for (old, new) in [
+        ("next(t3, f())", "next(t3)"),
+        ("next(t3, None)", "next(t3, 0)"),
+        ("next(t3, None)", "next(t2)"),
+        ("x = next(t3, None)", "x = next(t3)"),
+    ] {
+        assert!(
+            !matches!(
+                call_variant(old, new),
+                Some(CallVariant::NextDefault { .. })
+            ),
+            "{old} -> {new}"
+        );
+    }
 }
