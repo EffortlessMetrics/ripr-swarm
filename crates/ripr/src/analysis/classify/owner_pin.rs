@@ -10435,36 +10435,52 @@ fn int_guard_owner_established(owner: &FunctionSummary, index: &RustIndex) -> bo
 
 /// Whether the owner-level declaration checks of the reading `change` uses
 /// hold; the integer reading has none beyond its own rules.
+/// RIPR-SPEC-0197 (#19534 residual): whether the rebuilt-parameter-equality
+/// reading of `owner` may credit a pin. The admitted rebuild spells
+/// `String`, `char` and `chars`, so beside the plain `&str` checks the file
+/// must bind neither name (a declared or imported `String`/`char`, or a
+/// module named `char`, could make the rebuild or `char::is_whitespace`
+/// mean something else). The tail is never evaluated, so the check is the
+/// `&str` one plus these two names.
+fn param_eq_owner_established(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    str_guard_owner_established(owner, index)
+        && index.files().get(&owner.file).is_some_and(|facts| {
+            ["String", "char"]
+                .iter()
+                .all(|name| !source_binds_type_name(&facts.source, name))
+                && !source_declares_module_named(&facts.source, "char")
+        })
+}
+
+/// Whether `source` declares `mod <name>` (which `source_binds_type_name`'s
+/// type keywords do not cover).
+fn source_declares_module_named(source: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    whole_word_offsets(&masked, name).into_iter().any(|offset| {
+        masked[..offset]
+            .strip_suffix("r#")
+            .unwrap_or(&masked[..offset])
+            .trim_end()
+            .ends_with("mod")
+    })
+}
+
 fn guard_owner_established(
     change: &super::owner_value::ClosedChange,
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    if change.reads_strings() {
+    // A rebuilt owner (the equality and the length reading alike) owes the
+    // rebuilt gate: it refuses a file binding `String` or `char`.
+    if change.reads_param_eq() || change.reads_rebuilt() {
+        param_eq_owner_established(owner, index)
+    } else if change.reads_strings() {
         str_guard_owner_established(owner, index)
-            && (!change.reads_len_guards() || len_guard_owner_established(owner, index))
     } else if change.reads_int_guards() {
         int_guard_owner_established(owner, index)
     } else {
         true
     }
-}
-
-/// #19534 len-guard reading: the rebuild spells `String` and
-/// `char::is_whitespace`, and the guard reads `String::len`, so the owner's
-/// file may bind neither `String` nor `char` as a type (a local type or an
-/// import under that name could make the rebuild or the length another
-/// value). The `&str` reading's own `str` gate is the caller's.
-fn len_guard_owner_established(owner: &FunctionSummary, index: &RustIndex) -> bool {
-    index.files().get(&owner.file).is_some_and(|facts| {
-        let masked = mask_comments_and_strings(&facts.source);
-        ["String", "char"].iter().all(|name| {
-            !source_binds_type_name(&facts.source, name)
-                && !whole_word_offsets(&masked, name)
-                    .into_iter()
-                    .any(|offset| masked[..offset].trim_end().ends_with("mod"))
-        })
-    })
 }
 
 /// Read the complete source declaration: indexed body slices start at `fn`

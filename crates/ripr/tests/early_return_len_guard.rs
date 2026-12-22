@@ -6,7 +6,7 @@
 //! (so the guard is taken in both versions) and the pin tells the two
 //! returned literals apart. Every other shape keeps the reading it had
 //! before the rule. Distinct from the rebuilt-parameter equality guard
-//! (`if a == b`), which this file pins as an uncredited control.
+//! (`if a == b`), which this file pins with a call that does not take it.
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -199,7 +199,8 @@ fn shapes_outside_the_rule_stay_below_exposed() {
         "assert_delta!(sorensen_dice(\"a\", \"abc\"), 0.0, 1.0);",
     );
     assert_ne!(wide, Ok(ExposureClass::Exposed), "wide delta: {wide:?}");
-    // The equality guard is a different lane: not credited by this rule.
+    // The equality guard is a different lane (credited there for equal
+    // rebuilt contents): a call that does not take it earns no credit here.
     let eq_owner = |early: &str| {
         format!(
             "pub fn sorensen_dice(a: &str, b: &str) -> f64 {{
@@ -217,7 +218,7 @@ fn shapes_outside_the_rule_stay_below_exposed() {
         &eq_owner("1.0"),
         &eq_owner("0.99"),
         "",
-        "assert_eq!(sorensen_dice(\"a\", \"a\"), 1.0);",
+        "assert_eq!(sorensen_dice(\"a\", \"abc\"), 1.0);",
     );
     assert_ne!(eq, Ok(ExposureClass::Exposed), "param-eq guard: {eq:?}");
 }

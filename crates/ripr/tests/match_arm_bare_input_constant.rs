@@ -712,6 +712,149 @@ fn a_variant_imported_by_an_inline_parent_keeps_its_reading() -> Result<(), Stri
     )
 }
 
+/// One inline `outer` module text holding `import`, its own `Kind`/`pick`
+/// and a mounted `mod tests;`, as a crate-root body.
+fn inline_outer_root(import: &str) -> String {
+    format!(
+        "pub mod consts;\npub mod outer {{\n    {import}\n    pub enum Kind {{\n        Alpha,\n        Beta,\n    }}\n    pub fn pick(k: Kind) -> u32 {{\n        match k {{\n            Kind::Alpha => 1,\n            Kind::Beta => 7,\n        }}\n    }}\n    #[cfg(test)]\n    mod tests;\n}}\n"
+    )
+}
+
+/// The changed arm's classes when both `src/lib.rs` and `src/main.rs`
+/// declare the inline `outer` layout above (so both name
+/// `src/outer/tests.rs`), with the given import in each root's `outer`.
+fn duplicate_inline_parent_classes(
+    lib_import: &str,
+    main_import: &str,
+    expected: u32,
+) -> Result<Vec<String>, String> {
+    let lib = inline_outer_root(lib_import);
+    let at = lib
+        .lines()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lib.lines().count();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lib.lines().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    // The other root declares the same layout and a binding for the name,
+    // but no second `pick`: the changed owner lives only in the library.
+    let main_kind = if main_import.contains("Kind") {
+        "    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n"
+    } else {
+        ""
+    };
+    let main = format!(
+        "pub mod consts;\npub mod outer {{\n    {main_import}\n{main_kind}    #[cfg(test)]\n    mod tests;\n}}\nfn main() {{}}\n"
+    );
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[
+            ("src/consts.rs", consts),
+            ("src/main.rs", &main),
+            ("src/outer/tests.rs", &tests),
+        ],
+    )
+}
+
+/// #20074: the same inline layout under both the `lib.rs` and `main.rs`
+/// roots, with differing parent scopes, establishes no single parent.
+/// A parent-bound constant in the library root must not read `exposed`
+/// through the other root's layout, and a constant in the other root
+/// must not be credited against a variant test in the library either:
+/// ambiguous duplicate layouts do not credit the bare input as the
+/// variant. On the base both shapes read `exposed`.
+#[test]
+fn a_duplicate_lib_main_inline_layout_does_not_credit_the_variant() -> Result<(), String> {
+    assert_not_exposed(
+        "duplicate lib/main, library parent binds the constant",
+        &duplicate_inline_parent_classes("use crate::consts::Beta;", "use self::Kind::*;", 1)?,
+    )?;
+    assert_not_exposed(
+        "duplicate lib/main, other root binds the constant",
+        &duplicate_inline_parent_classes("use self::Kind::*;", "use crate::consts::Beta;", 7)?,
+    )
+}
+
+/// #20074 control: the same duplicate layout whose immediate parent
+/// scopes agree keeps that parent's reading, and a single-root layout
+/// keeps `exposed` for a variant input (the existing inline-parent
+/// variant test covers the single-root case too).
+#[test]
+fn an_agreeing_duplicate_lib_main_inline_layout_keeps_its_reading() -> Result<(), String> {
+    assert_exposed(
+        "agreeing duplicate lib/main, variant parent",
+        &duplicate_inline_parent_classes("use self::Kind::*;", "use self::Kind::*;", 7)?,
+    )?;
+    assert_not_exposed(
+        "agreeing duplicate lib/main, constant parent",
+        &duplicate_inline_parent_classes(
+            "use crate::consts::Beta;",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+/// #20074 review probe: duplicate roots whose immediate `outer` scopes
+/// agree but whose crate-root scopes differ. `outer` globs `super::*`, so
+/// the root scope is on the binding chain; only the binary root binds
+/// `Beta` there. No single parent chain is established, so the bare input
+/// must not be credited as the variant.
+#[test]
+fn a_duplicate_layout_with_differing_ancestor_scopes_does_not_credit() -> Result<(), String> {
+    let outer = "    use super::*;\n    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n";
+    let lib = format!(
+        "pub mod consts;\npub mod outer {{\n{outer}    pub fn pick(k: Kind) -> u32 {{\n        match k {{\n            Kind::Alpha => 1,\n            Kind::Beta => 7,\n        }}\n    }}\n    #[cfg(test)]\n    mod tests;\n}}\n"
+    );
+    let at = lib
+        .lines()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lib.lines().count();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lib.lines().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let main = format!(
+        "use crate::consts::Beta;\npub mod consts;\npub mod outer {{\n{outer}    #[cfg(test)]\n    mod tests;\n}}\nfn main() {{}}\n"
+    );
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[
+            ("src/consts.rs", consts),
+            ("src/main.rs", &main),
+            ("src/outer/tests.rs", tests),
+        ],
+    )?;
+    assert_not_exposed("duplicate layout, differing ancestor scopes", &classes)
+}
+
 /// #19659 review: importing the library root itself (`use ::core;`) does not
 /// rebind it, so a glob rooted there stays exempt.
 #[test]

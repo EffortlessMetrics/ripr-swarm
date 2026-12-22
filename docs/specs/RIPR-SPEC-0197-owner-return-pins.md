@@ -3475,7 +3475,7 @@ this reading, are in `crates/ripr/tests/early_return_int_guard.rs`; fixture
 A residual of the `&str` reading above: strsim's `sorensen_dice` first
 rebuilds both parameters and only then guards on their lengths, so neither
 the emptiness reading (the guard is not `is_empty()`) nor the
-rebuilt-parameter equality guard queued separately (the guard is not
+rebuilt-parameter equality guard landed separately (the guard is not
 `a == b`) reads it. This reading extends the same `&str` owner, the same
 per-call rule and the same opaque tail with one more condition form:
 
@@ -3522,8 +3522,8 @@ The reading is the `&str` reading with these additions:
   tells those literals apart. Reaching the opaque tail is no evidence.
 
 The owner's declaration checks are the `&str` reading's, and the file may
-additionally bind neither `String` nor `char` as a type or module: the
-rebuild spells both, and a local type, import or module under either name
+additionally bind neither `String` nor `char` (nor declare a module named `char`): the
+rebuild spells both, and a local type or import under either name
 could make the rebuild or its length another value.
 
 Controls that keep their earlier reading are in
@@ -3619,6 +3619,51 @@ refused by code but have no control row. Controls, with the class each read
 before this reading, are in `crates/ripr/tests/early_return_tolerance_macro.rs`;
 fixture `rust_tolerance_macro_early_return_exposed` is the corpus case, and the
 `math_wide_delta_accepts_both` row pins a delta that accepts both versions.
+
+#### Rebuilt-parameter equality guards on the closed guard route (#19534 residual)
+
+strsim's `sorensen_dice` guards its early return on the equality of its two
+parameters after both are rebuilt by one whitespace-stripping `let`:
+
+```rust
+pub fn sorensen_dice(a: &str, b: &str) -> f64 {
+    let a: String = a.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    if a == b {
+        return 1.0;
+    }
+    // ...
+}
+```
+
+The `&str` reading above admits this one shape as a guard alongside the
+`is_empty()` guards. Before any guard, each parameter may be rebuilt by
+exactly that `let` (the bound name and the receiver the same parameter, at
+most one rebuild per parameter; the closure variable may have any one name,
+used in both places). A guard `if p == q { return LIT; }` with `p` and `q`
+distinct parameters that are both so rebuilt is then read from the pinned
+call's plain string-literal contents: each literal is rebuilt by dropping
+its `char::is_whitespace` characters (the same std predicate the owner
+spells), and the guard holds exactly when the rebuilt values are equal.
+Identical literals therefore always take the guard, and literals that
+differ only in whitespace (including `sorensen_dice("apple event",
+"apple    event")`, pinned at `1.0` by the real test) do too. The exact-pin
+and tolerance-macro decisions above then run unchanged over the two
+versions' returned literals. A call the guard does not take reaches the
+opaque tail and gives no evidence, so a distinct-literal pin never credits
+the changed early return, and a non-literal argument is not read.
+
+Every part fails closed: a statement before the rebuilds, any other `let`,
+a guard over an unrebuilt or self-compared parameter, and any other guard
+shape after the rebuilds keep the owner's earlier reading. The owner gate
+is the `&str` one plus a refusal when the owner's file binds `String` or
+`char` (declared, imported, or, for `char`, declared as a module), which
+could give the rebuild or `char::is_whitespace` another meaning. Recorded
+limit: a macro that expands to a `String`/`char` binding is not scanned
+for, the same residual the sibling guard readings record. Controls, with
+the classes they read before this reading, are in
+`crates/ripr/tests/early_return_param_eq_guard.rs` and the unit rows are in
+`crates/ripr/src/analysis/classify/owner_value/param_eq_tests.rs`.
 
 ### Manifest-rebound standard assertion roots (#10150)
 
@@ -4622,6 +4667,11 @@ assertions. This repair shares the existing callback without that larger migrati
     and a `let` bound to a `todo!()` or `unimplemented!()` placeholder that a
     later statement reads keeps the unfilled-placeholder reading
     (RIPR-SPEC-0231). Pins inside a plain block before its exit still run. A
+    free helper whose every path exits or calls itself again
+    (`if n == 0 { exit(0) } else { halt(n - 1) }`) ends the run too, while a
+    recursive helper with a path that returns or yields a value, an `impl`
+    function calling a free function of its own name, and a call of a
+    nested item that shadows the helper's name do not (#19988). A
     `?` or `return` inside a macro argument of a helper leaves it, so such a
     helper is no longer read as exiting, unless the outermost macro argument
     holds a closure-like token (`|`, `||`, `move`, `async`, `fn`, `static`)
