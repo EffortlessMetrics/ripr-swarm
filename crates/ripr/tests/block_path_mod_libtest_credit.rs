@@ -539,6 +539,45 @@ fn block_in_an_unindexed_included_fragment_is_withheld() -> Result<(), String> {
     ])
 }
 
+/// #20044: a fragment with a byte-order mark still loads its block's target
+/// (rustc drops the mark), so the target's tests stay withheld.
+#[test]
+fn block_in_an_unindexed_fragment_with_a_byte_order_mark_is_withheld() -> Result<(), String> {
+    assert_withheld(&[
+        ("tests/b.rs", &format!("include!(\"frag.inc\");\n{WEAK}")),
+        (
+            "tests/frag.inc",
+            &format!("\u{feff}{}", block("h/c.rs", "cc")),
+        ),
+        ("tests/h/c.rs", STRONG),
+    ])
+}
+
+/// #20044: an includer loaded by `#[path]` owns its directory, so the inline
+/// module `m` of its fragment lives in `inc/m/` and the block's `x.rs` is
+/// `tests/inc/m/x.rs`, the only place rustc finds it. `cargo test` runs only
+/// `weak`, and a mention of the name (`mod x {}`, `"x.rs"`) must not keep the
+/// target's tests credited.
+#[test]
+fn nested_block_in_a_fragment_of_a_path_loaded_includer_is_withheld() -> Result<(), String> {
+    for other in ["", "mod x {}\n", "const NAME: &str = \"x.rs\";\n"] {
+        let b = format!("#[path = \"inc/b2.rs\"]\nmod b2;\n{other}{WEAK}");
+        let repo = repo(&[
+            ("tests/b.rs", &b),
+            ("tests/inc/b2.rs", "include!(\"frag.inc\");\n"),
+            (
+                "tests/inc/frag.inc",
+                "mod m {\n    fn f() {\n        #[path = \"x.rs\"]\n        mod y;\n    }\n}\n",
+            ),
+            ("tests/inc/m/x.rs", STRONG),
+        ])?;
+        let finding = gate_finding(&repo)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{other}");
+        assert_no_related_oracle(&finding);
+    }
+    Ok(())
+}
+
 /// #20044 control: an item-level `#[path] mod` in the same fragment is a
 /// module of the test target, whose tests `cargo test` runs.
 #[test]

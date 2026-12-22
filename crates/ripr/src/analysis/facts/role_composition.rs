@@ -1442,11 +1442,14 @@ fn resolved_module_edges(
                     .collect()
             } else {
                 // An includer that declares no module of its own has no
-                // anchors yet: it owns its directory when it is a crate root
-                // or a `mod.rs`/`lib.rs`/`main.rs`, else its stem directory.
+                // anchors yet: it owns its directory on the same terms as
+                // `module_directory_anchors` (a `#[path]` or `include!`
+                // target, a crate root or a `mod.rs`/`lib.rs`/`main.rs`),
+                // else its stem directory.
                 let mut own_directory = || {
                     let file_name = includer.file_name().and_then(|name| name.to_str());
-                    if matches!(file_name, Some("mod.rs" | "lib.rs" | "main.rs"))
+                    if containing_directory_files.contains(&includer)
+                        || matches!(file_name, Some("mod.rs" | "lib.rs" | "main.rs"))
                         || fragment_crate_roots.is_crate_root(workspace_root, &includer)
                     {
                         directory_of(&includer)
@@ -1638,14 +1641,24 @@ fn unindexed_include_fragments(index: &RustIndex) -> Vec<(PathBuf, usize, PathBu
 }
 
 /// The text of an unindexed `include!` fragment, or `None` when it cannot be
-/// read, is too large or is not UTF-8.
+/// read, is too large or is not UTF-8. It reads the bytes the module files
+/// are read from (`HEAD` for a dirty path under `--committed`) and drops a
+/// leading byte-order mark, as rustc does.
 fn read_fragment(workspace_root: &Path, fragment: &Path) -> Option<String> {
-    let path = workspace_root.join(fragment);
-    let metadata = std::fs::metadata(&path).ok()?;
+    let metadata = std::fs::metadata(workspace_root.join(fragment)).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_UNINDEXED_FRAGMENT_BYTES {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    let bytes =
+        crate::analysis::committed_source::read_source_bytes(workspace_root, fragment).ok()??;
+    if bytes.len() as u64 > MAX_UNINDEXED_FRAGMENT_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    Some(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    })
 }
 
 /// The module name of a `mod <name>;` declaration text.
