@@ -10472,7 +10472,7 @@ fn guard_owner_established(
 ) -> bool {
     // A rebuilt owner (the equality and the length reading alike) owes the
     // rebuilt gate: it refuses a file binding `String` or `char`.
-    if change.reads_param_eq() || change.reads_rebuilt() {
+    if change.reads_param_eq() || change.reads_len_guards() || change.reads_rebuilt() {
         param_eq_owner_established(owner, index)
     } else if change.reads_strings() {
         str_guard_owner_established(owner, index)
