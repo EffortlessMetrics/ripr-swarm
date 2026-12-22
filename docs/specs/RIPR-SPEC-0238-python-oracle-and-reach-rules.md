@@ -977,7 +977,12 @@ or on an instance bound to it. A class name that the test module binds again
 (`Stats = Other` after the import), or a module whose bindings cannot be
 enumerated (a star import, a `globals()` write), supplies no such binding for
 a local, `setUp` or fixture receiver. A same-named call can
-remain a related row without a runnable repair target (#11058).
+remain a related row without a runnable repair target (#11058). When every
+related test of a method owner is such a row, the next step does not ask to
+strengthen "the existing related test": it says ripr cannot tie the related test's call to
+the changed class (another receiver, or a test module whose bindings cannot be
+enumerated) and asks for a test
+that calls the owner's qualified name on its own class (#19943).
 
 For that repair target only, the receiver may also be a declared or derived
 binding: a local annotated once with the class (`t: Target = ...`), a module
@@ -1538,7 +1543,14 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    that is the name or not a string constant (`c.__dict__.update(add=f)`),
    and `.setdefault(...)` whose first argument is the name or not a string
    constant (#19495). A replacement made inside a
-   fixture or helper the test calls is not read. A test body that cannot
+   helper the test calls is read the same way: each module-level function
+   the test calls by bare name and each method of the test's own class it
+   calls through `self.`, followed through those helpers' own such calls (at
+   most 16), is parsed like the test body, and every definition of a twice
+   defined name counts. The method-result credit
+   (`strong_oracle_observes_owner_method_result`) uses the same reading
+   (#19495). A helper imported from another module is not followed, and a
+   fixture's own replacement is decided by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
    line with several targets keeps its credit when any of their fields
