@@ -342,6 +342,75 @@ the table to an unknown function withholds the relation. The report groups the
 dynamic registrations at the helper call line and leaves their oracle strength
 unknown.
 
+A call of such a helper is read through the helper's registrations when the
+call itself shows they run (#19086). Each registration is then read as written
+for the imported function the call passes, at its own line and with its own
+assertions, and no longer counts as an unindexed test. All of the following
+must hold; otherwise the call keeps the #18542 relation above:
+
+- the table argument is a literal with an entry written out: an array with at
+  least one element that is not a spread and with no hole (a hole is an
+  `undefined` row, on which the loop body throws), or an object with at least
+  one plain, non-computed property other than `__proto__`. A spread or a
+  computed key beside it can add entries, never remove that one. The table
+  names only globals and other imports: not the function passed, nothing of
+  Vitest's (`expect.anything()`), no local of the file;
+- every other argument of the call is a string, number or boolean literal or a
+  template without substitutions;
+- the helper holds nothing ahead of `describe` except, at most,
+  `if (!Array.isArray(T)) { T = Object.entries(T).map((e) => ...); }` whose
+  arrow has an expression body that names nothing but its one parameter, and
+  the file leaves `Object` alone (Rule 21b's screen). An object table needs
+  that statement;
+- the `describe` callback holds only declarations without an initializer ahead
+  of the loop, the loop is `for (const row of T)` or `for (let row of T)`, and
+  its body holds only `const` / `let` declarations and registrations, none of
+  which can leave the loop early. A header that takes each row apart
+  (`for (const [input, expected] of T)`) needs an array table whose rows are
+  all written out and fit the pattern, as Rule 21b reads them: a row it cannot
+  take apart throws while the file is collected, and nothing registers;
+- the function parameter is named nowhere in the file except as the callee of
+  the calls inside the registration callbacks, and the helper does not name
+  the import, so no expected value is computed from the function under test
+  outside the registration;
+- the file binds the imported function's name exactly once, and likewise each
+  import the registration reads (`expect`), so no local of the helper can be
+  read as the import;
+- the registration's title assigns nothing;
+- every call of the parameter inside the registration callback sits on one
+  line and is at least as long as the import's name. The reading replaces the
+  callee in place (`(function_ as unknown as F)(...args)` reads as
+  `normalize(...args)`), so lines and offsets stay those of the file.
+
+Three further shapes read the same way (#19527):
+
+- the table argument may be a name instead of a literal when a top-level
+  `const` statement with that one declarator stands before the call, binds a
+  literal table that meets the condition above, and the file binds the name
+  once and names it nowhere else. A `let` or `var`, a second use (another
+  call, `cases.pop()`, a read inside the helper), a destructured binding and
+  a declaration after the call keep the #18542 relation;
+- an object table's written-out entry may have a numeric key (`{ 1: '/1' }`);
+- the registration callback may bind the call's result in a declaration
+  (`const result = function_(...args); expect(result)...`) when every later
+  statement of the callback is an expression statement or a declaration, so
+  no `if` stands around the assertion. What the later assertion observes
+  through that name is judged as for a test written directly.
+
+A parameter name shorter than the import's name is still not rewritten.
+
+A registration stops counting as an unindexed test only when every call of the
+helper is credited; one call with a table that may be empty keeps the
+`typescript_test_extraction_partial` limitation for the file. Row values are
+not followed: an expected value taken from the row stays a dynamic argument
+(`typescript_dynamic_assertion_unresolved`), and a row the loop body cannot
+use under a plain row name (`row.pop()` on a row that is not an array) is not
+detected; that suite stops at collection for every version of the function. What the registration's own assertion
+observes is judged as for a test written directly, with the same limits. Code
+outside the file that changes a built-in the helper uses (a side-effect import
+or setup file replacing `Array.prototype.pop`) is outside the static model, as
+for Rule 21b.
+
 The file-level passes follow the expansion rather than the declaration. A
 committed snapshot (RIPR-SPEC-0258) counts the file's snapshot calls with each
 fully expanded factory's declaration left out and each expansion in, so two
@@ -3034,7 +3103,13 @@ without `$`, or an arrow function whose body is a plain string (where a `$` is
 literal text, #19614), that holds a current needle, compared case-sensitively unless the
 folding comes from a case change or the appended pattern's `i` flag, and every
 needle is one character, because a removal can join neighbours into a longer
-needle (`axb` becomes `ab`). A pattern that is one atom repeated with `+`
+needle (`axb` becomes `ab`), except for the one exact deletion-join shape: an
+earlier replace whose replacement is empty and whose pattern is one literal
+character, with no older replace or concat step left in the walk and case
+flags agreeing on any cased text, widens each longer needle to itself plus
+the deleted character inserted at each internal boundary, so
+`s.replace(/-/g, "")` gaining `.replace(/ab/g, "X")` is activated by an input
+holding `a-b` exactly as it is by one holding `ab` (#19614). A pattern that is one atom repeated with `+`
 (`/;+/`, `/[xy]+/`) reads as the atom, and `\d` as the ten ASCII digits
 (#19614). A replace whose pattern is one literal capture `(c)` and whose
 replacement is a plain string whose only `$` tokens are `$1` for that capture
@@ -3046,7 +3121,12 @@ disagrees with the chain's folded state, the widening fails closed (#19614). A p
 base `(s + "text")` or `("text" + s)` that joins a
 plain string to the name puts that text in every result, so when the text
 holds a needle every input activates the call; a text that holds none adds
-nothing, and with a longer needle the join keeps the plain reading. So `s.replace(/&/g, "&amp;")` gaining
+nothing, and with a longer needle the join keeps the plain reading, except
+for a suffix join `(s + "text")` reached through only trims and case changes:
+the result then holds a longer needle exactly when the input does or ends in
+the needle's head while `text` starts with the rest, so a literal input ending
+in such a head activates the call (`(s + "b")` gaining `.replace(/ab/g, "X")`
+is activated by `"a"`, not by `"A"` or `"a-"`; #20047). So `s.replace(/&/g, "&amp;")` gaining
 `.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
 witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
 `.replace(/A/g, "x")` is never activated. A base that is not a name or member
@@ -5587,8 +5667,9 @@ keys); do not take the next number.
   (function and `$` replacements, a joined needle, a case change in the wrong
   direction, an unreadable pattern or base, a later step that removes the
   written needle, a sticky pattern on a non-start match, a substring of a folded
-  search value) stay `weakly_exposed`, and `join-a-b` stays known under-credit
-  because a removal cannot join a two-character needle exactly. The #19614 rows
+  search value) stay `weakly_exposed`, and `join-a-b` is `exposed` through the
+  exact deletion-join widening above, beside its `a-xb` and
+  non-empty-replacement survivors. The #19614 rows
   credit a constant arrow replacement, a `(s + ";")` base, `\d+` and one-atom
   `+` patterns, a readable `$1` capture write, a sticky start match and a
   negative `fromIndex` shift onto the appended element, beside survivors whose

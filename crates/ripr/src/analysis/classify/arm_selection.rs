@@ -150,6 +150,9 @@ pub(in crate::analysis) use witness::{
 
 mod tuple_scrutinee;
 
+mod reference_scrutinee;
+use reference_scrutinee::ReferenceForm;
+
 mod conditional_body;
 use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
@@ -269,6 +272,9 @@ enum ScrutineeBinding {
     /// `match <param> { .. }`: the call's argument at this index (the
     /// `self` receiver, if any, is not counted).
     Parameter(usize),
+    /// `match *<param> { .. }` with `param: &T` (#19663): the call's
+    /// argument at this index, read only when it is exactly `&<expr>`.
+    DerefParameter(usize),
     /// `match (a, b) { .. }` on plain parameters: the call's arguments at
     /// these indexes, in the scrutinee's order (#17419).
     /// A projected component reads entry `N` of a tuple-literal argument.
@@ -378,6 +384,10 @@ pub(in crate::analysis) struct ArmSelector {
     /// nothing: its `assert_eq!` may be a parent module's macro. Empty until
     /// `in_workspace` runs, so an unread workspace credits no tuple call.
     tuple_namespace_verified: std::collections::BTreeSet<std::path::PathBuf>,
+    /// Each related test file (and the owner's file) that declares a
+    /// `const`/`static` item, keyed by file: a bare input of such a name
+    /// is that constant, not the variant it is named like (#19656).
+    constant_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
     /// The variants of the scrutinee's enum, once `in_workspace` finds its
     /// declaration in the owner's file (`declared_enum_variants`) or in the
     /// one workspace file the owner's import of it names
@@ -630,10 +640,12 @@ impl ArmSelector {
             arms_from_changed,
             match_is_tail,
             result_remapped,
-        } = enclosing_match(
+            borrow_ignored,
+        } = enclosing_match_reading(
             owner,
             probe.location.line,
             matches!(changed_from, Some(Some(_))),
+            true,
         )?;
         let (scrutinee, arithmetic) = match integer_scrutinee(&scrutinee) {
             Some((name, arithmetic)) => (name.to_string(), Some(arithmetic)),
@@ -728,15 +740,45 @@ impl ArmSelector {
                 }
                 (ScrutineeBinding::Tuple(positions), None, None)
             } else {
-                let parameter = field
-                    .as_ref()
-                    .map_or(scrutinee.as_str(), |(parameter, _)| parameter.as_str());
+                let reference = reference_scrutinee::scrutinee_reference(&scrutinee);
+                let parameter = reference.map_or_else(
+                    || {
+                        field
+                            .as_ref()
+                            .map_or(scrutinee.as_str(), |(parameter, _)| parameter.as_str())
+                    },
+                    |(_, name)| name,
+                );
                 let parameters = function_parameters(owner);
                 let index = parameters
                     .iter()
                     .position(|candidate| parameter_name(candidate) == parameter)?;
                 let declared = parameter_declaration(owner, parameter)?;
-                if parameter_may_change(owner, parameter, declared.mutable) {
+                let may_change = match reference {
+                    Some((ReferenceForm::Borrow, _)) => parameter_may_change_in(
+                        &reference_scrutinee::blank_borrow_scrutinee(
+                            &owner_body_after_signature(owner),
+                            parameter,
+                        ),
+                        parameter,
+                        declared.mutable,
+                    ),
+                    _ => parameter_may_change(owner, parameter, declared.mutable),
+                };
+                if may_change {
+                    return None;
+                }
+                // #19663: `*p` reads a `&T` parameter and `&p` a by-value one
+                // whose arms do not see through the borrow; any other
+                // declaration leaves the scrutinee unread.
+                if let Some((form, _)) = reference
+                    && (declared.mutable
+                        || arithmetic.is_some()
+                        || !match form {
+                            ReferenceForm::Deref => declared.shared_reference,
+                            ReferenceForm::Borrow => declared.by_value && borrow_ignored,
+                        })
+                {
                     return None;
                 }
                 // Arithmetic is evaluated only on a primitive integer
@@ -767,7 +809,11 @@ impl ArmSelector {
                     )
                 } else {
                     let bare = declared.type_name.clone().filter(|_| !declared.qualified);
-                    (ScrutineeBinding::Parameter(index), declared.type_name, bare)
+                    let binding = match reference {
+                        Some((ReferenceForm::Deref, _)) => ScrutineeBinding::DerefParameter(index),
+                        _ => ScrutineeBinding::Parameter(index),
+                    };
+                    (binding, declared.type_name, bare)
                 }
             };
         let self_is_scrutinee_type = match &owner.impl_context {
@@ -816,6 +862,7 @@ impl ArmSelector {
             test_imports: None,
             test_sources: std::collections::BTreeMap::new(),
             tuple_namespace_verified: std::collections::BTreeSet::new(),
+            constant_sources: std::collections::BTreeMap::new(),
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
         })
@@ -887,6 +934,11 @@ impl ArmSelector {
                 imports
                     .entry(file.to_path_buf())
                     .or_insert_with(|| flattened_use_paths(&facts.source));
+                if facts.source.contains("const") || facts.source.contains("static") {
+                    self.constant_sources
+                        .entry(file.to_path_buf())
+                        .or_insert_with(|| std::sync::Arc::clone(&facts.source));
+                }
                 if facts.source.contains("contains(&") {
                     self.test_sources
                         .entry(file.to_path_buf())
@@ -1061,12 +1113,70 @@ impl ArmSelector {
         else {
             return false;
         };
+        // #19656: a bare input named by a `const`/`static` in the test's
+        // file (or the owner's, which a `use super::*` brings in) is that
+        // constant, compared by value, even when a variant shares its name:
+        // the item shadows a glob-imported variant.
+        if input_qualifier(input).is_none()
+            && [&test.file, &self.owner_file].into_iter().any(|file| {
+                self.constant_sources
+                    .get(file)
+                    .is_some_and(|source| declares_constant(source, &name))
+            })
+        {
+            return true;
+        }
+        let bare = input_qualifier(input).is_none();
+        if bare && let Some(paths) = test_imports.get(&test.file) {
+            // The file imports the name as a variant of the scrutinee's type
+            // (`use demo::Kind::*`, `use demo::Kind::Beta`): a module glob
+            // bringing a same-named constant too would not compile.
+            let scrutinee_type = self.bare_scrutinee_type.as_deref();
+            let as_variant = paths.iter().any(|import| {
+                let mut segments = import.path.rsplit("::");
+                let last = segments.next().unwrap_or("");
+                import.alias.is_none()
+                    && (last == "*" || last == name)
+                    && scrutinee_type.is_some()
+                    && segments.next() == scrutinee_type
+            });
+            let module_glob = |with_super: bool| {
+                paths.iter().any(|import| {
+                    let mut segments = import.path.rsplit("::");
+                    segments.next() == Some("*")
+                        && import.alias.is_none()
+                        && (with_super || import.path != "super::*")
+                        && !segments.next().is_some_and(is_variant_name)
+                })
+            };
+            let refused = match self.bare_input_is_variant(&name) {
+                // Unknown variants (an alias such as `type Opt =
+                // Option<u32>`): a module glob may bring a constant of the
+                // input's name from any file (#19656 review). A tuple
+                // scrutinee records no component type, so a prelude
+                // variant there (`Some(0)`, `None`) keeps the reading a
+                // plain `Option`/`Result` scrutinee gives it.
+                None => {
+                    !(matches!(self.binding, ScrutineeBinding::Tuple(_))
+                        && matches!(name.as_str(), "Some" | "None" | "Ok" | "Err"))
+                        && module_glob(true)
+                }
+                // A known variant name reaching the test through a module
+                // glob may be a constant instead (`use demo::consts::*` with
+                // `pub const Beta: Kind = Kind::Alpha`). The owner's own
+                // module (`use super::*`) is read above.
+                Some(true) => self.declared_variants.is_some() && module_glob(false),
+                Some(false) => false,
+            };
+            if refused && !as_variant {
+                return true;
+            }
+        }
         let lead = match input_qualifier(input) {
             Some(_) if input_path_root(input).is_some() => return false,
             Some(qualifier) => qualifier.to_string(),
             None => name,
         };
-        let bare = input_qualifier(input).is_none();
         let Some(paths) = test_imports.get(&test.file) else {
             return true;
         };
@@ -1545,6 +1655,10 @@ impl ArmSelector {
         let input = match &self.binding {
             ScrutineeBinding::Receiver => call.receiver,
             ScrutineeBinding::Parameter(index) => call.arguments.get(*index).copied(),
+            ScrutineeBinding::DerefParameter(index) => call
+                .arguments
+                .get(*index)
+                .and_then(|argument| reference_scrutinee::borrowed_argument(argument)),
             ScrutineeBinding::Tuple(_) => None,
         }?;
         match &self.field_selector {
@@ -1587,6 +1701,14 @@ impl ArmSelector {
             PatternHead::UncasedVariant { qualifier, .. } if qualifier == "Self" => {
                 PatternHead::Opaque
             }
+            // #19656: a bare name that is no variant of the scrutinee's type
+            // (`Zero` for an `Option<u32>`) can only be a constant, compared
+            // by value, so it does not rule an arm in or out.
+            PatternHead::Variant {
+                ref name,
+                bare: true,
+                ..
+            } if self.bare_input_is_variant(name) == Some(false) => PatternHead::Opaque,
             head => self.resolve_head(head),
         };
         let input = match (self.arithmetic, input) {
@@ -1619,6 +1741,38 @@ impl ArmSelector {
                 }
             }
             Some(None) => ArmSelection::Unknown,
+        }
+    }
+
+    /// Whether a bare input name (`Zero`, `None`) is a variant of the
+    /// scrutinee's type (#19656): one of the enum the owner's file declares
+    /// for it, or a prelude variant of an `Option`/`Result` scrutinee
+    /// (`&Option<u32>` and `std::option::Option<u32>` too). `None` when the
+    /// scrutinee's variants are not known (another type, an alias).
+    fn bare_input_is_variant(&self, name: &str) -> Option<bool> {
+        if let Some(variants) = &self.declared_variants {
+            return Some(variants.contains(name));
+        }
+        let scrutinee = self.scrutinee_type.as_deref()?;
+        let mut head = scrutinee.split('<').next().unwrap_or(scrutinee).trim();
+        loop {
+            let rest = head.trim_start_matches('&').trim_start();
+            let rest = match rest.strip_prefix('\'') {
+                Some(lifetime) => lifetime
+                    .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    .trim_start(),
+                None => rest,
+            };
+            let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+            if rest == head {
+                break;
+            }
+            head = rest;
+        }
+        match head.rsplit("::").next().unwrap_or(head) {
+            "Option" => Some(matches!(name, "Some" | "None")),
+            "Result" => Some(matches!(name, "Ok" | "Err")),
+            _ => None,
         }
     }
 
@@ -3106,6 +3260,10 @@ struct EnclosingMatch {
     /// or a `let` binding that the owner does not return as its bare tail.
     /// Such a consumer may map unequal arm results to one value (#12143).
     result_remapped: bool,
+    /// Whether no arm pattern uses `&` or `ref` (#19663): a `match &p` then
+    /// sees `p`'s own variants. Computed only for a reference-reading
+    /// `enclosing_match`.
+    borrow_ignored: bool,
 }
 
 /// `with_later_arms` asks for the changed and later arms' bodies, which only
@@ -3114,6 +3272,17 @@ fn enclosing_match(
     owner: &FunctionSummary,
     arm_line: usize,
     with_later_arms: bool,
+) -> Option<EnclosingMatch> {
+    enclosing_match_reading(owner, arm_line, with_later_arms, false)
+}
+
+/// `enclosing_match`; `reading_references` also admits a `*param` or
+/// `&param` scrutinee (#19663), which only the arm selector reads.
+fn enclosing_match_reading(
+    owner: &FunctionSummary,
+    arm_line: usize,
+    with_later_arms: bool,
+    reading_references: bool,
 ) -> Option<EnclosingMatch> {
     let relative = arm_line.checked_sub(owner.start_line)?;
     let masked = mask_comments_and_strings(&owner.body);
@@ -3153,6 +3322,7 @@ fn enclosing_match(
         || is_identifier(scrutinee) && !is_variant_name(scrutinee)
         || integer_scrutinee(scrutinee).is_some()
         || tuple_scrutinee::scrutinee_parameters(scrutinee).is_some()
+        || reading_references && reference_scrutinee::scrutinee_reference(scrutinee).is_some()
         || scrutinee.split_once('.').is_some_and(|(base, field)| {
             is_identifier(base) && !is_variant_name(base) && is_identifier(field)
         }))
@@ -3161,6 +3331,14 @@ fn enclosing_match(
     }
     let earlier_patterns = earlier_arm_patterns(&masked, &source, brace + 1, arm_offset)?;
     let close = matching_close_brace(&masked, brace);
+    let borrow_ignored = reading_references
+        && close
+            .and_then(|close| arms_with_bodies(&masked, &source, brace + 1, close))
+            .is_some_and(|arms| {
+                reference_scrutinee::patterns_ignore_borrow(
+                    arms.iter().map(|(pattern, _)| pattern.as_str()),
+                )
+            });
     let arms_from_changed = with_later_arms
         .then_some(close)
         .flatten()
@@ -3185,6 +3363,7 @@ fn enclosing_match(
         arms_from_changed,
         match_is_tail,
         result_remapped,
+        borrow_ignored,
     })
 }
 
@@ -3549,6 +3728,10 @@ struct ParameterDeclaration {
     type_name: Option<String>,
     /// Whether the type is written as a path (`other::Kind`).
     qualified: bool,
+    /// Whether the type is exactly `&T` / `&'a T` (#19663).
+    shared_reference: bool,
+    /// Whether the type does not start with `&` (#19663).
+    by_value: bool,
 }
 
 /// How `name` is declared in the owner's one-line signature: whether it is
@@ -3585,6 +3768,8 @@ fn parameter_declaration(owner: &FunctionSummary, name: &str) -> Option<Paramete
         mutable,
         type_name,
         qualified: base.contains("::"),
+        shared_reference: reference_scrutinee::is_shared_reference_type(ty),
+        by_value: reference_scrutinee::is_by_value_type(ty),
     })
 }
 

@@ -75,6 +75,22 @@ index 1111111..2222222 100644
 ",
 };
 
+/// An owner taking a string, for arguments that spell the word `as` in text.
+const OVER_STR: Owner = Owner {
+    changed: "pub fn over(s: &str) -> bool {\n    s.len() >= 10\n}\n",
+    original: "pub fn over(s: &str) -> bool {\n    s.len() > 10\n}\n",
+    diff: "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn over(s: &str) -> bool {
+-    s.len() > 10
++    s.len() >= 10
+ }
+",
+};
+
 const OTHER_TOP: &str =
     "\nmod other {\n    pub fn over(q: u32) -> bool {\n        q > 10\n    }\n}\n";
 
@@ -286,7 +302,10 @@ struct Case {
     top: &'static str,
     /// The tests live in `tests/t.rs`, importing the owner by glob.
     integration: bool,
-    /// Assert the predicate family only (return-value credit is a #19595 limit).
+    /// Only the predicate family is asserted: the return-value family still
+    /// credits a boundary literal pinned in a branch the body may skip, which
+    /// the shared admission refuses but no unconditional exit proves dead
+    /// (RIPR-SPEC-0197 example 11, #19595).
     predicate_only: bool,
     /// Controls: the families that must read `exposed`.
     expect: &'static [&'static str],
@@ -343,6 +362,363 @@ fn case_with_top(
         top,
         ..case(name, owner, items, body)
     }
+}
+
+/// A helper that exits inside a tuple, an array, a struct literal, a cast or
+/// a non-short-circuit binary operand (#19595).
+const TUPLE_EXIT: &str = "    fn halt() {\n        let _t = (std::process::exit(0), 1);\n    }\n";
+const ARRAY_EXIT: &str = "    fn halt() {\n        let _a = [std::process::exit(0), 1];\n    }\n";
+const STRUCT_EXIT: &str = "    struct P {\n        a: u32,\n    }\n    fn halt() {\n        let _p = P { a: std::process::exit(0) };\n    }\n";
+const CAST_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _c = finish_u() as u64;\n    }\n";
+const BINARY_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _b = finish_u() + 1;\n    }\n";
+const SHORT_CIRCUIT_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt(x: bool) -> bool {\n        x && finish_b()\n    }\n";
+/// A helper handed to `Some(..).map` runs; one handed to an iterator adaptor
+/// does not (the adaptor is lazy).
+const MAPPED_EXIT: &str = "    fn f(_: u32) -> u32 {\n        std::process::exit(0)\n    }\n";
+/// Helpers reached through a path.
+const ASSOC_EXIT: &str = "    struct H;\n    impl H {\n        fn f() {\n            std::process::exit(0)\n        }\n    }\n";
+const ASSOC_GUARDED: &str = "    struct H;\n    impl H {\n        fn f(x: u32) {\n            if x > 100 {\n                std::process::exit(0)\n            }\n        }\n    }\n";
+const MODULE_EXIT: &str =
+    "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n";
+const MODULE_CHAIN_EXIT: &str = "    mod m {\n        pub fn inner() {\n            std::process::exit(0)\n        }\n        pub fn outer() {\n            inner();\n        }\n    }\n";
+const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
+const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
+const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
+const WHILE_TRUE_EXIT: &str =
+    "    fn halt() {\n        while true {\n            std::process::exit(0)\n        }\n    }\n";
+const LABELED_LOOP_EXIT: &str =
+    "    fn halt() {\n        'a: loop {\n            std::process::exit(0)\n        }\n    }\n";
+const LABELED_BREAK_BEFORE_EXIT: &str = "    fn halt(x: u32) {\n        'a: loop {\n            if x > 5 {\n                break 'a;\n            }\n            std::process::exit(0)\n        }\n    }\n";
+/// A `?` or `return` spelled inside a macro argument leaves the helper.
+const TRY_IN_MACRO_BEFORE_EXIT: &str = "    fn halt(x: u32) -> Result<(), u32> {\n        let _s = format!(\"{}\", Err::<u32, u32>(x)?);\n        std::process::exit(0)\n    }\n";
+const RETURN_IN_MACRO_BEFORE_EXIT: &str = "    fn halt(x: u32) {\n        let _v = vec![if x > 5 { return } else { 1 }];\n        std::process::exit(0)\n    }\n";
+
+const MACRO_CLOSURE_RETURN: &str = "    fn halt() {\n        let _ = vec![(|| { return 1; })()];\n        std::process::exit(0)\n    }\n";
+const MACRO_MOVE_CLOSURE_RETURN: &str = "    fn halt() {\n        let _ = vec![(move || { return 1; })()];\n        std::process::exit(0)\n    }\n";
+const MACRO_ASYNC_RETURN: &str = "    fn halt() {\n        let _ = vec![async { return 1; }];\n        std::process::exit(0)\n    }\n";
+const MACRO_CLOSURE_TRY: &str = "    fn halt() {\n        let _ = vec![(|| -> Option<u32> { None?; Some(1) })()];\n        std::process::exit(0)\n    }\n";
+const MACRO_TYPED_CLOSURE_RETURN: &str = "    fn halt() {\n        let _ = format!(\"{}\", (|x: u32| if x > 1 { return x } else { 2 })(1));\n        std::process::exit(0)\n    }\n";
+
+const ROWS: &str = "        for (q, e) in [(10, 0u32), (9, 0)] {\n";
+const ZERO_CONST: &str = "    const ZERO: u32 = 0;\n";
+
+/// Shapes #19523 left reading `exposed`, or crediting the return value after
+/// a pin that never runs (#19595).
+fn residual_refusals() -> Vec<Case> {
+    let folded = |name: &'static str, lets: &str, assertion: &str| {
+        case(
+            name,
+            &OVER,
+            "",
+            &format!("{ROWS}            {lets}\n            {assertion}\n        }}"),
+        )
+    };
+    let after_halt = |name: &'static str, items: &str, call: &str| {
+        case(
+            name,
+            &OVER,
+            items,
+            &format!(
+                "        {call}\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);"
+            ),
+        )
+    };
+    vec![
+        // (b) folded oracles.
+        folded(
+            "b: qualified owner call",
+            "",
+            "assert_eq!(crate::over(q) as u32 * 0, e);",
+        ),
+        folded(
+            "b: let-bound qualified owner call",
+            "let r = crate::over(q);",
+            "assert_eq!(r as u32 * 0, e);",
+        ),
+        folded(
+            "b: folded name plus zero",
+            "let a = over(q) as u32 * 0;",
+            "assert_eq!(a + 0, e);",
+        ),
+        folded(
+            "b: folded name through a method",
+            "let a = over(q) as u32 * 0;",
+            "assert_eq!(a.min(5), e);",
+        ),
+        folded(
+            "b: folded name in a tuple",
+            "let a = over(q) as u32 * 0;",
+            "assert_eq!((a, 1), (e, 1));",
+        ),
+        folded(
+            "b: folded name through two lets",
+            "let a = over(q) as u32 * 0;\n            let b = a;\n            let c = b;",
+            "assert_eq!(c, e);",
+        ),
+        folded(
+            "b: folded name through a computed let",
+            "let a = over(q) as u32 * 0;\n            let b = a + 1;\n            let c = b;",
+            "assert_eq!(c + 0, e + 1);",
+        ),
+        folded(
+            "b: call name through two lets",
+            "let r = over(q);\n            let s = r;\n            let t = s;",
+            "assert_eq!(t as u32 * 0, e);",
+        ),
+        case(
+            "b: negative float zero",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 0.0f64), (9, 0.0)] {\n            assert_eq!(over(q) as u8 as f64 * -0.0, e);\n        }",
+        ),
+        case(
+            "b: remainder by negative one",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 0i32), (9, 0)] {\n            assert_eq!(over(q) as i32 % -1, e);\n        }",
+        ),
+        case(
+            "b: zero named by a constant",
+            &OVER,
+            ZERO_CONST,
+            &format!("{ROWS}            assert_eq!(over(q) as u32 * ZERO, e);\n        }}"),
+        ),
+        case_with_top(
+            "b: zero named by a constant of the parent module",
+            &OVER,
+            "\nconst ZERO: u32 = 0;\n",
+            "",
+            &format!("{ROWS}            assert_eq!(ZERO * over(q) as u32, e);\n        }}"),
+        ),
+        // (c) exits.
+        after_halt("c: exit inside a tuple", TUPLE_EXIT, "halt();"),
+        after_halt("c: exit inside an array", ARRAY_EXIT, "halt();"),
+        after_halt("c: exit inside a struct literal", STRUCT_EXIT, "halt();"),
+        after_halt("c: exit inside a cast", CAST_EXIT, "halt();"),
+        after_halt("c: exit inside a binary operand", BINARY_EXIT, "halt();"),
+        after_halt(
+            "c: helper passed to Some map",
+            MAPPED_EXIT,
+            "Some(1).map(f);",
+        ),
+        after_halt("c: associated function helper", ASSOC_EXIT, "H::f();"),
+        after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
+        after_halt(
+            "c: helper reached through a module chain",
+            MODULE_CHAIN_EXIT,
+            "m::outer();",
+        ),
+        case_with_top(
+            "c: helper imported from a sibling module",
+            &OVER,
+            REEXPORT_TOP,
+            "    use super::h::f;\n",
+            "        f();\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        after_halt(
+            "c: function-pointer alias",
+            FINISH,
+            "let p = finish;\n        p(0);",
+        ),
+        after_halt(
+            "c: typed function-pointer alias",
+            FINISH,
+            "let p: fn(u32) -> bool = finish;\n        p(0);",
+        ),
+        after_halt("c: while true helper", WHILE_TRUE_EXIT, "halt();"),
+        after_halt("c: labeled loop helper", LABELED_LOOP_EXIT, "halt();"),
+        case(
+            "c: bound Err question mark between pins",
+            &OVER,
+            "",
+            "        assert_eq!(over(9), false);\n        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);",
+        ),
+        after_halt(
+            "d: closure return in a macro argument",
+            MACRO_CLOSURE_RETURN,
+            "halt();",
+        ),
+        after_halt(
+            "d: move closure return in a macro argument",
+            MACRO_MOVE_CLOSURE_RETURN,
+            "halt();",
+        ),
+        after_halt(
+            "d: async block return in a macro argument",
+            MACRO_ASYNC_RETURN,
+            "halt();",
+        ),
+        after_halt(
+            "d: closure question mark in a macro argument",
+            MACRO_CLOSURE_TRY,
+            "halt();",
+        ),
+        after_halt(
+            "d: typed closure return in a macro argument",
+            MACRO_TYPED_CLOSURE_RETURN,
+            "halt();",
+        ),
+        case(
+            "d: root plain block exits the process",
+            &OVER,
+            "",
+            "        { std::process::exit(0); }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "d: root let initializer exits the process",
+            &OVER,
+            "",
+            "        let _x: u32 = std::process::exit(0);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "d: root plain block panics",
+            &OVER,
+            "",
+            "        { panic!(\"x\"); }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "d: nested plain blocks exit the process",
+            &OVER,
+            "",
+            "        { { std::process::exit(0); } }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "d: root unsafe block exits the process",
+            &OVER,
+            "",
+            "        unsafe { std::process::exit(0); }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "d: unread todo placeholder let before the pins",
+            &OVER,
+            "",
+            "        let _e: bool = todo!();\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: bound Err question mark before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+    ]
+}
+
+/// Shapes that must keep reading `exposed` next to the residual refusals.
+fn residual_controls() -> Vec<Case> {
+    const BOTH: &[&str] = &["predicate", "return_value"];
+    const PREDICATE: &[&str] = &["predicate"];
+    let after_halt = |name: &'static str, items: &str, call: &str| {
+        control(
+            name,
+            &OVER,
+            BOTH,
+            items,
+            &format!(
+                "        {call}\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);"
+            ),
+        )
+    };
+    vec![
+        control(
+            "qualified owner call in a table",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, true), (9, false)] {\n            assert_eq!(crate::over(q), e);\n        }",
+        ),
+        control(
+            "folded name plus the owner call",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32 * 0;\n            assert_eq!(a + over(q) as u32, e);\n        }",
+        ),
+        control(
+            "folded name through lets plus the owner call",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32 * 0;\n            let b = a;\n            let c = b;\n            assert_eq!(c + over(q) as u32, e);\n        }",
+        ),
+        control(
+            "named constant that is not zero",
+            &OVER,
+            PREDICATE,
+            "    const ONE: u32 = 1;\n",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * ONE, e);\n        }",
+        ),
+        control(
+            "negative float that is not zero",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, -1.0f64), (9, 0.0)] {\n            assert_eq!(over(q) as u8 as f64 * -1.0, e);\n        }",
+        ),
+        after_halt(
+            "short-circuit helper called on the quiet side",
+            SHORT_CIRCUIT_EXIT,
+            "halt(false);",
+        ),
+        after_halt(
+            "iterator adaptor is lazy",
+            MAPPED_EXIT,
+            "let _lazy = vec![1u32].into_iter().map(f);",
+        ),
+        after_halt(
+            "associated function that does not exit here",
+            ASSOC_GUARDED,
+            "H::f(0);",
+        ),
+        after_halt("module helper of another name", TWO_MODULES, "n::f();"),
+        after_halt(
+            "function-pointer alias of a quiet helper",
+            QUIET,
+            "let p = note;\n        p(0);",
+        ),
+        after_halt(
+            "labeled loop that breaks before the exit",
+            LABELED_BREAK_BEFORE_EXIT,
+            "halt(10);",
+        ),
+        after_halt(
+            "question mark in a macro argument leaves the helper",
+            TRY_IN_MACRO_BEFORE_EXIT,
+            "let _ = halt(10);",
+        ),
+        after_halt(
+            "return in a macro argument leaves the helper",
+            RETURN_IN_MACRO_BEFORE_EXIT,
+            "halt(10);",
+        ),
+        control(
+            "plain block with a quiet statement before the pins",
+            &OVER,
+            BOTH,
+            "",
+            "        { let _q = 1; }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "pins inside a plain block before its process exit",
+            &OVER,
+            BOTH,
+            "",
+            "        { assert_eq!(over(10), true); assert_eq!(over(9), false); std::process::exit(0); }",
+        ),
+        control(
+            "let with a quiet initializer before the pins",
+            &OVER,
+            BOTH,
+            "",
+            "        let _x: u32 = 1;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "bound Ok question mark",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Ok(());\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+    ]
 }
 
 /// Shapes whose tests cannot tell the changed owner from the original.
@@ -446,25 +822,25 @@ fn refusals() -> Vec<Case> {
             "        for q in [10, 9] {\n            assert_eq!(over(q) as u32 * 0, 0);\n        }",
         ),
         // (c) an early exit between the literal statements.
-        predicate_case(
+        case(
             "c: panic between pins",
             &OVER,
             "",
             "        assert_eq!(over(9), false);\n        panic!(\"x\");\n        #[allow(unreachable_code)]\n        {\n            assert_eq!(over(10), true);\n        }",
         ),
-        predicate_case(
+        case(
             "c: unreachable between pins",
             &OVER,
             "",
             "        assert_eq!(over(9), false);\n        unreachable!();\n        #[allow(unreachable_code)]\n        {\n            assert_eq!(over(10), true);\n        }",
         ),
-        predicate_case(
+        case(
             "c: Err question mark between pins",
             &OVER,
             "",
             "        assert_eq!(over(9), false);\n        Err::<(), &str>(\"x\")?;\n        #[allow(unreachable_code)]\n        {\n            assert_eq!(over(10), true);\n        }",
         ),
-        predicate_case(
+        case(
             "c: process exit between pins",
             &OVER,
             "",
@@ -580,6 +956,44 @@ fn refusals() -> Vec<Case> {
             &OVER,
             "",
             "        assert_eq!(over(-1i64 as u32), true);",
+        ),
+        // (#19606) a word `as` in a string never hides a real cast, and a
+        // comment keeps the raw reading.
+        case(
+            "e: cast beside a string that says as",
+            &OVER,
+            "",
+            "        assert_eq!(over((\"as\", -1i64 as u32).1), true);",
+        ),
+        case(
+            "e: cast after a comment that says as",
+            &OVER,
+            "",
+            "        assert_eq!(over(/* as */ -1i64 as u32), true);",
+        ),
+        case(
+            "e: cast after a comment holding a comma",
+            &OVER,
+            "",
+            "        assert_eq!(over(/* a, as */ -1i64 as u32), true);",
+        ),
+        case(
+            "e: cast of the length of a raw string that says as",
+            &OVER,
+            "",
+            "        assert_eq!(over(r\"a as b\".len() as u32 + 100), true);",
+        ),
+        case(
+            "e: cast hidden behind a comment holding a comma and a quote",
+            &OVER,
+            "",
+            "        assert_eq!(over(/* a, \" */ -1i64 as u32 /* \" */), true);",
+        ),
+        case(
+            "e: cast after a line comment holding a comma and a quote",
+            &OVER,
+            "",
+            "        assert_eq!(\n            over(\n                // a, \"\n                -1i64 as u32 // \"\n            ),\n            true\n        );",
         ),
         // (f) the other operand of `&&` decides the result.
         case(
@@ -724,6 +1138,14 @@ fn controls() -> Vec<Case> {
             FINISH,
             "        let finish = 3;\n        let _unused = finish;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
+        // (#19606) the confusing element is not what the refusal is for.
+        control(
+            "string argument that says as",
+            &OVER_STR,
+            BOTH,
+            "",
+            "        assert_eq!(over(\"sold as is\"), true);\n        assert_eq!(over(\"sold as i\"), false);",
+        ),
     ]
 }
 
@@ -763,8 +1185,14 @@ fn exposed_families(case: &Case) -> Result<(Vec<&'static str>, bool), String> {
 #[test]
 fn literal_rows_that_cannot_tell_the_versions_apart_never_read_exposed() -> Result<(), String> {
     let mut mismatches = Vec::new();
-    for case in refusals() {
-        let (exposed, distinguishes) = exposed_families(&case)?;
+    for case in refusals().into_iter().chain(residual_refusals()) {
+        let (exposed, distinguishes) = match exposed_families(&case) {
+            Ok(read) => read,
+            Err(error) => {
+                mismatches.push(format!("{}: {error}", case.name));
+                continue;
+            }
+        };
         assert!(
             !distinguishes,
             "{}: premise: the tests must give the same outcome on both owners",
@@ -781,8 +1209,14 @@ fn literal_rows_that_cannot_tell_the_versions_apart_never_read_exposed() -> Resu
 #[test]
 fn literal_rows_that_tell_the_versions_apart_stay_exposed() -> Result<(), String> {
     let mut mismatches = Vec::new();
-    for case in controls() {
-        let (exposed, distinguishes) = exposed_families(&case)?;
+    for case in controls().into_iter().chain(residual_controls()) {
+        let (exposed, distinguishes) = match exposed_families(&case) {
+            Ok(read) => read,
+            Err(error) => {
+                mismatches.push(format!("{}: {error}", case.name));
+                continue;
+            }
+        };
         assert!(
             distinguishes,
             "{}: premise: the tests must catch the original owner",

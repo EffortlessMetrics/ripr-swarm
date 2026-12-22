@@ -285,6 +285,21 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
     )?);
     assert!(replaces("    setattr(c, name, lambda by: 5)", "bump")?);
     assert!(replaces("    monkeypatch.setattr(c, name, f)", "bump")?);
+    // #19495: a call that writes the instance dict.
+    assert!(replaces(
+        "    c.__dict__.update(bump=lambda by: 5)",
+        "bump"
+    )?);
+    assert!(replaces("    vars(c).update({'bump': f})", "bump")?);
+    assert!(replaces("    c.__dict__.update({name: f})", "bump")?);
+    assert!(replaces("    c.__dict__.update(**stubs)", "bump")?);
+    assert!(replaces("    c.__dict__.update(stubs)", "bump")?);
+    assert!(replaces("    c.__dict__.setdefault('bump', f)", "bump")?);
+    assert!(!replaces("    c.__dict__.update(other=1)", "bump")?);
+    assert!(!replaces("    vars(c).update({'other': 1})", "bump")?);
+    assert!(!replaces("    c.__dict__.setdefault('other', 1)", "bump")?);
+    assert!(!replaces("    d.update(bump=1)", "bump")?);
+    assert!(!replaces("    c.__dict__.get('bump')", "bump")?);
     assert!(!replaces("    c.__dict__['other'] = 1", "bump")?);
     assert!(!replaces("    c.__dict__[0] = 1", "bump")?);
     assert!(!replaces("    d['bump'] = 1", "bump")?);
@@ -924,4 +939,76 @@ fn a_field_read_is_an_attribute_spelling_of_a_stored_field() {
     assert!(!assertion_reads_field("assert r == c", &fields));
     assert!(!assertion_reads_field("assert r.total_count == 6", &fields));
     assert!(!assertion_reads_field("assert total == 6", &fields));
+}
+
+/// #19495: a same-module helper or same-class method the test calls can
+/// replace the method on the receiver it is handed. Read like the test body,
+/// through the helpers' own calls; an unrelated helper keeps the credit.
+#[test]
+fn a_called_helper_that_replaces_the_method_withholds() -> Result<(), String> {
+    let with_helpers = |helpers: &str| -> String {
+        format!("    c = Counter()\n    prepare(c)\n    assert c.bump(3) == 5\n\n\n{helpers}")
+    };
+    for (label, helpers) in [
+        (
+            "assignment",
+            "def prepare(obj):\n    obj.bump = lambda by: 5\n",
+        ),
+        (
+            "setattr",
+            "def prepare(obj):\n    setattr(obj, \"bump\", lambda by: 5)\n",
+        ),
+        (
+            "through a second helper",
+            "def prepare(obj):\n    stub(obj)\n\n\ndef stub(target):\n    target.bump = lambda by: 5\n",
+        ),
+        (
+            "async helper defined twice, one replaces",
+            "def prepare(obj):\n    pass\n\n\ndef prepare(obj):\n    obj.bump = None\n",
+        ),
+    ] {
+        assert_withheld(&counter(&with_helpers(helpers)).map_err(|e| format!("{label}: {e}"))?);
+    }
+    for (label, helpers) in [
+        ("no replacement", "def prepare(obj):\n    obj.total = 1\n"),
+        (
+            "a helper the test never calls",
+            "def prepare(obj):\n    pass\n\n\ndef unused(obj):\n    obj.bump = None\n",
+        ),
+    ] {
+        assert_credited_by_receiver(
+            &counter(&with_helpers(helpers)).map_err(|e| format!("{label}: {e}"))?,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn helpers_are_attached_by_bare_call_and_same_class_self_call() -> Result<(), String> {
+    let source = "def free(c):\n    c.bump = 1\n\n\ndef other(c):\n    pass\n\n\nclass TestA:\n    def setup_counter(self, c):\n        c.bump = 1\n\n    def test_one(self):\n        c = object()\n        self.setup_counter(c)\n        free(c)\n        assert c.bump(3) == 5\n\n\nclass TestB:\n    def setup_counter(self, c):\n        pass\n\n    def test_two(self):\n        c = object()\n        self.setup_counter(c)\n        assert c.bump(3) == 5\n";
+    let tests = extract_tests(Path::new("tests/test_a.py"), source);
+    let named = |name: &str| {
+        tests
+            .iter()
+            .find(|test| test.qualified_name == name)
+            .ok_or_else(|| format!("expected {name}"))
+    };
+    let one = named("TestA.test_one")?;
+    assert_eq!(
+        one.replacing_helpers.len(),
+        2,
+        "{:?}",
+        one.replacing_helpers
+    );
+    assert!(test_replaces_method(one, "bump"));
+    let two = named("TestB.test_two")?;
+    assert_eq!(
+        two.replacing_helpers.len(),
+        1,
+        "{:?}",
+        two.replacing_helpers
+    );
+    assert!(two.replacing_helpers[0].contains("pass"));
+    assert!(!test_replaces_method(two, "bump"));
+    Ok(())
 }

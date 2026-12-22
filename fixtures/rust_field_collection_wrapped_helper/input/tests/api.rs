@@ -136,3 +136,14 @@ fn compares_formatted_helper_items_inside_a_test_helper() {
     c.add(20);
     check_formatted_against_helper(&c);
 }
+
+fn check_formatted_against(b: &Bag, want: &[u32]) {
+    assert_eq!(format!("{:?}", b.items), format!("{:?}", want));
+}
+
+#[test]
+fn compares_formatted_items_against_a_helper_argument_from_a_helper() {
+    let mut c = Bag::new();
+    c.add(20);
+    check_formatted_against(&c, &make_bag(20).items);
+}

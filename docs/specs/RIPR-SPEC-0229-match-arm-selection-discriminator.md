@@ -557,6 +557,24 @@ implies but does not spell out:
   `Zero` arm takes `Some(0)`, so that input cannot rule it out (#18857).
   `None` is demoted only by an explicit declaration or import of that
   name. Otherwise the arm is not provable;
+- the same holds on the input side (#19656): a bare CamelCase test input
+  (`reason(Zero)`) is read as a variant only when it names one of the
+  scrutinee's variants (a variant of the enum the owner's file declares for
+  it, or `Some`/`None` and `Ok`/`Err` for an `Option`/`Result` scrutinee)
+  and no `const` or `static` of that name sits in the test's file or the
+  owner's file, which would shadow a glob-imported variant. Otherwise the
+  input is not provable, so with `const Zero: Option<u32> = Some(0);` in the
+  test file `reason(Zero)` neither rules out the `Some(_)` arm nor selects a
+  later one. When the scrutinee's variants are not known (another enum the
+  owner's file does not declare, or an alias such as `type Opt =
+  Option<u32>`), a bare input keeps the earlier reading unless the test's
+  file has a glob import of a module (`use common::*`, `use super::*`),
+  which may bring in a constant of that name from another file. A name of
+  a known variant is read as one only when the test's file imports it as a
+  variant (`use demo::Kind::*`, `use demo::Kind::Beta`) or has no module
+  glob other than `use super::*`: `use demo::consts::*` may bring `pub const
+  Beta: Kind = Kind::Alpha` instead. A CamelCase module name (`mod Consts`)
+  is read as a type, a known limit;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
@@ -862,6 +880,40 @@ therefore refuse these rows as analyzer uncertainty. This is not exposure,
 resolved test debt, or evidence that a consumer's strict qualification passed.
 The supported direct-parameter genuine-gap case retains its canonical identity
 and missing discriminator.
+
+## Dereferenced and borrowed parameter scrutinees (#19663)
+
+Two closed spellings of a parameter scrutinee are selected like a plain
+`match k`, so the same input-ambiguity, constant (#19656) and first-match
+checks apply and the variant-token fallback does not credit them:
+
+```rust
+pub fn f(k: &Kind) -> u32 { match *k { Kind::Beta => 7, .. } }   // `*p`, p: &T
+pub fn g(k: Kind) -> u32 { match &k { Kind::Beta => 7, .. } }    // `&p`, p: T
+```
+
+- `match *p`: `p` is a non-`mut` parameter declared with exactly one `&`
+  (`&T` or `&'a T`, never `&mut T`, `&&T`, `Box<T>` or a generic). A call
+  input is read only when the argument is exactly `&<expr>` (one leading `&`,
+  not `&mut`); `<expr>` is then read like a plain argument. Any other
+  argument (a variable, `&&x`, a call, `&mut x`) is unreadable: it selects
+  nothing and does not count as selecting another arm.
+- `match &p`: `p` is a by-value, non-`mut` parameter, and no arm pattern of
+  the match contains `&` or `ref`, so the arms see `p`'s own variants.
+  Arguments are read as for `match p`.
+- The existing refusals (a guarded changed arm, a parameter that may be
+  rebound or reassigned, a `mut` parameter, a result consumed after the
+  match) apply unchanged. Method owners reading `*self` are unchanged.
+- A tuple scrutinee with a `*p` component (`match (*k, n)`) is not read: a
+  tuple input component is judged without a scrutinee type, so it would
+  lower credit for qualified variants the token route credits today.
+
+A test that fed `f(&Beta)` with `const Beta: Kind = Kind::Alpha;` therefore
+no longer reads `exposed` for a changed `Kind::Beta` arm, and a wildcard arm
+is credited when an input provably reaches it. A discriminating call whose
+argument is not exactly `&<expr>` (`f(&mut Kind::Beta)`, `f(&&Kind::Beta)`) or
+whose input is not readable under the plain rules (`Kind::Beta.clone()`) now
+reads `weakly_exposed`, the same as for a plain parameter.
 
 ## Direct record field inputs (#5500 / #5502)
 

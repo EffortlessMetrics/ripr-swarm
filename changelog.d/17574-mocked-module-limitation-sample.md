@@ -1,2 +1,0 @@
-<!-- section: Changed -->
-- TypeScript: kept `mocked_module` static limits now cite the declaring `vi.mock` / `jest.mock` call site (`file:line`) in `typescript_limitation_sample: typescript_mock_only_observer`, instead of the changed production line (#17574).
