@@ -271,7 +271,8 @@ wrong credits.
    check cannot read as calls, so a file whose `macro_rules!` or `macro`
    definitions name the crate admits no path-qualified call, and a test
    written by a macro, a property block and a doc example (which has no
-   manifest check of its own) stay refused. Its oracle kind is exact-value,
+   manifest check of its own) stay refused. So does a path-qualified call
+   in a check helper: only a test's own body is read this way. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The
