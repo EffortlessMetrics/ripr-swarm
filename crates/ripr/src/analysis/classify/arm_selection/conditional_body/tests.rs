@@ -89,6 +89,40 @@ fn an_unreadable_old_line_reads_the_whole_current_body() {
 }
 
 #[test]
+fn a_change_inside_a_value_collapsing_step_of_the_arm_body_is_unconfirmed() {
+    for (current, before) in [
+        // `cap.min(10)` to `cap.min(11)` returns `cap` on both versions for
+        // a small `cap`.
+        ("Kind::A => cap.min(11),", "Kind::A => cap.min(10),"),
+        (
+            "Kind::A => cap.saturating_sub(2),",
+            "Kind::A => cap.saturating_sub(1),",
+        ),
+        ("Kind::A => (cap + 2) % 4,", "Kind::A => (cap + 1) % 4,"),
+        // The step itself is added.
+        ("Kind::A => cap.min(10),", "Kind::A => cap,"),
+    ] {
+        assert!(arm_body_change_is_conditional(current, before), "{current}");
+    }
+    for (current, before) in [
+        // No collapsing step around the change.
+        ("Kind::A => cap + 11,", "Kind::A => cap + 10,"),
+        // The step is a sibling operand of the change.
+        ("Kind::A => cap.min(10) + 2,", "Kind::A => cap.min(10) + 1,"),
+        // A rewrite of the whole body is not localized.
+        (
+            "Kind::A => base.abs(),",
+            "Kind::A => if base < 0 { -base } else { base },",
+        ),
+    ] {
+        assert!(
+            !arm_body_change_is_conditional(current, before),
+            "{current}"
+        );
+    }
+}
+
+#[test]
 fn a_rewrite_of_the_whole_body_is_not_conditional() {
     for (current, before) in [
         // `field_match_selector`'s direct record selector: every run of the
@@ -109,4 +143,34 @@ fn a_rewrite_of_the_whole_body_is_not_conditional() {
         "Some(ms) => u64::try_from(ms).unwrap_or(2),",
         "Some(ms) => u64::try_from(ms).unwrap_or(1),",
     ));
+}
+
+#[test]
+fn a_rewrite_that_keeps_the_old_value_in_a_skippable_place_is_conditional() {
+    // #19182: a run through the kept branch, fallback or operand returns
+    // the old value on both versions.
+    for (current, before) in [
+        ("Kind::A => if strict { 7 } else { 21 },", "Kind::A => 7,"),
+        ("Kind::A => if strict { 21 } else { 7 },", "Kind::A => 7,"),
+        ("Kind::A => fallback.unwrap_or(7),", "Kind::A => 7,"),
+        (
+            "Kind::A => match wide { true => cap + 1, false => 9 },",
+            "Kind::A => cap + 1,",
+        ),
+        ("Kind::A => strict && ready,", "Kind::A => ready,"),
+    ] {
+        assert!(arm_body_change_is_conditional(current, before), "{current}");
+    }
+    // The old value kept where every run evaluates it, or only as part of
+    // another literal, leaves the rewrite credited.
+    for (current, before) in [
+        ("Kind::A => 7 + cap,", "Kind::A => 7,"),
+        ("Kind::A => if strict { 70 } else { 21 },", "Kind::A => 7,"),
+        ("Kind::A => helper(7),", "Kind::A => 7,"),
+    ] {
+        assert!(
+            !arm_body_change_is_conditional(current, before),
+            "{current}"
+        );
+    }
 }

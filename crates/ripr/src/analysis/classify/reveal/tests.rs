@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
 use super::*;
 
 mod self_computed_cap;
@@ -326,6 +327,37 @@ fn field_collection_read_refuses_rewrites_and_should_panic() {
     // Reads of the collection between the call and the assertion are fine.
     let peek = format!("{setup}\n    let n = o.entries().len();\n    let m = o.log.len();");
     assert!(confirms(Vec::new(), &peek, read));
+    // #19658: a formatting or assertion macro argument, `.as_slice()` and a
+    // literal index are reads too.
+    for peek in [
+        "let s = format!(\"{:?}\", o.log);",
+        "println!(\"{} {:?}\", 1, o.log);",
+        "let s = format!(\"{:?}\", o.log[0]);",
+        "let v = o.log.as_slice();",
+        "let f = o.log[0];",
+        "assert_eq!(format!(\"{:?}\", o.log), format!(\"{:?}\", vec![4]));",
+        "assert_eq!(o.log[0], 4);",
+        "assert!(o.log[0] == 4);",
+        "let s = format!(\"{:?}\", o);",
+        "assert_eq!(format!(\"{:?}\", o), format!(\"{:?}\", Ob::new()));",
+    ] {
+        let lines = format!("{setup}\n    {peek}");
+        assert!(confirms(Vec::new(), &lines, read), "{peek}");
+    }
+    for rewrite in [
+        "let s = format!(\"{:?}\", consume(1, o.log));",
+        "let v = vec![1, o.log];",
+        "let r = &mut o.log[0]; *r = 4;",
+        "o.log[0] -= 1;",
+        "o.log[i] = 4;",
+        "let ref mut first = o.log[0]; *first = 4;",
+        "let (ref mut first) = o.log[0]; *first = 4;",
+        "let s = format!(\"{:?}\", consume(1, o));",
+        "let s = format!(\"{:?}\", o.reset_to(&[4]));",
+    ] {
+        let lines = format!("{setup}\n    {rewrite}");
+        assert!(!confirms(Vec::new(), &lines, read), "{rewrite}");
+    }
     for rewrite in [
         "o.reset_to(&[4]);",
         "o.log = vec![4];",
@@ -444,7 +476,9 @@ fn keyed_field_read_refuses_should_panic_tests() {
         assertion_has_known_implicit_observer: &|_, _| None,
         owner_return_pin_required: false,
         returned_closure_pin_required: false,
+        owner_is_free_function: false,
         owner_return_pin: &|_, _| false,
+        tolerance_pins: &|_| Vec::new(),
         fixture_receiver_pin: &|_, _| false,
         wrapper_return_pin: &|_, _| false,
         reached_tail_pin: &|_, _| false,
@@ -457,6 +491,8 @@ fn keyed_field_read_refuses_should_panic_tests() {
         closed_constant_call: &|_, _, _| false,
         owner_parameters: &[],
         owner_value_helper_ignores_argument: &|_, _| false,
+        asserted_operand_collapses_change: &|_, _| false,
+        asserted_operand_separates_change: &|_, _| false,
         expected_reaches_owner: &|_, _| false,
         expected_operand_value: &|_, _| None,
         effect_state_carried: &|_, _| true,
@@ -478,6 +514,8 @@ fn keyed_field_read_refuses_should_panic_tests() {
         constructor_starts_empty: &|_, _, _| true,
         call_cannot_store: &|_, _, _, _| Some(EarlierWrite::Reads),
         captured_log_exact_membership_confirms: &|_, _| false,
+        removed_exit_entered: &|_| false,
+        self_copy_comparison_admitted: &|_, _| false,
     };
     let confirms = |test: &TestSummary| {
         keyed_field_read_confirms(
@@ -2206,7 +2244,9 @@ fn discriminate_with_owner_pin(
             assertion_has_known_implicit_observer: &|_, _| None,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &pin,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -2219,6 +2259,8 @@ fn discriminate_with_owner_pin(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -2237,6 +2279,8 @@ fn discriminate_with_owner_pin(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     )
@@ -2314,7 +2358,9 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 assertion_has_known_implicit_observer: &|_, _| None,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &pin,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -2327,6 +2373,8 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -2345,6 +2393,8 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
         )
@@ -2504,7 +2554,9 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -2518,6 +2570,8 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -2536,6 +2590,8 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
         )
@@ -2626,7 +2682,9 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &pin,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -2640,6 +2698,8 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -2658,6 +2718,8 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
             None,
@@ -3066,7 +3128,9 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -3080,6 +3144,8 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -3098,6 +3164,8 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -3170,7 +3238,9 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -3184,6 +3254,8 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -3202,6 +3274,8 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -3509,11 +3583,14 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_lent_selected: false,
             arm_result_remapped: false,
             owner_scoped_tokens: &empty,
+            operand_literal_tokens: &empty,
             owner_shadowed: false,
             proximity_token_withheld: false,
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
+            removed_variant_exit: None,
+            removed_variant_exit_payload: None,
             removed_variant_selected: false,
         };
         let (_, has_token) = assertion_matches_probe_detail_with_literals(
@@ -4595,7 +4672,9 @@ fn reveal_with_assigned_field_read(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -4609,6 +4688,8 @@ fn reveal_with_assigned_field_read(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -4627,6 +4708,8 @@ fn reveal_with_assigned_field_read(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5098,7 +5181,9 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5112,6 +5197,8 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5130,6 +5217,8 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5181,7 +5270,9 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5195,6 +5286,8 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5213,6 +5306,8 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5233,7 +5328,9 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5247,6 +5344,8 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5265,6 +5364,8 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5306,7 +5407,9 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5320,6 +5423,8 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5338,6 +5443,8 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5381,7 +5488,9 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5395,6 +5504,8 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5413,6 +5524,8 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5636,7 +5749,9 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5650,6 +5765,8 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5668,6 +5785,8 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -5693,7 +5812,9 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -5707,6 +5828,8 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5725,6 +5848,8 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -6168,6 +6293,8 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     expected_operand_value: &|_, _| None,
                     call_cannot_store: &|_, _, _, _| None,
                     captured_log_exact_membership_confirms: &|_, _| false,
+                    removed_exit_entered: &|_| false,
+                    self_copy_comparison_admitted: &|_, _| false,
                     constructor_starts_empty: &|_, _, _| false,
                     owner_may_exit_before_probe: false,
                     owner_returns_value: true,
@@ -6181,7 +6308,9 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     assertion_has_known_implicit_observer: &|_, _| Some(false),
                     owner_return_pin_required: false,
                     returned_closure_pin_required: false,
+                    owner_is_free_function: false,
                     owner_return_pin: &|_, _| false,
+                    tolerance_pins: &|_| Vec::new(),
                     fixture_receiver_pin: &|_, _| false,
                     wrapper_return_pin: &|_, _| false,
                     reached_tail_pin: &|_, _| false,
@@ -6195,6 +6324,8 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     owner_value_helper_ignores_argument: &|_, _| false,
+                    asserted_operand_collapses_change: &|_, _| false,
+                    asserted_operand_separates_change: &|_, _| false,
                     expected_reaches_owner: &|_, _| false,
                     effect_state_carried: &|_, _| true,
                     setter_writes_field: &|_, _, _| false,
@@ -6259,6 +6390,8 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 expected_operand_value: &|_, _| None,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
                 constructor_starts_empty: &|_, _, _| false,
                 owner_may_exit_before_probe: false,
                 owner_returns_value: true,
@@ -6271,7 +6404,9 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 returned_closure_pin_required: false,
                 out_parameter_read: &|_, _| None,
                 owner_return_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -6287,6 +6422,8 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 effect_state_carried: &|_, _| true,
                 setter_writes_field: &|_, _, _| false,
@@ -6368,7 +6505,9 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -6382,6 +6521,8 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &carried,
@@ -6400,6 +6541,8 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
         )
@@ -6711,7 +6854,9 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -6725,6 +6870,8 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -6743,6 +6890,8 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -6829,7 +6978,9 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
+                tolerance_pins: &|_| Vec::new(),
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
                 reached_tail_pin: &|_, _| false,
@@ -6843,6 +6994,8 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
+                asserted_operand_collapses_change: &|_, _| false,
+                asserted_operand_separates_change: &|_, _| false,
                 expected_reaches_owner: &|_, _| false,
                 expected_operand_value: &|_, _| None,
                 effect_state_carried: &|_, _| true,
@@ -6861,6 +7014,8 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                removed_exit_entered: &|_| false,
+                self_copy_comparison_admitted: &|_, _| false,
             },
             None,
         );
@@ -6890,7 +7045,9 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -6904,6 +7061,8 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -6922,6 +7081,8 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -7099,6 +7260,114 @@ fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exe
         "{}",
         macro_beside.summary
     );
+}
+
+/// #19151: the repo reading of the constant-name withholding. Only an
+/// assertion whose shared names are all constant-like is refused; the owner's
+/// own parameters do not confirm, any other shared name keeps the credit, and
+/// an assertion sharing nothing is not this rule's to refuse.
+#[test]
+fn assertion_shares_only_constant_names_reads_the_shared_names() {
+    let parameters = vec!["count".to_string()];
+    let shares = |expression: &str, assertion: &str| {
+        assertion_shares_only_constant_names(expression, assertion, &parameters)
+    };
+    assert!(shares(
+        "self.0 >= MIB",
+        "assert_eq!(units.len() as u64 * MIB, 2_097_152);"
+    ));
+    assert!(shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Self::MIB, 2_097_152);"
+    ));
+    // A shared type name is not constant-like and keeps the credit, as in
+    // `ripr check` (#18943: a documented limit).
+    assert!(!shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Size::MIB, 2_097_152);"
+    ));
+    // A non-constant name the owner does not bind confirms.
+    assert!(!shares(
+        "self.limit >= MIB",
+        "assert_eq!(units.limit * MIB, 2_097_152);"
+    ));
+    // Nothing shared: not a constant-name tie.
+    assert!(!shares("self.0 >= MIB", "assert_eq!(units.len(), 2);"));
+    // A constant of one or two characters is the same tie (#19151 review).
+    assert!(shares(
+        "Size(count * MB)",
+        "assert_eq!(units.len() as u64 * MB, 2_097_152);"
+    ));
+    // A short lower-case name is not a constant and is not read at all.
+    assert!(!shares("Size(count * kb)", "assert_eq!(kb * 2, 2048);"));
+}
+
+/// #19539: the compared operands are read for an assertion macro written with
+/// the standard-library path or another delimiter, never the message.
+#[test]
+fn return_confirmation_operands_read_path_and_delimiter_spellings() {
+    let operands = |text: &str| return_confirmation_operands(text);
+    for text in [
+        "assert_eq!(a, b, \"Size\");",
+        "std::assert_eq!(a, b, \"Size\");",
+        "core::assert_eq!(a, b, \"Size\");",
+        "::std::assert_eq!(a, b, \"Size\");",
+        "assert_eq![a, b, \"Size\"];",
+        "assert_eq!{a, b, \"Size\"}",
+        "std::assert_eq! [a, b, \"Size\"];",
+    ] {
+        let read = operands(text).unwrap_or_default();
+        assert!(
+            read.contains('a') && read.contains('b') && !read.contains("Size"),
+            "{text} read {read:?}"
+        );
+    }
+    // A macro under another path, or a non-assertion, is not read.
+    for text in [
+        "other::assert_eq!(a, b);",
+        "my_assert_eq!(a, b);",
+        "std::println!(\"{}\", a);",
+        "std::assert_eq(a, b);",
+        "let x = std::assert_eq!(a, b);",
+    ] {
+        assert_eq!(operands(text), None, "{text}");
+    }
+    let parameters = vec!["count".to_string()];
+    // The message is not an operand: only `MIB` is shared.
+    assert!(assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
+        &parameters
+    ));
+    // An operand that names the type still keeps the credit.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(Size(units.len() as u64 * MIB).0, 2_097_152);",
+        &parameters
+    ));
+    // A constant named only in the message or format arguments is still the
+    // constant tie (#19539); a type name there is not an operand tie.
+    for text in [
+        "assert_eq!(units.len(), 2, \"MIB units\");",
+        "std::assert_eq!(units.len(), 2, \"MIB units\");",
+        "assert_eq![units.len(), 2, \"MIB units\"];",
+        "assert_eq!{units.len(), 2, \"MIB units\"}",
+        "std::assert_eq!(units.len(), 2, \"{}\", MIB);",
+        "std::assert!(units.len() > 0, \"MIB units\");",
+        "core::assert_ne!(units.len(), 0, \"MIB\");",
+        "std::assert_eq!(units.len(), 2, \"Size MIB\");",
+    ] {
+        assert!(
+            assertion_shares_only_constant_names("Size(count * MIB)", text, &parameters),
+            "{text}"
+        );
+    }
+    // The type named only in the message, with no constant, ties nothing.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len(), 2, \"Size\");",
+        &parameters
+    ));
 }
 
 fn probe_named_lower() -> Probe {
@@ -7600,7 +7869,9 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -7614,6 +7885,8 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -7632,6 +7905,8 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -8160,7 +8435,9 @@ fn tax_reveal_with_operand(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -8174,6 +8451,8 @@ fn tax_reveal_with_operand(
             closed_constant_call: &|_, _, _| false,
             owner_parameters,
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: reaches,
             expected_operand_value: operand_value,
             effect_state_carried: &|_, _| true,
@@ -8192,6 +8471,8 @@ fn tax_reveal_with_operand(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            removed_exit_entered: &|_| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -8287,6 +8568,80 @@ fn numeric_literal_token_confirms_only_in_an_assertion_calling_the_owner() {
     );
 }
 
+/// #18046: only the folded value of a literal-only arithmetic expression
+/// spells its result through a digit token; any other digit token of an
+/// arithmetic value is an operand.
+#[test]
+fn literal_value_tokens_name_the_expression_value_not_its_operands() {
+    let tokens = literal_value_tokens;
+    assert_eq!(tokens("8 * 100"), vec!["800".to_string()]);
+    assert_eq!(tokens("return 8 * 100;"), vec!["800".to_string()]);
+    assert_eq!(tokens("total: 8 * 100,"), vec!["800".to_string()]);
+    assert!(tokens("100 - dist(a, b) * 90 / len").is_empty());
+    assert!(tokens("return 100 - n;").is_empty());
+    assert!(tokens("total: qty * 100,").is_empty());
+    assert!(tokens("Self::MAX").is_empty());
+}
+
+#[test]
+fn only_arithmetic_values_withhold_their_operand_literals() {
+    assert!(is_arithmetic_value("100 - dist(a, b) * 90 / len"));
+    assert!(is_arithmetic_value("return qty * 100;"));
+    // A continuation line of a multi-line expression.
+    assert!(is_arithmetic_value("* 100 / len"));
+    assert!(!is_arithmetic_value("x > 101"));
+    assert!(!is_arithmetic_value("n + 1 == 100"));
+    assert!(!is_arithmetic_value("Some(100)"));
+    assert!(!is_arithmetic_value("Ok(100)"));
+    assert!(!is_arithmetic_value("(100, 200)"));
+    assert!(!is_arithmetic_value("x => 100,"));
+    assert!(!is_arithmetic_value("y: 100,"));
+    assert!(!is_arithmetic_value("-100"));
+    // Operators inside strings and comments do not compute the value.
+    assert!(!is_arithmetic_value("format!(\"{} - {}\", a, 100)"));
+    assert!(!is_arithmetic_value("100 // a - b"));
+}
+
+/// #18046 end to end: an owner-bound assertion whose expected value equals
+/// an operand literal of a changed arithmetic value does not confirm; the
+/// value a literal-only expression folds to, a bare or wrapped literal, a
+/// comparison's boundary literal and an input passed to the owner still do.
+#[test]
+fn an_operand_literal_confirms_only_as_an_owner_input_never_as_the_expected_value() {
+    let state = |expression: &str, assertion: &str| {
+        let test = test_with_assertions("owner_pin", vec![exact(assertion)]);
+        let (discriminate, _) = tax_reveal(expression, &test, &[], &|_, _| false);
+        discriminate.state
+    };
+    let tail = "100 - amount * 90 / len";
+    assert_eq!(state(tail, "assert_eq!(100, tax(0));"), StageState::Weak);
+    assert_eq!(state(tail, "assert_eq!(tax(0), 100);"), StageState::Weak);
+    // The changed value spells `100` itself.
+    assert_eq!(state("100", "assert_eq!(100, tax(0));"), StageState::Yes);
+    assert_eq!(
+        state("Some(100)", "assert_eq!(tax(0), Some(100));"),
+        StageState::Yes
+    );
+    assert_eq!(
+        state("amount > 101", "assert!(!tax(101));"),
+        StageState::Yes
+    );
+    // The fold's value confirms; its operand does not.
+    assert_eq!(
+        state("8 * 100", "assert_eq!(tax(1), 800);"),
+        StageState::Yes
+    );
+    assert_eq!(
+        state("8 * 100", "assert_eq!(tax(1), 100);"),
+        StageState::Weak
+    );
+    // #5830: an operand passed as the owner's input keeps its credit.
+    assert_eq!(
+        state("amount * 8 / 100", "assert_eq!(tax(100), 8);"),
+        StageState::Yes
+    );
+}
+
 #[test]
 fn discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion() {
     let assertion = "assert_eq!(matches!(Some(100), Some(_)), true);";
@@ -8306,18 +8661,23 @@ fn discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion() {
 
     // A named underscore binding can carry a real owner result. A
     // discarded call's type annotation cannot shadow that result either.
-    for (body, assertion) in [
+    // The first case pins through the owner-scoped digit token alone, so its
+    // changed value is the bare `100` it spells: an operand `100` of
+    // `amount * 8 / 100` no longer confirms as an expected value (#18046).
+    for (expression, body, assertion) in [
         (
+            "100",
             "let _amount = tax(1250); assert_eq!(_amount, 100);",
             "assert_eq!(_amount, 100);",
         ),
         (
+            "amount * 8 / 100",
             "let amount = tax(1250); let _: amount = tax(2500); assert_eq!(amount, 100);",
             "assert_eq!(amount, 100);",
         ),
     ] {
         let bound = test_with_body_assertions("bound_tax", body, vec![exact(assertion)]);
-        let (discriminate, _) = tax_reveal("amount * 8 / 100", &bound, &[], &|_, _| false);
+        let (discriminate, _) = tax_reveal(expression, &bound, &[], &|_, _| false);
         assert_eq!(
             discriminate.state,
             StageState::Yes,
@@ -8367,8 +8727,13 @@ fn self_computed_expected_value_is_weak_and_unconfirmed() {
 /// yet it compares a value with a copy of itself, which passes for any
 /// value with reflexive equality. Neither side calls the owner, so the #5830 self-computed
 /// reading does not apply. The row is capped at weak and observation
-/// stays unconfirmed. The control compares the same constant with an
-/// independent literal and keeps its credit.
+/// stays unconfirmed. The control calls the owner and compares its return
+/// value with an independent literal (`assert_eq!(tax(subtotal), 800)`). It
+/// is confirmed by the #5830 rule (an owner parameter named inside an
+/// assertion that calls the owner), so it keeps its credit by observing the
+/// owner's own return, not by naming the changed constant: a sink-level
+/// identity cap (#12010) leaves it standing, where a bare
+/// `assert_eq!(RATE, 8)` pin would be capped too (#20014).
 #[test]
 fn comparison_with_own_copy_is_weak_and_unconfirmed() {
     let params = vec!["subtotal".to_string()];
@@ -8386,7 +8751,10 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
             discriminate.summary
         );
     }
-    let test = test_with_assertions("rate_is_pinned", vec![exact("assert_eq!(RATE, 8);")]);
+    let test = test_with_assertions(
+        "tax_is_pinned",
+        vec![exact("assert_eq!(tax(subtotal), 800);")],
+    );
     let (discriminate, strength) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
     assert_eq!(strength, OracleStrength::Strong);
     assert_eq!(
@@ -8440,10 +8808,10 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
     // not cost that pin its credit: the discriminator stage reads the
     // strongest row. (The helper's `strength` is the first row's.)
     let test = test_with_assertions(
-        "rate_is_itself_and_pinned",
+        "rate_is_itself_and_tax_pinned",
         vec![
             exact("assert_eq!(RATE, RATE.clone());"),
-            exact("assert_eq!(RATE, 8);"),
+            exact("assert_eq!(tax(subtotal), 800);"),
         ],
     );
     let (discriminate, first_row) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
@@ -8862,6 +9230,623 @@ fn a_macro_or_receiver_named_with_a_multibyte_mark_fails_closed() {
     ));
 }
 
+#[test]
+fn whole_field_compares_helpers_in_both_operand_orders() {
+    for (setup, other, expected) in [
+        ("", "make_bag(20).items", false),
+        ("", "unresolved(20)", false),
+        ("", "make_bag::<u32>(20).items", false),
+        ("let d = make_bag(20).items;", "d", false),
+        ("let\n d = make_bag(20).items;", "d", false),
+        ("", "vec![20]", true),
+        ("", "&[20][..]", true),
+        ("let d = vec![20];", "d", true),
+        (
+            "let d = make_bag(20).items; { let d = vec![20]; let _ = d; }",
+            "d",
+            false,
+        ),
+        ("let n = 20;", "&[n][..]", true),
+        ("let n = 20; let d = [n];", "&d[..]", true),
+        ("", "&[make_bag(20).items[0]][..]", false),
+        ("", "expected().items", true),
+        ("", r#"expected_msg("add")"#, true),
+    ] {
+        for (left, right) in [("c.items", other), (other, "c.items")] {
+            let assertion = format!("assert_eq!({left}, {right});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5 + setup.matches('\n').count(),
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                if name == "expected_msg" {
+                    return vec!["vec![20]".to_owned()];
+                }
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            assert_eq!(
+                field_collection_observer_confirms(
+                    "items",
+                    false,
+                    true,
+                    None,
+                    OwnerCall::from_symbol("src/lib.rs::impl Bag::add"),
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                expected,
+                "{setup} {assertion}"
+            );
+        }
+    }
+}
+
+/// #19097: a helper that runs the owner hides inside a struct-literal field
+/// initialiser, a turbofish wrapper call or a whole-receiver comparison; the
+/// compared side still moves with the changed write. Literal-only wrappers
+/// and helpers that never reach the owner stay independent.
+#[test]
+fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), String> {
+    for (setup, left, other, dependent) in [
+        (
+            "",
+            "c.items",
+            "Bag { items: make_bag(20).items }.items",
+            true,
+        ),
+        ("", "c.items", "Wrapper { v: make_bag(20).items }.v", true),
+        (
+            "",
+            "c.items",
+            "Wrapper::<u32> { v: make_bag(20).items }.v",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Ok::<_, ()>(make_bag(20)).unwrap().items",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Result::<_, ()>::Ok(make_bag(20)).unwrap().items",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Ok::<Vec<u32>, ()>(make_bag(20).items).unwrap()",
+            true,
+        ),
+        ("", "c", "Bag { items: make_bag(20).items }", true),
+        ("", "&c", "&Bag { items: make_bag(20).items }", true),
+        ("let d = Bag { items: make_bag(20).items };", "c", "d", true),
+        ("let mut d = Bag::new(); d.add(20);", "c", "d", true),
+        ("", "c.items", "Bag { items: vec![21] }.items", false),
+        ("", "c.items", "Wrapper { v: vec![21] }.v", false),
+        ("", "c.items", "Ok::<_, ()>(vec![21]).unwrap()", false),
+        ("", "c.items", "Bag { items: free_items(21) }.items", false),
+        ("", "c", "Bag { items: vec![21] }", false),
+        ("", "&c", "&Bag { items: vec![21] }", false),
+        // #19093: a count read on the owner-fed side against a helper-fed
+        // expected value inside a block, `if` or `match`.
+        ("", "c.items.len()", "{ make_bag(20).items.len() }", true),
+        (
+            "",
+            "c.items.len()",
+            "(if true { make_bag(20).items.len() } else { 0 })",
+            true,
+        ),
+        (
+            "",
+            "c.items.len()",
+            "(match 1 { _ => make_bag(20).items.len() })",
+            true,
+        ),
+        ("", "c.items.len()", "1", false),
+        ("", "c.items.len()", "vec![21].len()", false),
+        ("", "make_bag(20).items.len()", "c.items.len()", true),
+    ] {
+        for (first, second) in [(left, other), (other, left)] {
+            let assertion = format!("assert_eq!({first}, {second});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5,
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                if name == "free_items" {
+                    return vec!["fn free_items(x: u32) -> Vec<u32> { vec![x] }".to_owned()];
+                }
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            let reads = assertion_field_collection_reads(&assertion, "items", true, true);
+            let owner =
+                OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+            assert_eq!(
+                field_collection_compared_side_owner_dependent(
+                    "items",
+                    &reads,
+                    owner,
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                dependent,
+                "{setup} {assertion}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #19093 / #19658: a helper-fed `.len()` comparison is withheld wherever it
+/// sits in the test; a later assertion keeps its own verdict.
+#[test]
+fn a_len_helper_compare_before_a_later_assertion_is_withheld() -> Result<(), String> {
+    let bodies = |name: &str| {
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let judge = |body: &str, assertions: Vec<OracleFact>, assertion: &OracleFact| {
+        let reads = assertion_field_collection_reads(&assertion.text, "items", true, true);
+        field_collection_compared_side_owner_dependent(
+            "items",
+            &reads,
+            owner,
+            &TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions("t", body, assertions)
+            },
+            assertion,
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    let early = OracleFact {
+        line: 4,
+        ..oracle(
+            "assert_eq!(c.items.len(), make_bag(20).items.len());",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let later = OracleFact {
+        line: 5,
+        ..oracle(
+            "assert_eq!(c.items.len(), 1);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let body = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nassert_eq!(c.items.len(), make_bag(20).items.len());\nassert_eq!(c.items.len(), 1);\n}";
+    assert!(
+        judge(body, vec![early.clone(), later.clone()], &early),
+        "a later assertion does not lift the helper-fed compare"
+    );
+    assert!(
+        !judge(body, vec![early, later.clone()], &later),
+        "the later literal pin keeps its own verdict"
+    );
+    let block = OracleFact {
+        line: 5,
+        ..oracle(
+            "assert_eq!(c.items.len(), { make_bag(20).items.len() });",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let last_body = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nassert_eq!(c.items.len(), { make_bag(20).items.len() });\n}";
+    assert!(
+        judge(last_body, vec![block.clone()], &block),
+        "the last assertion withholds a block-wrapped helper length"
+    );
+    Ok(())
+}
+
+/// #19582: a `format!("{:?}", ..)` or `.as_slice()` wrapper carried alike by
+/// both operands hides the field read, so the comparison is judged as the
+/// unwrapped operands. A wrapper on one side only, another format string, an
+/// unreadable format, a literal or helper-free operand and a module-qualified
+/// call keep the plain verdict (not dependent).
+#[test]
+fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
+    for (setup, assertion, dependent) in [
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c), format!("{:?}", make_bag(20)));"#,
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c), format!("{:?}", Bag { items: make_bag(20).items }));"#,
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:#?}", c.items), format!("{:#?}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), make_bag(20).items.as_slice());",
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{}", c.items), format!("{}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(make_bag(20).items.as_slice(), c.items.as_slice());",
+            true,
+        ),
+        (
+            "let mut d = Bag::new(); d.add(20);",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", d.items));"#,
+            true,
+        ),
+        // #19658: deeper nesting and the lossy readers `.len()`, `[N]` and
+        // `.iter().collect::<Vec<_>>()`, carried alike by both sides.
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", format!("{:?}", format!("{:?}", c.items))), format!("{:?}", format!("{:?}", format!("{:?}", make_bag(20).items))));"#,
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.len(), make_bag(20).items.len());",
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items.len()), format!("{:?}", make_bag(20).items.len()));"#,
+            true,
+        ),
+        ("", "assert_eq!(c.items[0], make_bag(20).items[0]);", true),
+        (
+            "",
+            "assert_eq!(c.items.iter().collect::<Vec<_>>(), make_bag(20).items.iter().collect::<Vec<_>>());",
+            true,
+        ),
+        ("", "assert_eq!(c.items.len(), 1);", false),
+        ("", "assert_eq!(c.items.len(), vec![21].len());", false),
+        ("", "assert_eq!(c.items[0], 21);", false),
+        ("", "assert_eq!(c.items[0], make_bag(20).items[1]);", false),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![21]));"#,
+            false,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), "[21]");"#,
+            false,
+        ),
+        ("", "assert_eq!(c.items.as_slice(), &[21]);", false),
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), vec![21].as_slice());",
+            false,
+        ),
+        // Only one side wrapped, or wrapped differently: not read.
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), make_bag(20).items);",
+            false,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:#?}", make_bag(20).items));"#,
+            false,
+        ),
+        // An inline format argument cannot be read.
+        (
+            "",
+            r#"assert_eq!(format!("{c:?}"), format!("{:?}", make_bag(20)));"#,
+            false,
+        ),
+        // A module-qualified helper may be another function.
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", other::make_bag(20).items));"#,
+            false,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), other::make_bag(20).items.as_slice());",
+            false,
+        ),
+        // A helper that never reaches the owner is independent.
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", free_items(21)));"#,
+            false,
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions(
+                "t",
+                &body,
+                vec![OracleFact {
+                    line: 5,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        let bodies = |name: &str| {
+            if name == "free_items" {
+                return vec!["fn free_items(x: u32) -> Vec<u32> { vec![x] }".to_owned()];
+            }
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let owner =
+            OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+        assert_eq!(
+            field_collection_wrapped_side_owner_dependent(
+                "items",
+                FieldReadMode {
+                    count_reads: true,
+                    append_write: true,
+                },
+                owner,
+                &test,
+                &test.assertions[0],
+                &|_, _, _| false,
+                &bodies,
+            ),
+            dependent,
+            "{setup} {assertion}"
+        );
+    }
+    Ok(())
+}
+
+/// #19658 item 1: an identically wrapped helper comparison is withheld
+/// wherever it sits; a later assertion does not lift it.
+#[test]
+fn a_wrapped_comparison_before_a_later_assertion_is_withheld() -> Result<(), String> {
+    for (assertion, later) in [
+        (
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));"#,
+            "assert!(!c.items.is_empty());",
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));"#,
+            "assert!(true);",
+        ),
+        (
+            "assert_eq!(c.items.as_slice(), make_bag(20).items.as_slice());",
+            "assert_eq!(c.items, vec![21]);",
+        ),
+        (
+            "assert_eq!(c.items[0], make_bag(20).items[0]);",
+            "assert_eq!(c.items, vec![21]);",
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{assertion}\n{later}\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions(
+                "t",
+                &body,
+                vec![
+                    OracleFact {
+                        line: 4,
+                        ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    },
+                    OracleFact {
+                        line: 5,
+                        ..oracle(later, OracleKind::ExactValue, OracleStrength::Strong)
+                    },
+                ],
+            )
+        };
+        let bodies = |name: &str| {
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let owner =
+            OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+        assert!(
+            field_collection_wrapped_side_owner_dependent(
+                "items",
+                FieldReadMode {
+                    count_reads: true,
+                    append_write: true,
+                },
+                owner,
+                &test,
+                &test.assertions[0],
+                &|_, _, _| false,
+                &bodies,
+            ),
+            "{assertion} then {later}"
+        );
+    }
+    Ok(())
+}
+
+/// #19658: the macro-argument and literal-index readers behind the rewrite
+/// window.
+#[test]
+fn macro_arguments_and_literal_indexes_are_read_in_place() {
+    for (before, expected) in [
+        ("let s = format!(\"    \",", true),
+        ("println!(\"  \", 1,", true),
+        ("assert_eq!(x,", true),
+        ("write!(buf, \"  \",", true),
+        ("let s = format!{\"  \",", true),
+        ("let s = format!(\"  \", f(1,", false),
+        ("let v = vec![1,", false),
+        ("let v = consume(1,", false),
+        ("format!(\"  \", 1); g(1,", false),
+        ("let s = my_format!(\"  \",", false),
+    ] {
+        assert_eq!(read_only_macro_argument(before), expected, "{before}");
+    }
+    assert!(binds_by_reference("x; let ref mut first ="));
+    assert!(!binds_by_reference("let first ="));
+    assert!(!binds_by_reference("let prefix ="));
+    assert_eq!(literal_index_rest("[0])"), Some(")"));
+    assert_eq!(literal_index_rest("[ 12 ] = 4"), Some(" = 4"));
+    assert_eq!(literal_index_rest("[i]"), None);
+    assert_eq!(literal_index_rest("[]"), None);
+    assert_eq!(literal_index_rest(".len()"), None);
+}
+
+/// #19582: only an `assert_eq!` whose operands carry the same admitted wrapper
+/// is unwrapped, and a module-qualified call is told from a type-qualified one.
+#[test]
+fn wrapped_equality_unwrapping_reads_only_matching_wrappers() {
+    for (text, expected) in [
+        (
+            r#"assert_eq!(format!("{:?}", a), format!("{:?}", b));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{}", a.f(1, 2)), format!("{}", b), "msg");"#,
+            Some("assert_eq!(a.f(1, 2), b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:#?}", a), format!("{:#?}", b));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:#?}", a), format!("{:?}", b));"#,
+            None,
+        ),
+        (
+            "assert_eq!(a.as_slice(), b.as_slice());",
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", a.as_slice()), format!("{:?}", b.as_slice()));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", format!("{:?}", format!("{:?}", a))), format!("{:?}", format!("{:?}", format!("{:?}", b))));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        ("assert_eq!(a.len(), b.len());", Some("assert_eq!(a, b)")),
+        ("assert_eq!(a[0], b[0]);", Some("assert_eq!(a, b)")),
+        (
+            "assert_eq!(vec![1][0], b[0]);",
+            Some("assert_eq!(vec![1], b)"),
+        ),
+        (
+            "assert_eq!(a.iter().collect::<Vec<_>>(), b.iter().collect::<Vec<_>>());",
+            Some("assert_eq!(a, b)"),
+        ),
+        ("assert_eq!(a[0], b[1]);", None),
+        ("assert_eq!(a[i], b[i]);", None),
+        ("assert_eq!(vec![1], vec![2]);", None),
+        ("assert_eq!(a.len(), b);", None),
+        (r#"assert_eq!(format!("{:?}", a), "[1]");"#, None),
+        ("assert_eq!(a.as_slice(), b);", None),
+        (r#"assert_eq!(format!("{:?}", a), format!("{}", b));"#, None),
+        (
+            r#"assert_ne!(format!("{:?}", a), format!("{:?}", b));"#,
+            None,
+        ),
+        (
+            r#"assert_eq!(format!("{:?} {}", a, 1), format!("{:?} {}", b, 1));"#,
+            None,
+        ),
+        ("assert_eq!(a, b);", None),
+    ] {
+        assert_eq!(
+            unwrap_identically_wrapped_equality(text).as_deref(),
+            expected,
+            "{text}"
+        );
+    }
+    assert!(has_module_qualified_call("other::make_bag(20).items"));
+    assert!(has_module_qualified_call("crate::util::build (1)"));
+    assert!(!has_module_qualified_call("Bag::new()"));
+    assert!(!has_module_qualified_call("Vec::<u8>::new()"));
+    assert!(!has_module_qualified_call(r#"format!("a::b(1)", c.items)"#));
+    assert!(!has_module_qualified_call("c.items"));
+}
+
+/// #19097: a turbofish generic list is one argument group, so its comma
+/// does not split an assertion operand; a `->` inside it does not close it.
+#[test]
+fn turbofish_generic_commas_do_not_split_arguments() {
+    for (text, expected) in [
+        (
+            "c.items, Ok::<_, ()>(x).unwrap()",
+            vec!["c.items", "Ok::<_, ()>(x).unwrap()"],
+        ),
+        (
+            "Result::<_, ()>::Ok(x).unwrap(), c.items",
+            vec!["Result::<_, ()>::Ok(x).unwrap()", "c.items"],
+        ),
+        ("f::<Vec<u8>, ()>(), 1", vec!["f::<Vec<u8>, ()>()", "1"]),
+        (
+            "g::<fn() -> u8, u8>(), 2",
+            vec!["g::<fn() -> u8, u8>()", "2"],
+        ),
+        ("a < b, c > d", vec!["a < b", "c > d"]),
+        (
+            "x :: < u8 , u16 > ( ), 3",
+            vec!["x :: < u8 , u16 > ( )", "3"],
+        ),
+    ] {
+        assert_eq!(split_top_level_arguments(text), Some(expected), "{text}");
+    }
+}
+
 /// #18003: judge whether `binding` is independent of the owner `add` at the
 /// last line of a test body, with `lib` standing for the crate's functions.
 fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&str]) -> bool {
@@ -8908,12 +9893,78 @@ const TWIN_LIB: &[(&str, &str)] = &[
         "expected",
         "fn expected() -> Bag { Bag { items: vec![21] } }",
     ),
+    (
+        "items_of",
+        "fn items_of(x: u32) -> Vec<u32> { make_bag(x).items }",
+    ),
     ("via_helper", "fn via_helper() -> Bag { make_bag(1) }"),
     ("deep", "fn deep() -> Bag { via_helper() }"),
     ("new", "fn new() -> Self { Bag { items: Vec::new() } }"),
     ("fill", "fn fill(b: &mut Bag) { b.add(1); }"),
     ("touch", "fn touch(b: &mut Bag) { b.items.clear(); }"),
 ];
+
+/// #18413: a compared block, `if` or `match` side is read as a whole-object
+/// operand by the extractor but builds values ripr does not follow.
+#[test]
+fn a_block_if_or_match_compared_side_cannot_confirm_an_effect() {
+    let blocked = |side: &str| compares_block_expression(&format!("assert_eq!(c.items, {side});"));
+    assert!(blocked("{ make_bag(20).items }"));
+    assert!(blocked("{ let b = make_bag(20);\nb.items }"));
+    assert!(blocked("if true { make_bag(20).items } else { vec![] }"));
+    assert!(blocked("match 1 { _ => make_bag(20).items }"));
+    assert!(blocked("&{ make_bag(20).items }"));
+    assert!(blocked("({ make_bag(20).items })"));
+    assert!(blocked("(if true { make_bag(20).items } else { vec![] })"));
+    assert!(blocked("(match 1 { _ => make_bag(20).items })"));
+    assert!(blocked("(unsafe { make_bag(20).items })"));
+    assert!(blocked("(({ make_bag(20).items }))"));
+    assert!(blocked(
+        "*&(if true { make_bag(20).items } else { vec![] })"
+    ));
+    assert!(blocked("std::convert::identity({ make_bag(20).items })"));
+    assert!(blocked("Vec::from({ make_bag(20).items })"));
+    assert!(blocked("vec!{make_bag(20).items}.concat()"));
+    // Identifier lookalikes are not keywords.
+    assert!(!blocked("iffy"));
+    assert!(!blocked("matcher.items"));
+    assert!(!blocked("format_it()"));
+    assert!(compares_block_expression(
+        "assert_eq!({ make_bag(20).items }, c.items);"
+    ));
+    // Struct literals, literals, paths and calls are not block expressions.
+    assert!(!blocked("Bag { items: vec![21] }.items"));
+    assert!(!blocked("vec![21]"));
+    assert!(!blocked("Vec::from([21])"));
+    assert!(!blocked("EXPECTED"));
+    assert!(!blocked("expected()"));
+    assert!(!compares_block_expression(
+        "assert_eq!(c, Bag { items: vec![21] });"
+    ));
+    // Macros the side splitter does not know, generic commas and `const`
+    // blocks still refuse.
+    for text in [
+        "debug_assert_eq!(c.items, { make_bag(20).items });",
+        "pretty_assertions::assert_eq!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items.iter().copied().collect::<HashMap<_, _>>(), { make_bag(20).items });",
+        "assert_ne!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items, const { make_bag(20).items });",
+        "assert_eq!(c.items, 'a: { make_bag(20).items });",
+        "assert_eq!(\n    c.items,\n    {\n        make_bag(20).items\n    }\n);",
+    ] {
+        assert!(compares_block_expression(text), "{text}");
+    }
+    // Braces inside strings, comments and format messages are not blocks.
+    for text in [
+        r#"assert_eq!(c.items, vec![20], "{x} {}", "{");"#,
+        "assert_eq!(c.items, vec![20]); // { make_bag(20).items }",
+        r#"assert_eq!(c.items, vec![20], "if { match }");"#,
+        r##"assert_eq!(c.items, vec![20], r#"{"#);"##,
+        "assert_eq!(c.first, Some('{'));",
+    ] {
+        assert!(!compares_block_expression(text), "{text}");
+    }
+}
 
 #[test]
 fn a_twin_built_without_the_owner_is_independent() {
@@ -8935,6 +9986,31 @@ fn a_twin_built_without_the_owner_is_independent() {
     assert!(ok("    let mut d = Bag::new();\n    touch(&mut d);"));
     // A reassignment to an independent value.
     assert!(ok("    let mut d = make_bag(1);\n    d = Bag::new();"));
+}
+
+#[test]
+fn twin_reassignments_and_aliases_use_the_binding_visible_at_the_read() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(!ok(
+        "let d = make_bag(20); { let mut d = expected(); d = expected(); let _ = d; }"
+    ));
+    // #18414's twin history fails closed on definitions at mixed block
+    // depths, so a closed-block shadow or a shadowed alias source leaves the
+    // live value unresolved: an over-narrowing that never credits.
+    assert!(!ok(
+        "let d = ((expected())); { let (d,) = (make_bag(20),); let _ = d; }"
+    ));
+    assert!(!ok(
+        "let mut d = expected(); { let d = { d = make_bag(20); expected() }; let _ = d; }"
+    ));
+    assert!(!ok(
+        "let d = expected(); { let mut d = Bag::new(); d.add(20); }"
+    ));
+    assert!(!ok("let mut d = expected(); { d = make_bag(20); }"));
+    assert!(!ok("let mut d = make_bag(20); { d = expected(); }"));
+    assert!(!ok("let mut d = make_bag(20); if flag { d = expected(); }"));
+    assert!(!ok("let e = make_bag(20); let d = e; let e = expected();"));
+    assert!(!ok("let e = expected(); let d = e; let e = make_bag(20);"));
 }
 
 #[test]
@@ -9195,6 +10271,112 @@ fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
     assert!(!twin_numeric_literal("20abc"));
 }
 
+/// #19377: a helper call written inline in a method argument on the twin is
+/// judged for owner independence like the let-bound and `&mut` forms.
+#[test]
+fn a_helper_call_inline_in_a_twin_method_argument_is_judged() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let twin = "    let mut d = Bag { items: vec![] };\n";
+    let fresh = "    let mut d = Bag::new();\n";
+    for head in [twin, fresh] {
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag::<u32>(20).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(items_of(20));")));
+        assert!(bad(&format!("{head}    d.items.push(items_of(20)[0]);")));
+        assert!(bad(&format!(
+            "{head}    d.items.append(&mut make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "    let n = 20;\n{head}    d.items.extend(make_bag(n).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(unresolved(20));")));
+        // An all-caps static fn pointer is not a constructor.
+        assert!(bad(&format!("{head}    d.items.extend(MAKE(20).items);")));
+        // A local closure bound to an uppercase name is judged like any
+        // local closure.
+        assert!(bad(&format!(
+            "{head}    let Make = |n: u32| make_bag(n);\n    d.items.extend(Make(20).items);"
+        )));
+    }
+    // The compared side may be a clone of the twin's field.
+    assert!(bad(&format!(
+        "{twin}    d.items.extend(make_bag(20).items);\n    let _ = d.items.clone();"
+    )));
+    // Owner-free arguments keep their credit.
+    for head in [twin, fresh] {
+        assert!(ok(&format!("{head}    d.items.extend(vec![21]);")));
+        assert!(ok(&format!("{head}    d.items.push(21);")));
+        // A tuple pattern after `let` is not a call.
+        assert!(ok(&format!(
+            "{head}    d.items.push(21);\n    let (..) = (d.items.len(), 1);"
+        )));
+        assert!(ok(&format!("{head}    d.items.extend(expected().items);")));
+        assert!(ok(&format!("{head}    d.items.extend(Vec::<u32>::new());")));
+        assert!(ok(&format!("{head}    d.items.push(Some(21).unwrap());")));
+        assert!(ok(&format!(
+            "{head}    d.items.push(Line(Sku(\"B\".to_string()), 2));"
+        )));
+    }
+}
+
+/// #19677: a parenthesized callee (`(make_bag)(20)`) runs the helper like
+/// the plain call, so it is judged the same way; a name passed as an argument
+/// to a call whose result is called (`apply(make_bag)(20)`) is not its callee.
+#[test]
+fn a_parenthesized_helper_call_in_a_twin_argument_is_judged() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let twin = "    let mut d = Bag { items: vec![] };\n";
+    let fresh = "    let mut d = Bag::new();\n";
+    for head in [twin, fresh] {
+        assert!(bad(&format!(
+            "{head}    d.items.extend((make_bag)(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(( make_bag )(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(((make_bag))(20).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend((items_of)(20));")));
+        // Owner-free parenthesized callees keep their credit.
+        assert!(ok(&format!(
+            "{head}    d.items.extend((expected)().items);"
+        )));
+    }
+    // The let-bound spelling was already withheld.
+    assert!(bad(
+        "    let b = (make_bag)(20);\n    let mut d = Bag::new();\n    d.items.extend(b.items);"
+    ));
+    assert!(twin_parenthesized_call("x.extend((", ")(20)"));
+    assert!(twin_parenthesized_call("x.extend((( ", " ))(20)"));
+    assert!(twin_parenthesized_call("let b = (", ")(20)"));
+    assert!(!twin_parenthesized_call("x.extend(apply(", ")(20)"));
+    assert!(!twin_parenthesized_call("x.extend((", ").items"));
+    assert!(!twin_parenthesized_call("x.extend(v[0](", ")(20)"));
+    // A keyword, `=>`, `->`, a spaced comparison and a prefix `!` group;
+    // a turbofish, a macro name and an unspaced `>` call.
+    for before in [
+        "return (",
+        "if (",
+        "match (",
+        "x => (",
+        "-> (",
+        "a > (",
+        "x.extend(!(",
+    ] {
+        assert!(twin_parenthesized_call(before, ")(20)"), "{before}");
+    }
+    for before in ["x.extend(f::<u8>(", "x.extend(vec!(", "x.extend(a>("] {
+        assert!(!twin_parenthesized_call(before, ")(20)"), "{before}");
+    }
+}
+
 /// #18003 queue ejection: a twin whose compared field is wholly replaced
 /// after the owner ran (`clear` or an assignment at the declaration's own
 /// depth) is judged only by what follows, so it keeps credit; a rewrite in a
@@ -9314,4 +10496,423 @@ fn values_fed_into_a_twin_are_traced() {
         crate_vec,
         &["c"]
     ));
+}
+
+/// #19658 item 3: a wrapped expected value bound once to a plain local is
+/// read in place, so it is judged like the inline form. A `mut`, shadowed,
+/// destructured or differently wrapped local keeps the plain verdict.
+#[test]
+fn a_bound_wrapped_expected_value_is_read_in_place() -> Result<(), String> {
+    for (setup, assertion, dependent) in [
+        (
+            r#"let exp = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            true,
+        ),
+        (
+            r#"let exp: String = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(exp, format!("{:?}", c.items));"#,
+            true,
+        ),
+        (
+            "let exp = make_bag(20).items.len();",
+            "assert_eq!(c.items.len(), exp);",
+            true,
+        ),
+        // Both sides bound to locals first (#19795 review). Both are read in
+        // place, and since #19658 item 1 the `let act = format!(.., c.items)`
+        // statement between the owner call and the assertion is a read of
+        // `c`, not a possible rewrite, so the refusal fires.
+        (
+            r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", make_bag(20).items);"#,
+            "assert_eq!(act, exp);",
+            true,
+        ),
+        (
+            r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", vec![21]);"#,
+            "assert_eq!(act, exp);",
+            false,
+        ),
+        (
+            r#"let exp = format!("{:?}", vec![21]);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let exp = format!("{:#?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let mut exp = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let exp = format!("{:?}", vec![21]); let exp = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let (exp, _) = (format!("{:?}", make_bag(20).items), 0);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions(
+                "t",
+                &body,
+                vec![OracleFact {
+                    line: 5,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        let bodies = |name: &str| {
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let owner =
+            OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+        assert_eq!(
+            field_collection_wrapped_side_owner_dependent(
+                "items",
+                FieldReadMode {
+                    count_reads: true,
+                    append_write: true,
+                },
+                owner,
+                &test,
+                &test.assertions[0],
+                &|_, _, _| false,
+                &bodies,
+            ),
+            dependent,
+            "{setup} {assertion}"
+        );
+    }
+    Ok(())
+}
+
+/// #19658: a same-file helper's assertion (`fn check(b: &Bag)` called as
+/// `check(&c)`) names the helper's parameter, so the owner-fed checks cannot
+/// bind it to the receiver the test ran the owner on. A wrapped comparison
+/// of the field against anything but literals is withheld there; the same
+/// comparison written in the test, or one against literals, keeps the plain
+/// verdict.
+#[test]
+fn a_wrapped_comparison_in_a_test_helper_is_withheld() -> Result<(), String> {
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let bodies = |name: &str| {
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let judge = |assertion: &str, line: usize, body: &str| {
+        let test = TestSummary {
+            start_line: 1,
+            end_line: 5,
+            ..test_with_body_assertions(
+                "t",
+                body,
+                vec![OracleFact {
+                    line,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        field_collection_wrapped_side_owner_dependent(
+            "items",
+            FieldReadMode {
+                count_reads: true,
+                append_write: true,
+            },
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    let called = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\ncheck(&c);\n}";
+    for (assertion, withheld) in [
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", exp.items));"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(b.items.as_slice(), make_bag(20).items.as_slice());"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", make_bag(20).items), format!("{:?}", b.items));"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![21]));"#,
+            false,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", [21u32, 0x2]));"#,
+            false,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec!["a", "b"]));"#,
+            false,
+        ),
+    ] {
+        assert_eq!(judge(assertion, 9, called), withheld, "{assertion}");
+    }
+    // Written in the test itself, the literal comparison keeps its credit.
+    let inline = r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![21]));"#;
+    let body = format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{inline}\n}}");
+    assert!(!judge(inline, 4, &body));
+    // A test whose span is off but whose body holds the assertion text is
+    // not read as a helper assertion.
+    let wrapped = r#"assert_eq!(format!("{:?}", d.items), format!("{:?}", other(20)));"#;
+    let body = format!("fn t() {{\nlet d = Bag::new();\n{wrapped}\n}}");
+    assert!(!judge(wrapped, 9, &body));
+    Ok(())
+}
+
+/// #20020: a wrapped field comparison against literals on a receiver the
+/// owner never ran on (`other`, built from a struct literal while `c` ran
+/// `add`) passes on both versions, so it is withheld like the plain form.
+/// The same holds inside a same-file helper called with that receiver,
+/// while a helper called with the owner-fed receiver keeps its credit.
+#[test]
+fn a_wrapped_literal_comparison_on_an_unrun_receiver_is_withheld() -> Result<(), String> {
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let helper_body =
+        r#"fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![20])); }"#;
+    let bodies = |name: &str| {
+        if name == "check" {
+            return vec![helper_body.to_owned()];
+        }
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let judge = |assertion: &str, line: usize, body: &str, end_line: usize| {
+        let test = TestSummary {
+            start_line: 1,
+            end_line,
+            ..test_with_body_assertions(
+                "t",
+                body,
+                vec![OracleFact {
+                    line,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        field_collection_wrapped_side_owner_dependent(
+            "items",
+            FieldReadMode {
+                count_reads: true,
+                append_write: true,
+            },
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    // In the test itself: `other` never ran the owner.
+    for assertion in [
+        r#"assert_eq!(format!("{:?}", other.items), format!("{:?}", vec![20]));"#,
+        r#"assert_eq!(format!("{:?}", vec![20]), format!("{:?}", other.items));"#,
+        "assert_eq!(other.items.as_slice(), vec![20].as_slice());",
+    ] {
+        let body = format!(
+            "fn t() {{\nlet mut c = Bag::new();\nc.add(20);\nlet other = Bag {{ items: vec![20] }};\n{assertion}\n}}"
+        );
+        assert!(judge(assertion, 5, &body, 6), "{assertion}");
+    }
+    // Controls in the test itself keep their credit.
+    for (setup, assertion) in [
+        (
+            "let mut other = Bag::new(); other.add(20);",
+            r#"assert_eq!(format!("{:?}", other.items), format!("{:?}", vec![20]));"#,
+        ),
+        (
+            "let other = Bag { items: vec![20] };",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![20]));"#,
+        ),
+        (
+            "let other = Bag { items: vec![20] };",
+            r#"assert_eq!(format!("{:?}", other.items), format!("{:?}", make_bag(20).items));"#,
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+        assert!(!judge(assertion, 5, &body, 6), "{setup} {assertion}");
+    }
+    // Inside a helper: the argument the test passes decides.
+    let helper_assertion = r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![20]));"#;
+    let with_other = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nlet other = Bag { items: vec![20] };\ncheck(&other);\n}";
+    assert!(judge(helper_assertion, 9, with_other, 6));
+    let with_owner = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\ncheck(&c);\n}";
+    assert!(!judge(helper_assertion, 9, with_owner, 5));
+    Ok(())
+}
+
+/// #20007: a helper's expected side taken from a helper parameter (`want`)
+/// reads as literals when every call of that helper in the test passes
+/// literals at that position. Any other argument, a rebinding of the
+/// parameter, a second helper body or a call the reader cannot place keeps
+/// the #19658 withhold.
+#[test]
+fn a_helper_parameter_fed_only_literals_keeps_the_plain_verdict() -> Result<(), String> {
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let assertion = r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", want));"#;
+    let check = format!("fn check(b: &Bag, want: &[u32]) {{\n    {assertion}\n}}");
+    let flipped = format!("fn check(want: &[u32], b: &Bag) {{\n    {assertion}\n}}");
+    let rebinding = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    let want = &make_bag(20).items;\n    {assertion}\n}}"
+    );
+    let pattern_bound = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    if let Some(want) = other(b) {{\n        {assertion}\n    }}\n}}"
+    );
+    let arm_bound = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    match other(b) {{\n        want => {{ {assertion} }}\n    }}\n}}"
+    );
+    let tuple_bound = format!(
+        "fn check(b: &Bag, want: &[u32]) {{\n    let (_, want) = (1, other(b));\n    {assertion}\n}}"
+    );
+    let labelled = format!("fn check(b: &Bag, want: &[u32], label: &str) {{\n    {assertion}\n}}");
+    let other_check = "fn check(b: &Bag) -> bool { b.items.is_empty() }".to_owned();
+    let judge = |helpers: &[&str], body: &str| {
+        let bodies = |name: &str| -> Vec<String> {
+            if name == "check" {
+                return helpers.iter().map(|helper| (*helper).to_owned()).collect();
+            }
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let test = TestSummary {
+            start_line: 1,
+            end_line: 5,
+            ..test_with_body_assertions(
+                "t",
+                body,
+                vec![OracleFact {
+                    line: 9,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        field_collection_wrapped_side_owner_dependent(
+            "items",
+            FieldReadMode {
+                count_reads: true,
+                append_write: true,
+            },
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    let test = |calls: &str| format!("fn t() {{\nlet c = make_bag(21);\n{calls}\n}}");
+    for (helpers, calls, withheld) in [
+        (vec![check.as_str()], "check(&c, &[21]);", false),
+        (vec![check.as_str()], "check(&c, &vec![21]);", false),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\ncheck(&c, &[21u32, 0x2],);",
+            false,
+        ),
+        (vec![flipped.as_str()], "check(&[21], &c);", false),
+        // A non-literal argument may be a value that ran the owner.
+        (
+            vec![check.as_str()],
+            "check(&c, &make_bag(20).items);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "let exp = vec![21];\ncheck(&c, &exp);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\ncheck(&c, &make_bag(20).items);",
+            true,
+        ),
+        // The argument at the parameter's position decides, not any literal.
+        (vec![flipped.as_str()], "check(&c, &[21]);", true),
+        // The helper rebinds the parameter before the assertion.
+        (vec![rebinding.as_str()], "check(&c, &[21]);", true),
+        // Any other binding form that may shadow the parameter (#20015).
+        (vec![pattern_bound.as_str()], "check(&c, &[21]);", true),
+        (vec![arm_bound.as_str()], "check(&c, &[21]);", true),
+        (vec![tuple_bound.as_str()], "check(&c, &[21]);", true),
+        // Two bodies under the helper's name: ripr cannot tell which runs.
+        (
+            vec![check.as_str(), check.as_str()],
+            "check(&c, &[21]);",
+            true,
+        ),
+        // A method call is not the free helper call.
+        (vec![check.as_str()], "c.check(&c, &[21]);", true),
+        // A call with a different argument count is not read.
+        (vec![check.as_str()], "check(&c, &[21], 3);", true),
+        // A masked string or char argument is still an argument (#20015).
+        (
+            vec![labelled.as_str()],
+            r#"check(&c, &[21], "case");"#,
+            false,
+        ),
+        (
+            vec![labelled.as_str()],
+            r#"check(&c, &[21], "case",);"#,
+            false,
+        ),
+        // Two different bodies under the name, one without the assertion.
+        (
+            vec![check.as_str(), other_check.as_str()],
+            "check(&c, &[21]);",
+            true,
+        ),
+        // Any other use of the helper name may pass other arguments.
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\nself::check(&c, &make_bag(20).items);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\ncheck::<u32>(&c, &make_bag(20).items);",
+            true,
+        ),
+        (
+            vec![check.as_str()],
+            "check(&c, &[21]);\nlet f = check;\nf(&c, &make_bag(20).items);",
+            true,
+        ),
+    ] {
+        assert_eq!(judge(&helpers, &test(calls)), withheld, "{calls}");
+    }
+    Ok(())
 }

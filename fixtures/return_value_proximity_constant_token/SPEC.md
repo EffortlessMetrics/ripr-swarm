@@ -23,17 +23,16 @@ Reproduced on the `bytesize` crate, where an assertion-free smoke test read
 
 ## Then
 
-The `return_value` finding reads `weakly_exposed`, not `exposed`. The predicate finding for
-the same line also reads `weakly_exposed`, but for a different reason that this change does
-not touch: its infection stage needs a test input matching the changed boundary, and a
-constant boundary (`MIB`) is never matched, so it stays weak whatever the tests supply (its
-`observe yes` and `discriminate yes` through `mib_constant` are unchanged). A test related
+Both findings read `reachable_unrevealed`, not `exposed`. `is_at_least_mib_smoke`
+reaches the owner but asserts nothing. `mib_constant` calls only standard-library
+names, and an inherent owner cannot be reached through them (#17469), so its
+assertion lends no oracle: the finding names `no_call_path` for it. A test related
 only by file or module cannot confirm a return value through a shared constant
 name while another related test reaches the owner by a call.
 
 ```expected-classes
-probe:src_lib.rs:predicate:d3160dcd -> weakly_exposed
-probe:src_lib.rs:return_value:3656f499 -> weakly_exposed
+probe:src_lib.rs:predicate:d3160dcd -> reachable_unrevealed
+probe:src_lib.rs:return_value:3656f499 -> reachable_unrevealed
 ```
 
 ## Must Not

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::{LspAnalysisConfig, workspace_analysis_error_diagnostics};
 use crate::core_error::CoreError;
 use std::path::Path;

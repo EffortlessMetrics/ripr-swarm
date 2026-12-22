@@ -1547,6 +1547,15 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     {
         findings.push("shards: nextest must remain pinned to 0.9.149".to_owned());
     }
+    // The pinned prebuilt archive or nothing: install-action otherwise falls
+    // back to cargo-binstall for a version it cannot serve (#17611 review).
+    let install = shards
+        .split("\n      - ")
+        .filter(|step| step.contains("\n          tool: nextest@0.9.149\n"))
+        .collect::<Vec<_>>();
+    if install.len() != 1 || !install[0].contains("\n          fallback: none\n") {
+        findings.push("shards: the nextest install must not fall back (fallback: none)".to_owned());
+    }
     if !dependency_seed_error_scope_is_closed(shards) {
         findings.push("shards: only exact dependency seed steps may continue on error".to_owned());
     }
@@ -1584,6 +1593,9 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         "            --sha \"$(git rev-parse HEAD)\" \\\n",
         "            --run-id \"$GITHUB_RUN_ID\" \\\n",
         "name: ${{ inputs.artifact-name }}-nextest-${{ github.run_attempt }}\n          path: |\n            target/nextest/ci/junit.xml\n            target/nextest/ci/run-context.txt\n",
+        "name: Classify shards never started after queue supersession\n        id: shards-never-started\n",
+        "if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}\n",
+        "missing shard artifacts are not a shard-cover failure",
     ] {
         if !shards.contains(required) {
             findings.push(format!("shards: verify lost `{required}`"));
@@ -1609,6 +1621,9 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
         "rust-github, rust-github-tests, docs-gate,",
         "GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
+        "actions/runs/$GITHUB_RUN_ID/jobs?per_page=100",
+        "merge-group composition superseded",
+        "queue supersession:$queue_supersession",
     ] {
         if !routed.contains(required) {
             findings.push(format!("routed: lost `{required}`"));
@@ -2622,4 +2637,55 @@ fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
     );
     assert_ne!(removed, ROUTED);
     assert!(!failed_group_stop_violations(&removed).is_empty());
+}
+
+/// #17438: only the H-only admission job may defer the `covered_by`
+/// enumeration. The queue's gates run, the shards and every other routed job
+/// keep the full `ci-policy`.
+#[test]
+fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String> {
+    const SWITCH: &str = "RIPR_CI_POLICY_COVERAGE";
+    let workflow = yaml_rust2::YamlLoader::load_from_str(ROUTED).map_err(|e| e.to_string())?;
+    let [document] = workflow.as_slice() else {
+        return Err("expected one routed workflow".to_owned());
+    };
+    let admission = &document["jobs"]["admission-policy"];
+    let condition = admission["if"]
+        .as_str()
+        .ok_or("admission-policy condition")?;
+    let steps = admission["steps"]
+        .as_vec()
+        .ok_or("admission-policy steps")?;
+    let mut policy_steps = steps.iter().filter(|step| {
+        step["run"].as_str().map(str::trim) == Some("cargo run --locked -p xtask -- ci-policy")
+    });
+    let policy_step = policy_steps.next().ok_or("H ci-policy step missing")?;
+    let checks = [
+        (
+            !WORKFLOW.contains(SWITCH),
+            "rust-gates.yml must never defer",
+        ),
+        (
+            !SHARDS.contains(SWITCH),
+            "rust-test-shards.yml must never defer",
+        ),
+        (
+            ROUTED.matches(SWITCH).count() == 1,
+            "exactly one routed binding",
+        ),
+        (
+            policy_steps.next().is_none()
+                && policy_step["env"][SWITCH].as_str() == Some("deferred-to-merge-queue"),
+            "the unique H ci-policy step must receive the deferral",
+        ),
+        (
+            condition.contains("github.event_name == 'pull_request' &&")
+                && condition.contains("needs.admission.outputs.proof_phase == 'admission'"),
+            "the job runs only for an H admission request",
+        ),
+    ];
+    match checks.iter().find(|(ok, _)| !ok) {
+        Some((_, why)) => Err((*why).to_string()),
+        None => Ok(()),
+    }
 }

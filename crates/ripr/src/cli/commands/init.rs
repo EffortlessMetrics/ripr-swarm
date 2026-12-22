@@ -201,12 +201,9 @@ fn detected_preview_language_warning(root: &Path, plan: &[InitTarget]) -> Option
         return None;
     }
     let shown = output::path::human_path(root);
-    let enabled = std::iter::once("\"rust\"".to_string())
-        .chain(
-            crate::config::init_detected_preview_languages(root)
-                .iter()
-                .map(|language| format!("\"{}\"", language.as_str())),
-        )
+    let enabled = crate::config::init_enabled_languages(root)
+        .iter()
+        .map(|language| format!("\"{}\"", language.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
     Some(format!(
@@ -684,6 +681,27 @@ pub(super) fn workflow_refresh_guidance(root: &Path, ci: InitCi) -> String {
     guidance
 }
 
+fn ci_next_guidance(
+    ci: InitCi,
+    path: &str,
+    generator_version: &str,
+    development_pin_fallback: bool,
+) -> String {
+    // A development GitHub workflow cannot run against its fallback release
+    // pin; match the stderr warning instead of telling the user to commit it.
+    match ci {
+        InitCi::Github if development_pin_fallback => format!(
+            "CI next: review `{path}` (advisory by default; blocking gates are opt-in via the RIPR_GATE_MODE repository variable), but hold off committing the generated files until ripr {generator_version} is published and the workflow is refreshed; then open or update a pull request and read the workflow's job summary."
+        ),
+        InitCi::Github => format!(
+            "CI next: review `{path}` (advisory by default; blocking gates are opt-in via the RIPR_GATE_MODE repository variable), commit the generated files, then open or update a pull request and read the workflow's job summary."
+        ),
+        InitCi::Gitlab => format!(
+            "CI next: review `{path}` (advisory: `allow_failure: true`), commit the generated files, then open or update a merge request and download the `target/ripr/**` job artifacts."
+        ),
+    }
+}
+
 /// Is anything at all sitting at `path`?
 ///
 /// This deliberately does not use `Path::exists()`, which follows symlinks and
@@ -880,14 +898,12 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
         }) {
             println!();
             let path = output::path::human_path(&workflow.path);
-            match ci {
-                InitCi::Github => println!(
-                    "CI next: review `{path}` (advisory by default; blocking gates are opt-in via the RIPR_GATE_MODE repository variable), commit the generated files, then open or update a pull request and read the workflow's job summary."
-                ),
-                InitCi::Gitlab => println!(
-                    "CI next: review `{path}` (advisory: `allow_failure: true`), commit the generated files, then open or update a merge request and download the `target/ripr/**` job artifacts."
-                ),
-            }
+            let generator = env!("CARGO_PKG_VERSION");
+            let development_pin_fallback = workflow_install_version(generator) != generator;
+            println!(
+                "{}",
+                ci_next_guidance(ci, &path, generator, development_pin_fallback)
+            );
         }
         println!();
         let next = if inside_git {
