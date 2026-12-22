@@ -3,8 +3,8 @@
 //!
 //! The shape is the semver crate: `tests/util/mod.rs` holds `fn version(text)
 //! -> Version`, a test says `let version = version("1.2.3"); format!("{}",
-//! version)`, and `fmt` calls the changed private `digits`. The route is reach
-//! only and never establishes `exposed`.
+//! version)`, and `fmt` calls the changed private `digits`. The typing adds
+//! reach: a change below `fmt` never reads `exposed` through it.
 //!
 //! Every refusal differs from an accepted form by one stated thing, and each
 //! asserts the accepted form relates first, so it cannot pass for another

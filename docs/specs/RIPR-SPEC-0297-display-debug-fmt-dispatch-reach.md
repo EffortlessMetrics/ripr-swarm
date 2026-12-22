@@ -122,8 +122,13 @@ A `let` initialized by such a call keeps the binding typed when the only extra
 occurrence of its name is that callee (`let version = version("1.2");`). The
 other guards of this spec are unchanged.
 
-This route is reach only. The pinned-output route below never reads a
-helper-built receiver, so it adds no observation and no class.
+This route types a value and so adds reach only. The pinned-output route below
+never reads a helper-built receiver, and the production-caller hop does not
+either. It adds no evidence rule of its own: a changed private helper under
+`fmt` stays without propagation (`helper_result_not_forwarded` or an unknown
+stage), while a changed `fmt` itself is related exactly as for a literal-built
+value, so the ordinary classification rules read that test's assertions and may
+report `exposed`, as they already do for the literal.
 
 Named limits (each leaves the test unrelated): a helper declared in the test
 file itself; a helper returning a wrapper the test unwraps, or a call followed
