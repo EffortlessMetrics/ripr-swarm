@@ -314,6 +314,25 @@ fn controls() -> Vec<Row> {
             "0.0",
             "assert_eq!(normalized(\"a\", \"b\"), 1.0);",
         ),
+        // #20058: one value at `f32` width, which a file can make the
+        // spelled `f64` mean; both versions pass under the alias.
+        plain(
+            "float_pair_is_one_value_at_f32",
+            BOTH,
+            "1.0",
+            "1.00000001",
+            "assert_eq!(normalized(\"\", \"\"), 1.0);",
+        ),
+        Row {
+            extra: format!("{DIST}#[allow(non_camel_case_types)]\npub type f64 = f32;\n"),
+            ..plain(
+                "float_pair_under_an_f32_alias",
+                BOTH,
+                "1.0",
+                "1.00000001",
+                "assert_eq!(1.0, normalized(\"\", \"\"));",
+            )
+        },
         plain(
             "and_one_empty_only",
             BOTH,

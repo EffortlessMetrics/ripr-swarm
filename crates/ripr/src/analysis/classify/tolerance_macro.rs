@@ -106,7 +106,7 @@ impl<'a> ToleranceReading<'a> {
 /// The `f32` rustc reads from the literal whose `f64` reading is `value`.
 /// The literal's text is not kept, so a `value` exactly halfway between two
 /// `f32` neighbours (where the text decides the rounding) is refused.
-fn narrowed(value: f64) -> Option<f32> {
+pub(super) fn narrowed(value: f64) -> Option<f32> {
     let near = value as f32;
     if !near.is_finite() {
         return None;
