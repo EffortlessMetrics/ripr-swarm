@@ -4525,7 +4525,11 @@ assertions. This repair shares the existing callback without that larger migrati
     imported by
     `use super::h::f` or `use m::f`, a function-pointer alias bound once by
     `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
-    (`let r: Result<(), &str> = Err("x"); r?;`). After a root `panic!`,
+    (`let r: Result<(), &str> = Err("x"); r?;`). An exiting method of a unit
+    struct called by its type name at the test root (`S.finish()`) does not
+    read `exposed` either, while a unit struct's quiet method or another unit
+    struct's method of the same name stays `exposed` (#19988). After a root
+    `panic!`,
     `unreachable!`, an always-failing `?`, a process exit, a root `return` or
     a call of an exiting helper, the return-value family no longer credits a
     boundary literal pinned in an assertion that follows it, as the predicate
