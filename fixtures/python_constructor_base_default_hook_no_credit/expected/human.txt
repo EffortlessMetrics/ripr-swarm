@@ -39,10 +39,6 @@ Start here:
     base class or a build it cannot follow), so no call is established to reach the changed boundary
     of `self.retries <= 0`
   Related test (1 of 3 matched rows): tests/test_config.py:6 test_negative
-  Suggested test file: tests/test_config.py
-  Suggested test: test_kept
-  Test node: tests/test_config.py::test_kept
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_base_default_hook_no_credit/input && python -m pytest tests/test_config.py::test_kept) (high)
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     - reach yes: 3 related Python test(s) found for owner `__init__`
     - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary

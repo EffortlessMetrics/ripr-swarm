@@ -126,6 +126,24 @@ impl MultiComparisonPredicate {
 }
 
 /// The several-comparison predicate the Missing check names, if any (#13790).
+/// When a weakly exposed Python preview finding declines its repair card for a
+/// generic reason, `ripr check` and the gap ledger name whether static
+/// evidence printed a Missing check. Shared with the gap-bound agent refusal
+/// (#19903) so the two surfaces cannot drift.
+pub(crate) fn python_no_card_generic_reason(missing: &[String]) -> &'static str {
+    if missing.iter().any(|line| !line.trim().is_empty()) {
+        "static evidence names the missing check but not enough to build a card from it"
+    } else {
+        "static evidence names no concrete missing check"
+    }
+}
+
+pub(crate) fn has_unresolved_strong_calls(missing: &[String]) -> bool {
+    missing
+        .iter()
+        .any(|line| line.contains("Some strong related calls have unresolved inputs"))
+}
+
 pub(crate) fn multi_comparison_predicate(missing: &[String]) -> Option<MultiComparisonPredicate> {
     missing.iter().find_map(|line| {
         let rest = line.split("The changed predicate `").nth(1)?;
@@ -2618,11 +2636,7 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
                 ),
                 "add or strengthen a test by hand",
             )
-        } else if finding
-            .missing
-            .iter()
-            .any(|line| line.contains("Some strong related calls have unresolved inputs"))
-        {
+        } else if has_unresolved_strong_calls(&finding.missing) {
             // #10990: a strong call with unresolved inputs keeps the boundary
             // finding weak and withholds the card; say so in plain words.
             (

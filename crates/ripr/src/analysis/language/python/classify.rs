@@ -42,9 +42,9 @@ use super::probe_shape::{
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
-    prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
-    related_tests_for_candidates, sort_related_candidates, unfollowed_method_caller,
-    verify_command_for_test,
+    prefer_candidates_passing_changed_parameters, python_method_owner_has_no_bound_test,
+    python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
+    sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
@@ -991,8 +991,12 @@ fn classify_change_for_owner_inner<'a>(
                 .then(|| names_changed_attribute(test))
         },
     );
-    // Match the same first runnable relation the repair-placement producer
-    // selects. Strong credit elsewhere already closes the finding.
+    // Match the first runnable relation by oracle and verify command, as the
+    // repair-placement producer does before its own filters. The method-owner
+    // receiver filter (`repair_placement_from`, #11058) is not applied here:
+    // this read only picks the module-constant sink a weak read names, and a
+    // test it picks may still get no repair target. Strong credit elsewhere
+    // already closes the finding.
     let module_read = module_value
         .is_empty()
         .then(|| {
@@ -1152,9 +1156,19 @@ fn classify_change_for_owner_inner<'a>(
     // A changed `self.<field>` store whose field no `return`/`yield` that can
     // follow it reads cannot reach the returned value, so a bound-receiver
     // assertion on the result observes nothing of it (#19409).
-    let unreturned_field_store = owner_source.is_some_and(|source| {
-        super::bound_receiver_guard::unreturned_field_store(source, owner, line, line_text)
+    let field_store_carry = owner_source.map_or_else(Default::default, |source| {
+        super::bound_receiver_guard::field_store_carry(source, owner, line, line_text)
     });
+    let unreturned_field_store = matches!(
+        field_store_carry,
+        super::bound_receiver_guard::FieldStoreCarry::Unreturned
+    );
+    // Only a returned `self` carries the stored fields: a bound-receiver
+    // assertion must read one of them (#19495 item 2).
+    let self_returned_fields: &[String] = match &field_store_carry {
+        super::bound_receiver_guard::FieldStoreCarry::SelfOnly(fields) => fields,
+        _ => &[],
+    };
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -1178,6 +1192,7 @@ fn classify_change_for_owner_inner<'a>(
             module_globals: &module_globals,
             feeds_return,
             unreturned_field_store,
+            self_returned_fields,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -3021,6 +3036,7 @@ fn classify_change_for_owner_inner<'a>(
                 module_globals: &module_globals,
                 feeds_return,
                 unreturned_field_store,
+                self_returned_fields,
             },
         );
         let reason = strength_only.alignment_reason;
@@ -3632,6 +3648,8 @@ fn classify_change_for_owner_inner<'a>(
             owner,
             &repair_family,
             has_oracle_eligible_relation,
+            python_method_owner_has_no_bound_test(owner, &related_candidates)
+                .then_some(owner.qualified_name.as_str()),
             &missing_discriminators,
         )
     };
@@ -3664,8 +3682,9 @@ fn classify_change_for_owner_inner<'a>(
         // skips a test whose expected classes cannot catch it.
         let raised_chain = owner_source
             .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
-        python_repair_placement(
+        python_repair_placement_for_owner(
             &class,
+            Some(owner),
             &related_candidates,
             &repair_family,
             raised_chain.as_deref(),
@@ -3694,6 +3713,22 @@ fn classify_change_for_owner_inner<'a>(
             missing.value
         )),
         _ => recommended,
+    };
+    // #19942: with the method or its class replaced at import, neither the
+    // related test nor a new one on the class is known to run the change.
+    let recommended = if matches!(class, ExposureClass::WeaklyExposed)
+        && recommended.is_some()
+        && owner.class_facts.replaced_at_import
+        && matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        ) {
+        Some(format!(
+            "Python preview: ripr cannot rule out that `{}` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, holds the method's name as a string, hands the class to a call of something imported from the workspace, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion.",
+            owner.qualified_name
+        ))
+    } else {
+        recommended
     };
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
@@ -3854,6 +3889,7 @@ fn classify_change_for_owner_inner<'a>(
             module_globals: &module_globals,
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
+            self_returned_fields,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,
