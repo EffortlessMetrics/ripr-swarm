@@ -76,8 +76,11 @@ fn repo(test: &str) -> Result<TempRepo, String> {
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
+    // The guard owns the directory before anything is written, so a failed
+    // setup still removes it.
+    let repo = TempRepo { root };
     let write = |path: &str, text: &str| -> Result<(), String> {
-        let path = root.join(path);
+        let path = repo.root.join(path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| format!("dir {path:?}: {error}"))?;
         }
@@ -93,7 +96,7 @@ fn repo(test: &str) -> Result<TempRepo, String> {
         &format!("use pkg::Version;\n\n#[test]\nfn test_align() {{\n{test}}}\n"),
     )?;
     write("diff.patch", DIFF)?;
-    Ok(TempRepo { root })
+    Ok(repo)
 }
 
 fn changed_line_finding(repo: &TempRepo) -> Result<ripr::Finding, String> {
