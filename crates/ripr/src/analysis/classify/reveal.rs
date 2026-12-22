@@ -6080,7 +6080,7 @@ fn analyze_related_assertions(
                 if owner_value_masked && relative_strength.rank() > OracleStrength::Weak.rank() {
                     relative_strength = OracleStrength::Weak;
                 }
-                // A proven constant receipt cannot displace an independently
+                // An established constant receipt cannot displace an independently
                 // observing assertion. Among possible observers rank strength
                 // first, then confirmation, and retain both on that same row.
                 let prefer = if matched_any && constant_receipt != strongest_is_constant_receipt {
