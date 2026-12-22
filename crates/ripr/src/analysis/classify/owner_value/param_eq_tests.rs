@@ -84,10 +84,9 @@ fn a_param_eq_owner_outside_the_grammar_is_not_credited() {
             "pub fn f(a: &str, b: &str) -> f64 {\n    let a: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    if a == b {\n        return 0.99;\n    }\n    0.5\n}\n",
         ),
     ] {
-        let line = source
-            .lines()
-            .position(|line| line.contains("return 0.99"))
-            .expect("fixture return line");
+        let Some(line) = source.lines().position(|line| line.contains("return 0.99")) else {
+            return;
+        };
         let read = ClosedChange::read(source, "f", line, changed);
         assert!(
             read.is_none_or(|change| !change.reads_param_eq()
@@ -95,4 +94,27 @@ fn a_param_eq_owner_outside_the_grammar_is_not_credited() {
             "{what}"
         );
     }
+}
+
+#[test]
+fn a_rebuilt_emptiness_guard_is_read_on_the_rebuilt_contents() {
+    // No `ParamEq` guard: the emptiness guard still runs on the rebuilt
+    // values, so a whitespace-only literal is empty after the rebuild.
+    let source = "pub fn f(a: &str, b: &str) -> f64 {\n    let a: String = a.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();\n    if !a.is_empty() {\n        return 0.99;\n    }\n    0.5\n}\n";
+    let Some(line) = source.lines().position(|line| line.contains("return 0.99")) else {
+        return;
+    };
+    let change = ClosedChange::read(source, "f", line, "        return 1.0;");
+    assert!(change.is_some(), "premise: both versions read");
+    let Some(change) = change else { return };
+    assert!(!change.reads_param_eq());
+    // Rebuilt `a` is empty, so both versions fall to the tail: no credit.
+    assert!(!change.pin_discriminates("f", "f(\" \", \" \")", "1.0"));
+    // Rebuilt `a` is nonempty, so the guard return differs: credit holds.
+    assert!(change.pin_discriminates("f", "f(\"a\", \"b\")", "1.0"));
+    assert_eq!(change.guard_float_returns("f", "f(\" \", \" \")"), None);
+    assert_eq!(
+        change.guard_float_returns("f", "f(\"a\", \"b\")"),
+        Some((1.0, 0.99))
+    );
 }

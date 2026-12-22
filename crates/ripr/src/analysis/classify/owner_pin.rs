@@ -10470,7 +10470,7 @@ fn guard_owner_established(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    if change.reads_param_eq() {
+    if change.reads_param_eq() || change.reads_rebuilt() {
         param_eq_owner_established(owner, index)
     } else if change.reads_strings() {
         str_guard_owner_established(owner, index)

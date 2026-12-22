@@ -529,13 +529,13 @@ impl<'a> Parser<'a> {
             return None;
         }
         let position_of = |parser: &Self| -> Option<usize> {
-            let Some(Token::Ident(name)) = parser.peek().cloned() else {
+            let Some(Token::Ident(name)) = parser.peek() else {
                 return None;
             };
             parser
                 .parameters
                 .iter()
-                .position(|parameter| *parameter == name)
+                .position(|parameter| parameter == name)
         };
         let left = position_of(self)?;
         self.at += 1;
@@ -1624,6 +1624,13 @@ impl ClosedChange {
         self.after.param_eq
     }
 
+    /// Whether any parameter is rebuilt by the admitted `let` shape, so
+    /// every guard runs on the rebuilt contents and the caller owes the
+    /// `param_eq` owner-level checks even without a `ParamEq` guard.
+    pub(super) fn reads_rebuilt(&self) -> bool {
+        self.after.rebuilt.iter().any(|rebuilt| *rebuilt)
+    }
+
     /// Whether this is the integer-guard reading (RIPR-SPEC-0197), whose
     /// owner-level declaration checks the caller owes.
     pub(super) fn reads_int_guards(&self) -> bool {
@@ -1883,9 +1890,10 @@ impl ClosedChange {
     /// evidence": an argument or the pinned value outside the subset, an
     /// unevaluated `Err(..)` payload, or versions that agree.
     pub(super) fn pin_discriminates(&self, name: &str, call: &str, expected: &str) -> bool {
-        // #19534 residual: a `ParamEq` owner runs on the call's literal
-        // contents (rebuilt where its `let`s spell), not their lengths.
-        let runs = if self.after.param_eq {
+        // #19534 residual: an owner with any rebuilt parameter runs on the
+        // call's literal contents (rebuilt where its `let`s spell), not
+        // their lengths, so an emptiness guard also sees rebuilt values.
+        let runs = if self.reads_rebuilt() {
             let Some(contents) = call_string_contents(call, name) else {
                 return false;
             };
@@ -1930,7 +1938,7 @@ impl ClosedChange {
             return None;
         }
         // #19534 residual: as in `pin_discriminates`.
-        let runs = if self.after.param_eq {
+        let runs = if self.reads_rebuilt() {
             let contents = call_string_contents(call, name)?;
             (
                 self.after.run_str(&contents)?,
@@ -2629,7 +2637,10 @@ fn literal_outcome(expected: &str) -> Option<Outcome> {
 fn call_string_contents(call: &str, name: &str) -> Option<Vec<String>> {
     let tokens = lex_source(call)?;
     let mut tokens = tokens.iter().peekable();
-    if tokens.next()? != &Token::Ident(name.to_string()) || tokens.next()? != &Token::Sym("(") {
+    let Some(Token::Ident(callee)) = tokens.next() else {
+        return None;
+    };
+    if callee != name || tokens.next()? != &Token::Sym("(") {
         return None;
     }
     let mut arguments = Vec::new();
