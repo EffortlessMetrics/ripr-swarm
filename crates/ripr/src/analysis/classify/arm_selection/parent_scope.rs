@@ -63,74 +63,6 @@ pub(super) struct MountedDeclaration {
     pub(super) inline_names: Vec<String>,
     /// The `#[path = "..."]` literal on the declaration, when present.
     pub(super) path_literal: Option<String>,
-    /// The `#[path]` of each enclosing inline module, in `inline_names`
-    /// order: rustc resolves the declaration from that directory instead of
-    /// one named after the module.
-    pub(super) inline_paths: Vec<Option<String>>,
-    /// A `#[path]` on the declaration or an enclosing inline module holds a
-    /// string that is not read (an escape): where the file is mounted from
-    /// is then unknown, and the default layout is not assumed.
-    pub(super) path_unread: bool,
-}
-
-/// What one attribute says about where an out-of-line module's file is.
-enum PathAttribute {
-    Absent,
-    Literal(String),
-    Unread,
-}
-
-/// The first `path` attribute on a module item, which is the one rustc reads:
-/// its literal, and whether it is there in a form that is not read.
-fn module_path(module: &ast::Module) -> (Option<String>, bool) {
-    use ast::HasAttrs;
-    for attr in module.attrs() {
-        match path_attribute(attr.syntax()) {
-            PathAttribute::Absent => continue,
-            PathAttribute::Literal(literal) => return (Some(literal), false),
-            PathAttribute::Unread => return (None, true),
-        }
-    }
-    (None, false)
-}
-
-/// Reads `#[path = "..."]` from the attribute's tokens, so spacing and
-/// comments between them are free and a space inside the string is part of
-/// the file's name (#20074).
-fn path_attribute(attr: &SyntaxNode) -> PathAttribute {
-    let tokens: Vec<String> = attr
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .map(|token| token.text().to_string())
-        .collect();
-    // Only `#[path = <string>]` moves the file. Any other attribute, one
-    // that mentions `path` included (`cfg_attr(windows, path = "..")`,
-    // `cfg(not(path))`), leaves the declaration where the layout puts it.
-    let [pound, open, name, equals, string, close] = tokens.as_slice() else {
-        return PathAttribute::Absent;
-    };
-    if (
-        pound.as_str(),
-        open.as_str(),
-        name.as_str(),
-        equals.as_str(),
-        close.as_str(),
-    ) != ("#", "[", "path", "=", "]")
-    {
-        return PathAttribute::Absent;
-    }
-    let raw = string.strip_prefix('r').map(|rest| rest.trim_matches('#'));
-    let quoted = raw.unwrap_or(string.as_str());
-    let literal = quoted
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'));
-    match literal {
-        Some(literal) if raw.is_some() || !literal.contains('\\') => {
-            PathAttribute::Literal(literal.to_string())
-        }
-        _ => PathAttribute::Unread,
-    }
 }
 
 /// A name as it binds: `r#Beta` and `Beta` are the same identifier.
@@ -210,8 +142,6 @@ impl ParentModule {
             let node = module.syntax().clone();
             let mut scopes = Vec::new();
             let mut inline_names = Vec::new();
-            let mut inline_paths = Vec::new();
-            let mut inline_unread = false;
             let mut current = node.parent();
             let mut valid = true;
             while let Some(scope) = current {
@@ -222,13 +152,10 @@ impl ParentModule {
                 if ast::ItemList::can_cast(scope.kind()) {
                     scopes.push(scope_module(&scope));
                     match scope.parent().and_then(|parent| {
-                        ast::Module::cast(parent)
-                            .and_then(|m| m.name().map(|n| (plain(n.text()), module_path(&m))))
+                        ast::Module::cast(parent).and_then(|m| m.name().map(|n| plain(n.text())))
                     }) {
-                        Some((enclosing, (path, unread))) => {
+                        Some(enclosing) => {
                             inline_names.push(enclosing);
-                            inline_paths.push(path);
-                            inline_unread |= unread;
                             current = scope.parent().and_then(|m| m.parent());
                         }
                         None => {
@@ -245,19 +172,21 @@ impl ParentModule {
                 scopes.clear();
             }
             inline_names.reverse();
-            // Only an attribute is read: a doc comment that mentions
-            // `#[path = ".."]` moves nothing (#20074).
-            inline_paths.reverse();
-            let (path_literal, own_unread) = module_path(&module);
-            let path_unread = own_unread || inline_unread;
+            // The text reading is kept as it landed; reading the attribute
+            // itself is the open part of #20074.
+            let text = node.text().to_string();
+            let path_literal = text.find("#[path").and_then(|at| {
+                let rest = &text[at..];
+                let start = rest.find('"')? + 1;
+                let end = rest[start..].find('"')? + start;
+                Some(rest[start..end].to_string())
+            });
             declarations.push(MountedDeclaration {
                 name,
                 line: line_of(usize::from(node.text_range().start())),
                 scopes,
                 inline_names,
-                inline_paths,
                 path_literal,
-                path_unread,
             });
         }
         Some((root, declarations))

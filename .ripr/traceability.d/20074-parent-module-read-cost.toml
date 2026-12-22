@@ -1,7 +1,0 @@
-# The parent-module read for `use super::*` parses each declaring file once and reads `#[path]` from the attribute (#20074).
-[[extend]]
-id = "RIPR-SPEC-0229"
-tests = [
-  "crates/ripr/tests/match_arm_bare_input_constant.rs::an_inline_parent_is_found_through_path_attributes_and_raw_names",
-  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_path_item_of_another_name_does_not_hide_the_inline_parent",
-]

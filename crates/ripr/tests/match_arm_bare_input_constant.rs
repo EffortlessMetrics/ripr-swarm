@@ -612,35 +612,25 @@ fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<
 /// its `use crate::consts::Beta;`. The mounted test file's `super::*` names
 /// `outer`, whose constant import must not be read as the variant.
 fn inline_parent_classes(import: &str, expected: u32) -> Result<Vec<String>, String> {
-    inline_parent_classes_mounted(import, expected, &["mod tests;"], "src/outer/tests.rs")
-}
-
-/// The same library with `mount` as the lines of the item that declares the
-/// tests module, and the tests in `tests_path`.
-fn inline_parent_classes_mounted(
-    import: &str,
-    expected: u32,
-    mount: &[&str],
-    tests_path: &str,
-) -> Result<Vec<String>, String> {
-    let mut lines = vec![
-        "pub mod consts;".to_string(),
-        "pub mod outer {".to_string(),
-        format!("    {import}"),
-        "    pub enum Kind {".to_string(),
-        "        Alpha,".to_string(),
-        "        Beta,".to_string(),
-        "    }".to_string(),
-        "    pub fn pick(k: Kind) -> u32 {".to_string(),
-        "        match k {".to_string(),
-        "            Kind::Alpha => 1,".to_string(),
-        "            Kind::Beta => 7,".to_string(),
-        "        }".to_string(),
-        "    }".to_string(),
-        "    #[cfg(test)]".to_string(),
+    let import_line = format!("    {import}");
+    let lines = [
+        "pub mod consts;",
+        "pub mod outer {",
+        import_line.as_str(),
+        "    pub enum Kind {",
+        "        Alpha,",
+        "        Beta,",
+        "    }",
+        "    pub fn pick(k: Kind) -> u32 {",
+        "        match k {",
+        "            Kind::Alpha => 1,",
+        "            Kind::Beta => 7,",
+        "        }",
+        "    }",
+        "    #[cfg(test)]",
+        "    mod tests;",
+        "}",
     ];
-    lines.extend(mount.iter().map(|line| format!("    {line}")));
-    lines.push("}".to_string());
     let lib = lines.join("\n") + "\n";
     let at = lines
         .iter()
@@ -666,42 +656,8 @@ fn inline_parent_classes_mounted(
         &diff,
         at as u64 + 1,
         "",
-        &[("src/consts.rs", consts), (tests_path, &tests)],
+        &[("src/consts.rs", consts), ("src/outer/tests.rs", &tests)],
     )
-}
-
-/// #20074: the tests module's `#[path]` is read from its attribute, its name
-/// from the item. A doc comment that mentions `#[path = ".."]` moves nothing,
-/// `mod r#tests;` is `mod tests;`, and a `#[path]` that renames the file is
-/// still found. Each shape has the constant import (not the variant) and the
-/// variant import (credit kept) as its control.
-#[test]
-fn an_inline_parent_is_found_through_path_attributes_and_raw_names() -> Result<(), String> {
-    let doc: &[&str] = &[
-        "/// Not moved: `#[path = \"zz.rs\"]` is prose here.",
-        "mod tests;",
-    ];
-    let raw: &[&str] = &["mod r#tests;"];
-    let renamed: &[&str] = &["#[path = \"tz.rs\"]", "mod tests;"];
-    for (label, mount, tests_path) in [
-        ("doc comment naming a path", doc, "src/outer/tests.rs"),
-        ("raw module name", raw, "src/outer/tests.rs"),
-        (
-            "path attribute renaming the file",
-            renamed,
-            "src/outer/tz.rs",
-        ),
-    ] {
-        assert_not_exposed(
-            label,
-            &inline_parent_classes_mounted("use crate::consts::Beta;", 1, mount, tests_path)?,
-        )?;
-        assert_exposed(
-            label,
-            &inline_parent_classes_mounted("use self::Kind::*;", 7, mount, tests_path)?,
-        )?;
-    }
-    Ok(())
 }
 
 #[test]
@@ -736,68 +692,4 @@ fn importing_the_library_root_itself_keeps_the_exemption() -> Result<(), String>
         &[("src/a.rs", a), ("src/a/tests.rs", tests)],
     )?;
     assert_exposed("library root import", &classes)
-}
-
-/// #20074 review: a `#[path]` item of another module name is no rival for
-/// the declaration of the module's own name, and a space inside the path
-/// string is part of the file's name.
-#[test]
-fn a_path_item_of_another_name_does_not_hide_the_inline_parent() -> Result<(), String> {
-    let decoy: &[&str] = &[
-        "mod tests;",
-        "#[cfg(any())]",
-        "mod inner {",
-        "    #[path = \"../tests.rs\"]",
-        "    mod helper;",
-        "}",
-    ];
-    assert_not_exposed(
-        "path item of another name",
-        &inline_parent_classes_mounted("use crate::consts::Beta;", 1, decoy, "src/outer/tests.rs")?,
-    )?;
-    let spaced: &[&str] = &["#[path = \"my dir/tests.rs\"]", "mod tests;"];
-    assert_not_exposed(
-        "space in the path",
-        &inline_parent_classes_mounted(
-            "use crate::consts::Beta;",
-            1,
-            spaced,
-            "src/outer/my dir/tests.rs",
-        )?,
-    )?;
-    let commented: &[&str] = &["#[path = /* why */ \"sub/tests.rs\"]", "mod tests;"];
-    assert_not_exposed(
-        "comment in the path attribute",
-        &inline_parent_classes_mounted(
-            "use crate::consts::Beta;",
-            1,
-            commented,
-            "src/outer/sub/tests.rs",
-        )?,
-    )?;
-    let twice: &[&str] = &["#[path = \"tz.rs\"]", "#[path = \"zz.rs\"]", "mod tests;"];
-    assert_not_exposed(
-        "the first of two path attributes",
-        &inline_parent_classes_mounted("use crate::consts::Beta;", 1, twice, "src/outer/tz.rs")?,
-    )?;
-    // An attribute that only mentions `path` leaves the default layout.
-    let elsewhere: &[&str] = &["#[cfg_attr(windows, path = \"win.rs\")]", "mod tests;"];
-    assert_not_exposed(
-        "a path for another platform",
-        &inline_parent_classes_mounted(
-            "use crate::consts::Beta;",
-            1,
-            elsewhere,
-            "src/outer/tests.rs",
-        )?,
-    )?;
-    assert_exposed(
-        "space in the path",
-        &inline_parent_classes_mounted(
-            "use self::Kind::*;",
-            7,
-            spaced,
-            "src/outer/my dir/tests.rs",
-        )?,
-    )
 }

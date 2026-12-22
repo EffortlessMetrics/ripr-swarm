@@ -3185,101 +3185,59 @@ fn mounted_parent_by_search(
         stem
     };
     let target = normalize_path(file);
-    let file_name = file.file_name()?.to_str()?;
-    let plain_item = format!("mod {name}");
-    let raw_item = format!("mod r#{name}");
-    // A declaration of the module's own name is read first. One that only
-    // a `#[path]` ties to the file (`#[path = "tz.rs"] mod tests;`) counts
-    // when no declaration of the name mounts the file, and only at the place
-    // rustc resolves it from: the declaring module's directory.
-    let mut named: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
-    let mut renamed: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
-    let mut renamed_rivals = 0usize;
+    let item = format!("mod {name}");
+    let mut matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     for (candidate_path, facts) in index.files().iter() {
-        // A default layout names the module; a `#[path]` names the file.
-        let by_name = facts.source.contains(&plain_item) || facts.source.contains(&raw_item);
-        let by_path = facts.source.contains("path") && facts.source.contains(file_name);
-        if candidate_path == file || !(by_name || by_path) {
+        if candidate_path == file || !facts.source.contains(&item) {
             continue;
         }
         let declarations = cache.declarations(candidate_path, &facts.source);
         let Some((_, declarations)) = declarations.as_ref() else {
             continue;
         };
-        let Some(parent_directory) = candidate_path.parent() else {
-            continue;
-        };
-        let candidate_stem = candidate_path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("");
-        // The candidate's own modules sit in a directory named after it
-        // (`foo.rs` to `foo/`), except for a crate root or `mod.rs`. A file
-        // some `#[path]` loaded has none, and nothing here says which file
-        // that is, so the layout is taken at its word.
-        let stem_directory = !matches!(candidate_stem, "lib" | "main" | "mod");
         for declaration in declarations {
-            let own_name = declaration.name == name;
-            if !(own_name || declaration.path_literal.is_some())
-                || declaration.path_unread
+            if declaration.name != name
                 || declaration.inline_names.is_empty()
                 || declaration.scopes.is_empty()
             {
                 continue;
             }
-            let children = |with_stem: bool| {
-                // rustc: an inline module's `#[path]` replaces the directory
-                // its name would add, and the file's own directory with it.
-                let mut directory = parent_directory.to_path_buf();
-                let mut pending_stem = with_stem.then_some(candidate_stem);
-                for (inline, path) in declaration
-                    .inline_names
-                    .iter()
-                    .zip(&declaration.inline_paths)
-                {
-                    match path {
-                        Some(path) => {
-                            pending_stem = None;
-                            directory.push(path);
-                        }
-                        None => {
-                            if let Some(stem) = pending_stem.take() {
-                                directory.push(stem);
-                            }
-                            directory.push(inline);
-                        }
-                    }
-                }
-                match &declaration.path_literal {
-                    Some(literal) => vec![normalize_path(&directory.join(literal))],
-                    None => vec![
-                        normalize_path(&directory.join(format!("{name}.rs"))),
-                        normalize_path(&directory.join(name).join("mod.rs")),
-                    ],
-                }
+            let Some(mut directory) = candidate_path.parent().map(std::path::Path::to_path_buf)
+            else {
+                continue;
             };
-            let found = (candidate_path.clone(), declaration.scopes.clone());
-            if children(stem_directory).contains(&target) {
-                if own_name {
-                    named.push(found);
-                } else {
-                    renamed.push(found);
-                }
-            } else if !own_name && stem_directory && children(false).contains(&target) {
-                // A renamed declaration that would mount the file if its
-                // own file were path-loaded establishes nothing, and keeps
-                // another renamed declaration from being the only one.
-                renamed_rivals += 1;
+            let candidate_stem = candidate_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("");
+            if !matches!(candidate_stem, "lib" | "main" | "mod") {
+                directory.push(candidate_stem);
+            }
+            for inline in &declaration.inline_names {
+                directory.push(inline);
+            }
+            let mut children = match &declaration.path_literal {
+                Some(literal) => vec![
+                    normalize_path(&directory.join(literal)),
+                    normalize_path(
+                        &candidate_path
+                            .parent()
+                            .map(|parent| parent.join(literal))
+                            .unwrap_or_default(),
+                    ),
+                ],
+                None => vec![
+                    normalize_path(&directory.join(format!("{name}.rs"))),
+                    normalize_path(&directory.join(name).join("mod.rs")),
+                ],
+            };
+            children.sort();
+            children.dedup();
+            if children.contains(&target) {
+                matches.push((candidate_path.clone(), declaration.scopes.clone()));
             }
         }
     }
-    let matches = if !named.is_empty() {
-        named
-    } else if renamed_rivals == 0 {
-        renamed
-    } else {
-        Vec::new()
-    };
     let found = match matches.as_slice() {
         [single] => Some(single.clone()),
         _ => None,
