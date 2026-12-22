@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_prototype_method_export_object_write_partial (2)
+
+Reason:
+RIPR-SPEC-0243: take main's current limitation and actionability wording (#18227)
+
+Command:
+`cargo xtask goldens bless javascript_prototype_method_export_object_write_partial --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
