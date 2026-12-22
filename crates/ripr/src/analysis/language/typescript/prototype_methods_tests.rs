@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Prototype-assigned instance methods (#17565).
 
 use super::owners::{extract_owners, phase_two_facts_from_program};

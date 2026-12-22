@@ -1,0 +1,24 @@
+{
+  "id": "python_method_result_local_hex_key_weak_stays_weak",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_method_result_local_hex_key_weak",
+  "vector": "method_result_local_string_key_spells_changed_integer_key",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
