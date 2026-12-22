@@ -1532,19 +1532,80 @@ impl Reader<'_> {
             if depth < LET_DEPTH
                 && let Some(initializer) = self.single_let_initializer(&name)
             {
-                return self.same_value_key(&initializer, depth + 1);
+                // A name the initializer reads may have changed since the
+                // binding (`let a = over(q); q = 9;`): then the bound value
+                // is not the value a fresh reading of the initializer text
+                // would give, so only the name itself is a stable key.
+                let unstable = self.unstable_names();
+                let reads_unstable = initializer
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .any(|word| unstable.contains(word));
+                if !reads_unstable {
+                    return self.same_value_key(&initializer, depth + 1);
+                }
             }
-            return Some(name);
+            return Some(format!("name:{name}"));
         }
-        let text: String = mask_comments_and_strings(&expr.syntax().text().to_string())
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .collect();
+        // Raw text with whitespace runs collapsed to one space: string
+        // literals keep their value and token boundaries survive, so
+        // `over("123456789")` never keys like `over("1234567890")` and
+        // `a as u32` never keys like `aasu32`.
+        let text = expr
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         (!text.contains("f32")
             && !text.contains("f64")
             && !text.contains("f16")
             && !text.contains("f128"))
         .then_some(text)
+    }
+
+    /// Names whose value at the assertion may differ from the value at an
+    /// earlier binding in the same body: bound with `mut`, bound more than
+    /// once, or assigned anywhere in the body.
+    fn unstable_names(&self) -> BTreeSet<String> {
+        let mut unstable = BTreeSet::new();
+        let Some(parse) = parse_body(&self.test.body) else {
+            return unstable;
+        };
+        let root = parse.tree().syntax().clone();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for pattern in root.descendants().filter_map(ast::IdentPat::cast) {
+            let Some(name) = pattern.name() else { continue };
+            let name = name.text().trim_start_matches("r#").to_string();
+            *counts.entry(name.clone()).or_default() += 1;
+            if pattern.mut_token().is_some() {
+                unstable.insert(name);
+            }
+        }
+        for (name, count) in counts {
+            if count > 1 {
+                unstable.insert(name);
+            }
+        }
+        for binary in root.descendants().filter_map(ast::BinExpr::cast) {
+            if !matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. })) {
+                continue;
+            }
+            if let Some(lhs) = binary.lhs()
+                && let Some(name) = lhs
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .find(|word| !word.is_empty())
+            {
+                unstable.insert(name.to_string());
+            }
+        }
+        unstable
     }
 
     /// The initializer of the one plain `let name = ..;` in the test body.
