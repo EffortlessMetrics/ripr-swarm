@@ -1,0 +1,14 @@
+# A match on a tuple of parameters is judged component by component against a call's arguments (#17419).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/src/analysis/classify/arm_selection/tuple_scrutinee/tests.rs::a_tuple_scrutinee_names_only_distinct_plain_parameters",
+  "crates/ripr/src/analysis/classify/arm_selection/tuple_scrutinee/tests.rs::a_tuple_alternative_selects_only_when_every_component_does",
+  "crates/ripr/src/analysis/classify/arm_selection/tuple_scrutinee/tests.rs::an_unreadable_tuple_component_stays_unknown",
+  "crates/ripr/src/analysis/classify/arm_selection/tuple_scrutinee/tests.rs::the_scrutinee_itself_is_not_a_rebinding",
+]
+fixtures = [
+  "fixtures/match_arm_tuple_scrutinee_selected",
+  "fixtures/match_arm_tuple_scrutinee_other_arm_control",
+]
+code = ["crates/ripr/src/analysis/classify/arm_selection/tuple_scrutinee.rs"]

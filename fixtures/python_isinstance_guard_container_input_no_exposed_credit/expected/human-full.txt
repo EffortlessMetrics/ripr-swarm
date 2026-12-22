@@ -1,0 +1,88 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_isinstance_guard_container_input_no_exposed_credit/input
+config: <cwd>/fixtures/python_isinstance_guard_container_input_no_exposed_credit/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/convert.py:3
+  id: probe:src_convert.py:python_preview:2243d62b
+
+Changed
+  after:          val = val.casefold()
+
+Change type
+  a side effect changed
+  family: side_effect
+  delta:  effect (changes a side effect)
+  owner:  python:src/convert.py::to_bool
+  gap id (for scripts): gap:python:src/convert.py:to_bool:call_or_output_effect:side_effect:val=val.casefold
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 2 related Python test(s) found for owner `to_bool`
+  - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input
+  - propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred
+  - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches call effect: val = val.casefold() (line 3)
+  - related test tests/test_convert.py:10 test_unhashable uses strong exact error variant oracle: pytest.raises(ValueError, match="Cannot convert value to bool")
+  - related test tests/test_convert.py:6 test_truthy uses smoke only oracle: assert to_bool("on"); misses: assertion too weak to tell the old behavior from the new
+
+Weakness
+  - A strong Python oracle reaches `to_bool`, but static evidence does not place a related test input inside the guarding arm `isinstance(val, str)`; every observed input leaves the changed line unexecuted. Add a test input that satisfies the guarding condition
+  - missing discriminator isinstance(val, str): no strong related test input satisfies `isinstance(val, str)`; the changed line never executes under an observed input
+
+Next step
+  Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `isinstance(val, str)`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:src/convert.py:to_bool:call_or_output_effect:side_effect:val=val.casefold
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: to_bool
+  changed behavior: call_or_output_effect changed at src/convert.py:3: `val = val.casefold()`
+  current test evidence: tests/test_convert.py:10 test_unhashable currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match="Cannot convert value to bool")
+  missing discriminator: isinstance(val, str)
+  recommended test shape: Strengthen the existing pytest output/log/call-effect assertion for `isinstance(val, str)`.
+  suggested assertion: Assert the changed output, log text, or call effect for `isinstance(val, str)`.
+  suggested file: tests/test_convert.py
+  suggested test: test_unhashable
+  pytest node: tests/test_convert.py::test_unhashable
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_isinstance_guard_container_input_no_exposed_credit/input && python -m pytest tests/test_convert.py::test_unhashable) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_isinstance_guard_container_input_no_exposed_credit/input --diff <cwd>/fixtures/python_isinstance_guard_container_input_no_exposed_credit/diff.patch --mode fast probe:src_convert.py:python_preview:2243d62b
+  ripr context --root <cwd>/fixtures/python_isinstance_guard_container_input_no_exposed_credit/input --diff <cwd>/fixtures/python_isinstance_guard_container_input_no_exposed_credit/diff.patch --mode fast --at probe:src_convert.py:python_preview:2243d62b
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

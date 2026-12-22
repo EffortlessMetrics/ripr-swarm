@@ -22,6 +22,23 @@
       "line": 14,
       "oracle_strength": "strong",
       "relation_reason": "same_test_file"
+    },
+    {
+      "type": "expected_repo_seam_grip",
+      "owner": "src/lib.rs::other",
+      "expression": "amount >= 50",
+      "grip_class": "strongly_gripped",
+      "reach": "yes"
+    },
+    {
+      "type": "expected_repo_seam_related_test",
+      "owner": "src/lib.rs::other",
+      "expression": "amount >= 50",
+      "test": "renamed_other",
+      "file": "src/lib.rs",
+      "line": 14,
+      "oracle_strength": "strong",
+      "relation_reason": "direct_owner_call"
     }
   ]
 }
