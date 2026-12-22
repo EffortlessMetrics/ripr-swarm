@@ -183,9 +183,7 @@ fn write_workspace_delta(
     pilot: impl Fn(&Path, &Path) -> Result<(), String>,
 ) -> Result<(), String> {
     use super::causal_projection::DEFAULT_CANONICAL_DELTA;
-    use super::pr_causal_delta::{
-        compare_snapshots, parse_snapshot, record_resolved_commits,
-    };
+    use super::pr_causal_delta::{compare_snapshots, parse_snapshot, record_resolved_commits};
 
     let root = command_root_path(repo, &options.root);
     let path = root.join(DEFAULT_CANONICAL_DELTA);
