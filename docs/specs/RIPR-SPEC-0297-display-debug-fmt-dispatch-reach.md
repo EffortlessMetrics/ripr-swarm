@@ -227,6 +227,19 @@ re-exported type is not credited). A same-named type with the same `Display`
 impl in another package makes the formatted type declared twice, so no test
 relates in either package.
 
+Formatter-option branches (#20090). A block of the `fmt` body that runs only
+when the caller set a formatter option (the `else` of `if f.width().is_none()`
+or `f.precision().is_none()`; the `then` of `.is_some()`, `if let Some(w) =
+f.width()`, `f.alternate()`, `f.sign_plus()`, `f.sign_minus()` or
+`f.sign_aware_zero_pad()`; the `else` of `!f.alternate()`, where `f` is the
+parameter typed `&mut Formatter`) is not run by a test whose format strings use
+only plain placeholders (`{}`, `{name}`, `{0}`, `{:?}`) and whose called
+workspace functions do the same. A changed line wholly inside such a block, and
+a helper whose every call in the `fmt` body sits inside one, get no formatting
+reach from that test. Any format spec (`{:20}`, `{:#}`, `{:.3}`, `{:w$}`), an
+`else if` chain, a `match` or a combined guard keeps the reach. The rule only
+removes reach; it never raises a class.
+
 ## Required Evidence
 
 - Positive: Debug and Display via `format!`, `write!`, `println!`,
@@ -286,6 +299,10 @@ relates in either package.
   module, one test per dead-code shape and its live counterpart.
 - `crates/ripr/tests/fmt_body_dead_flow.rs`: public-API controls for dead
   control flow inside the `fmt` body, direct and helper-entry routes.
+- `crates/ripr/tests/fmt_option_branch_reach.rs`: a width-only `fmt` branch
+  is not reached by plain formatting and stays reached by `{:6}`.
+- `crates/ripr/src/analysis/classify/related_tests/fmt_option_branch.rs`: the
+  `tests` module, guard shapes and placeholder specs.
 - `crates/ripr/tests/fmt_helper_entry_package_scope.rs`: multi-package
   workspaces for the in-package rule.
 - `crates/ripr/tests/fmt_helper_entry_dispatch.rs`: public-API controls for
@@ -315,6 +332,10 @@ relates in either package.
   `calls_owner` and `owner_call_relation_reason` wiring.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:
   `assertion_pins_display_string`.
+- `crates/ripr/src/analysis/classify/related_tests/fmt_option_branch.rs`:
+  `line_needs_format_option`, `calls_only_under_format_option`,
+  `formats_without_options`; wired in `related_tests.rs` through
+  `test_sets_no_format_option`.
 - `crates/ripr/src/analysis/classify/propagation_witness.rs`:
   `format_tail_witness` reads the `write!(f, ..)` tail of a `fmt` owner.
 - `crates/ripr/src/analysis/classifier/evidence.rs`: admits the Display

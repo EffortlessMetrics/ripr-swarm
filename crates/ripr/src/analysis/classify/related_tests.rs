@@ -9,6 +9,7 @@
 
 mod fmt_dispatch;
 mod fmt_live;
+mod fmt_option_branch;
 
 use super::super::rust_index::{
     FunctionSummary, RustIndex, TestSummary, extract_identifier_tokens,
@@ -1079,10 +1080,27 @@ pub(in crate::analysis) fn find_related_tests_with_candidate_index<'a>(
 /// A helper-chain hop whose caller is a `Display`/`Debug` `fmt` owner (#8999):
 /// the caller, the indexed functions named like it (the exactly-one-impl gate)
 /// and its memoized dispatch context.
+/// #20090: the test's own format strings and those of every workspace
+/// function it calls use plain placeholders only, so no formatter option
+/// (width, precision, `#`, sign, zero padding) is set when it formats.
+fn test_sets_no_format_option(test: &TestSummary, index: &RustIndex) -> bool {
+    fmt_option_branch::formats_without_options(&test.body)
+        && test.calls.iter().all(|call| {
+            index
+                .functions()
+                .iter()
+                .filter(|function| function.name == call.name)
+                .all(|function| fmt_option_branch::formats_without_options(&function.body))
+        })
+}
+
 struct FmtEntryHop<'a> {
     caller: &'a FunctionSummary,
     /// The caller's impl self type, for the entity-identity refusals.
     self_type: String,
+    /// #20090: every call below this hop sits in a block of the `fmt` body
+    /// that runs only when a formatter option is set.
+    needs_format_option: bool,
     same_name_ids: Vec<&'a str>,
     context: std::sync::Arc<Option<fmt_dispatch::FmtContext>>,
 }
@@ -1421,6 +1439,14 @@ fn find_related_tests_with_candidates<'a>(
             && probe.location.file.ends_with(&owner.file)
             && fmt_live::line_is_dead(owner, probe.location.line)
     });
+    // #20090: the changed line sits in a block of the `fmt` body that runs
+    // only when the caller asked for a formatter option (the `else` of
+    // `if f.width().is_none()`). A test that sets none does not run it.
+    let owner_line_needs_format_option = owner_fn.is_some_and(|owner| {
+        fmt_dispatch::is_fmt_dispatch_owner(owner)
+            && probe.location.file.ends_with(&owner.file)
+            && fmt_option_branch::line_needs_format_option(owner, probe.location.line)
+    });
     let fmt_entry_hops: Vec<FmtEntryHop<'_>> = helper_chain
         .map(|chain| {
             chain
@@ -1448,10 +1474,17 @@ fn find_related_tests_with_candidates<'a>(
                         fmt_live::calls_only_in_dead_code(&chain.hops[hop_at].caller, callee)
                     })
                 })
-                .map(|(_, hop)| hop)
-                .filter_map(|hop| {
+                .filter_map(|(at, hop)| {
+                    let callee = match at {
+                        0 => owner_name,
+                        _ => chain.hops[at - 1].caller.name.as_str(),
+                    };
                     Some(FmtEntryHop {
                         caller: &hop.caller,
+                        needs_format_option: fmt_option_branch::calls_only_under_format_option(
+                            &hop.caller,
+                            callee,
+                        ),
                         self_type: impl_self_type_name(&hop.caller.id.0)?,
                         same_name_ids: index
                             .functions()
@@ -1680,6 +1713,7 @@ fn find_related_tests_with_candidates<'a>(
         // A formatting macro or `to_string()` on a value typed as the owner's
         // self type runs a changed `Display`/`Debug` `fmt` without naming it.
         let dispatches_to_fmt = !owner_line_is_dead_fmt_code
+            && !(owner_line_needs_format_option && test_sets_no_format_option(test, index))
             && owner_fn.is_some_and(|owner| {
                 let context = fmt_context.get_or_init(|| fmt_contexts.context(index, owner));
                 Option::as_ref(context).is_some_and(|context| {
@@ -2112,23 +2146,25 @@ fn find_related_tests_with_candidates<'a>(
             && !property_only_owner_call
             && test_in_owner_package
             && fmt_entry_hops.iter().any(|entry| {
-                Option::as_ref(&entry.context).is_some_and(|context| {
-                    fmt_dispatch::test_dispatches_to_fmt(
+                !(entry.needs_format_option && test_sets_no_format_option(test, index))
+                    && Option::as_ref(&entry.context).is_some_and(|context| {
+                        fmt_dispatch::test_dispatches_to_fmt(
+                            test,
+                            entry.caller,
+                            &entry.same_name_ids,
+                            context,
+                        )
+                    })
+                    && !impl_identity_is_shadowed(
                         test,
                         entry.caller,
-                        &entry.same_name_ids,
-                        context,
+                        &entry.self_type,
+                        index
+                            .files()
+                            .get(&test.file)
+                            .map(|facts| facts.data().source.as_ref()),
+                        index,
                     )
-                }) && !impl_identity_is_shadowed(
-                    test,
-                    entry.caller,
-                    &entry.self_type,
-                    index
-                        .files()
-                        .get(&test.file)
-                        .map(|facts| facts.data().source.as_ref()),
-                    index,
-                )
             });
         // #8999: a plain inherent method entry is judged separately too, on
         // the same in-package terms. The receiver must be bound to the impl's
