@@ -42,9 +42,9 @@ use super::probe_shape::{
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
-    prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
-    related_tests_for_candidates, sort_related_candidates, unfollowed_method_caller,
-    verify_command_for_test,
+    prefer_candidates_passing_changed_parameters, python_method_owner_has_no_bound_test,
+    python_repair_placement, related_test_candidates, related_tests_for_candidates,
+    sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
@@ -991,8 +991,12 @@ fn classify_change_for_owner_inner<'a>(
                 .then(|| names_changed_attribute(test))
         },
     );
-    // Match the same first runnable relation the repair-placement producer
-    // selects. Strong credit elsewhere already closes the finding.
+    // Match the first runnable relation by oracle and verify command, as the
+    // repair-placement producer does before its own filters. The method-owner
+    // receiver filter (`repair_placement_from`, #11058) is not applied here:
+    // this read only picks the module-constant sink a weak read names, and a
+    // test it picks may still get no repair target. Strong credit elsewhere
+    // already closes the finding.
     let module_read = module_value
         .is_empty()
         .then(|| {
@@ -3644,6 +3648,8 @@ fn classify_change_for_owner_inner<'a>(
             owner,
             &repair_family,
             has_oracle_eligible_relation,
+            python_method_owner_has_no_bound_test(owner, &related_candidates)
+                .then_some(owner.qualified_name.as_str()),
             &missing_discriminators,
         )
     };
@@ -3678,6 +3684,7 @@ fn classify_change_for_owner_inner<'a>(
             .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
         python_repair_placement(
             &class,
+            Some(owner),
             &related_candidates,
             &repair_family,
             raised_chain.as_deref(),

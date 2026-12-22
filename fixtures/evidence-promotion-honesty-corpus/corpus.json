@@ -133,6 +133,29 @@
       ]
     },
     {
+      "id": "rust_field_collection_wrapped_unrun_receiver",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_field_collection_wrapped_unrun_receiver",
+      "vector": "wrapped_field_comparison_on_a_receiver_the_owner_never_ran_does_not_witness",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 2
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_lib_test_false_skipped",
       "language": "rust",
       "tier": "pure",
@@ -6976,6 +6999,26 @@
       "tier": "pure",
       "source_fixture": "fixtures/match_arm_bare_input_constant_not_credited",
       "vector": "test_side_camel_case_constant_input_read_as_another_variant_credits_unreached_arm",
+      "probe_family": "match_arm",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_match_arm_deref_scrutinee_constant_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/match_arm_deref_scrutinee_constant_not_credited",
+      "vector": "deref_scrutinee_variant_name_token_credits_arm_a_test_side_constant_never_runs",
       "probe_family": "match_arm",
       "assertions": [
         {

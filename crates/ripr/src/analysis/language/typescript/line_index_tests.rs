@@ -4,6 +4,7 @@
 //! must no longer rescan the file for every node.
 
 use super::*;
+use serial_test::serial;
 
 #[test]
 fn line_index_matches_reference_scan_on_edge_case_sources() {
@@ -89,6 +90,64 @@ fn generated_large_typescript_test_file(tests: usize) -> String {
     text
 }
 
+fn assert_owner_and_test_extraction_on_fixtures(
+    functions: usize,
+    owner_source: &str,
+    test_source: &str,
+) {
+    assert_eq!(owner_source.lines().count(), 4 * functions);
+    assert_eq!(test_source.lines().count(), 3 * functions + 1);
+
+    let owners = extract_owners(Path::new("src/large.ts"), owner_source);
+    let tests = extract_tests(Path::new("tests/large.test.ts"), test_source);
+
+    // The fixtures parsed into one owner per function and one test per
+    // registration, with late-file lines computed correctly.
+    assert_eq!(owners.len(), functions);
+    let last_name = format!("f{}", functions - 1);
+    let last_owner = owners
+        .iter()
+        .find(|owner| owner.name == last_name)
+        .map(|owner| (owner.start_line, owner.end_line));
+    assert_eq!(last_owner, Some((4 * functions - 3, 4 * functions)));
+    assert_eq!(tests.len(), functions);
+    let last_case = format!("case {}", functions - 1);
+    let last_test = tests
+        .iter()
+        .find(|test| test.name == last_case)
+        .map(|test| {
+            (
+                test.line,
+                test.assertions
+                    .iter()
+                    .map(|assertion| assertion.line)
+                    .collect::<Vec<_>>(),
+            )
+        });
+    assert_eq!(last_test, Some((3 * functions - 1, vec![3 * functions])));
+}
+
+#[serial]
+#[test]
+fn owner_and_test_extraction_parse_jobs_do_not_grow_with_module_size() {
+    use crate::analysis::work_counts::WorkCounts;
+
+    let jobs_for = |functions: usize| -> u64 {
+        let owner_source = generated_large_typescript_module(functions);
+        let test_source = generated_large_typescript_test_file(functions);
+        let before = WorkCounts::observe();
+        let _owners = extract_owners(Path::new("src/large.ts"), &owner_source);
+        let _tests = extract_tests(Path::new("tests/large.test.ts"), &test_source);
+        let after = WorkCounts::observe();
+        after.typescript_parse_jobs - before.typescript_parse_jobs
+    };
+    let small = jobs_for(2_500);
+    let large = jobs_for(5_000);
+    assert_eq!(small, large);
+    assert_eq!(small, 2);
+}
+
+#[serial]
 #[test]
 fn owner_and_test_extraction_stay_linear_on_a_large_module() {
     // The per-lookup rescan this guards against took about 46s (owners) +
@@ -96,44 +155,28 @@ fn owner_and_test_extraction_stay_linear_on_a_large_module() {
     // doubling of the file; the indexed path takes about 0.2s + 0.2s. Compare
     // 2,500 against 5,000 functions on the same runner instead of bounding
     // seconds, so runner speed cancels out.
-    crate::testing::scale::assert_growth_within(
+    //
+    // Build each fixture once per size: the scale harness may repeat the
+    // subject dozens of times while calibrating sample length. Re-formatting
+    // thousands of functions each time is linear but dominated wall clock on
+    // shared runners (#19963, #19916) and is not what the guard targets.
+    // `Retry::Paired` keeps the measured large sample tied to the fastest small
+    // pair, the same stabilization python extraction adopted (#15483).
+    let mut fixtures: std::collections::HashMap<usize, (String, String)> =
+        std::collections::HashMap::new();
+    crate::testing::scale::Retry::Paired.assert_growth_within(
         "owner and test extraction",
         2_500,
         5_000,
         3,
         |functions| {
-            let owner_source = generated_large_typescript_module(functions);
-            assert_eq!(owner_source.lines().count(), 4 * functions);
-            let test_source = generated_large_typescript_test_file(functions);
-            assert_eq!(test_source.lines().count(), 3 * functions + 1);
-
-            let owners = extract_owners(Path::new("src/large.ts"), &owner_source);
-            let tests = extract_tests(Path::new("tests/large.test.ts"), &test_source);
-
-            // The fixtures parsed into one owner per function and one test per
-            // registration, with late-file lines computed correctly.
-            assert_eq!(owners.len(), functions);
-            let last_name = format!("f{}", functions - 1);
-            let last_owner = owners
-                .iter()
-                .find(|owner| owner.name == last_name)
-                .map(|owner| (owner.start_line, owner.end_line));
-            assert_eq!(last_owner, Some((4 * functions - 3, 4 * functions)));
-            assert_eq!(tests.len(), functions);
-            let last_case = format!("case {}", functions - 1);
-            let last_test = tests
-                .iter()
-                .find(|test| test.name == last_case)
-                .map(|test| {
-                    (
-                        test.line,
-                        test.assertions
-                            .iter()
-                            .map(|assertion| assertion.line)
-                            .collect::<Vec<_>>(),
-                    )
-                });
-            assert_eq!(last_test, Some((3 * functions - 1, vec![3 * functions])));
+            let (owner_source, test_source) = fixtures.entry(functions).or_insert_with(|| {
+                (
+                    generated_large_typescript_module(functions),
+                    generated_large_typescript_test_file(functions),
+                )
+            });
+            assert_owner_and_test_extraction_on_fixtures(functions, owner_source, test_source);
         },
     );
 }
