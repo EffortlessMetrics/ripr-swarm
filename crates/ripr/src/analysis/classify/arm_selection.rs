@@ -159,6 +159,8 @@ mod guard_entry;
 
 mod constant_name;
 mod let_bound_input;
+mod parent_scope;
+use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
 mod literal_payload;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
@@ -277,8 +279,10 @@ enum ScrutineeBinding {
     DerefParameter(usize),
     /// `match (a, b) { .. }` on plain parameters: the call's arguments at
     /// these indexes, in the scrutinee's order (#17419).
-    /// A projected component reads entry `N` of a tuple-literal argument.
-    Tuple(Vec<(usize, Option<usize>)>),
+    /// A projected component reads entry `N` of a tuple-literal argument;
+    /// a deref component reads only an argument that is exactly `&<expr>`
+    /// (#19663).
+    Tuple(Vec<(usize, Option<usize>, Option<ReferenceForm>)>),
 }
 
 /// The changed arm, the scrutinee binding, and the owner call shape that
@@ -374,6 +378,9 @@ pub(in crate::analysis) struct ArmSelector {
     /// names the scrutinee's variant only when no import in the test's
     /// file binds that name from another enum.
     test_imports: Option<std::collections::BTreeMap<std::path::PathBuf, Vec<UsePath>>>,
+    /// #19659: each related test file's scoped imports and the `use` items of
+    /// the module its `use super::*` provably names.
+    test_scopes: std::collections::BTreeMap<std::path::PathBuf, TestFileScopes>,
     /// The source of each test file, for the skip list a table loop opens
     /// with (`syntax::skipping_table_column`).
     test_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
@@ -720,11 +727,28 @@ impl ArmSelector {
                             .iter()
                             .position(|candidate| parameter_name(candidate) == name)?,
                         component.projection,
+                        component.reference,
                     ));
                     if component.projection.is_some()
                         && !tuple_scrutinee::parameter_is_tuple(signature, name)
                     {
                         return None;
+                    }
+                    // #19663: a deref or borrow component reads its
+                    // parameter under the same closed forms as a plain
+                    // `match *p` / `match &p`: never `mut`, a shared
+                    // reference for a deref, and a by-value parameter whose
+                    // arms do not see through the borrow for a borrow.
+                    if let Some(form) = component.reference {
+                        let declared = parameter_declaration(owner, name)?;
+                        if declared.mutable
+                            || !match form {
+                                ReferenceForm::Deref => declared.shared_reference,
+                                ReferenceForm::Borrow => declared.by_value && borrow_ignored,
+                            }
+                        {
+                            return None;
+                        }
                     }
                     let mutable = parameter_declaration(owner, name)?.mutable;
                     if !declared.contains(&(name, mutable)) {
@@ -860,6 +884,7 @@ impl ArmSelector {
             local_roots,
             owner_file: owner.file.clone(),
             test_imports: None,
+            test_scopes: std::collections::BTreeMap::new(),
             test_sources: std::collections::BTreeMap::new(),
             tuple_namespace_verified: std::collections::BTreeSet::new(),
             constant_sources: std::collections::BTreeMap::new(),
@@ -917,6 +942,7 @@ impl ArmSelector {
         });
         self.resolve_uncased_variants(declared);
         let mut imports = std::collections::BTreeMap::new();
+        let mut parent_cache = std::collections::BTreeMap::new();
         for file in test_files {
             if file != self.owner_file
                 && let Some(field) = &mut self.field_selector
@@ -934,6 +960,13 @@ impl ArmSelector {
                 imports
                     .entry(file.to_path_buf())
                     .or_insert_with(|| flattened_use_paths(&facts.source));
+                if self.bare_scrutinee_type.is_some() && !self.test_scopes.contains_key(file) {
+                    let is_owner_file = file == self.owner_file;
+                    let scopes = TestFileScopes::read(&facts.source, is_owner_file, |depth| {
+                        mounted_modules(index, file, depth, &mut parent_cache)
+                    });
+                    self.test_scopes.insert(file.to_path_buf(), scopes);
+                }
                 if facts.source.contains("const") || facts.source.contains("static") {
                     self.constant_sources
                         .entry(file.to_path_buf())
@@ -1132,14 +1165,22 @@ impl ArmSelector {
             // (`use demo::Kind::*`, `use demo::Kind::Beta`): a module glob
             // bringing a same-named constant too would not compile.
             let scrutinee_type = self.bare_scrutinee_type.as_deref();
-            let as_variant = paths.iter().any(|import| {
+            let imports_as_variant = |import: &UsePath| {
                 let mut segments = import.path.rsplit("::");
                 let last = segments.next().unwrap_or("");
                 import.alias.is_none()
                     && (last == "*" || last == name)
                     && scrutinee_type.is_some()
                     && segments.next() == scrutinee_type
-            });
+            };
+            // #19659: only an import whose scope holds the test counts.
+            let scopes = self.test_scopes.get(&test.file);
+            let as_variant = match scopes
+                .and_then(|scopes| scopes.imports_in_scope(test.start_line, test.end_line))
+            {
+                Some(mut scoped) => scoped.any(imports_as_variant),
+                None => paths.iter().any(imports_as_variant),
+            };
             let module_glob = |with_super: bool| {
                 paths.iter().any(|import| {
                     let mut segments = import.path.rsplit("::");
@@ -1165,7 +1206,21 @@ impl ArmSelector {
                 // glob may be a constant instead (`use demo::consts::*` with
                 // `pub const Beta: Kind = Kind::Alpha`). The owner's own
                 // module (`use super::*`) is read above.
-                Some(true) => self.declared_variants.is_some() && module_glob(false),
+                Some(true) => {
+                    (self.declared_variants.is_some() && module_glob(false))
+                        || scopes.is_some_and(|scopes| {
+                            scopes.parent_binds_outside_enum(
+                                test.start_line,
+                                test.end_line,
+                                &ParentQuery {
+                                    name: &name,
+                                    scrutinee_type,
+                                    module_glob_counts: self.declared_variants.is_some()
+                                        && PARENT_MODULE_GLOB,
+                                },
+                            )
+                        })
+                }
                 Some(false) => false,
             };
             if refused && !as_variant {
@@ -3049,6 +3104,244 @@ fn is_identifier(text: &str) -> bool {
 /// lowercase names are bindings or functions. `variant_parts`,
 /// `variant_head` and `result_value` all branch on this rule, so a change
 /// to it moves them together.
+/// #19659: whether a module glob (`use consts::*;`) in the module `super`
+/// names makes a known variant name ambiguous.
+const PARENT_MODULE_GLOB: bool = true;
+
+/// An established parent module: the file that holds it, its own binding items,
+/// and the scopes above it in that same file (immediate parent first).
+#[derive(Clone)]
+struct MountedModule {
+    file: std::path::PathBuf,
+    module: ParentModule,
+    ancestors: Vec<ParentModule>,
+}
+
+fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut normalized = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// The parent of a file whose declaring `mod` sits inside an inline module:
+/// provenance records no edge for such declarations, so the unique indexed
+/// declaration whose default (or `#[path]`) layout names `file` proves it.
+/// Ambiguous or missing layouts leave the reading as it was.
+fn mounted_parent_by_search(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<MountedModule> {
+    if let Some(cached) = cache.get(file) {
+        let (parent_file, mut scopes) = cached.clone()?;
+        if scopes.is_empty() {
+            return None;
+        }
+        let module = scopes.remove(0);
+        return Some(MountedModule {
+            file: parent_file,
+            module,
+            ancestors: scopes,
+        });
+    }
+    let stem = file.file_stem()?.to_str()?;
+    let name = if stem == "mod" {
+        file.parent()?.file_name()?.to_str()?
+    } else {
+        stem
+    };
+    let target = normalize_path(file);
+    let mut matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    for (candidate_path, facts) in index.files().iter() {
+        if candidate_path == file || !facts.source.contains(&format!("mod {name}")) {
+            continue;
+        }
+        for declaration in ParentModule::mounted_declarations(&facts.source, name) {
+            if declaration.inline_names.is_empty() {
+                continue;
+            }
+            let Some(mut directory) = candidate_path.parent().map(std::path::Path::to_path_buf)
+            else {
+                continue;
+            };
+            let candidate_stem = candidate_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("");
+            if !matches!(candidate_stem, "lib" | "main" | "mod") {
+                directory.push(candidate_stem);
+            }
+            for inline in &declaration.inline_names {
+                directory.push(inline);
+            }
+            let mut children = match &declaration.path_literal {
+                Some(literal) => vec![
+                    normalize_path(&directory.join(literal)),
+                    normalize_path(
+                        &candidate_path
+                            .parent()
+                            .map(|parent| parent.join(literal))
+                            .unwrap_or_default(),
+                    ),
+                ],
+                None => vec![
+                    normalize_path(&directory.join(format!("{name}.rs"))),
+                    normalize_path(&directory.join(name).join("mod.rs")),
+                ],
+            };
+            children.sort();
+            children.dedup();
+            if children.contains(&target) {
+                matches.push((candidate_path.clone(), declaration.scopes));
+            }
+        }
+    }
+    let found = match matches.as_slice() {
+        [single] => Some(single.clone()),
+        _ => None,
+    };
+    cache.insert(file.to_path_buf(), found.clone());
+    let (parent_file, mut scopes) = found?;
+    if scopes.is_empty() {
+        return None;
+    }
+    let module = scopes.remove(0);
+    Some(MountedModule {
+        file: parent_file,
+        module,
+        ancestors: scopes,
+    })
+}
+
+fn mounted_parent_from_provenance(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<MountedModule> {
+    use crate::analysis::facts::SourceRoleProvenanceEdgeKind;
+    let provenance = &index.files().get(file)?.role_provenance;
+    if provenance.earliest_unresolved_reason.is_some()
+        || provenance
+            .edges
+            .iter()
+            .any(|edge| edge.kind != SourceRoleProvenanceEdgeKind::Module)
+    {
+        return None;
+    }
+    let edge = provenance.edges.last()?.clone();
+    let cached = cache
+        .entry(file.to_path_buf())
+        .or_insert_with(|| {
+            index.files().get(&edge.parent).and_then(|facts| {
+                ParentModule::declaring_scopes(&facts.source, &edge.declaration, edge.line)
+                    .or_else(|| {
+                        ParentModule::of_file_root(&facts.source).map(|module| vec![module])
+                    })
+                    .map(|scopes| (edge.parent.clone(), scopes))
+            })
+        })
+        .clone()?;
+    let (parent_file, mut scopes) = cached;
+    if scopes.is_empty() {
+        return None;
+    }
+    let module = scopes.remove(0);
+    Some(MountedModule {
+        file: parent_file,
+        module,
+        ancestors: scopes,
+    })
+}
+
+/// The parent of the module `file`'s root represents: its provenance
+/// declaring scope when an edge proves it, otherwise the unique inline
+/// declaration found by layout. `None` leaves the reading as it was.
+fn mounted_parent_of_file(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<MountedModule> {
+    mounted_parent_from_provenance(index, file, cache)
+        .or_else(|| mounted_parent_by_search(index, file, cache))
+}
+
+fn mounted_parent_module(
+    index: &crate::analysis::rust_index::RustIndex,
+    current: &MountedModule,
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<MountedModule> {
+    if let Some((module, rest)) = current.ancestors.split_first() {
+        return Some(MountedModule {
+            file: current.file.clone(),
+            module: module.clone(),
+            ancestors: rest.to_vec(),
+        });
+    }
+    mounted_parent_of_file(index, &current.file, cache)
+}
+
+/// The modules a file-root `use super::*` of `file` provably names: the
+/// module that `depth` file-root `super` segments name, and, while that
+/// module itself globs `super::*`, the modules above it. A segment may stay
+/// in the same file when the parent is an inline module. Requires every
+/// provenance edge of each stepped-from file to be a resolved module edge
+/// (`#[path]` included); `None` leaves the reading as it was.
+fn mounted_modules(
+    index: &crate::analysis::rust_index::RustIndex,
+    file: &std::path::Path,
+    depth: usize,
+    cache: &mut std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+) -> Option<Vec<ParentModule>> {
+    if depth == 0 {
+        return None;
+    }
+    let mut current = mounted_parent_of_file(index, file, cache)?;
+    for _ in 1..depth {
+        current = mounted_parent_module(index, &current, cache)?;
+    }
+    let mut chain = Vec::new();
+    // Bounded: a glob chain deeper than this is read no further.
+    for _ in 0..4 {
+        let next = current.module.super_glob_depth();
+        chain.push(current.module.clone());
+        let Some(next_depth) = next else {
+            break;
+        };
+        let mut stepped = current.clone();
+        for _ in 0..next_depth {
+            let Some(parent) = mounted_parent_module(index, &stepped, cache) else {
+                return Some(chain);
+            };
+            stepped = parent;
+        }
+        current = stepped;
+    }
+    Some(chain)
+}
+
 fn is_variant_name(name: &str) -> bool {
     name.starts_with(|ch: char| ch.is_ascii_uppercase())
         && name.chars().any(|ch| ch.is_ascii_lowercase())

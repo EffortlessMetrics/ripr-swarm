@@ -5548,6 +5548,56 @@ fn expression_diverges(
     function: &ast::Fn,
     process: &StdProcessNames,
 ) -> bool {
+    expression_diverges_itself(expression, function, process)
+        || operand_always_diverges(expression, process)
+}
+
+/// #19988: whether `expression` holds a process exit or a `panic!`-family
+/// macro in an operand that runs whenever the expression does: an element
+/// of a tuple or array, a call or method argument or receiver, a struct
+/// field, a cast, unary or reference operand, or a non-short-circuit binary
+/// operand (`(1, std::process::exit(0))`, `g(exit(0))`, `exit(0) as u8`,
+/// `S { a: panic!() }`). [`runs_whenever_entered`] decides which positions
+/// always run, so a closure, a short-circuit right side, a branch or an
+/// `[x; n]` repeat keeps its operand optional. Whatever runs before the exit
+/// (an earlier operand that panics or returns) also ends the run, so a later
+/// statement never runs either way.
+fn operand_always_diverges(expression: &ast::Expr, process: &StdProcessNames) -> bool {
+    let Some(boundary) = expression.syntax().parent() else {
+        return false;
+    };
+    expression
+        .syntax()
+        .descendants()
+        .skip(1)
+        .filter(|node| {
+            ast::Expr::cast(node.clone()).is_some_and(|nested| match nested {
+                ast::Expr::CallExpr(call) => call.expr().is_some_and(|callee| {
+                    let path: String = callee
+                        .syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect();
+                    process.diverges(path.strip_prefix("::").unwrap_or(&path))
+                }),
+                ast::Expr::MacroExpr(call) => call.macro_call().is_some_and(|call| {
+                    call.path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| DIVERGING_MACROS.contains(&name.text()))
+                }),
+                _ => false,
+            })
+        })
+        .any(|node| runs_whenever_entered(&node, &boundary))
+}
+
+fn expression_diverges_itself(
+    expression: &ast::Expr,
+    function: &ast::Fn,
+    process: &StdProcessNames,
+) -> bool {
     match expression {
         ast::Expr::LoopExpr(body) => !loop_is_left_by_break(body.syntax()),
         ast::Expr::WhileExpr(body) => {
@@ -6131,6 +6181,16 @@ fn imported_exiting_helpers(
                     found.insert(unraw(bound).to_string());
                 }
             }
+            // #19988: `use m as mm;` (or `use m;`) renames an inline module
+            // this module declares, so `mm::f` names its exiting `f`.
+            if let (UseBinding::Name(bound), [target]) = (&leaf.binding, leaf.path.as_slice()) {
+                let prefix = format!("{target}::");
+                found.extend(scope_names(exiting, module).iter().filter_map(|declared| {
+                    declared
+                        .strip_prefix(&prefix)
+                        .map(|rest| format!("{}::{rest}", unraw(bound)))
+                }));
+            }
             continue;
         }
         let mut scope = Some(module.clone());
@@ -6347,7 +6407,15 @@ impl StdProcessNames {
         loop {
             let mut grew = false;
             for (scope, name, function) in &functions {
-                let known = exiting.get(scope).cloned().unwrap_or_default();
+                // #19988: a call that spells a path to an exiting function of
+                // a module or inherent `impl` the scope declares (`k::inner()`)
+                // reaches it as well.
+                let mut known = exiting.get(scope).cloned().unwrap_or_default();
+                for (inner, declared) in &exiting {
+                    if let Some(path) = path_below(inner, scope) {
+                        known.extend(declared.iter().map(|name| format!("{path}::{name}")));
+                    }
+                }
                 if known.contains(name) || !self.exits_at_top_level(function, &known) {
                     continue;
                 }
@@ -6422,7 +6490,7 @@ impl StdProcessNames {
                     .and_then(|path| path.segment())
                     .and_then(|segment| segment.name_ref())
                     .is_some_and(|name| known.contains(unraw(name.text()))));
-                self.diverges(path) || named
+                self.diverges(path) || named || known.contains(path)
             })
             .any(|call| {
                 boundary
