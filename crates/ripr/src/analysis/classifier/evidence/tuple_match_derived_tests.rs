@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::*;
 
 /// Parse `expression` as the initializer of a single `let` in a function.

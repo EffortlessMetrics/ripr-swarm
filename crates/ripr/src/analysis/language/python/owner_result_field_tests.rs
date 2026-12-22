@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! The unread-owner-result-field fact and its paired exact-read credit.
 //!
 //! The fact is emitted only when the one related test binds the instance a

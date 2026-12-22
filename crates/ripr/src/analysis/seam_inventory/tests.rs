@@ -1,9 +1,12 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_inventory"))]
 #[path = "default_cap_tests.rs"]
 mod default_cap;
 #[path = "moved_tree_store_tests.rs"]
 mod moved_tree_store;
 #[path = "second_stage_budget_tests.rs"]
 mod second_stage_budget;
+#[path = "shared_origin_tests.rs"]
+mod shared_origin;
 
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
@@ -4062,6 +4065,36 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
     if preparations != 1 {
         return Err(format!(
             "a lookup after the scope must prepare its own workspace, got {preparations}"
+        ));
+    }
+
+    // A nested scope joins the open one and leaves its preparation in place
+    // for the rest of the outer body. The corpus edit first makes every
+    // lookup below miss the earlier results.
+    write_file(
+        &root.join("tests/nested.rs"),
+        "use sharedprep::fees;\n\n#[test]\nfn nested() {\n    assert!(fees::waived(0));\n}\n",
+    )?;
+    let (nested, preparations) = diff_scoped_preparation_probe::observe(|| {
+        with_shared_complete_preparation(|| {
+            inventory_file_guidance_at_with_config(&root, &config, &lib)?;
+            with_shared_complete_preparation(|| {
+                inventory_file_guidance_at_with_config(&root, &config, &fees)
+            })?;
+            // A different identity than the nested lookup, so it misses the
+            // result store and must read the outer slot.
+            inventory_diff_scoped_seam_at_with_config(
+                &root,
+                &config,
+                std::slice::from_ref(&fees),
+                &first_fee_id,
+            )
+        })
+    });
+    nested?;
+    if preparations != 1 {
+        return Err(format!(
+            "a nested scope must keep the outer preparation, got {preparations}"
         ));
     }
 
@@ -9359,6 +9392,7 @@ fn apply_pilot_seam_budget_inner_truncates_when_above_limit() -> Result<(), Stri
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: SeamGripClass::Ungripped,
         }
@@ -9443,6 +9477,7 @@ fn apply_pilot_seam_budget_inner_returns_none_when_at_or_below_limit() {
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: SeamGripClass::Ungripped,
         }
@@ -9666,7 +9701,6 @@ pub struct Alpha;
 impl Alpha { pub fn new() -> Self { Self } }
 pub struct Beta;
 impl Beta { pub fn new() -> Self { Self } }
-use std::collections::BTreeMap;
 #[test] fn selected() {
     let previous = BTreeMap::<usize, usize>::new();
     let plan = diagnostic_refresh_plan();
@@ -9739,6 +9773,7 @@ pub fn diagnostic_refresh_plan() -> Plan {
         &format!(
             r#"
 use super::{module}::{{diagnostic_refresh_plan}};
+use std::collections::BTreeMap;
 #[test] fn selected() {{
     let plan = diagnostic_refresh_plan();
     assert!(plan.published_payload_bytes > 0);
