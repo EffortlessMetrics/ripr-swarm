@@ -2593,10 +2593,11 @@ fn check_inner(
             app::CheckRepairRoute::Refused(app::RepairRouteRefusal::SeamGrippedFindingNot)
         ) {
             match crate::output::human::selected_triage_finding(&output, &config) {
-                Some(selected) => stub_routes
-                    .into_iter()
-                    .filter(|route| route.finding_id != selected.id)
-                    .collect(),
+                Some(selected) => {
+                    let mut kept = stub_routes;
+                    kept.retain(|route| route.finding_id != selected.id);
+                    kept
+                }
                 None => stub_routes,
             }
         } else {
