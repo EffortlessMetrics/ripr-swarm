@@ -462,14 +462,6 @@ fn a_parent_that_imports_the_variant_keeps_its_reading() -> Result<(), String> {
         let items = format!("{CONSTS_MOD}{import}\n");
         assert_exposed(label, &parent_classes(&items, 7)?)?;
     }
-    // A same-name alias of the variant exempts a constants glob.
-    assert_exposed(
-        "same-name variant alias over a glob",
-        &parent_classes(
-            &format!("{CONSTS_MOD}use consts::*;\nuse Kind::Beta as Beta;\n"),
-            7,
-        )?,
-    )?;
     // The constants module is declared but never imported.
     assert_exposed(
         "sibling constant not imported",

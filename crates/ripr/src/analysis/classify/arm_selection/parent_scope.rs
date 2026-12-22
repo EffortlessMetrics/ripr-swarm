@@ -434,10 +434,7 @@ fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
     };
     let mut enum_brings_name = false;
     for import in uses {
-        if enum_glob(import)
-            || ((import.alias.is_none() || import.alias.as_deref() == Some(query.name))
-                && from_enum(import))
-        {
+        if enum_glob(import) || (import.alias.is_none() && from_enum(import)) {
             enum_brings_name = true;
             continue;
         }
