@@ -6069,10 +6069,15 @@ fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool
     loop {
         if let Some(inner) = rest.strip_prefix('(') {
             let inner = inner.trim_start();
+            let (group, tail) = super::classifier::balanced_close_offset(inner)
+                .map_or((inner, ""), |close| (&inner[..close], &inner[close + 1..]));
             // A parenthesized conditional or logical expression holds
             // several arms (`(flag ? fake : new C())`); judge each of them.
-            if top_level_alternatives(inner).len() > 1 {
-                return initializer_is_direct_construction(inner, constructor_name);
+            // A call chained on the group (`(flag ? new C() : fake).build()`)
+            // binds what that call returns, whichever arm ran.
+            if top_level_alternatives(group).len() > 1 {
+                return tail_keeps_constructed_value(tail)
+                    && initializer_is_direct_construction(group, constructor_name);
             }
             rest = inner;
         } else if let Some(inner) = rest
@@ -6100,9 +6105,14 @@ fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool
     let Some(close) = super::classifier::balanced_close_offset(args) else {
         return true;
     };
-    let tail = args[close + 1..]
-        .trim_start()
-        .trim_start_matches(|ch: char| ch == ')' || ch == '!' || ch.is_whitespace());
+    tail_keeps_constructed_value(&args[close + 1..])
+}
+
+/// Whether the text after a construction, or after the group holding it,
+/// leaves that value as the initializer: closing parentheses, a non-null
+/// assertion, a cast, or the end of the declarator.
+fn tail_keeps_constructed_value(tail: &str) -> bool {
+    let tail = tail.trim_start_matches(|ch: char| ch == ')' || ch == '!' || ch.is_whitespace());
     tail.is_empty()
         || tail.starts_with(',')
         || tail.starts_with("as ")
