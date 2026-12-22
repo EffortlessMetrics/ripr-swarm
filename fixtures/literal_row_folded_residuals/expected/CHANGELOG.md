@@ -35,3 +35,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — literal_row_folded_residuals (4)
+
+Reason:
+RIPR-SPEC-0001: history-sync join; same classes, the identity gate names why the assertion is not credited (#17712)
+
+Command:
+`cargo xtask goldens bless literal_row_folded_residuals --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

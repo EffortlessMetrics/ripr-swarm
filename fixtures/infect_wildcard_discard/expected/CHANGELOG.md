@@ -697,3 +697,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — infect_wildcard_discard (43)
+
+Reason:
+RIPR-SPEC-0001: history-sync join; both wildcard-discard spellings in the joined input read as infection_unknown call deletions
+
+Command:
+`cargo xtask goldens bless infect_wildcard_discard --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

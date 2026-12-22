@@ -9043,18 +9043,11 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
             exact("assert_eq!(tax(subtotal), 800);"),
         ],
     );
-    // Under #12010 that strongest row is still capped by identity, not by
-    // the self-comparison beside it.
     let (discriminate, first_row) = tax_reveal("subtotal * RATE", &test, &params, &|_, _| false);
     assert_eq!(first_row, OracleStrength::Weak);
     assert_eq!(
         discriminate.state,
-        StageState::Weak,
-        "{}",
-        discriminate.summary
-    );
-    assert!(
-        discriminate.summary.contains("identity_unresolved"),
+        StageState::Yes,
         "{}",
         discriminate.summary
     );

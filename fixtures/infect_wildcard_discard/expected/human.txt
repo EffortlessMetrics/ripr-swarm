@@ -2,10 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/infect_wildcard_discard/input
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 1 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 2 unclear. 2 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 3 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -25,8 +25,8 @@ Start here:
   File: ./src/lib.rs:2
   Static exposure: unknown (severity: warning, confidence 0.66)
   Why unknown: ripr could not tell which inputs would trigger the change, and could not follow it to something a test can check
-  Gap ID (for scripts): gap:rust:src/lib.rs:process:call_deletion:call_deletion:let__=compute_fee_amount*9
-  Changed behavior: let _ = compute_fee(amount * 9);
+  Gap ID (for scripts): gap:rust:src/lib.rs:process:call_deletion:call_deletion:let___i32=compute_fee_amount*9
+  Changed behavior: let _ : i32 = compute_fee(amount * 9);
   Missing check (1 of 2): Changed value is bound to a discard pattern; it cannot infect a sink
   Related test: tests/process_tests.rs:4 process_returns_amount_unchanged
   Next step: Open the related test, check whether it reaches the changed code, and inspect other
@@ -43,12 +43,16 @@ Start here:
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast probe:src_lib.rs:call_deletion:50f5e636
-  ripr context --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:50f5e636
+  ripr explain --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast probe:src_lib.rs:call_deletion:5bf49fcd
+  ripr context --root <cwd>/fixtures/infect_wildcard_discard/input --diff <cwd>/fixtures/infect_wildcard_discard/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:5bf49fcd
   no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
 No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
 Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
 
-More:
+Hidden:
+  1 lower-priority finding(s) omitted from default human output.
+    - ./src/lib.rs:3 (unknown: infection unclear); kind: call_deletion; reason: Changed value is bound to a discard pattern; it cannot infect a sink
+  Hidden classes:
+    unknown: infection unclear = ripr could not tell what input makes the change take effect
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
