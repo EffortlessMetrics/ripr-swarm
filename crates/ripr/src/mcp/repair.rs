@@ -57,15 +57,6 @@ pub(crate) enum RepairDurableReadId<'a> {
     Receipt(&'a ReceiptId),
 }
 
-impl RepairDurableReadId<'_> {
-    pub(crate) fn storage_key(&self) -> &str {
-        match self {
-            Self::Attempt(id) => id,
-            Self::Receipt(id) => id.as_str(),
-        }
-    }
-}
-
 /// Owned durable read handle for blocking workers (#4808).
 #[derive(Clone)]
 pub(crate) enum OwnedRepairDurableRead {
@@ -151,11 +142,6 @@ pub(crate) fn receipt_resource_wire(uri: &str) -> Option<&str> {
     uri.strip_prefix("ripr://receipt/")
         .map(super::gaps::trim_one_trailing_slash)
         .filter(|id| !id.is_empty() && !id.contains('/'))
-}
-
-pub(crate) fn receipt_resource_id(uri: &str) -> Option<ReceiptId> {
-    let raw = receipt_resource_wire(uri)?;
-    ReceiptId::parse(raw).ok()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

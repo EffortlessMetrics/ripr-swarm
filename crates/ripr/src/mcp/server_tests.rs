@@ -1169,6 +1169,36 @@ async fn receipt_status_fails_closed_before_refresh() -> Result<(), String> {
 }
 
 #[tokio::test]
+async fn receipt_resource_malformed_id_fails_closed_before_refresh() -> Result<(), String> {
+    let server = McpServer::new(WorkspaceStatus::resolve_with_root(None).0, None)
+        .map_err(|error| error.to_string())?;
+    let error = match server
+        .read_resource_uri_for_test("ripr://receipt/receipt:absent")
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => {
+            return Err(
+                "pre-refresh receipt resource must fail for malformed receipt id".to_string(),
+            );
+        }
+    };
+    if error.code != rmcp::model::ErrorCode::RESOURCE_NOT_FOUND {
+        return Err(format!(
+            "malformed receipt resource must be a resource miss, got {:?}: {error:?}",
+            error.code
+        ));
+    }
+    let data = error.data.ok_or("receipt resource miss lost typed data")?;
+    if data["code"] != serde_json::json!(repair::CODE_ATTEMPT_NOT_FOUND) {
+        return Err(format!(
+            "pre-refresh receipt resource lost attempt_not_found: {data}"
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn repair_card_fails_closed_before_refresh() -> Result<(), String> {
     let server = healthy_server()?;
     let arguments = serde_json::from_value(serde_json::json!({"canonical_id": "gap:test:1"}))

@@ -3051,9 +3051,10 @@ fn resource_uri_parsing_is_strict() {
         Some("repair-attempt-abc")
     );
     let receipt_wire = "repair-attempt-0123456789abcdef01234567";
-    let receipt_id = receipt_resource_id(&format!("ripr://receipt/{receipt_wire}"))
-        .unwrap_or_else(|| panic!("valid receipt wire must parse"));
-    assert_eq!(receipt_id.as_str(), receipt_wire);
+    assert_eq!(
+        receipt_resource_wire(&format!("ripr://receipt/{receipt_wire}")),
+        Some(receipt_wire)
+    );
     for other in [
         "ripr://workspace/status",
         "ripr://repair-attempt/",
@@ -3062,7 +3063,7 @@ fn resource_uri_parsing_is_strict() {
         "https://example.com/receipt/x",
     ] {
         assert_eq!(repair_attempt_resource_id(other), None, "{other}");
-        assert_eq!(receipt_resource_id(other), None, "{other}");
+        assert_eq!(receipt_resource_wire(other), None, "{other}");
     }
 }
 
@@ -3086,13 +3087,9 @@ fn resource_id_routes_tolerate_one_trailing_slash() {
         (format!("ripr://receipt/{receipt_wire}//"), false),
         ("ripr://receipt//".to_string(), false),
     ] {
-        let parsed = receipt_resource_id(&uri);
+        let parsed = receipt_resource_wire(&uri);
         if expect_some {
-            assert_eq!(
-                parsed.as_ref().map(crate::domain::ReceiptId::as_str),
-                Some(receipt_wire),
-                "{uri}"
-            );
+            assert_eq!(parsed, Some(receipt_wire), "{uri}");
         } else {
             assert_eq!(parsed, None, "{uri}");
         }

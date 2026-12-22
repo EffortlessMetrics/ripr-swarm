@@ -1825,6 +1825,29 @@ impl ServerHandler for McpServer {
             self.analysis_root.as_deref(),
             "resources/read",
         );
+        self.dispatch_resource_read(&request, max_envelope_bytes)
+            .await
+    }
+}
+
+impl McpServer {
+    #[cfg(test)]
+    pub(super) async fn read_resource_uri_for_test(
+        &self,
+        uri: &str,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.dispatch_resource_read(
+            &ReadResourceRequestParams::new(uri),
+            super::MAX_RESPONSE_BYTES,
+        )
+        .await
+    }
+
+    async fn dispatch_resource_read(
+        &self,
+        request: &ReadResourceRequestParams,
+        max_envelope_bytes: usize,
+    ) -> Result<ReadResourceResponse, ErrorData> {
         // The well-known status resource gets the same one-trailing-slash
         // tolerance the id routes normalize (#9895); the id parsers trim
         // their own captures, so `uri` is used only for this exact match.
@@ -1970,9 +1993,7 @@ impl ServerHandler for McpServer {
             })),
         ))
     }
-}
 
-impl McpServer {
     fn resource_result(
         &self,
         document: Value,
