@@ -309,3 +309,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — module_reach_super_import_in_file_wrong_module (26)
+
+Reason:
+RIPR-SPEC-0088: a reach-family static limitation's Next replaces the generic transitive_reach_unresolved Next (#18905)
+
+Command:
+`cargo xtask goldens bless module_reach_super_import_in_file_wrong_module --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
