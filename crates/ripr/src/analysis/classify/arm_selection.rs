@@ -277,8 +277,10 @@ enum ScrutineeBinding {
     DerefParameter(usize),
     /// `match (a, b) { .. }` on plain parameters: the call's arguments at
     /// these indexes, in the scrutinee's order (#17419).
-    /// A projected component reads entry `N` of a tuple-literal argument.
-    Tuple(Vec<(usize, Option<usize>)>),
+    /// A projected component reads entry `N` of a tuple-literal argument;
+    /// a deref component reads only an argument that is exactly `&<expr>`
+    /// (#19663).
+    Tuple(Vec<(usize, Option<usize>, Option<ReferenceForm>)>),
 }
 
 /// The changed arm, the scrutinee binding, and the owner call shape that
@@ -720,11 +722,28 @@ impl ArmSelector {
                             .iter()
                             .position(|candidate| parameter_name(candidate) == name)?,
                         component.projection,
+                        component.reference,
                     ));
                     if component.projection.is_some()
                         && !tuple_scrutinee::parameter_is_tuple(signature, name)
                     {
                         return None;
+                    }
+                    // #19663: a deref or borrow component reads its
+                    // parameter under the same closed forms as a plain
+                    // `match *p` / `match &p`: never `mut`, a shared
+                    // reference for a deref, and a by-value parameter whose
+                    // arms do not see through the borrow for a borrow.
+                    if let Some(form) = component.reference {
+                        let declared = parameter_declaration(owner, name)?;
+                        if declared.mutable
+                            || !match form {
+                                ReferenceForm::Deref => declared.shared_reference,
+                                ReferenceForm::Borrow => declared.by_value && borrow_ignored,
+                            }
+                        {
+                            return None;
+                        }
                     }
                     let mutable = parameter_declaration(owner, name)?.mutable;
                     if !declared.contains(&(name, mutable)) {
