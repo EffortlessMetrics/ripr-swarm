@@ -495,15 +495,7 @@ pub(crate) fn tracked_files_matching(
     // another repository, and a `.git` entry that git does not accept as this
     // directory's own (a stub, a damaged one) would make it answer for a
     // parent. Either is "unknown", never "untracked".
-    if [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some())
-    {
+    if crate::git::inherited_repository_selector().is_some() {
         return None;
     }
     let canonical = root.canonicalize().ok()?;
@@ -1227,15 +1219,19 @@ fn cargo_authority_input(path: &[u8]) -> bool {
         return false;
     };
     let path = Path::new(path);
-    path.file_name()
-        .is_some_and(|name| name == "Cargo.toml" || name == ".cargo")
-        || (path
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == ".cargo")
-            && path
-                .file_name()
-                .is_some_and(|name| name == "config" || name == "config.toml"))
+    // The toolchain files select the compiler Cargo runs (#19134 row 6).
+    path.file_name().is_some_and(|name| {
+        name == "Cargo.toml"
+            || name == ".cargo"
+            || name == "rust-toolchain.toml"
+            || name == "rust-toolchain"
+    }) || (path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == ".cargo")
+        && path
+            .file_name()
+            .is_some_and(|name| name == "config" || name == "config.toml"))
 }
 
 /// A file the TypeScript committed-snapshot reading reads (a `.ts` or `.js`

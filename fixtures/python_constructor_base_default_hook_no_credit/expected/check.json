@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"if self.retries <= 0:","line":18}
       ],
-      "evidence": ["owner: Config.__init__", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_config.py", "suggested_test_name: test_kept", "suggested_test_node_id: tests/test_config.py::test_kept", "suggested_verify_command: python -m pytest tests/test_config.py::test_kept", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_kept)", "test_verify_command: python -m pytest tests/test_config.py::test_kept (test_kept)", "related_test_relation: constructor_call (test_kept)", "test_oracle: exact_value strong (test_kept)", "test_oracle_shape: field_assertion (test_kept)", "test_framework: pytest (test_negative)", "test_verify_command: python -m pytest tests/test_config.py::test_negative (test_negative)", "related_test_relation: constructor_call (test_negative)", "test_oracle: exact_error_variant strong (test_negative)", "test_oracle_shape: exception_assertion (test_negative)", "test_framework: pytest (test_zero)", "test_verify_command: python -m pytest tests/test_config.py::test_zero (test_zero)", "related_test_relation: constructor_call (test_zero)", "test_oracle: exact_value strong (test_zero)", "test_oracle_shape: field_assertion (test_zero)"],
+      "evidence": ["owner: Config.__init__", "owner_kind: method", "test_framework: pytest (test_kept)", "test_verify_command: python -m pytest tests/test_config.py::test_kept (test_kept)", "related_test_relation: constructor_call (test_kept)", "test_oracle: exact_value strong (test_kept)", "test_oracle_shape: field_assertion (test_kept)", "test_framework: pytest (test_negative)", "test_verify_command: python -m pytest tests/test_config.py::test_negative (test_negative)", "related_test_relation: constructor_call (test_negative)", "test_oracle: exact_error_variant strong (test_negative)", "test_oracle_shape: exception_assertion (test_negative)", "test_framework: pytest (test_zero)", "test_verify_command: python -m pytest tests/test_config.py::test_zero (test_zero)", "related_test_relation: constructor_call (test_zero)", "test_oracle: exact_value strong (test_zero)", "test_oracle_shape: field_assertion (test_zero)"],
       "missing": ["A strong Python oracle reaches `__init__`, but static evidence does not place a related test input at the changed predicate boundary. the related tests build `Config`, but static evidence cannot read the inputs those builds pass to `__init__` (for example through a base class or a build it cannot follow), so no call is established to reach the changed boundary of `self.retries <= 0`."],
       "assertion_texts": {
       },
@@ -105,13 +105,6 @@
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_config.py",
-        "suggested_test_name": "test_kept",
-        "suggested_test_node_id": "tests/test_config.py::test_kept",
-        "verify_command": "python -m pytest tests/test_config.py::test_kept",
-        "verify_command_confidence": "high"
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",

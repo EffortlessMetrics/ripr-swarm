@@ -1,5 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
+use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::classify::classify_change;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
 use crate::analysis::language::python::related_tests::apply_class_facts;
@@ -486,6 +487,380 @@ fn wire_message_uses_may_language_and_not_coverage() {
     assert!(!PYTHON_TRANSITIVE_REACH_MESSAGE.contains("reaches the change"));
 }
 
+const FACTORY_SOURCE: &str = r#"
+def make_safe(parse_float):
+    if parse_float is float:
+        return float
+
+    def safe(x):
+        v = parse_float(x)
+        if isinstance(v, (dict, list)):
+            raise ValueError("parse_float must not return dicts or lists")
+        return v
+
+    return safe
+"#;
+
+fn returned_closure_finding(tests: &str) -> Result<Finding, String> {
+    classify_owner(
+        FACTORY_SOURCE,
+        tests,
+        "src/floats.py",
+        "tests/test_floats.py",
+        "        if isinstance(v, (dict, list)):",
+    )
+}
+
+/// #17437: a nested function its enclosing function only returns runs when
+/// the test calls that return value, which no static edge follows. A test
+/// related to the factory names the limitation instead of "add a test".
+#[test]
+fn returned_closure_names_the_enclosing_factory_limitation() -> Result<(), String> {
+    let finding = returned_closure_finding(
+        "from src.floats import make_safe\n\ndef test_rejects_list():\n    with pytest.raises(ValueError):\n        make_safe(lambda s: [])(\"0.1\")\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert!(finding.related_tests.is_empty());
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == PYTHON_ENCLOSING_FACTORY_MESSAGE)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("entry `make_safe`")
+                && line.contains("a function value the enclosing function may return or pass on")),
+        "the unresolved edge names the factory: {:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.ends_with("analysis/python-enclosing-factory-reach"))
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("No Python test references")),
+        "{:?}",
+        finding.missing
+    );
+    // The human limitation section reads its cause and next step from this
+    // line, so the recovery names the returned function, not a class instance.
+    let (cause, next) = crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT;
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.starts_with(cause) && line.ends_with(next)),
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn returned_closure_without_a_factory_test_keeps_plain_no_static_path() -> Result<(), String> {
+    // No test relates to `make_safe`, so nothing may reach `safe`.
+    assert_silent(&returned_closure_finding(
+        "from src.other import parse\n\ndef test_parse():\n    assert parse(\"1\") == 1\n",
+    )?);
+    Ok(())
+}
+
+const CALLBACK_SOURCE: &str = r#"
+import re
+
+def _render(value, pattern):
+    def repl(match):
+        if match.group(0) == "%d":
+            return "%02d" % value
+        return match.group(0)
+
+    return re.sub("%d|%%", repl, pattern)
+
+def render(value, pattern):
+    return _render(value, pattern)
+"#;
+
+fn callback_finding(tests: &str) -> Result<Finding, String> {
+    classify_owner(
+        CALLBACK_SOURCE,
+        tests,
+        "src/render.py",
+        "tests/test_render.py",
+        "            return \"%02d\" % value",
+    )
+}
+
+fn assert_enclosing_factory_limit(finding: &Finding, entry: &str) {
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert!(finding.related_tests.is_empty());
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == PYTHON_ENCLOSING_FACTORY_MESSAGE),
+        "{:?}",
+        finding.evidence
+    );
+    let edge = format!("entry `{entry}`");
+    assert!(
+        finding.evidence.iter().any(|line| line.contains(&edge)
+            && line.contains("a function value the enclosing function may return or pass on")),
+        "the unresolved edge names `{entry}`: {:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.ends_with("analysis/python-enclosing-factory-reach"))
+    );
+}
+
+/// #17437, isodate `_strfduration.repl`: the enclosing function passes the
+/// nested function to `re.sub` as a callback, and tests reach the enclosing
+/// function only through its same-module caller.
+#[test]
+fn callback_nested_function_reached_through_a_caller_names_the_limitation() -> Result<(), String> {
+    let finding = callback_finding(
+        "from src.render import render\n\ndef test_render():\n    assert render(3, \"%d\") == \"03\"\n",
+    )?;
+    assert_enclosing_factory_limit(&finding, "render");
+    Ok(())
+}
+
+#[test]
+fn callback_nested_function_with_a_direct_test_of_its_parent_names_the_limitation()
+-> Result<(), String> {
+    let finding = callback_finding(
+        "from src.render import _render\n\ndef test_render():\n    assert _render(3, \"%d\") == \"03\"\n",
+    )?;
+    assert_enclosing_factory_limit(&finding, "_render");
+    Ok(())
+}
+
+#[test]
+fn callback_nested_function_with_no_test_of_its_callers_stays_silent() -> Result<(), String> {
+    assert_silent(&callback_finding(
+        "from src.other import parse\n\ndef test_parse():\n    assert parse(\"1\") == 1\n",
+    )?);
+    Ok(())
+}
+
+const DECORATOR_SOURCE: &str = r#"
+def cached(cache):
+    def decorator(func):
+        def wrapper(*args):
+            if args in cache:
+                return cache[args]
+            value = func(*args)
+            cache[args] = value
+            return value
+
+        return wrapper
+
+    return decorator
+"#;
+
+fn decorator_finding(tests: &str) -> Result<Finding, String> {
+    classify_owner(
+        DECORATOR_SOURCE,
+        tests,
+        "src/deco.py",
+        "tests/test_deco.py",
+        "            cache[args] = value",
+    )
+}
+
+/// #17437, cachetools `cached.decorator.wrapper`: the changed wrapper is two
+/// functions deep, and tests relate only to the outer factory.
+#[test]
+fn decorator_wrapper_two_deep_names_the_outer_factory() -> Result<(), String> {
+    let finding = decorator_finding(
+        "from src.deco import cached\n\ndef test_cached():\n    store = {}\n    double = cached(store)(lambda x: x * 2)\n    assert double(2) == 4\n    assert store == {(2,): 4}\n",
+    )?;
+    assert_enclosing_factory_limit(&finding, "cached");
+    Ok(())
+}
+
+#[test]
+fn decorator_wrapper_without_a_factory_test_stays_silent() -> Result<(), String> {
+    assert_silent(&decorator_finding(
+        "from src.other import parse\n\ndef test_parse():\n    assert parse(\"1\") == 1\n",
+    )?);
+    Ok(())
+}
+
+/// A nested function inside a method: tests reach the method on an instance.
+#[test]
+fn nested_function_in_a_tested_method_names_the_limitation() -> Result<(), String> {
+    let source = r#"
+import re
+
+class Escaper:
+    def escape(self, text):
+        def repl(match):
+            return "\\" + match.group(0)
+
+        return re.sub("[.]", repl, text)
+"#;
+    let finding = classify_owner(
+        source,
+        "from src.escaper import Escaper\n\ndef test_escape():\n    assert Escaper().escape(\"a.b\") == \"a\\\\.b\"\n",
+        "src/escaper.py",
+        "tests/test_escaper.py",
+        "            return \"\\\\\" + match.group(0)",
+    )?;
+    assert_enclosing_factory_limit(&finding, "escape");
+    Ok(())
+}
+
+/// The earliest test by file, line and name is the witness, and the rest are
+/// counted.
+#[test]
+fn callback_witness_is_the_earliest_test_and_counts_the_others() -> Result<(), String> {
+    let finding = callback_finding(
+        "from src.render import _render\n\ndef test_b():\n    assert _render(3, \"%d\") == \"03\"\n\ndef test_a():\n    assert _render(4, \"%d\") == \"04\"\n",
+    )?;
+    assert_enclosing_factory_limit(&finding, "_render");
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("test `test_b`") && line.contains("tests/test_render.py:3")),
+        "{:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("1 other test")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// A nested function its parent calls relates through that call (#12141) and
+/// never takes this route.
+#[test]
+fn nested_function_called_by_its_parent_keeps_its_related_test() -> Result<(), String> {
+    let source = r#"
+def outer(value):
+    def inner(x):
+        return x + 1
+
+    return inner(value)
+"#;
+    let finding = classify_owner(
+        source,
+        "from src.calc import outer\n\ndef test_outer():\n    assert outer(1) == 2\n",
+        "src/calc.py",
+        "tests/test_calc.py",
+        "        return x + 1",
+    )?;
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    assert!(!finding.related_tests.is_empty());
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+fn nested_chain_source(depth: usize) -> String {
+    // `f0` encloses `f1` ... encloses `f{depth}`; each returns the next.
+    let mut source = String::new();
+    for level in 0..=depth {
+        let indent = "    ".repeat(level);
+        source.push_str(&format!("{indent}def f{level}(x):\n"));
+    }
+    let indent = "    ".repeat(depth + 1);
+    source.push_str(&format!("{indent}return x + 1\n"));
+    for level in (0..depth).rev() {
+        let indent = "    ".repeat(level + 1);
+        source.push_str(&format!("\n{indent}return f{}\n", level + 1));
+    }
+    source
+}
+
+fn nested_chain_finding(depth: usize) -> Result<Finding, String> {
+    let source = nested_chain_source(depth);
+    let line = format!("{}return x + 1", "    ".repeat(depth + 1));
+    classify_owner(
+        &source,
+        "from src.chain import f0\n\ndef test_chain():\n    assert f0(1) is not None\n",
+        "src/chain.py",
+        "tests/test_chain.py",
+        &line,
+    )
+}
+
+/// The climb stops after `MAX_ENCLOSING_FUNCTIONS` enclosing functions.
+#[test]
+fn enclosing_function_climb_is_bounded() -> Result<(), String> {
+    assert_enclosing_factory_limit(&nested_chain_finding(MAX_ENCLOSING_FUNCTIONS)?, "f0");
+    assert_silent(&nested_chain_finding(MAX_ENCLOSING_FUNCTIONS + 1)?);
+    Ok(())
+}
+
+/// A test that only mentions the factory (`callable(make_safe)`) is related
+/// by file-stem proximity, which is not a call.
+#[test]
+fn factory_mentioned_without_a_call_stays_silent() -> Result<(), String> {
+    assert_silent(&returned_closure_finding(
+        "from src.floats import make_safe\n\ndef test_is_callable():\n    assert callable(make_safe)\n",
+    )?);
+    Ok(())
+}
+
+/// An unconditionally skipped test never runs the factory.
+#[test]
+fn skipped_factory_test_stays_silent() -> Result<(), String> {
+    assert_silent(&returned_closure_finding(
+        "import pytest\n\nfrom src.floats import make_safe\n\n@pytest.mark.skip\ndef test_rejects_list():\n    with pytest.raises(ValueError):\n        make_safe(lambda s: [])(\"0.1\")\n",
+    )?);
+    Ok(())
+}
+
+/// A same-named method on a class the test does not import is not the
+/// enclosing method.
+#[test]
+fn same_named_method_of_another_class_stays_silent() -> Result<(), String> {
+    let source = r#"
+import re
+
+class Escaper:
+    def escape(self, text):
+        def repl(match):
+            return "\\" + match.group(0)
+
+        return re.sub("[.]", repl, text)
+"#;
+    let finding = classify_owner(
+        source,
+        "from src.other import Quoter\n\ndef test_escape():\n    assert Quoter().escape(\"a.b\") == \"a.b\"\n",
+        "src/escaper.py",
+        "tests/test_escaper.py",
+        "            return \"\\\\\" + match.group(0)",
+    )?;
+    assert_silent(&finding);
+    Ok(())
+}
+
 #[test]
 fn limitation_detail_names_edges_route_and_non_claim() {
     let witness = PythonTransitiveWitness {
@@ -495,7 +870,7 @@ fn limitation_detail_names_edges_route_and_non_claim() {
         entry_symbol: "Table".to_string(),
         other_test_count: 0,
     };
-    let detail = limitation_detail_lines(&witness, "_get_padding_width");
+    let detail = limitation_detail_lines(&witness, "_get_padding_width", WitnessRoute::SameClass);
     assert_eq!(
         detail[0],
         "limitation_last_established_edge: test `test_print_table` (tests/test_table.py:4) -> entry `Table`"
@@ -801,6 +1176,130 @@ fn same_named_function_in_another_module_is_not_the_owner() -> Result<(), String
     );
     let line_text = "    return float(text[:-1]) / 100.0";
     let finding = classify_change(file, 2, line_text, &owners, &tests)
+        .ok_or_else(|| "fixture must produce a finding".to_string())?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+// #19922: cross-module dispatch tables whose lambdas call a helper the test
+// reaches only through the facade module.
+
+const TZ_SOURCE: &str = r#"def tz_format(offset, style):
+    if style == "%h":
+        return "%+03d" % offset
+    return "%+03d:00" % offset
+"#;
+
+fn tz_strf_sources(strf: &str) -> Result<Vec<PythonOwner>, String> {
+    let mut owners = extract_owners(Path::new("src/tz.py"), TZ_SOURCE);
+    owners.extend(extract_owners(Path::new("src/strf.py"), strf));
+    apply_class_facts(&mut owners);
+    Ok(owners)
+}
+
+fn isodate_style_finding(strf: &str, tests: &str) -> Result<Finding, String> {
+    let owners = tz_strf_sources(strf)?;
+    let tests = extract_tests(Path::new("tests/test_strf.py"), tests);
+    let line_text = "        return \"%+03d\" % offset";
+    classify_change(Path::new("src/tz.py"), 3, line_text, &owners, &tests)
+        .ok_or_else(|| "isodate-style fixture must produce a finding".to_string())
+}
+
+const STRF_SOURCE: &str = "from src.tz import tz_format\n\n\nSTRF_MAP = {\n    \"%h\": lambda offset: tz_format(offset, \"%h\"),\n    \"%Z\": lambda offset: tz_format(offset, \"%Z\"),\n}\n\n\ndef strftime(offset, directive):\n    return STRF_MAP[directive](offset)\n";
+
+const STRF_TESTS: &str = "from src.strf import strftime\n\n\ndef test_hour_offset():\n    assert strftime(2, \"%h\") == \"+02\"\n";
+
+#[test]
+fn cross_module_dispatch_table_lambda_call_names_limitation() -> Result<(), String> {
+    let finding = isodate_style_finding(STRF_SOURCE, STRF_TESTS)?;
+    assert_value_reference_limitation(&finding, "strftime");
+    Ok(())
+}
+
+#[test]
+fn cross_module_dispatch_table_aliased_import_names_limitation() -> Result<(), String> {
+    let strf = STRF_SOURCE
+        .replace(
+            "from src.tz import tz_format",
+            "from src.tz import tz_format as fmt",
+        )
+        .replace("tz_format(", "fmt(");
+    let finding = isodate_style_finding(&strf, STRF_TESTS)?;
+    assert_value_reference_limitation(&finding, "strftime");
+    Ok(())
+}
+
+#[test]
+fn cross_module_table_unread_by_reached_function_stays_silent() -> Result<(), String> {
+    let strf = STRF_SOURCE.replace("    return STRF_MAP[directive](offset)", "    return 0");
+    let finding = isodate_style_finding(&strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_dispatch_table_only_in_unreached_function_stays_silent() -> Result<(), String> {
+    let strf = STRF_SOURCE.replace(
+        "def strftime(offset, directive):\n    return STRF_MAP[directive](offset)",
+        "def unused(offset, directive):\n    return STRF_MAP[directive](offset)\n\n\ndef strftime(offset, directive):\n    return 0",
+    );
+    let finding = isodate_style_finding(&strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_table_string_mention_of_owner_stays_silent() -> Result<(), String> {
+    let strf = "from src.tz import tz_format\n\n\nSTRF_MAP = {\"%h\": \"tz_format\"}\n\n\ndef strftime(offset, directive):\n    return STRF_MAP[directive]\n";
+    let finding = isodate_style_finding(strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_precomputed_table_value_stays_silent() -> Result<(), String> {
+    let strf = STRF_SOURCE
+        .replace(
+            "lambda offset: tz_format(offset, \"%h\")",
+            "tz_format(2, \"%h\")",
+        )
+        .replace(
+            "lambda offset: tz_format(offset, \"%Z\")",
+            "tz_format(2, \"%Z\")",
+        );
+    let finding = isodate_style_finding(&strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_dispatch_table_lambda_parameter_shadow_stays_silent() -> Result<(), String> {
+    let strf = "from src.tz import tz_format\n\n\nSTRF_MAP = {\n    \"%h\": lambda tz_format, value: tz_format(value),\n}\n\n\ndef strftime(offset, directive):\n    return STRF_MAP[directive](str, offset)\n";
+    let finding = isodate_style_finding(strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_callable_only_reference_stays_silent() -> Result<(), String> {
+    let tests = "from src.strf import strftime\n\n\ndef test_hour_offset():\n    assert callable(strftime)\n";
+    let finding = isodate_style_finding(STRF_SOURCE, tests)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_same_named_helper_in_another_module_stays_silent() -> Result<(), String> {
+    let other_tz = "def tz_format(offset, style):\n    return offset\n\n\ndef convert(offset):\n    fn = tz_format\n    return fn(offset)\n";
+    let mut owners = extract_owners(Path::new("src/tz.py"), TZ_SOURCE);
+    owners.extend(extract_owners(Path::new("pkg/other.py"), other_tz));
+    apply_class_facts(&mut owners);
+    let tests = extract_tests(
+        Path::new("tests/test_other.py"),
+        "from pkg.other import convert\n\n\ndef test_convert():\n    assert convert(2) == 2\n",
+    );
+    let line_text = "        return \"%+03d\" % offset";
+    let finding = classify_change(Path::new("src/tz.py"), 3, line_text, &owners, &tests)
         .ok_or_else(|| "fixture must produce a finding".to_string())?;
     assert_silent(&finding);
     Ok(())

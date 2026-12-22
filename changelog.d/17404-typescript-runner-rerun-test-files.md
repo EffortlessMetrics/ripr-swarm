@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript and JavaScript: a file the runner config names as a test, but which registers no test itself and instead imports a test file to re-run it, is now read as a test. date-fns' `test.tp.ts` is one: it mocks the implementation, then runs `await import("./test.ts")`. Before, a change to such a file read `no_static_path` and was told to add a test. A named file that imports only production code is still read as production code (#17404).

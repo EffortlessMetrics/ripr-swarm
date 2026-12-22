@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Python: a changed `raise` line no longer reads `exposed` when the only error test expects a message the function never raised, old or new, and passes another call's result as an argument (`check(int("x"))`), which can raise the expected error first. It now reads `weakly_exposed` and names the changed message; a pattern that matches the old or the new message keeps its credit (#19721).
