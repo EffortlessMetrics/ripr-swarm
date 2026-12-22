@@ -274,3 +274,54 @@ fn a_prelude_variant_in_a_tuple_input_keeps_its_reading_under_a_module_glob() ->
     }
     Ok(())
 }
+
+/// #19663: tuple scrutinee `(k, n)` with a changed `(Kind::Beta, _) => 7`
+/// arm (line 10). A test-side constant named like the variant, or a name
+/// token in the other tuple position, must not credit that arm.
+const TUPLE_KIND_LIB: &str = "pub enum Kind {\n    Alpha,\n    Beta,\n    Gamma,\n}\n\npub fn f(k: Kind, n: u32) -> u32 {\n    match (k, n) {\n        (Kind::Alpha, _) => 1,\n        (Kind::Beta, _) => 7,\n        _ => 3,\n    }\n}\n";
+const TUPLE_KIND_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,7 +7,7 @@\n pub fn f(k: Kind, n: u32) -> u32 {\n     match (k, n) {\n         (Kind::Alpha, _) => 1,\n-        (Kind::Beta, _) => 6,\n+        (Kind::Beta, _) => 7,\n         _ => 3,\n     }\n }\n";
+
+#[test]
+fn a_constant_named_like_a_variant_in_a_tuple_scrutinee_is_not_exposed() -> Result<(), String> {
+    for (prelude, body) in [
+        (
+            "#[allow(non_upper_case_globals)]\nconst Beta: Kind = Kind::Alpha;\n",
+            "assert_eq!(f(Beta, 0), 1);",
+        ),
+        (
+            "#[allow(non_upper_case_globals)]\nconst Zebra: Kind = Kind::Alpha;\n",
+            "assert_eq!(f(Zebra, 0), 1);",
+        ),
+        ("", "assert_eq!(f(Kind::Alpha, 0), 1);"),
+        (
+            "",
+            "let Beta = 5;\n    assert_eq!(f(Kind::Alpha, Beta), 1);",
+        ),
+    ] {
+        let test = format!(
+            "use demo::f;\nuse demo::Kind;\n{prelude}\n#[test]\nfn picks() {{\n    {body}\n}}\n"
+        );
+        let classes = changed_arm_classes(TUPLE_KIND_LIB, TUPLE_KIND_DIFF, 10, &test)?;
+        if classes.iter().any(|class| class == "exposed") {
+            return Err(format!(
+                "{body} credited the changed tuple arm: {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_variant_input_in_a_tuple_scrutinee_keeps_its_reading() -> Result<(), String> {
+    for test in [
+        "use demo::f;\nuse demo::Kind;\n#[test]\nfn picks() {\n    assert_eq!(f(Kind::Beta, 0), 7);\n}\n",
+        "use demo::f;\nuse demo::Kind;\n#[test]\nfn picks() {\n    assert_eq!(f(demo::Kind::Beta, 0), 7);\n}\n",
+        "use demo::f;\nuse demo::Kind::*;\n#[test]\nfn picks() {\n    assert_eq!(f(Beta, 0), 7);\n}\n",
+    ] {
+        let classes = changed_arm_classes(TUPLE_KIND_LIB, TUPLE_KIND_DIFF, 10, test)?;
+        if classes.iter().any(|class| class != "exposed") {
+            return Err(format!("{test} read {classes:?} (want exposed)"));
+        }
+    }
+    Ok(())
+}
