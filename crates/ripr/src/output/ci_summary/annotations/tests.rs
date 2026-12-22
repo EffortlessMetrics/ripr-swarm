@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::render_workflow_annotations;
 use serde_json::{Value, json};
 
@@ -85,6 +86,25 @@ fn a_card_placed_on_another_changed_line_names_the_gap_line() -> Result<(), Stri
                  ::warning file=src/pricing.rs,line=3,{TITLE}::Gap at line 9 (`total_cents >= 5_000`) of this function: Missing `5_000`.\n\
                  ::warning file=src/pricing.rs,line=3,{TITLE}::Missing `5_000`.\n\
                  ::warning file=src/pricing.rs,line=3,{TITLE}::Missing `5_000`.\n"
+        )
+    );
+    Ok(())
+}
+
+/// A multi-line gap expression is quoted on one line, not with its source
+/// line breaks and indentation (seen live on a `format!` split over lines).
+#[test]
+fn a_displaced_multi_line_gap_expression_is_quoted_on_one_line() -> Result<(), String> {
+    let document = json!({ "comments": [{
+        "placement": { "path": "src/parse.rs", "line": 32, "mode": "owner_function_changed_line" },
+        "source_location": { "line": 27 },
+        "seam": { "line": 27, "expression": "Err(format!(\n                        \"bad {suffix:?}\"\n                    ))" },
+        "reason": "No test to suggest."
+    }]});
+    assert_eq!(
+        rendered(&document)?,
+        format!(
+            "::warning file=src/parse.rs,line=32,{TITLE}::Gap at line 27 (`Err(format!( \"bad {{suffix:?}}\" ))`) of this function: No test to suggest.\n"
         )
     );
     Ok(())

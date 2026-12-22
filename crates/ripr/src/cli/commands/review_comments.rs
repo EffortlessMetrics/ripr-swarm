@@ -273,7 +273,7 @@ fn record_review_comments_timeout(
 /// `None` and keeps the loader's own validation and error ordering.
 fn early_producer_refusal_error(path: Option<&Path>) -> Option<String> {
     let path = path?;
-    let text = crate::bounded_input::read_artifact_text(path).ok()?;
+    let text = crate::bounded_input::read_regular_artifact_text(path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     if value.get("analysis_outcome").is_some()
         || crate::output::gate::discloses_limited_findings_bound(&value)
@@ -316,7 +316,7 @@ fn load_review_comments_analysis_outcome(
     let Some(path) = path else {
         return Ok(None);
     };
-    let text = crate::bounded_input::read_artifact_text(path).map_err(|error| {
+    let text = crate::bounded_input::read_regular_artifact_text(path).map_err(|error| {
         format!(
             "review-comments --check-output {} {}",
             path.display(),
@@ -479,7 +479,7 @@ fn load_review_comments_analysis_outcome(
 fn load_check_output_suppressed_findings(
     path: &Path,
 ) -> Result<Vec<output::review_comments::CheckOutputSuppressedFinding>, String> {
-    let text = crate::bounded_input::read_artifact_text(path).map_err(|error| {
+    let text = crate::bounded_input::read_regular_artifact_text(path).map_err(|error| {
         format!(
             "review-comments --check-output {} {}",
             path.display(),
@@ -622,8 +622,8 @@ fn review_comments_with_admission(
                 "review-comments accepts at most one of --gap-ledger or --check-output".to_string(),
             );
         }
-        let gap_ledger_text =
-            crate::bounded_input::read_artifact_text(gap_ledger).map_err(|err| {
+        let gap_ledger_text = crate::bounded_input::read_regular_artifact_text(gap_ledger)
+            .map_err(|err| {
                 record_review_comments_error(
                     &mut receipt,
                     &receipt_path,

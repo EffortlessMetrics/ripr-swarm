@@ -28,7 +28,7 @@ const FIXTURE_FILES: &[&str] = &["Cargo.toml", "src/lib.rs", "tests/pricing.rs"]
 /// The line the fixture's `diff.patch` changes (`>` becomes `>=`).
 const FIXTURE_SEAM: &str = "src/lib.rs:2";
 /// A boundary test that discriminates the fixture's changed predicate.
-const BOUNDARY_TEST: &str = "\n#[test]\nfn discounted_total_boundary_discriminator() {\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
+const BOUNDARY_TEST: &str = "\n#[test]\nfn discounted_total_boundary_test() {\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
 
 /// Runs every live producer on `rev` and returns the `SCHEMA=FILE[#POINTER]`
 /// values for `--artifact`, one per runtime-only or authority row.
