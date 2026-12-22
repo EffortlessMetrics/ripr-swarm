@@ -3198,7 +3198,7 @@ fn mounted_parent_by_search(
         for declaration in declarations {
             if declaration.name != name
                 || declaration.inline_names.is_empty()
-                || declaration.scopes.is_empty()
+                || !declaration.in_module_scope()
             {
                 continue;
             }
@@ -3234,7 +3234,7 @@ fn mounted_parent_by_search(
             children.sort();
             children.dedup();
             if children.contains(&target) {
-                matches.push((candidate_path.clone(), declaration.scopes.clone()));
+                matches.push((candidate_path.clone(), declaration.scopes()));
             }
         }
     }

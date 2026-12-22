@@ -58,11 +58,25 @@ pub(super) struct MountedDeclaration {
     line: usize,
     /// Declaring scopes, immediate parent first and the file root last;
     /// empty when the item sits in a block, whose scope is not a module's.
-    pub(super) scopes: Vec<ParentModule>,
+    /// Shared: a file with many `mod name;` items reads each scope once and
+    /// copies it only for the declaration a lookup selects.
+    scopes: Vec<std::rc::Rc<ParentModule>>,
     /// Inline modules enclosing the declaration, outermost first.
     pub(super) inline_names: Vec<String>,
     /// The `#[path = "..."]` literal on the declaration, when present.
     pub(super) path_literal: Option<String>,
+}
+
+impl MountedDeclaration {
+    /// Whether the declaration sits in a module scope (not a block).
+    pub(super) fn in_module_scope(&self) -> bool {
+        !self.scopes.is_empty()
+    }
+
+    /// The declaring scopes, immediate parent first and the file root last.
+    pub(super) fn scopes(&self) -> Vec<ParentModule> {
+        self.scopes.iter().map(|scope| (**scope).clone()).collect()
+    }
 }
 
 /// A name as it binds: `r#Beta` and `Beta` are the same identifier.
@@ -88,7 +102,7 @@ impl ParentModule {
             .and_then(|rest| rest.strip_suffix(';'))
             .map(|rest| plain(rest.trim()))?;
         let found = Self::declaration_at(declarations, &name, line)?;
-        (!found.scopes.is_empty()).then(|| found.scopes.clone())
+        found.in_module_scope().then(|| found.scopes())
     }
 
     /// The `mod <name>;` item a provenance edge records: the one on its
@@ -119,17 +133,18 @@ impl ParentModule {
         let starts = line_starts(source);
         let line_of = |offset: usize| starts.partition_point(|start| *start <= offset);
         let tree = parse.tree();
-        let root = Self::of_scope(tree.syntax());
+        let root = std::rc::Rc::new(Self::of_scope(tree.syntax()));
         // One read per scope, however many `mod name;` items it holds.
         let mut read = std::collections::BTreeMap::new();
         read.insert(
             usize::from(tree.syntax().text_range().start()),
-            root.clone(),
+            std::rc::Rc::clone(&root),
         );
         let mut scope_module = |scope: &SyntaxNode| {
-            read.entry(usize::from(scope.text_range().start()))
-                .or_insert_with(|| Self::of_scope(scope))
-                .clone()
+            std::rc::Rc::clone(
+                read.entry(usize::from(scope.text_range().start()))
+                    .or_insert_with(|| std::rc::Rc::new(Self::of_scope(scope))),
+            )
         };
         let mut declarations = Vec::new();
         for module in tree.syntax().descendants().filter_map(ast::Module::cast) {
@@ -189,7 +204,7 @@ impl ParentModule {
                 path_literal,
             });
         }
-        Some((root, declarations))
+        Some(((*root).clone(), declarations))
     }
 
     /// Whether the module has a root-level `use super::*`, and at what depth.
