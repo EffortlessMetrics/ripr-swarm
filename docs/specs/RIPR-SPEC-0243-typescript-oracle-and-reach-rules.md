@@ -1085,7 +1085,9 @@ ladder's reading.
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
-argument does not (amended 2026-12-10, #18869). The thrown callback of
+argument does not (amended 2026-12-10, #18869; a built-in error instance
+payload such as `new TypeError('...')` follows the same rule, pinned
+2026-12-20, #18876). The thrown callback of
 `assert.throws(() => parseStrict(''), { message: 'invalid media type' })`
 runs `parseStrict`; a separate `assert.strictEqual(parse('Text/HTML'), ...)`
 in the same test relates the test to `parse`, but the payload never reaches
@@ -1299,7 +1301,8 @@ no literal at all (a forwarded error, a message read from a name, or an
 argument passed through a call ripr cannot prove non-throwing) lets the
 test pass on both versions without reaching the changed line, so it reads
 `broad_error` / weak, as does an owner ripr cannot read (amended
-2026-12-10, #18868; helper calls amended 2026-12-20, #18995). Another site is ruled out only when it throws a
+2026-12-10, #18868; helper calls amended 2026-12-20, #18995; the built-in
+error instance form is pinned by #18876). Another site is ruled out only when it throws a
 primitive or a built-in error class and ripr reads every
 argument as a literal, a number or a flat `+` chain: a user class or
 factory may build any message from a literal argument, and an

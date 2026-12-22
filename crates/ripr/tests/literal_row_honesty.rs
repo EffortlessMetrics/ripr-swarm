@@ -372,15 +372,6 @@ const STRUCT_EXIT: &str = "    struct P {\n        a: u32,\n    }\n    fn halt()
 const CAST_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _c = finish_u() as u64;\n    }\n";
 const BINARY_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _b = finish_u() + 1;\n    }\n";
 const SHORT_CIRCUIT_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt(x: bool) -> bool {\n        x && finish_b()\n    }\n";
-/// A helper handed to `Some(..).map` runs; one handed to an iterator adaptor
-/// does not (the adaptor is lazy).
-const MAPPED_EXIT: &str = "    fn f(_: u32) -> u32 {\n        std::process::exit(0)\n    }\n";
-/// Helpers reached through a path.
-const ASSOC_EXIT: &str = "    struct H;\n    impl H {\n        fn f() {\n            std::process::exit(0)\n        }\n    }\n";
-const ASSOC_GUARDED: &str = "    struct H;\n    impl H {\n        fn f(x: u32) {\n            if x > 100 {\n                std::process::exit(0)\n            }\n        }\n    }\n";
-const MODULE_EXIT: &str =
-    "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n";
-const MODULE_CHAIN_EXIT: &str = "    mod m {\n        pub fn inner() {\n            std::process::exit(0)\n        }\n        pub fn outer() {\n            inner();\n        }\n    }\n";
 /// #19988: the operand a construct evaluates first always runs: the left
 /// side of `&&`, an `if` / `while` condition, an `if let` value, a `match`
 /// scrutinee and a `for` range.
@@ -394,6 +385,23 @@ const RANGE_EXIT: &str = "    fn halt() {\n        for _ in 0..std::process::exi
 const QUIET_LEFT_OPERAND: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn quiet() -> bool {\n        false\n    }\n    fn halt() -> bool {\n        quiet() && finish_b()\n    }\n";
 const FOR_BODY_EXIT: &str = "    fn halt(v: &[u32]) {\n        for _ in v {\n            std::process::exit(0)\n        }\n    }\n";
 const WHILE_BODY_EXIT: &str = "    fn halt(x: bool) {\n        while x {\n            std::process::exit(0)\n        }\n    }\n";
+/// A helper handed to `Some(..).map` runs; one handed to an iterator adaptor
+/// does not (the adaptor is lazy).
+const MAPPED_EXIT: &str = "    fn f(_: u32) -> u32 {\n        std::process::exit(0)\n    }\n";
+/// Helpers reached through a path.
+const ASSOC_EXIT: &str = "    struct H;\n    impl H {\n        fn f() {\n            std::process::exit(0)\n        }\n    }\n";
+const ASSOC_GUARDED: &str = "    struct H;\n    impl H {\n        fn f(x: u32) {\n            if x > 100 {\n                std::process::exit(0)\n            }\n        }\n    }\n";
+const MODULE_EXIT: &str =
+    "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n";
+const MODULE_CHAIN_EXIT: &str = "    mod m {\n        pub fn inner() {\n            std::process::exit(0)\n        }\n        pub fn outer() {\n            inner();\n        }\n    }\n";
+/// #19988: an exiting helper reached through a nested inline module
+/// (`k::inner()` from `m::outer`), and a module renamed by `use m as mm;`.
+const NESTED_MODULE_EXIT: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n        }\n        pub fn outer() {\n            k::inner();\n        }\n    }\n";
+const RENAMED_MODULE_EXIT: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
+/// Controls: the nested module's other function is quiet, and the renamed
+/// module's called function is quiet.
+const NESTED_MODULE_QUIET: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n            pub fn quiet() {}\n        }\n        pub fn outer() {\n            k::quiet();\n        }\n    }\n";
+const RENAMED_MODULE_QUIET: &str = "    mod m {\n        pub fn f() {}\n        pub fn g() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
 const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
 const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
 const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
@@ -569,6 +577,16 @@ fn residual_refusals() -> Vec<Case> {
             "c: helper reached through a module chain",
             MODULE_CHAIN_EXIT,
             "m::outer();",
+        ),
+        after_halt(
+            "c: helper reached through a nested module",
+            NESTED_MODULE_EXIT,
+            "m::outer();",
+        ),
+        after_halt(
+            "c: helper through a renamed module",
+            RENAMED_MODULE_EXIT,
+            "mm::f();",
         ),
         case_with_top(
             "c: helper imported from a sibling module",
@@ -772,6 +790,17 @@ fn residual_controls() -> Vec<Case> {
             SHORT_CIRCUIT_EXIT,
             "halt(false);",
         ),
+        after_halt("exit right of a false &&", QUIET_LEFT_OPERAND, "halt();"),
+        after_halt(
+            "exit in the body of an empty for",
+            FOR_BODY_EXIT,
+            "halt(&[]);",
+        ),
+        after_halt(
+            "exit in the body of a false while",
+            WHILE_BODY_EXIT,
+            "halt(false);",
+        ),
         after_halt(
             "iterator adaptor is lazy",
             MAPPED_EXIT,
@@ -783,16 +812,15 @@ fn residual_controls() -> Vec<Case> {
             "H::f(0);",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
-        after_halt("exit right of a false &&", QUIET_LEFT_OPERAND, "halt();"),
         after_halt(
-            "exit in the body of an empty for",
-            FOR_BODY_EXIT,
-            "halt(&[]);",
+            "nested module helper that calls a quiet sibling",
+            NESTED_MODULE_QUIET,
+            "m::outer();",
         ),
         after_halt(
-            "exit in the body of a false while",
-            WHILE_BODY_EXIT,
-            "halt(false);",
+            "quiet function of a renamed module",
+            RENAMED_MODULE_QUIET,
+            "mm::f();",
         ),
         after_halt(
             "function-pointer alias of a quiet helper",
