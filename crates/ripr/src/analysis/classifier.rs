@@ -161,8 +161,9 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     // production function's name may let the chain progress to a real
     // relation. When it relates no test, the finding is the reading without
     // the rule, so the rule never turns an honest abstention into a verdict.
+    // A test only a helper-built value connects (#5334) is no such relation.
     if private_rule_fired
-        && polled.related.is_empty()
+        && polled.related.len() == polled.helper_value_only.len()
         && let Some(owner) = owner_fn
     {
         resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
@@ -183,6 +184,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     let super::classify::PolledHops {
         related: mut related_tests,
         chain: helper_chain,
+        mut helper_value_only,
     } = polled;
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
@@ -190,9 +192,12 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     // here establishes propagation (see `generic_dispatch_only_reach`).
     let mut generic_dispatch_only_reach = false;
     if let Some(owner) = owner_fn
-        && !related_tests
-            .iter()
-            .any(|(_, reason)| reason.establishes_reach(true))
+        && !related_tests.iter().any(|(test, reason)| {
+            reason.establishes_reach(true)
+                && !helper_value_only
+                    .iter()
+                    .any(|only| std::ptr::eq(*only, *test))
+        })
     {
         let positions = candidate_index
             .generic_dispatch(index, workspace_complete)
@@ -201,6 +206,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             let test = index.test_at(position);
             related_tests.retain(|(existing, _)| !std::ptr::eq(*existing, test));
             related_tests.push((test, RelationReason::HelperOwnerCall));
+            helper_value_only.retain(|only| !std::ptr::eq(*only, test));
             generic_dispatch_only_reach = true;
         }
     }
@@ -383,6 +389,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.propagation_origin = propagation_origin;
     context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;
+    context.helper_value_only = helper_value_only;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
     context.binding_return_flow = binding_return_flow;

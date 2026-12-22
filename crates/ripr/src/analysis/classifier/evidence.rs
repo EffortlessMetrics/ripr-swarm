@@ -15,7 +15,7 @@ use crate::analysis::classify::{
     error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
-    helper_value_only_tests, infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
+    infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
@@ -1932,23 +1932,9 @@ impl ClassifiedProbeEvidence {
             )
         });
         // #5334: tests that only a helper-built value connects to the change.
-        // Computed on the first ask.
-        let helper_value_only = std::cell::OnceCell::new();
         let is_helper_value_only = |test: &TestSummary| {
-            helper_value_only
-                .get_or_init(|| {
-                    context
-                        .owner_fn
-                        .zip(context.helper_chain.as_ref())
-                        .map_or_else(Vec::new, |(owner, chain)| {
-                            helper_value_only_tests(
-                                context.index,
-                                owner,
-                                chain,
-                                &context.related_tests,
-                            )
-                        })
-                })
+            context
+                .helper_value_only
                 .iter()
                 .any(|only| std::ptr::eq(*only, test))
         };

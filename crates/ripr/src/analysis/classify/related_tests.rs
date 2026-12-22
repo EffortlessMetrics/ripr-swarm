@@ -1075,6 +1075,40 @@ pub(in crate::analysis) fn find_related_tests_with_candidate_index<'a>(
     )
 }
 
+/// [`find_related_tests_with_candidate_index`] that also names the tests only
+/// a helper-built value connects to the change (#5334).
+pub(in crate::analysis) fn find_related_tests_marking_helper_values<'a>(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &'a RustIndex,
+    workspace_complete: bool,
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidate_index: &RelatedTestCandidateIndex,
+) -> RelatedWithHelperValues<'a> {
+    let mut helper_value_only = Vec::new();
+    let related = collect_related_tests(
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        helper_chain,
+        dependency_edges,
+        RelatedTestCandidates::Indexed(candidate_index),
+        &mut helper_value_only,
+    );
+    RelatedWithHelperValues {
+        related,
+        helper_value_only,
+    }
+}
+
+/// Related tests, and which of them are related only by a helper-built value.
+pub(in crate::analysis) struct RelatedWithHelperValues<'a> {
+    pub(in crate::analysis) related: Vec<(&'a TestSummary, RelationReason)>,
+    pub(in crate::analysis) helper_value_only: Vec<&'a TestSummary>,
+}
+
 /// A helper-chain hop whose caller is a `Display`/`Debug` `fmt` owner (#8999):
 /// the caller, the indexed functions named like it (the exactly-one-impl gate)
 /// and its memoized dispatch context.
@@ -1121,6 +1155,32 @@ fn find_related_tests_with_candidates<'a>(
     helper_chain: Option<&super::helper_transfer::HelperChain>,
     dependency_edges: Option<&DependencyEdgeContext<'_>>,
     candidates: RelatedTestCandidates<'_>,
+) -> Vec<(&'a TestSummary, RelationReason)> {
+    collect_related_tests(
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        helper_chain,
+        dependency_edges,
+        candidates,
+        &mut Vec::new(),
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the related-test finder's explicit inputs and its one mark list"
+)]
+fn collect_related_tests<'a>(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &'a RustIndex,
+    workspace_complete: bool,
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidates: RelatedTestCandidates<'_>,
+    helper_value_only: &mut Vec<&'a TestSummary>,
 ) -> Vec<(&'a TestSummary, RelationReason)> {
     let mut related: Vec<(&TestSummary, RelationReason)> = Vec::new();
     let owner_name = owner_fn.map(|f| f.name.as_str()).unwrap_or("");
@@ -2107,30 +2167,17 @@ fn find_related_tests_with_candidates<'a>(
                     test, owner, index,
                 )
             });
-        // #5334: a helper-built value counts only below `fmt`. A changed
-        // `fmt` (called by another `fmt`) reads it as no formatted value.
-        let helper_values_count = !owner_fn.is_some_and(fmt_dispatch::is_fmt_dispatch_owner);
         let dispatches_to_helper_fmt_entry = !calls_helper_entry
             && !property_only_owner_call
             && test_in_owner_package
             && fmt_entry_hops.iter().any(|entry| {
                 Option::as_ref(&entry.context).is_some_and(|context| {
-                    if helper_values_count {
-                        fmt_dispatch::test_dispatches_to_fmt_with_helpers(
-                            test,
-                            entry.caller,
-                            &entry.same_name_ids,
-                            context,
-                            index,
-                        )
-                    } else {
-                        fmt_dispatch::test_dispatches_to_fmt(
-                            test,
-                            entry.caller,
-                            &entry.same_name_ids,
-                            context,
-                        )
-                    }
+                    fmt_dispatch::test_dispatches_to_fmt(
+                        test,
+                        entry.caller,
+                        &entry.same_name_ids,
+                        context,
+                    )
                 }) && !impl_identity_is_shadowed(
                     test,
                     entry.caller,
@@ -2142,6 +2189,37 @@ fn find_related_tests_with_candidates<'a>(
                     index,
                 )
             });
+        // #5334: the same entry read with test-side helper values typed too.
+        // Asked only where the rules above give no relation or one that never
+        // credits an oracle, so it never changes what they credit. It counts
+        // only below `fmt`: a changed `fmt` (called by another `fmt`) is not
+        // related through a helper value.
+        let formats_a_helper_value = || {
+            !calls_helper_entry
+                && !property_only_owner_call
+                && test_in_owner_package
+                && !owner_fn.is_some_and(fmt_dispatch::is_fmt_dispatch_owner)
+                && fmt_entry_hops.iter().any(|entry| {
+                    Option::as_ref(&entry.context).is_some_and(|context| {
+                        fmt_dispatch::test_dispatches_to_fmt_with_helpers(
+                            test,
+                            entry.caller,
+                            &entry.same_name_ids,
+                            context,
+                            index,
+                        )
+                    }) && !impl_identity_is_shadowed(
+                        test,
+                        entry.caller,
+                        &entry.self_type,
+                        index
+                            .files()
+                            .get(&test.file)
+                            .map(|facts| facts.data().source.as_ref()),
+                        index,
+                    )
+                })
+        };
         // #8999: a plain inherent method entry is judged separately too, on
         // the same in-package terms. The receiver must be bound to the impl's
         // self type by the established receiver rules, and the test must not
@@ -2274,6 +2352,11 @@ fn find_related_tests_with_candidates<'a>(
             && !helper_chain_reaches
             && !calls_seam_callee
         {
+            if formats_a_helper_value() {
+                helper_value_only.push(test);
+                related.push((test, RelationReason::HelperOwnerCall));
+                continue;
+            }
             let substring_named = (!file_name.is_empty()
                 && normalize_path(&test.file).contains(&file_name))
                 || probe_tokens
@@ -2364,6 +2447,12 @@ fn find_related_tests_with_candidates<'a>(
             // of those weak signals is present here.
             RelationReason::WeakTokenSubstring
         };
+        let reason = if reason == RelationReason::WeakTokenSubstring && formats_a_helper_value() {
+            helper_value_only.push(test);
+            RelationReason::HelperOwnerCall
+        } else {
+            reason
+        };
 
         related.push((test, reason));
     }
@@ -2435,60 +2524,6 @@ pub(super) fn order_related(
             .then_with(|| a.file.cmp(&b.file))
             .then_with(|| a.start_line.cmp(&b.start_line))
     });
-}
-
-/// #5334: the tests that only a helper-built value connects to the changed
-/// function: they call no function of the chain by name, and format the value
-/// of a `fmt` hop only through the helper typing. Such a test is reach
-/// evidence only, so it confirms no observation: `fmt` may take a branch that
-/// never calls the changed function. A `fmt` hop's own name is not counted
-/// as a call of the chain: a bare `fmt(..)` names any impl's method. Another
-/// same-named call keeps the ordinary reading, as a name relation does.
-pub(in crate::analysis) fn helper_value_only_tests<'t>(
-    index: &RustIndex,
-    owner: &FunctionSummary,
-    chain: &super::helper_transfer::HelperChain,
-    tests: &[(&'t TestSummary, RelationReason)],
-) -> Vec<&'t TestSummary> {
-    if fmt_dispatch::is_fmt_dispatch_owner(owner) {
-        return Vec::new();
-    }
-    // One context per `fmt` hop, shared by every test.
-    let entries: Vec<_> = chain
-        .hops
-        .iter()
-        .filter(|hop| fmt_dispatch::is_fmt_dispatch_owner(&hop.caller))
-        .filter_map(|hop| {
-            let context = fmt_dispatch::FmtContext::new(index, &hop.caller)?;
-            let same_name_ids: Vec<&str> = index
-                .functions()
-                .iter()
-                .filter(|function| function.name == hop.caller.name)
-                .map(|function| function.id.0.as_str())
-                .collect();
-            Some((&hop.caller, same_name_ids, context))
-        })
-        .collect();
-    if entries.is_empty() {
-        return Vec::new();
-    }
-    tests
-        .iter()
-        .map(|(test, _)| *test)
-        .filter(|test| {
-            !test.calls.iter().any(|call| {
-                call.name == owner.name
-                    || chain.hops.iter().any(|hop| {
-                        call.name == hop.caller.name
-                            && !fmt_dispatch::is_fmt_dispatch_owner(&hop.caller)
-                    })
-            }) && !entries.iter().any(|(caller, ids, context)| {
-                fmt_dispatch::test_dispatches_to_fmt(test, caller, ids, context)
-            }) && entries.iter().any(|(caller, ids, context)| {
-                fmt_dispatch::test_dispatches_to_fmt_with_helpers(test, caller, ids, context, index)
-            })
-        })
-        .collect()
 }
 
 /// Sort rank of a relation: higher confidence ranks first.

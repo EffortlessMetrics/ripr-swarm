@@ -762,3 +762,220 @@ fn a_shared_literal_does_not_confirm_a_modified_write_the_test_never_runs() -> R
     );
     Ok(())
 }
+
+/// [`padding_lib`] with the changed function named `name`: `fmt` calls it and
+/// a test can spell the same name on something else.
+fn named_lib(name: &str, body: &str) -> String {
+    padding_lib(body)
+        .replace("fn pad(", &format!("fn {name}("))
+        .replace(
+            "        pad(formatter, self.major)\n",
+            &format!("        {name}(formatter, self.major)\n"),
+        )
+}
+
+/// The deleted write never runs for `123`, and `body` spells the changed
+/// function's name without calling it: still reach only.
+fn assert_name_collision_is_reach_only(name: &str, body: &str) -> Result<(), String> {
+    let findings = read_deletion(
+        &named_lib(name, UNRUN_DIGITS),
+        "        formatter.write_str(\"123\")?;\n",
+        "        let _ = major;\n",
+        body,
+    )?;
+    assert_reach_only(&findings);
+    Ok(())
+}
+
+#[test]
+fn a_len_call_on_the_output_is_not_a_call_of_len() -> Result<(), String> {
+    assert_name_collision_is_reach_only(
+        "len",
+        "    let version = version(\"123\");
+    let text = format!(\"{}\", version);
+    assert_eq!(\"123\", text);
+    assert_eq!(3, text.len());
+",
+    )
+}
+
+#[test]
+fn a_trim_call_on_the_output_is_not_a_call_of_trim() -> Result<(), String> {
+    assert_name_collision_is_reach_only(
+        "trim",
+        "    let version = version(\"123\");\n    assert_eq!(\"123\", format!(\"{}\", version).trim());\n",
+    )
+}
+
+#[test]
+fn a_to_string_of_the_value_is_not_a_call_of_a_free_to_string() -> Result<(), String> {
+    assert_name_collision_is_reach_only(
+        "to_string",
+        "    assert_eq!(\"123\", version(\"123\").to_string());\n",
+    )
+}
+
+#[test]
+fn a_test_local_fn_of_the_name_is_not_a_call_of_the_owner() -> Result<(), String> {
+    assert_name_collision_is_reach_only(
+        "emit",
+        "    fn emit(value: u64) -> u64 {
+        value
+    }
+    assert_eq!(123, emit(123));
+    assert_eq!(\"123\", format!(\"{}\", version(\"123\")));
+",
+    )
+}
+
+/// The changed function sits one hop below `len`, the name the test spells.
+#[test]
+fn a_method_named_like_a_hop_is_not_a_call_of_the_hop() -> Result<(), String> {
+    let lib = format!(
+        "{}
+fn inner(formatter: &mut fmt::Formatter, major: u64) -> fmt::Result {{
+{UNRUN_DIGITS}    write!(formatter, \"{{}}\", major)
+}}
+",
+        named_lib(
+            "len",
+            "    return inner(formatter, major);\n    #[allow(unreachable_code)]\n"
+        )
+    );
+    let findings = read_deletion(
+        &lib,
+        "        formatter.write_str(\"123\")?;\n",
+        "        let _ = major;\n",
+        "    let text = version(\"123\").to_string();
+    assert_eq!(3, text.len());
+    assert_eq!(\"123\", text);
+",
+    )?;
+    assert_reach_only(&findings);
+    Ok(())
+}
+
+/// Two changed functions below `fmt`, each with a deleted write; the test
+/// spells the name of one. Neither finding is confirmed.
+#[test]
+fn a_two_owner_diff_confirms_neither_owner() -> Result<(), String> {
+    let lib = format!(
+        "{}
+fn pad(formatter: &mut fmt::Formatter, major: u64) -> fmt::Result {{
+    if major > 1000 {{
+        let _ = 2;
+    }}
+    write!(formatter, \"{{}}\", major)
+}}
+",
+        named_lib("len", UNRUN_DIGITS).replace(
+            "        len(formatter, self.major)\n",
+            "        len(formatter, self.major)?;\n        pad(formatter, self.major)\n",
+        )
+    );
+    let mut files = Files::with_test(&format!(
+        "#[test]
+fn {TEST_NAME}() {{
+    let text = version(\"123\").to_string();
+    assert_eq!(\"123\", &text[..3]);
+    assert_eq!(\"23\", &text[text.len() - 2..]);
+}}
+"
+    ));
+    for (name, text) in &mut files.0 {
+        if name == "src/lib.rs" {
+            *text = lib.clone();
+        }
+    }
+    let repo = TempRepo::create_changing(&files.0, "", "        let _ = major;\n")?;
+    let first = repo.changed_line;
+    let second = lib
+        .lines()
+        .position(|line| line == "        let _ = 2;")
+        .map(|index| index + 1)
+        .ok_or("premise: the second changed line")?;
+    // The second hunk's new side starts one line earlier than its old side.
+    let second_old = second + 1;
+    std::fs::write(
+        repo.root.join("diff.patch"),
+        format!(
+            "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -{first},2 +{first},1 @@
+-        formatter.write_str(\"123\")?;
+         let _ = major;
+@@ -{second_old},2 +{second},1 @@
+-        formatter.write_str(\"23\")?;
+         let _ = 2;
+"
+        ),
+    )
+    .map_err(|error| format!("write diff failed: {error}"))?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    for line in [first, second] {
+        assert!(
+            output
+                .findings
+                .iter()
+                .any(|finding| finding.probe.location.line == line),
+            "premise: line {line} yields a finding: {:?}",
+            output.findings
+        );
+    }
+    assert_reach_only(&output.findings);
+    Ok(())
+}
+
+/// A test the rules without helper values already relate keeps their reading
+/// when it also formats a helper value.
+#[test]
+fn a_helper_value_takes_no_credit_from_a_struct_literal() -> Result<(), String> {
+    let lib = LIB.replace(
+        "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
+        "        write!(formatter, \"v{}\", self.major)\n",
+    );
+    let old = "        write!(formatter, \"{}\", self.major)\n";
+    let new = "        write!(formatter, \"v{}\", self.major)\n";
+    let body = format!(
+        "    {STRUCT_LITERAL_IMPORT}    assert_eq!(Version {{ major: 123 }}.to_string(), \"v123\");
+    assert_eq!(version(\"123\").to_string(), \"v123\");
+"
+    );
+    let findings = read(&lib, old, new, &body)?;
+    assert!(
+        findings
+            .iter()
+            .any(|(class, _)| *class == ExposureClass::Exposed),
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+/// The same for a direct call of the changed `pub` function.
+#[test]
+fn a_helper_value_takes_no_credit_from_a_direct_call() -> Result<(), String> {
+    let lib = LIB.replace("fn digits(val: u64)", "pub fn digits(val: u64)");
+    let direct = "    use semver_mirror::digits;\n    assert_eq!(1, digits(10));\n    assert_eq!(2, digits(11));\n";
+    let both = format!(
+        "{direct}    let version = version(\"123\");\n    assert_eq!(\"3:123\", format!(\"{{}}\", version));\n"
+    );
+    let alone = read(&lib, OLD_LINE, NEW_LINE, direct)?;
+    assert!(
+        alone
+            .iter()
+            .any(|(class, _)| *class == ExposureClass::Exposed),
+        "premise: the direct call is exposed: {alone:?}"
+    );
+    assert_eq!(read(&lib, OLD_LINE, NEW_LINE, &both)?, alone);
+    Ok(())
+}

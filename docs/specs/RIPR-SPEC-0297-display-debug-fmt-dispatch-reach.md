@@ -128,16 +128,23 @@ This route applies only **below** `fmt`: the changed owner is a function
 never reads a helper-built receiver, and the production-caller hop does not
 either.
 
-A test that only a helper value connects to the change (it calls no function
-of the chain by name; a bare `fmt(..)` call does not count, since it names any
-impl's method) is reach evidence and nothing more: it **never confirms
-observation**. `fmt` may take a branch that never calls the changed function,
-and ripr does not read which. No assertion of such a test confirms through a
-shared token or literal, an effect observer, a field or argument read, or a
-pin; none counts above a weak oracle for the change, so a finding it is the
-only confirmation for does not read `exposed`. Another test related by a call
-is read by the ordinary rules, as is a helper-value test that also calls a
-function of the chain by name.
+A test that only a helper value connects to the change is reach evidence and
+nothing more: it **never confirms observation**. `fmt` may take a branch that
+never calls the changed function, and ripr does not read which. "Only a helper
+value" is decided by the relation itself, not by names in the test: the test is
+related first with no helper value typed, and the helper typing is asked only
+when those rules give the test no relation to the changed function, or only a
+`weak_token_substring` one, which credits no oracle. Such a test is related as
+`helper_owner_call` and marked reach-only. A method call, a test-local `fn` or
+any other expression that merely spells the name of the changed function, or of
+a function between it and `fmt`, is not a relation by those rules and does not
+lift the mark. No assertion of a marked test confirms through a shared token or
+literal, an effect observer, a field or argument read, or a pin; none counts
+above a weak oracle for the change, so a finding it is the only confirmation
+for does not read `exposed`. A test those rules relate (a direct call of the
+owner, a struct-literal value, another entry route, the companion file or a
+test named for the owner) keeps their reading, whether or not it also formats
+a helper value.
 
 A change inside `fmt` itself is **not** related through a helper value and
 reads as if the helper were unknown. The typing shows that `fmt` runs, not
@@ -367,7 +374,9 @@ relates in either package.
   helper-built value (let binding, `to_string()`, format argument), its
   refusals, the change inside `fmt` that stays unrelated, the absent
   display-string pin, and the reach-only rule below `fmt` (effect observer,
-  shared literal on a deleted or modified write, false `contains`).
+  shared literal on a deleted or modified write, false `contains`, names the
+  test only spells, two changed owners) and the reading a struct literal or a
+  direct call keeps.
 
 ## Implementation Mapping
 

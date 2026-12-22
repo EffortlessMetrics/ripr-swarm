@@ -56,6 +56,8 @@ use ra_ap_syntax::{
 pub(in crate::analysis) struct PolledHops<'a> {
     pub(in crate::analysis) related: Vec<(&'a TestSummary, RelationReason)>,
     pub(in crate::analysis) chain: Option<HelperChain>,
+    /// The related tests only a helper-built value connects (#5334).
+    pub(in crate::analysis) helper_value_only: Vec<&'a TestSummary>,
 }
 
 /// Position of the first hop that is not provably synchronous. Hops run
@@ -94,7 +96,10 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
             chain
         })
         .filter(|chain| !chain.hops.is_empty());
-    let mut related = super::find_related_tests_with_candidate_index(
+    let super::related_tests::RelatedWithHelperValues {
+        mut related,
+        mut helper_value_only,
+    } = super::related_tests::find_related_tests_marking_helper_values(
         probe,
         owner_fn,
         index,
@@ -107,9 +112,10 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
         return PolledHops {
             related,
             chain: base,
+            helper_value_only,
         };
     };
-    let through = super::find_related_tests_with_candidate_index(
+    let through = super::related_tests::find_related_tests_marking_helper_values(
         probe,
         owner_fn,
         index,
@@ -122,6 +128,7 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
         return PolledHops {
             related,
             chain: base,
+            helper_value_only,
         };
     };
     let oracle = PollOracle {
@@ -130,10 +137,14 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
     };
     let mut top: Option<usize> = None;
     let mut changed = false;
-    for (test, reason) in through {
+    let marked = |marks: &[&TestSummary], test| marks.iter().any(|mark| std::ptr::eq(*mark, test));
+    for (test, reason) in through.related {
+        let through_marked = marked(&through.helper_value_only, test);
         if reason != RelationReason::HelperOwnerCall
             || related.iter().any(|(seen, kept)| {
-                std::ptr::eq(*seen, test) && *kept == RelationReason::HelperOwnerCall
+                std::ptr::eq(*seen, test)
+                    && *kept == RelationReason::HelperOwnerCall
+                    && (through_marked || !marked(&helper_value_only, test))
             })
         {
             continue;
@@ -149,6 +160,10 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
             Some(slot) => slot.1 = reason,
             None => related.push((test, reason)),
         }
+        helper_value_only.retain(|mark| !std::ptr::eq(*mark, test));
+        if through_marked {
+            helper_value_only.push(test);
+        }
         changed = true;
     }
     if changed {
@@ -161,7 +176,11 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
         }),
         None => base,
     };
-    PolledHops { related, chain }
+    PolledHops {
+        related,
+        chain,
+        helper_value_only,
+    }
 }
 
 struct PollOracle<'a> {

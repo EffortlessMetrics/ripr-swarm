@@ -54,6 +54,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #9871: the same-file functions that read the changed constant when the
     /// probe declares one and tests were related through them.
     pub const_readers: Vec<&'a FunctionSummary>,
+    /// The related tests only a helper-built value connects (#5334).
+    pub helper_value_only: Vec<&'a TestSummary>,
     /// RIPR-SPEC-0048: what evaluating the changed constant through those
     /// readers showed; `None` when any part was unreadable.
     pub const_flow: Option<super::ConstFlow>,
@@ -173,6 +175,7 @@ impl<'a> ProbeContext<'a> {
             diff_touched: None,
             unmounted_build_script: false,
             const_readers: Vec::new(),
+            helper_value_only: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
             constant_tail_change: None,
