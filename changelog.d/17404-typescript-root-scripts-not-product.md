@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript and JavaScript: files under the repository-root `scripts/` directory, such as react-hook-form's `scripts/rollup/createRollupConfig.js`, are build and maintenance scripts. They are no longer reported as production code with no test path. The skipped-files limitation names them, and `[languages.typescript] handwritten_files` opts one back in. A `scripts/` directory deeper in the tree (`src/scripts/`) can hold shipped code, so it is still analyzed (#17404).

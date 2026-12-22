@@ -18,12 +18,7 @@
 //! `expected/` because it is a hand-reviewed pin, not a golden: re-blessing
 //! must not rewrite it. The reason a fixture carries its card lives in that
 //! fixture's `SPEC.md`.
-//!
-//! [`LEGACY_PYTHON_REPAIR_CARD_ROWS`] holds the fixtures not yet moved from
-//! the earlier shared table. The admission size cap kept the move to two pull
-//! requests; the table only shrinks and a new fixture never adds a row to it.
 
-use self::RepairCardAlignment::{Direct, FamilySelection, NoStrongOracle, Orthogonal};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -96,67 +91,3 @@ pub(super) fn parse_repair_cards_file(
     }
     Ok(rows)
 }
-
-/// `(fixture directory, alignment category, number of cards)` for fixtures
-/// still pinned here instead of in their own `{REPAIR_CARDS_FILE}`.
-///
-/// Do not add rows: give the fixture its file. A fixture with both a row and
-/// a file is refused, so moving one is deleting its row and adding its file.
-pub(super) const LEGACY_PYTHON_REPAIR_CARD_ROWS: &[(&str, RepairCardAlignment, usize)] = &[
-    ("python_route_response_shadowed_dict", Orthogonal, 1),
-    ("python_route_response_sibling", Orthogonal, 1),
-    ("python_route_response_tuple_dict", Orthogonal, 1),
-    ("python_route_response_unpacked_options", Orthogonal, 1),
-    ("python_same_line_duplicate_collapse", NoStrongOracle, 1),
-    ("python_same_stem_sibling_owner_not_related", Direct, 1),
-    (
-        "python_self_container_record_unread_no_exposed_credit",
-        Direct,
-        1,
-    ),
-    (
-        "python_sibling_raise_message_pattern_no_credit",
-        FamilySelection,
-        1,
-    ),
-    ("python_slice_comparison_no_witness", Direct, 1),
-    ("python_sort_direction_no_exposed_credit", Direct, 1),
-    ("python_src_layout_package_import", Direct, 1),
-    ("python_src_layout_repair_gap", NoStrongOracle, 1),
-    ("python_star_import_rival_binding", Orthogonal, 1),
-    (
-        "python_string_transform_far_input_no_exposed_credit",
-        Direct,
-        1,
-    ),
-    ("python_strip_side_no_exposed_credit", Direct, 1),
-    ("python_test_placement_verify", NoStrongOracle, 2),
-    ("python_truthiness_swap_no_exposed_credit", Direct, 1),
-    ("python_try_handler_unentered_weakly_exposed", Direct, 1),
-    (
-        "python_uncredited_bool_assert_off_boundary",
-        NoStrongOracle,
-        1,
-    ),
-    (
-        "python_unittest_assert_true_overridden_in_class_weak",
-        NoStrongOracle,
-        1,
-    ),
-    ("python_unittest_basic", NoStrongOracle, 1),
-    ("python_unittest_oracle_shapes", NoStrongOracle, 1),
-    (
-        "python_unittest_patched_class_receivers_weak",
-        NoStrongOracle,
-        1,
-    ),
-    ("python_unreached_get_default", Direct, 1),
-    ("python_unreached_get_default_unused_helper", Direct, 1),
-    ("python_unreached_match_arm", Direct, 1),
-    ("python_while_counter_past_bound", Direct, 1),
-    ("python_wrong_receiver_assertion", Orthogonal, 1),
-];
-
-/// Number of fixtures in [`LEGACY_PYTHON_REPAIR_CARD_ROWS`] when the table
-/// was frozen. Lower it as fixtures move; never raise it.
-pub(super) const LEGACY_FIXTURE_CEILING: usize = 28;
