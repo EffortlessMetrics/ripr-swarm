@@ -333,6 +333,16 @@ fn controls() -> Vec<Row> {
                 "assert_eq!(1.0, normalized(\"\", \"\"));",
             )
         },
+        Row {
+            extra: format!("{DIST}#[allow(non_camel_case_types)]\npub type f64 = f32;\n"),
+            ..plain(
+                "float_below_f32_range_is_zero_under_an_alias",
+                BOTH,
+                "-0.00000000000000000000000000000000000000000000000001",
+                "0.0",
+                "assert_eq!(normalized(\"\", \"\"), 0.0);",
+            )
+        },
         plain(
             "and_one_empty_only",
             BOTH,

@@ -3521,7 +3521,8 @@ Every part fails closed (anything unproven keeps the row's earlier class):
   exact pin of a float literal follows the same rule (#20058): it counts only
   when equality with the pinned literal gives the same answer on each version
   at `f32` width as at `f64`, so `1.0` to `1.00000001` pinned at `1.0` stays
-  uncredited;
+  uncredited by this reading. A pin that shares a digit run with the changed
+  literal can still be credited by the token match (#20083);
 - the test-level gates of the exact-pin route apply unchanged: both versions'
   literal exit must be the same guard (equal exits), the assertion must be on
   the eager path and reached, no other macro call in the test may be one

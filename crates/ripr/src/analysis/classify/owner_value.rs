@@ -2334,8 +2334,6 @@ fn call_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
     tokens.next().is_none().then_some(arguments)
 }
 
-/// The pinned value as a literal: `4`, `-4`, `Ok(4)`, `Some(4)`, `Err(..)`
-/// or `None`. An `Err(..)` pin is read without its payload.
 /// #20058: a file can give the spelled `f64` the meaning `f32` (an alias, a
 /// `use .. as`, a macro that emits one), where `1.0` and `1.00000001` are one
 /// value. A float pin counts only when `assert_eq!` gives the same answer on
@@ -2350,8 +2348,12 @@ fn float_pin_holds_at_f32(pinned: &Outcome, after: &Outcome, before: &Outcome) -
     else {
         return true;
     };
-    let narrow =
-        |bits: &u64| super::tolerance_macro::narrowed(f64::from_bits(*bits)).map(f32::to_bits);
+    // A tiny negative literal narrows to `-0.0`, which `assert_eq!` reads as
+    // equal to `0.0`: fold the sign of zero as `float_bits` does.
+    let narrow = |bits: &u64| {
+        super::tolerance_macro::narrowed(f64::from_bits(*bits))
+            .map(|value| (if value == 0.0 { 0.0f32 } else { value }).to_bits())
+    };
     let (Some(narrow_pinned), Some(narrow_after), Some(narrow_before)) =
         (narrow(pinned), narrow(after), narrow(before))
     else {
@@ -2361,6 +2363,8 @@ fn float_pin_holds_at_f32(pinned: &Outcome, after: &Outcome, before: &Outcome) -
         && (pinned == before) == (narrow_pinned == narrow_before)
 }
 
+/// The pinned value as a literal: `4`, `-4`, `Ok(4)`, `Some(4)`, `Err(..)`
+/// or `None`. An `Err(..)` pin is read without its payload.
 fn literal_outcome(expected: &str) -> Option<Outcome> {
     let tokens = lex(expected)?;
     let signed = |tokens: &[Token]| -> Option<i128> {
