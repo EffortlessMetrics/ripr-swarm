@@ -18,9 +18,11 @@ cargo xtask fixtures rust_float_pin_digit_run_not_credited
 
 ## Then
 
-A float literal is one value: the digit runs on either side of its point are
-not tokens of the changed expression. The pin confirms nothing, and no
-finding reads `exposed`.
+A float literal is one value. The changed expression's tokens are unchanged,
+but its digit run `100` found inside the pinned float `100.25` confirms only
+when that literal equals, by value, a number the changed or removed
+expression spells. `100.25` equals neither, so the pin confirms nothing, and
+no finding reads `exposed`.
 
 ```expected-classes
 probe:src_lib.rs:return_value:6a74698f -> weakly_exposed

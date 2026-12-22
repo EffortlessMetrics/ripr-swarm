@@ -117,6 +117,9 @@ fn a_pin_that_shares_only_a_digit_run_with_a_float_literal_is_not_exposed() -> R
         ("2.125", "3.125", "9.125"),
         ("100.0", "100.5", "100.75f64"),
         ("1_000.0", "1_000.5", "1_000.25"),
+        // A float after a range operator is a literal of its own.
+        ("100.0", "100.5", "(0.0..100.25).end"),
+        ("100.0", "100.5", "(..100.25).end"),
     ] {
         let class = class_of(old, new, pin)?;
         if class == ExposureClass::Exposed {
@@ -137,6 +140,7 @@ fn a_pin_of_a_returned_float_literal_stays_exposed() -> Result<(), String> {
         ("2.125", "3.125", "3.125"),
         ("1.0", "1.5", "1.5"),
         ("100.0", "100.5", "100.5 + 0.0"),
+        ("100.0", "100.5", "(0.0..100.5).end"),
         // The pin is compared by value, not by spelling.
         ("200.0", "100.5", "100.5f64"),
         ("200.0", "100.5", "100.5_f64"),

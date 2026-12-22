@@ -9170,7 +9170,14 @@ fn float_literals(text: &str) -> FloatLiterals {
             .checked_sub(1)
             .and_then(|before| chars.get(before))
             .map(|(_, ch)| *ch);
-        let starts_token = previous.is_none_or(|before| !(word(before) || before == '.'));
+        // A `.` before a digit is a field access (`x.0`) unless it closes a
+        // range operator (`..100.25`), whose end is a literal of its own.
+        let range_end = at
+            .checked_sub(2)
+            .and_then(|before| chars.get(before))
+            .is_some_and(|(_, ch)| *ch == '.');
+        let starts_token =
+            previous.is_none_or(|before| !(word(before) || (before == '.' && !range_end)));
         if !(starts_token && ch.is_ascii_digit()) {
             at += 1;
             continue;
