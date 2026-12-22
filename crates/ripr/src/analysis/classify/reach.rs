@@ -209,12 +209,13 @@ pub(in crate::analysis) fn owner_may_be_reached_unseen(
                 .files()
                 .values()
                 .map(|file| count_namings_for_owner(&file.source, owner))
-                .sum::<usize>()
-                + index
-                    .unindexed_fragment_sources
-                    .values()
-                    .map(|source| count_namings_for_owner(source, owner))
-                    .sum::<usize>(),
+                .chain(
+                    index
+                        .unindexed_fragment_sources
+                        .values()
+                        .map(|source| count_namings_for_owner(source, owner)),
+                )
+                .sum::<usize>(),
         )
         || index
             .files()
