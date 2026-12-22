@@ -298,10 +298,11 @@ pub(in crate::analysis) use related_tests::{
     owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
     requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
 };
+pub(crate) use reveal::HELPER_VALUE_REACH_ONLY;
+pub(in crate::analysis) use reveal::HELPER_VALUE_REACH_ONLY_NEXT_STEP;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
-pub(in crate::analysis) use reveal::{HELPER_VALUE_REACH_ONLY, HELPER_VALUE_REACH_ONLY_NEXT_STEP};
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;

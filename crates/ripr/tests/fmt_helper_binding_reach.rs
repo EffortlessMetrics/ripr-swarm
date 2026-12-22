@@ -11,7 +11,7 @@
 //! asserts the accepted form relates first, so it cannot pass for another
 //! reason.
 
-use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
+use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace, render_check};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -557,6 +557,24 @@ fn a_reach_only_finding_names_its_own_gap_and_next_step() -> Result<(), String> 
             .contains("observes a value or effect"),
         "{}",
         finding.ripr.reveal.observe.summary
+    );
+    // The human card must not say the assertion misses the change.
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let human = render_check(&output, &OutputFormat::Human)?;
+    assert!(
+        human.contains("cannot tell whether its assertion observes this change"),
+        "{human}"
+    );
+    assert!(
+        !human.contains("does not observe the exact changed value"),
+        "{human}"
     );
     Ok(())
 }
