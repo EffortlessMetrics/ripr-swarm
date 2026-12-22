@@ -51,7 +51,6 @@ Weakness
 
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
-    Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.
 
 Static limitation
   python_transitive_reach_unresolved — No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace.

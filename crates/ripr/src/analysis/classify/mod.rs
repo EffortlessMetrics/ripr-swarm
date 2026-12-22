@@ -81,6 +81,7 @@ mod refusal_miss;
 mod related_tests;
 mod reveal;
 mod self_copy_comparison;
+mod tolerance_macro;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 mod scanner_transfer;
 mod slice_boundary;

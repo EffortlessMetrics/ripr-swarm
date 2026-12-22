@@ -190,7 +190,16 @@ it: an inner loop's unlabeled `break`, one in a closure or async block, or a lab
 `break` naming an inner loop or block does not. The process exit may be spelled in full
 (`std::process::exit`), through an imported module under any name (`use std::process;`,
 `use std::process as quit;`) or as an imported leaf (`use std::process::exit;`); a
-file-wide `use` is read, so an over-match only withholds credit. A boolean `assert!` /
+file-wide `use` is read, so an over-match only withholds credit. The process exit, or a
+`panic!`-family macro, also ends the test when it sits in an operand that runs whenever
+its root statement does (#19988). That covers a tuple or array element, a call or method
+argument or receiver, a struct field, a cast, unary or reference operand, and a
+non-short-circuit binary operand: `let _s = (1, std::process::exit(0));`,
+`g(std::process::exit(0));`, `let _m = 1u32.max(std::process::exit(0));` and
+`let _s = S { a: panic!("x") };`. A closure, the right side of `&&` / `||`, an
+`[x; n]` repeat or a branch keeps the operand optional. The text-based predicate oracle
+reading still reads such a test's assertion, so the predicate family reads
+`weakly_exposed` there instead of `reachable_unrevealed`. A boolean `assert!` /
 `debug_assert!` takes the same admission for `return_value`, `match_arm`, `side_effect` and `call_deletion`, so one in a dead
 context (after `return`, in an uncalled `fn` or closure, `if false`, `loop {}`,
 `cfg!(any())`) no longer credits (#10389). The one exception is an operand that
@@ -3384,8 +3393,9 @@ function, two changed lines, a non-literal early return, a nested or `else`
 return, and the real strsim `sorensen_dice` shape). Fixtures
 `rust_str_guard_early_return_exposed` and
 `rust_str_guard_early_return_skips_guard` are the corpus cases.
-Real strsim's own `assert_delta!` tests stay unread (#7089): only a plain exact
-pin is credited.
+Real strsim's own `assert_delta!` tests stay unread by this reading (#7089);
+the tolerance macro reading below credits that macro on the closed guard route
+only.
 
 #### Integer comparison guards with an opaque tail (#19534)
 
@@ -3450,6 +3460,91 @@ the return type, and a `&str` parameter beside an integer one is not read.
 Controls and the integer-rule parity rows, each with the class it read before
 this reading, are in `crates/ripr/tests/early_return_int_guard.rs`; fixture
 `rust_int_guard_early_return_exposed` is the corpus case.
+
+#### Same-file tolerance macros on the closed guard route (#19534)
+
+strsim's tests compare floats through a file-local macro rather than
+`assert_eq!`:
+
+```rust
+macro_rules! assert_delta {
+    ($x:expr, $y:expr) => { assert_delta!($x, $y, 1e-5); };
+    ($x:expr, $y:expr, $d:expr) => {
+        if ($x - $y).abs() > $d { panic!("assertion failed: ..."); }
+    };
+}
+// assert_delta!(normalized("", ""), 1.0, 0.1);
+```
+
+The macro is an assertion only on the closed guard-return route: the owner is
+read by the `&str` emptiness reading or the integer comparison reading above,
+the changed line is an early-return float literal, and the call's arguments are
+literals that provably take the guard in both versions. Then the macro call is
+evaluated exactly (at both float widths, see below) as `fails(v) = (x - y).abs() > d` with the owner
+call replaced by version `v`'s returned literal. The change reads `exposed`
+when `fails(old) != fails(new)` (one version passes, the other panics) and
+keeps its earlier class otherwise, for example when a wide delta accepts both
+values.
+
+Every part fails closed (anything unproven keeps the row's earlier class):
+- identity: the file contains exactly one `macro_rules!` of the name, at module
+  item position under the shared supported item context, with no attribute, no
+  `r#` name, not a standard macro name, not imported, and no user `panic`
+  macro anywhere in the file. A file that spells `macro_use` anywhere (also
+  behind `cfg_attr`), any raw identifier, the word `include` (any path
+  spelling or `use .. as` rename of `include!`), or an out-of-line
+  `mod child;` reads nothing: each can bring in or rename a macro this file
+  does not show (a child can hand macros up through an inner `#![macro_use]`).
+  The call is a bare plain statement
+  of a test function, in the definition's textual scope, without attributes.
+  The test file must be its own target root (`src/lib.rs`, `tests/x.rs`): a
+  parent file's `macro_rules!` reaches a `mod child;` file textually and could
+  rebind `panic!`, so a test module in its own file is not read;
+- shape: the matchers are distinct `$x:expr` fragments. The three-fragment arm
+  is exactly `if ($L - $R).abs() > $D { panic!(STRING ..); }` with `$D` its
+  third fragment, `$L`/`$R` its first two in either order; the optional
+  two-fragment arm is exactly `NAME!($a, $b, FLOAT);`. A third arm, a repeated
+  arity, `>=`, `<` or any other body refuses the macro;
+- call: two or three top-level arguments, exactly one a float literal (the
+  pinned value, optionally negated) and the other the owner call, the delta a
+  single float literal (the two-argument form uses the macro's default);
+- arithmetic: literals are `f64` only (an `f64` suffix, no other suffix, no
+  `inf`/`nan`), all values and the difference must be finite and NaN never
+  compares as failing. Owners spelled as returning `f32` are never closed-read
+  (both closed readers refuse non-`f64` float returns). A file can still give
+  the spelled `f64` the meaning `f32` (`type f64 = f32;`, a `use .. as f64`,
+  a macro that emits either, in the test file or the owner's), and no scan
+  closes every route, so `fails(v)` is computed at both widths and a version
+  counts only when `f32` and `f64` arithmetic agree (`1.1` to `1.25000000001`
+  under a `0.25` delta separates in `f64` only and stays uncredited; a value
+  on an `f32` rounding tie or outside `f32` range is refused);
+- the test-level gates of the exact-pin route apply unchanged: both versions'
+  literal exit must be the same guard (equal exits), the assertion must be on
+  the eager path and reached, no other macro call in the test may be one
+  the route cannot read (an unrelated user macro, a renamed import or a
+  rebound `assert_eq!` refuses; a verified tolerance macro of the file and
+  standard non-assertion macros such as `println!` do not), and the function
+  must not always fail.
+
+The reading lives only in the oracle-fact nomination (`tolerance_pins`, as for
+the claims-payload macros): the extractor still lists no oracle for the call,
+no shared reader such as the projected operands changes, and no assertion is
+credited anywhere else. The macro expands `$x` twice, but the second use is
+inside the panic arm, so the owner call runs once on the passing path.
+
+Recorded limits shared with the `assert_eq!` exact-pin route (#19534 review,
+not specific to this reading): a test that fails elsewhere on both versions
+(another failing assertion before or after the pin, an `unwrap` on `None`),
+and a test whose own code turns the panic into a clean exit (a panic hook or
+a `Drop` that calls `process::exit(0)`), still read `exposed`.
+
+Recorded limits: a macro defined inside a function, behind `#[macro_export]` or
+`#[cfg(test)]`, a `>=` comparison, `f32`, and a tolerance macro imported from
+another file are not read. Doctest, proptest and lexical-fallback subjects are
+refused by code but have no control row. Controls, with the class each read
+before this reading, are in `crates/ripr/tests/early_return_tolerance_macro.rs`;
+fixture `rust_tolerance_macro_early_return_exposed` is the corpus case, and the
+`math_wide_delta_accepts_both` row pins a delta that accepts both versions.
 
 ### Manifest-rebound standard assertion roots (#10150)
 
@@ -4416,16 +4511,25 @@ assertions. This repair shares the existing callback without that larger migrati
     receiver (`.wrapping_mul(0)` and its siblings, `.pow(0)` and its
     siblings, `.clamp(5, 5)` with one literal spelled twice, `.min(0)` on an
     unsigned cast, `.checked_shl(8)` on a `u8`); a helper whose exit sits inside a
-    tuple, array, struct literal, cast or non-short-circuit operand (not an
-    `[x; n]` repeat or the right side of `&&` / `||`), a helper that ends in
+    tuple, array, struct literal, cast, range or non-short-circuit operand
+    (not an `[x; n]` repeat or the right side of `&&` / `||`), a helper
+    whose exit sits in the part a construct evaluates first (the left side
+    of `&&` / `||`, an `if` / `while` condition, an `if let` value, a
+    `match` scrutinee or a `for` iterable; #19988), a helper that ends in
     `while true { exit }` or in a labeled `loop { exit }` (a `break` out of
     it is read first), `Some(1).map(f)` and `Ok(1).and_then(f)` for an
     exiting `f` (an iterator adaptor is lazy and is not read), an associated
     function `H::f()` of an inherent `impl`, a function of an inline module
-    (`m::f()`, `m::outer()` through `m::inner()`), a helper imported by
+    (`m::f()`, `m::outer()` through `m::inner()`, `m::outer()` through a
+    nested module's `k::inner()`, `mm::f()` after `use m as mm;`), a helper
+    imported by
     `use super::h::f` or `use m::f`, a function-pointer alias bound once by
     `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
-    (`let r: Result<(), &str> = Err("x"); r?;`). After a root `panic!`,
+    (`let r: Result<(), &str> = Err("x"); r?;`). An exiting method of a unit
+    struct called by its type name at the test root (`S.finish()`) does not
+    read `exposed` either, while a unit struct's quiet method or another unit
+    struct's method of the same name stays `exposed` (#19988). After a root
+    `panic!`,
     `unreachable!`, an always-failing `?`, a process exit, a root `return` or
     a call of an exiting helper, the return-value family no longer credits a
     boundary literal pinned in an assertion that follows it, as the predicate
@@ -4434,7 +4538,13 @@ assertions. This repair shares the existing callback without that larger migrati
     `unsafe` block whose own statements diverge (`{ std::process::exit(0); }`,
     `{ panic!("x"); }`, nested to any depth) and a root `let` whose
     initializer diverges (`let _x: u32 = std::process::exit(0);`) end the run
-    like a root statement; a block holding only quiet statements does not,
+    like a root statement, and so does a root formatting, `vec!` or `dbg!`
+    macro whose argument calls a process exit on a path that always runs
+    (`println!("{}", ::std::process::exit(0));`,
+    `let _v = vec![1u32, std::process::exit(0)];`; #19988). An assertion
+    macro's message runs only when it fails and is not read this way, nor is
+    a macro argument holding a `?`, `return`, `break`, closure, nested macro
+    or `async` block; a block holding only quiet statements does not,
     and a `let` bound to a `todo!()` or `unimplemented!()` placeholder that a
     later statement reads keeps the unfilled-placeholder reading
     (RIPR-SPEC-0231). Pins inside a plain block before its exit still run. A
@@ -4448,7 +4558,10 @@ assertions. This repair shares the existing callback without that larger migrati
     (`n::f()` next to an exiting `m::f`), an associated function that exits
     only on a branch, a function-pointer alias of a quiet helper, a labeled
     loop that breaks before its exit, `x && finish()` called with `false`, and
-    a lazy iterator adaptor.
+    a lazy iterator adaptor, a nested module's quiet function called next to
+    an exiting sibling, a renamed module's quiet function, an exit right of
+    a `&&` whose left side is false, and an exit in the body of a `for` over
+    an empty slice or of a `while` whose condition is false (#19988).
     Residual limits that remain, each a missed refusal rather than a
     downgrade: the return-value family still credits a boundary literal
     pinned in an assertion that only a branch, a `match` arm, a loop or a

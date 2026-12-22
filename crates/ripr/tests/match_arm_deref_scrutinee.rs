@@ -348,6 +348,117 @@ fn a_deref_scrutinee_over_an_unread_parameter_reads_as_before() -> Result<(), St
     Ok(())
 }
 
+fn tuple_deref_owner() -> Owner {
+    owner(
+        "k: &Kind, n: u32",
+        "(*k, n)",
+        [
+            "(Kind::Alpha, _) => 1,",
+            "(Kind::Beta, _) => @V@,",
+            "(Kind::Gamma, _) => 3,",
+        ],
+    )
+}
+
+fn tuple_borrow_owner() -> Owner {
+    owner(
+        "k: Kind, n: u32",
+        "(&k, n)",
+        [
+            "(Kind::Alpha, _) => 1,",
+            "(Kind::Beta, _) => @V@,",
+            "(Kind::Gamma, _) => 3,",
+        ],
+    )
+}
+
+/// #19663 residual: `match (*k, n)` reads the deref component like a plain
+/// `match *k`, so a constant named like the variant no longer credits the
+/// changed tuple arm.
+#[test]
+fn a_tuple_deref_component_does_not_credit_a_constant_named_like_the_variant() -> Result<(), String>
+{
+    let classes = arm_classes(
+        &tuple_deref_owner(),
+        CONST_BETA_IS_ALPHA,
+        "assert_eq!(f(&Beta, 0), 7);",
+    )?;
+    expect_not_exposed(&classes, "f(&Beta, 0) on `match (*k, n)`")?;
+    let classes = arm_classes(
+        &tuple_borrow_owner(),
+        CONST_BETA_IS_ALPHA,
+        "assert_eq!(f(Beta, 0), 7);",
+    )?;
+    expect_not_exposed(&classes, "f(Beta, 0) on `match (&k, n)`")
+}
+
+/// The selecting inputs keep their credit through the tuple deref and
+/// borrow components. A tuple component is judged without a scrutinee
+/// type (the plain-tuple reading, #19977), so the selecting shape uses a
+/// prelude variant the tuple reader credits.
+#[test]
+fn a_tuple_deref_component_keeps_credit_for_the_selecting_input() -> Result<(), String> {
+    let option_deref = owner(
+        "k: &Option<u32>, n: u32",
+        "(*k, n)",
+        [
+            "(None, _) => 0,",
+            "(Some(0), _) => @V@,",
+            "(Some(_), _) => 3,",
+        ],
+    );
+    let classes = arm_classes(&option_deref, "", "assert_eq!(f(&Some(0), 1), 7);")?;
+    expect_exposed(&classes, "f(&Some(0), 1) on `match (*k, n)`")?;
+    let option_borrow = owner(
+        "k: Option<u32>, n: u32",
+        "(&k, n)",
+        [
+            "(None, _) => 0,",
+            "(Some(0), _) => @V@,",
+            "(Some(_), _) => 3,",
+        ],
+    );
+    let classes = arm_classes(&option_borrow, "", "assert_eq!(f(Some(0), 1), 7);")?;
+    expect_exposed(&classes, "f(Some(0), 1) on `match (&k, n)`")?;
+    // A qualified variant component keeps the plain-tuple withholding:
+    // a tuple component has no scrutinee type to resolve it against.
+    let classes = arm_classes(
+        &tuple_deref_owner(),
+        "",
+        "assert_eq!(f(&Kind::Beta, 0), 7);",
+    )?;
+    expect_not_exposed(&classes, "f(&Kind::Beta, 0) on `match (*k, n)`")
+}
+
+/// A deref component whose argument is not exactly `&<expr>` makes the
+/// tuple input unreadable. A second deref component is not read at all:
+/// the scrutinee keeps the token reading an unread scrutinee gets.
+#[test]
+fn a_tuple_deref_component_does_not_read_other_argument_shapes() -> Result<(), String> {
+    let classes = arm_classes(
+        &tuple_deref_owner(),
+        CONST_BETA_IS_ALPHA,
+        "assert_eq!(f(Beta, 0), 7);",
+    )?;
+    expect_not_exposed(&classes, "f(Beta, 0) on `match (*k, n)`")?;
+    let two_deref = owner(
+        "k: &Kind, m: &Kind",
+        "(*k, *m)",
+        [
+            "(Kind::Alpha, _) => 1,",
+            "(Kind::Beta, _) => @V@,",
+            "(Kind::Gamma, _) => 3,",
+        ],
+    );
+    let classes = arm_classes(
+        &two_deref,
+        CONST_BETA_IS_ALPHA,
+        "assert_eq!(f(&Beta, &Kind::Alpha), 7);",
+    )?;
+    // Recorded behavior of the base: the token route credits these.
+    expect_exposed(&classes, "f(&Beta, ..) on unread `match (*k, *m)`")
+}
+
 /// `match &k` with an arm pattern that reads through the borrow
 /// (`&Kind::Beta`) is left as before.
 #[test]

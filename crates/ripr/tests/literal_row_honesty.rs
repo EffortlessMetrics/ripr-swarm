@@ -372,15 +372,44 @@ const STRUCT_EXIT: &str = "    struct P {\n        a: u32,\n    }\n    fn halt()
 const CAST_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _c = finish_u() as u64;\n    }\n";
 const BINARY_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _b = finish_u() + 1;\n    }\n";
 const SHORT_CIRCUIT_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt(x: bool) -> bool {\n        x && finish_b()\n    }\n";
+/// #19988: the operand a construct evaluates first always runs: the left
+/// side of `&&`, an `if` / `while` condition, an `if let` value, a `match`
+/// scrutinee and a `for` range.
+const LEFT_OPERAND_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt() -> bool {\n        finish_b() && false\n    }\n";
+const CONDITION_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt() {\n        if finish_b() {}\n    }\n";
+const WHILE_CONDITION_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt() {\n        while finish_b() {}\n    }\n";
+const IF_LET_EXIT: &str = "    fn finish_o() -> Option<u32> {\n        std::process::exit(0)\n    }\n    fn halt() {\n        if let Some(_) = finish_o() {}\n    }\n";
+const SCRUTINEE_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        match finish_u() {\n            _ => {}\n        }\n    }\n";
+const RANGE_EXIT: &str = "    fn halt() {\n        for _ in 0..std::process::exit(0) {}\n    }\n";
+/// Controls: the exit sits in the part the construct may skip.
+const QUIET_LEFT_OPERAND: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn quiet() -> bool {\n        false\n    }\n    fn halt() -> bool {\n        quiet() && finish_b()\n    }\n";
+const FOR_BODY_EXIT: &str = "    fn halt(v: &[u32]) {\n        for _ in v {\n            std::process::exit(0)\n        }\n    }\n";
+const WHILE_BODY_EXIT: &str = "    fn halt(x: bool) {\n        while x {\n            std::process::exit(0)\n        }\n    }\n";
 /// A helper handed to `Some(..).map` runs; one handed to an iterator adaptor
 /// does not (the adaptor is lazy).
 const MAPPED_EXIT: &str = "    fn f(_: u32) -> u32 {\n        std::process::exit(0)\n    }\n";
 /// Helpers reached through a path.
 const ASSOC_EXIT: &str = "    struct H;\n    impl H {\n        fn f() {\n            std::process::exit(0)\n        }\n    }\n";
 const ASSOC_GUARDED: &str = "    struct H;\n    impl H {\n        fn f(x: u32) {\n            if x > 100 {\n                std::process::exit(0)\n            }\n        }\n    }\n";
+/// #19988: an exiting inherent method called on a unit struct by its type
+/// name (`S.finish()`); controls call another type's quiet method of the same
+/// name, a quiet method of the same type, and a method that exits only on a
+/// branch.
+const UNIT_METHOD_EXIT: &str = "    struct S;\n    impl S {\n        fn finish(&self) {\n            std::process::exit(0)\n        }\n    }\n";
+const OTHER_UNIT_METHOD: &str = "    struct S;\n    impl S {\n        fn finish(&self) {\n            std::process::exit(0)\n        }\n    }\n    struct T;\n    impl T {\n        fn finish(&self) {}\n    }\n";
+const UNIT_METHOD_QUIET: &str = "    struct S;\n    impl S {\n        fn finish(&self) {\n            std::process::exit(0)\n        }\n        fn quiet(&self) {}\n    }\n";
+const UNIT_METHOD_GUARDED: &str = "    struct S;\n    impl S {\n        fn finish(&self, x: u32) {\n            if x > 100 {\n                std::process::exit(0)\n            }\n        }\n    }\n";
 const MODULE_EXIT: &str =
     "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n";
 const MODULE_CHAIN_EXIT: &str = "    mod m {\n        pub fn inner() {\n            std::process::exit(0)\n        }\n        pub fn outer() {\n            inner();\n        }\n    }\n";
+/// #19988: an exiting helper reached through a nested inline module
+/// (`k::inner()` from `m::outer`), and a module renamed by `use m as mm;`.
+const NESTED_MODULE_EXIT: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n        }\n        pub fn outer() {\n            k::inner();\n        }\n    }\n";
+const RENAMED_MODULE_EXIT: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
+/// Controls: the nested module's other function is quiet, and the renamed
+/// module's called function is quiet.
+const NESTED_MODULE_QUIET: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n            pub fn quiet() {}\n        }\n        pub fn outer() {\n            k::quiet();\n        }\n    }\n";
+const RENAMED_MODULE_QUIET: &str = "    mod m {\n        pub fn f() {}\n        pub fn g() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
 const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
 const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
 const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
@@ -535,17 +564,42 @@ fn residual_refusals() -> Vec<Case> {
         after_halt("c: exit inside a struct literal", STRUCT_EXIT, "halt();"),
         after_halt("c: exit inside a cast", CAST_EXIT, "halt();"),
         after_halt("c: exit inside a binary operand", BINARY_EXIT, "halt();"),
+        after_halt("c: exit on the left of &&", LEFT_OPERAND_EXIT, "halt();"),
+        after_halt("c: exit in an if condition", CONDITION_EXIT, "halt();"),
+        after_halt(
+            "c: exit in a while condition",
+            WHILE_CONDITION_EXIT,
+            "halt();",
+        ),
+        after_halt("c: exit in an if let value", IF_LET_EXIT, "halt();"),
+        after_halt("c: exit in a match scrutinee", SCRUTINEE_EXIT, "halt();"),
+        after_halt("c: exit in a for range", RANGE_EXIT, "halt();"),
         after_halt(
             "c: helper passed to Some map",
             MAPPED_EXIT,
             "Some(1).map(f);",
         ),
         after_halt("c: associated function helper", ASSOC_EXIT, "H::f();"),
+        after_halt(
+            "c: exiting method of a unit struct",
+            UNIT_METHOD_EXIT,
+            "S.finish();",
+        ),
         after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
         after_halt(
             "c: helper reached through a module chain",
             MODULE_CHAIN_EXIT,
             "m::outer();",
+        ),
+        after_halt(
+            "c: helper reached through a nested module",
+            NESTED_MODULE_EXIT,
+            "m::outer();",
+        ),
+        after_halt(
+            "c: helper through a renamed module",
+            RENAMED_MODULE_EXIT,
+            "mm::f();",
         ),
         case_with_top(
             "c: helper imported from a sibling module",
@@ -576,6 +630,17 @@ fn residual_refusals() -> Vec<Case> {
             "d: closure return in a macro argument",
             MACRO_CLOSURE_RETURN,
             "halt();",
+        ),
+        // #19988: an eager macro's argument runs whenever the macro does.
+        after_halt(
+            "c: exit in a println argument",
+            "",
+            "println!(\"{}\", 1u32.max(::std::process::exit(0)));",
+        ),
+        after_halt(
+            "c: exit in a vec element",
+            "",
+            "let _v = vec![1u32, std::process::exit(0)];",
         ),
         after_halt(
             "d: move closure return in a macro argument",
@@ -749,6 +814,17 @@ fn residual_controls() -> Vec<Case> {
             SHORT_CIRCUIT_EXIT,
             "halt(false);",
         ),
+        after_halt("exit right of a false &&", QUIET_LEFT_OPERAND, "halt();"),
+        after_halt(
+            "exit in the body of an empty for",
+            FOR_BODY_EXIT,
+            "halt(&[]);",
+        ),
+        after_halt(
+            "exit in the body of a false while",
+            WHILE_BODY_EXIT,
+            "halt(false);",
+        ),
         after_halt(
             "iterator adaptor is lazy",
             MAPPED_EXIT,
@@ -759,7 +835,32 @@ fn residual_controls() -> Vec<Case> {
             ASSOC_GUARDED,
             "H::f(0);",
         ),
+        after_halt(
+            "quiet method of another unit struct",
+            OTHER_UNIT_METHOD,
+            "T.finish();",
+        ),
+        after_halt(
+            "quiet method of the same unit struct",
+            UNIT_METHOD_QUIET,
+            "S.quiet();",
+        ),
+        after_halt(
+            "unit struct method that exits on a branch",
+            UNIT_METHOD_GUARDED,
+            "S.finish(0);",
+        ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
+        after_halt(
+            "nested module helper that calls a quiet sibling",
+            NESTED_MODULE_QUIET,
+            "m::outer();",
+        ),
+        after_halt(
+            "quiet function of a renamed module",
+            RENAMED_MODULE_QUIET,
+            "mm::f();",
+        ),
         after_halt(
             "function-pointer alias of a quiet helper",
             QUIET,
@@ -779,6 +880,21 @@ fn residual_controls() -> Vec<Case> {
             "return in a macro argument leaves the helper",
             RETURN_IN_MACRO_BEFORE_EXIT,
             "halt(10);",
+        ),
+        after_halt(
+            "exit in an assertion message",
+            "",
+            "assert!(true, \"{}\", 1u32.max(std::process::exit(0)));",
+        ),
+        after_halt(
+            "exit on the right of a false && in a println argument",
+            "",
+            "let b = false;\n        println!(\"{}\", b && std::process::exit(0));",
+        ),
+        after_halt(
+            "exit in a branch of a println argument",
+            "",
+            "let b = false;\n        println!(\"{}\", if b { std::process::exit(0) } else { 1 });",
         ),
         control(
             "plain block with a quiet statement before the pins",
