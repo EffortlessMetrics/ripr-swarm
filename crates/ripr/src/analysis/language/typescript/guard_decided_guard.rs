@@ -63,6 +63,11 @@ pub(crate) fn guard_decided_condition(
     if new_condition.decided_value(&facts)? != decided {
         return None;
     }
+    // Executable text before the condition on the changed line must not
+    // write the guarded variable (`hash = ""; return hash === "" ? ...`).
+    if reassigns(&old_ternary.prefix, &variable) {
+        return None;
+    }
     // The live arm must be byte-identical: an edit there is a real change.
     let (old_live, new_live) = if decided {
         (&old_ternary.then_arm, &new_ternary.then_arm)
@@ -164,6 +169,9 @@ impl Condition {
             if let (Some((start, variable)), Some(literal)) =
                 (identifier_end(left), string_literal(right))
             {
+                if !prefix_is_boundary(trimmed, start) {
+                    return None;
+                }
                 return Some((
                     start,
                     (
@@ -179,6 +187,9 @@ impl Condition {
             if let (Some(literal), Some((_, variable))) =
                 (string_literal(left), identifier_start(right))
             {
+                if !prefix_is_boundary(trimmed, op_start.saturating_sub(left.trim().len())) {
+                    return None;
+                }
                 return Some((
                     op_start.saturating_sub(left.trim().len()),
                     (
@@ -227,9 +238,11 @@ impl Condition {
             Condition::Compare {
                 literal, negated, ..
             } => {
+                // `literal` is the decoded string content, so "null" and
+                // "undefined" here are ordinary non-empty (truthy) strings,
+                // not nullish values; only "" is excluded by truthiness.
                 let excluded = facts.excluded.iter().any(|each| each == literal)
-                    || (literal.is_empty() && facts.truthy)
-                    || ((literal == "null" || literal == "undefined") && facts.truthy);
+                    || (literal.is_empty() && facts.truthy);
                 // A non-empty string literal can only equal a truthy value
                 // when it is not excluded; that case is undecided.
                 excluded.then_some(*negated)
@@ -245,6 +258,8 @@ fn earlier_guard_facts(lines: &[&str], changed: usize, variable: &str) -> Option
     if variable.is_empty() {
         return None;
     }
+    let masked = strip_comments(lines);
+    let lines: Vec<&str> = masked.iter().map(String::as_str).collect();
     let mut depth = 0i32;
     let mut index = 0usize;
     let mut found: Option<(GuardFacts, usize)> = None;
@@ -253,9 +268,22 @@ fn earlier_guard_facts(lines: &[&str], changed: usize, variable: &str) -> Option
         let line_depth = depth;
         depth += brace_delta(line);
         let trimmed = line.trim();
+        // A guard that is the braceless body of an outer `if` runs only
+        // conditionally, so it decides nothing unconditionally.
+        let conditionally_nested = lines[..index]
+            .iter()
+            .rev()
+            .find(|each| !each.trim().is_empty())
+            .is_some_and(|prev| {
+                let prev = prev.trim();
+                (prev.starts_with("if (") || prev.starts_with("if("))
+                    && !prev.contains('{')
+                    && !prev.ends_with(';')
+            });
         if line_depth == 1
+            && !conditionally_nested
             && (trimmed.starts_with("if (") || trimmed.starts_with("if("))
-            && let Some((condition, guard_end)) = early_exit_guard(lines, index, changed)
+            && let Some((condition, guard_end)) = early_exit_guard(&lines, index, changed)
             && let Some(facts) = facts_from_guard(&condition, variable)
         {
             found = Some((
@@ -269,9 +297,10 @@ fn earlier_guard_facts(lines: &[&str], changed: usize, variable: &str) -> Option
         index += 1;
     }
     let (facts, guard_end) = found?;
-    // A reassignment of the variable after the guard voids its facts.
+    // A reassignment of the variable after the guard voids its facts, and
+    // an intervening call may write it through a closure, so it declines.
     for line in &lines[guard_end + 1..changed] {
-        if reassigns(line, variable) {
+        if reassigns(line, variable) || has_call(line) {
             return None;
         }
     }
@@ -339,6 +368,15 @@ fn early_exit_guard(lines: &[&str], start: usize, limit: usize) -> Option<(Strin
         // Block form: the first body line must early-exit and the block
         // must close before the changed line.
         let mut depth = brace_delta(lines[start]);
+        if depth <= 0 {
+            // Opens and closes on the guard line: inspect its inner text.
+            let line = lines[start];
+            let inner = match (line.find('{'), line.rfind('}')) {
+                (Some(open), Some(close)) if open < close => line[open + 1..close].trim(),
+                _ => return None,
+            };
+            return is_early_exit(inner).then_some((condition, start));
+        }
         let mut index = start + 1;
         let mut first_body: Option<&str> = None;
         while index < limit {
@@ -347,9 +385,8 @@ fn early_exit_guard(lines: &[&str], start: usize, limit: usize) -> Option<(Strin
                 first_body = Some(body);
             }
             depth += brace_delta(lines[index]);
-            if depth <= 1 {
-                let exits = first_body
-                    .is_some_and(|body| body.starts_with("return") || body.starts_with("throw"));
+            if depth <= 0 {
+                let exits = first_body.is_some_and(is_early_exit);
                 return exits.then_some((condition, index));
             }
             index += 1;
@@ -357,10 +394,30 @@ fn early_exit_guard(lines: &[&str], start: usize, limit: usize) -> Option<(Strin
         return None;
     }
     // Single-line form: `if (...) return ...;`
-    (rest.starts_with("return") || rest.starts_with("throw")).then_some((condition, start))
+    is_early_exit(rest).then_some((condition, start))
 }
 
 fn reassigns(line: &str, variable: &str) -> bool {
+    // A write to any receiver prefix (`parsed = ...` for `parsed.hash`),
+    // a destructuring write (`[hash] = ...`), or the full path all count.
+    let mut targets: Vec<&str> = vec![variable];
+    let mut prefix = variable;
+    while let Some((head, _)) = prefix.rsplit_once('.') {
+        targets.push(head);
+        prefix = head;
+    }
+    if targets.iter().any(|target| reassigns_exact(line, target)) {
+        return true;
+    }
+    let trimmed = line.trim();
+    (trimmed.starts_with('[') || trimmed.starts_with('{'))
+        && trimmed
+            .split(['=', ';'])
+            .next()
+            .is_some_and(|lhs| lhs.split(['.', ',', '[', ']', '{', '}', ' ']).any(|part| part == variable))
+}
+
+fn reassigns_exact(line: &str, variable: &str) -> bool {
     let trimmed = line.trim();
     // `V =`, `V +=`, `let/const/var V`, `V++`/`V--` (but not `V ===`/`V ==`).
     if let Some(rest) = trimmed.strip_prefix(variable) {
@@ -368,7 +425,7 @@ fn reassigns(line: &str, variable: &str) -> bool {
         if rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>") {
             return true;
         }
-        if ["+=", "-=", "*=", "/=", "++", "--"]
+        if ["+=", "-=", "*=", "/=", "&&=", "||=", "??=", "++", "--"]
             .iter()
             .any(|op| rest.starts_with(op))
         {
@@ -390,7 +447,11 @@ fn reassigns(line: &str, variable: &str) -> bool {
                 .last()
                 .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'));
         let rest = trimmed[index + variable.len()..].trim_start();
-        before_ok && rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>")
+        before_ok
+            && ((rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>"))
+                || ["&&=", "||=", "??=", "+=", "-=", "*=", "/="]
+                    .iter()
+                    .any(|op| rest.starts_with(op)))
     })
 }
 
@@ -618,8 +679,10 @@ fn string_literal(token: &str) -> Option<String> {
 fn identifier_end(text: &str) -> Option<(usize, String)> {
     let trimmed = text.trim_end();
     let start = trimmed
-        .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
-        .map(|index| index + 1)
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(*c).is_alphanumeric() && !matches!(c, '_' | '$' | '.'))
+        .map(|(index, c)| index + c.len_utf8())
         .unwrap_or(0);
     let name = &trimmed[start..];
     is_identifier_path(name).then(|| (start, name.to_string()))
@@ -635,6 +698,107 @@ fn identifier_start(text: &str) -> Option<(usize, String)> {
         .unwrap_or(trimmed.len());
     let name = &trimmed[..end];
     is_identifier_path(name).then(|| (offset, name.to_string()))
+}
+
+/// The text before a comparison must end at a statement/assignment
+/// boundary and contain no logical operator, so the comparison is the
+/// whole ternary condition rather than one operand of a compound one.
+fn prefix_is_boundary(text: &str, start: usize) -> bool {
+    let Some(prefix) = text.get(..start) else {
+        return false;
+    };
+    if prefix.contains("||") || prefix.contains("&&") {
+        return false;
+    }
+    let prefix = prefix.trim_end();
+    if prefix.is_empty() {
+        return true;
+    }
+    if ['=', '(', ',', ';', '{', ':'].contains(&prefix.chars().last().unwrap_or(' ')) {
+        return true;
+    }
+    ["return", "throw", "case"]
+        .iter()
+        .any(|word| prefix == *word || prefix.ends_with(&format!(" {word}")))
+}
+
+fn is_early_exit(text: &str) -> bool {
+    let text = text.trim_start();
+    ["return", "throw"].iter().any(|word| {
+        text == *word
+            || text
+                .strip_prefix(word)
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == ';'))
+    })
+}
+
+fn has_call(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if ["if", "for", "while", "switch", "catch"]
+        .iter()
+        .any(|word| trimmed.starts_with(&format!("{word} ")) || trimmed.starts_with(&format!("{word}(")))
+    {
+        return false;
+    }
+    line.char_indices().any(|(index, ch)| {
+        ch == '('
+            && index > 0
+            && line[..index]
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    })
+}
+
+/// Lines with `//` and `/* */` comment text blanked (line count kept), so
+/// commented-out code is never read as a guard, a write or a brace.
+fn strip_comments(lines: &[&str]) -> Vec<String> {
+    let mut in_block = false;
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        let mut masked = String::with_capacity(line.len());
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_block {
+                if ch == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    in_block = false;
+                    masked.push_str("  ");
+                } else {
+                    masked.push(' ');
+                }
+                continue;
+            }
+            if let Some(open) = quote {
+                masked.push(ch);
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == open {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' | '`' => {
+                    quote = Some(ch);
+                    masked.push(ch);
+                }
+                '/' if chars.peek() == Some(&'/') => break,
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    in_block = true;
+                    masked.push_str("  ");
+                }
+                _ => masked.push(ch),
+            }
+        }
+        out.push(masked);
+    }
+    out
 }
 
 fn is_identifier_path(name: &str) -> bool {

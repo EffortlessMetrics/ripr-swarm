@@ -130,6 +130,105 @@ fn keeps_a_same_decided_condition_replacement() {
 }
 
 #[test]
+fn declines_review_counterexamples() {
+    let old = "  return hash === \"\" ? \"\" : \"#\" + hash;";
+    let new = "  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;";
+    let guard = "  if (!hash || hash === \"#\") {\n    return \"none\";\n  }\n";
+    let cases: Vec<(String, usize, String, String)> = vec![
+        // The string "null" is truthy, not nullish.
+        (
+            format!("export function label(hash?: string): string {{\n  if (!hash) {{\n    return \"none\";\n  }}\n  return hash === \"null\" ? \"Stryker was here!\" : \"#\" + hash;\n}}\n"),
+            5,
+            "  return hash === \"null\" ? \"\" : \"#\" + hash;".into(),
+            "  return hash === \"null\" ? \"Stryker was here!\" : \"#\" + hash;".into(),
+        ),
+        // A compound condition is not the guard-decided comparison.
+        (
+            format!("export function label(hash?: string, enabled?: boolean): string {{\n{guard}  return enabled || hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}}\n"),
+            5,
+            "  return enabled || hash === \"\" ? \"\" : \"#\" + hash;".into(),
+            "  return enabled || hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;".into(),
+        ),
+        // A same-line write before the condition voids the facts.
+        (
+            format!("export function label(hash?: string): string {{\n{guard}  hash = \"\"; return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}}\n"),
+            5,
+            "  hash = \"\"; return hash === \"\" ? \"\" : \"#\" + hash;".into(),
+            "  hash = \"\"; return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;".into(),
+        ),
+        // A receiver reassignment voids member facts.
+        (
+            "export function label(parsed: { hash: string }): string {\n  if (!parsed.hash || parsed.hash === \"#\") {\n    return \"none\";\n  }\n  parsed = { hash: \"\" };\n  return parsed.hash === \"\" ? \"Stryker was here!\" : \"#\" + parsed.hash;\n}\n".into(),
+            6,
+            "  return parsed.hash === \"\" ? \"\" : \"#\" + parsed.hash;".into(),
+            "  return parsed.hash === \"\" ? \"Stryker was here!\" : \"#\" + parsed.hash;".into(),
+        ),
+        // `returnValue()` is not an early exit.
+        (
+            "export function label(hash?: string): string {\n  if (!hash || hash === \"#\") returnValue();\n  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}\n".into(),
+            3,
+            old.into(),
+            new.into(),
+        ),
+        // A logical assignment between guard and ternary voids the facts.
+        (
+            format!("export function label(hash?: string): string {{\n{guard}  hash &&= \"\";\n  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}}\n"),
+            6,
+            old.into(),
+            new.into(),
+        ),
+        // A commented-out guard is not a guard.
+        (
+            "export function label(hash?: string): string {\n  /*\n  if (!hash || hash === \"#\") {\n    return \"none\";\n  }\n  */\n  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}\n".into(),
+            7,
+            old.into(),
+            new.into(),
+        ),
+        // A guard that is the braceless body of an outer if is conditional.
+        (
+            "export function label(hash?: string, enabled?: boolean): string {\n  if (enabled)\n  if (!hash || hash === \"#\") {\n    return \"none\";\n  }\n  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}\n".into(),
+            6,
+            old.into(),
+            new.into(),
+        ),
+        // An intervening call may write the variable through a closure.
+        (
+            format!("export function label(hash?: string): string {{\n{guard}  reset();\n  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}}\n"),
+            6,
+            old.into(),
+            new.into(),
+        ),
+        // A one-line block that does not exit is not an early-exit guard.
+        (
+            "export function label(hash?: string): string {\n  if (!hash || hash === \"#\") { hash = \"x\"; }\n  return hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}\n".into(),
+            3,
+            old.into(),
+            new.into(),
+        ),
+    ];
+    for (source, line, old_line, new_line) in &cases {
+        assert!(
+            guard_decided_condition(source, 1, *line, old_line, new_line).is_none(),
+            "accepted: {source}"
+        );
+    }
+    // A U+00A0 separator after `return` must not panic and stays decided.
+    let nbsp = format!(
+        "export function label(hash?: string): string {{\n{guard}  return\u{a0}hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;\n}}\n"
+    );
+    assert!(
+        guard_decided_condition(
+            &nbsp,
+            1,
+            5,
+            "  return\u{a0}hash === \"\" ? \"\" : \"#\" + hash;",
+            "  return\u{a0}hash === \"\" ? \"Stryker was here!\" : \"#\" + hash;",
+        )
+        .is_some()
+    );
+}
+
+#[test]
 fn declines_a_live_arm_edit() {
     assert!(
         guard_decided_condition(
