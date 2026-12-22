@@ -1,0 +1,24 @@
+{
+  "id": "python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit",
+  "vector": "bound_receiver_return_assertion_cannot_observe_a_wrapped_store_or_an_other_branch_read",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 2
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

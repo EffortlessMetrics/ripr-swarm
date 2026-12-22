@@ -1,0 +1,15 @@
+pub fn over(qty: u32) -> bool {
+    qty >= 10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boundary_rows_pin_the_threshold() {
+        [(10, true), (9, false)]
+            .iter()
+            .for_each(|(q, e)| assert_eq!(over(*q), *e));
+    }
+}

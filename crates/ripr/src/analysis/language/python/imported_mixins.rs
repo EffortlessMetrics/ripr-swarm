@@ -47,8 +47,24 @@ pub(super) struct PythonImportedMixinUse {
     pub(super) claimed: Vec<String>,
     /// The class's and its module's activation controls.
     pub(super) activation_controls: Vec<PythonActivationControl>,
+    /// Whether the class lists a unittest case class before the mixin, so
+    /// `TestCase`'s own members win over the mixin's.
+    pub(super) case_first: bool,
+    /// Members the class or a local base computes when it runs; an inherited
+    /// test that reads one compares against a value neither module settles.
+    pub(super) computed: Vec<String>,
     /// The class's (and local ancestors') decorator names.
     pub(super) decorators: Vec<String>,
+}
+
+/// What a mixin's module offers the workspace pass.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ExportedMixins {
+    /// The `test*` members of its uncollected classes.
+    pub(super) tests: Vec<PythonTest>,
+    /// The classes of those that override what the runner calls
+    /// (`mixin_run_hooks::overrides_the_runner`).
+    pub(super) overriding: Vec<String>,
 }
 
 /// Append, after `tests`, a copy of each exported mixin test for every
@@ -58,7 +74,7 @@ pub(super) struct PythonImportedMixinUse {
 pub(super) fn attach_imported_mixin_tests(
     tests: &mut Vec<PythonTest>,
     uses: &[(PathBuf, Vec<PythonImportedMixinUse>)],
-    exported: &BTreeMap<PathBuf, Vec<PythonTest>>,
+    exported: &BTreeMap<PathBuf, ExportedMixins>,
     module_exists: impl Fn(&Path) -> bool,
 ) {
     for (consumer_file, file_uses) in uses {
@@ -67,12 +83,14 @@ pub(super) fn attach_imported_mixin_tests(
             else {
                 continue;
             };
-            let Some(mixin_tests) = exported.get(&module) else {
+            let Some(mixins) = exported.get(&module) else {
                 continue;
             };
             let prefix = format!("{}.", mixin_use.base.imported);
             let claimed: BTreeSet<&str> = mixin_use.claimed.iter().map(String::as_str).collect();
-            for test in mixin_tests {
+            let overridden =
+                !mixin_use.case_first && mixins.overriding.contains(&mixin_use.base.imported);
+            for test in &mixins.tests {
                 let Some(member) = test.qualified_name.strip_prefix(&prefix) else {
                     continue;
                 };
@@ -85,6 +103,13 @@ pub(super) fn attach_imported_mixin_tests(
                 inherited
                     .activation_controls
                     .extend(mixin_use.activation_controls.iter().cloned());
+                if overridden
+                    || super::mixin_run_hooks::reads_a_member(&test.body_text, &mixin_use.computed)
+                {
+                    inherited
+                        .activation_controls
+                        .push(super::test_activation::inherited_run_control());
+                }
                 inherited
                     .decorators
                     .extend(mixin_use.decorators.iter().cloned());

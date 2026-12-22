@@ -10,4 +10,9 @@ tests = [
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_member_the_consumer_binds_by_unpacking_or_in_an_unread_statement_is_not_inherited",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::unresolvable_or_rebound_mixin_bases_are_not_read",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::the_consumer_class_controls_ride_on_the_inherited_test",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_consumer_in_a_module_no_runner_collects_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_skipped_or_plain_consumer_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_consumer_or_mixin_that_may_change_the_run_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::ordinary_consumer_members_keep_the_inherited_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_mixin_after_testcase_cannot_override_the_runner",
 ]

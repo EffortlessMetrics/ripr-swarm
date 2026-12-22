@@ -288,6 +288,30 @@ pub(super) fn verify_consumed_source_custody(
     verify_consumed_paths(root, snapshot, item, producers, &evidence_paths, surface)
 }
 
+/// A worktree snapshot whose saved source or `HEAD` changed while the refresh
+/// ran describes no single saved state, so the card and repair preparation
+/// refuse with the same typed `stale_snapshot` the request-time drift check
+/// uses, and route to a refresh, which settles it (#17764). A withheld
+/// custody with any other cause keeps its own refusal.
+pub(super) fn refuse_source_moved_during_refresh(
+    snapshot: &Snapshot,
+    item: &GapItem,
+    surface: &str,
+) -> Result<(), AttemptFailure> {
+    let Some(reason) = snapshot.source_moved_during_refresh() else {
+        return Ok(());
+    };
+    Err(AttemptFailure::new(
+        CODE_STALE_SNAPSHOT,
+        format!(
+            "{surface} for canonical item {} is unavailable: the saved source changed while ripr_refresh ran ({reason}), so the snapshot describes no single saved state",
+            item.canonical_id
+        ),
+        "run ripr_refresh again once the edits are saved, then retry",
+    )
+    .with_data(json!({ "current_snapshot_id": snapshot.snapshot_id })))
+}
+
 /// The native repo-relative path a rendered item or fix-site spelling names,
 /// in the spelling the captured digests are keyed by (the inventory records
 /// the native relative path it read). Rendered text is stable path text with
@@ -324,11 +348,16 @@ pub(super) fn verify_consumed_paths(
     paths: &[PathBuf],
     surface: &str,
 ) -> Result<(), AttemptFailure> {
-    if let Some(drift) = producers
-        .consumed_sources
-        .first_drift(paths.iter().map(PathBuf::as_path), |relative| {
-            std::fs::read(root.join(relative)).ok()
-        })
+    if let Some(drift) =
+        producers
+            .consumed_sources
+            .first_drift(paths.iter().map(PathBuf::as_path), |relative| {
+                // A checkout can hold a FIFO or a device at a source path, so the
+                // custody re-read takes the repository-file reader: it reads a
+                // regular file only and refuses anything else instead of
+                // blocking the adapter on `open` forever (#19222).
+                crate::bounded_input::read_repository_file_bytes(root.join(relative)).ok()
+            })
     {
         return Err(AttemptFailure::new(
             CODE_STALE_SNAPSHOT,
@@ -535,23 +564,62 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
             "read the item's evidence with ripr_get_gap, or run `ripr agent card` in the repository",
         )
     };
+    // A seam the agent policy omits refuses as `policy_omitted`, in the
+    // CLI's words, whether or not the gate admits it.
+    let omitted_failure = |seam_id: &str| {
+        producers
+            .candidate_seams
+            .iter()
+            .find(|entry| entry.seam.id().as_str() == seam_id)
+            .and_then(|entry| {
+                policy.omission_reason_for_class(entry.class, Some(entry.seam.file()))
+            })
+            .map(|reason| policy_omitted_failure(seam_id, &reason, item.is_closed_gap()))
+    };
     match resolve_repair_subject_in(
         &producers.candidate_seams,
         policy,
         &item.finding_id,
         crate::app::task_first::RefusalRoot::implicit(None),
     ) {
-        RepairSubjectOutcome::Seam(seam_id) | RepairSubjectOutcome::Ineligible { seam_id, .. } => {
-            producers
-                .candidate_seams
-                .iter()
-                .find(|entry| entry.seam.id().as_str() == seam_id)
-                .and_then(|entry| {
-                    policy.omission_reason_for_class(entry.class, Some(entry.seam.file()))
-                })
-                .map_or_else(unbound, |reason| {
-                    policy_omitted_failure(&seam_id, &reason, item.is_closed_gap())
-                })
+        RepairSubjectOutcome::Seam(seam_id) => omitted_failure(&seam_id).unwrap_or_else(unbound),
+        RepairSubjectOutcome::Ineligible {
+            seam_id,
+            reason,
+            kind,
+        } => {
+            if let Some(failure) = omitted_failure(&seam_id) {
+                return failure;
+            }
+            // An already-gripped seam the policy still lists is a closed gap,
+            // not a test to write (`seam_already_gripped` on the list).
+            // Closed only when the ITEM's own finding is `exposed` (the same
+            // typed check `policy_omitted_failure` uses): a weaker finding on
+            // a gripped seam is still open and keeps the gate wording below.
+            if matches!(kind, crate::app::task_first::RefusalKind::AlreadyGripped)
+                && item.is_closed_gap()
+            {
+                return AttemptFailure::new(
+                    AgentCardRefusalKind::SeamNotFound.as_str(),
+                    format!(
+                        "agent card: canonical item {} resolves to seam `{seam_id}`, which existing tests already check, so there is no repair card to read and nothing to repair: {reason}",
+                        item.canonical_id
+                    ),
+                    "none: the gap is closed; ripr_refresh only after further edits",
+                );
+            }
+            // The shared gate names one seam and refuses it. Say so in the
+            // gate's own words, as `ripr agent card` and ripr_prepare_repair
+            // do for the same item, instead of a bare "no seam binds" that
+            // contradicts the list's `seam_gate_refused` row (#18039).
+            AttemptFailure::new(
+                AgentCardRefusalKind::SeamNotFound.as_str(),
+                format!(
+                    "agent card: canonical item {} resolves to seam `{seam_id}`, which is not repair-eligible, so there is no repair card to read: {reason}",
+                    item.canonical_id
+                ),
+                GATE_REFUSED_CARD_RECOVERY,
+            )
         }
         // #16996: the item came from the current snapshot (`require_item`
         // resolved it before binding), so its id is never stale here: an id
@@ -580,9 +648,43 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
                 IN_SNAPSHOT_SEAM_NOT_FOUND_RECOVERY,
             )
         }
-        RepairSubjectOutcome::Ambiguous { .. } => unbound(),
+        // Several seams name the item and the card never picks one; the
+        // canonical-id card read cannot choose a seam either, so name the
+        // candidates as `ripr agent card` does and route to the manual
+        // route (#18039).
+        RepairSubjectOutcome::Ambiguous {
+            seam_ids,
+            descriptions,
+        } => {
+            const MAX_LISTED: usize = 8;
+            // Each description already leads with its seam id.
+            let mut listed: Vec<String> = descriptions.clone();
+            listed.sort_unstable();
+            listed.truncate(MAX_LISTED);
+            if seam_ids.len() > MAX_LISTED {
+                listed.push(format!("and {} more", seam_ids.len() - MAX_LISTED));
+            }
+            AttemptFailure::new(
+                AgentCardRefusalKind::SeamNotFound.as_str(),
+                format!(
+                    "agent card: canonical item {} names {} seams and the card never picks one, so there is no repair card to read: {}",
+                    item.canonical_id,
+                    seam_ids.len(),
+                    listed.join(", ")
+                ),
+                AMBIGUOUS_CARD_RECOVERY,
+            )
+        }
     }
 }
+
+/// The recovery for a card read of an item the shared repair gate names one
+/// seam for and refuses (#18039): the same manual route `ripr_prepare_repair`
+/// gives the item (`write_test_by_hand`).
+const GATE_REFUSED_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; the shared repair gate refuses this seam, so calling ripr_get_repair_card or ripr_prepare_repair again changes nothing";
+
+/// The recovery for a card read of an item several seams name (#18039).
+const AMBIGUOUS_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; for one candidate's card, the CLI's agent card command takes --seam-id with a seam named above. Calling ripr_get_repair_card again with this id changes nothing";
 
 /// The recovery for a `seam_not_found` card refusal of an item the current
 /// snapshot holds but no seam resolves (#16996): the manual route
@@ -643,6 +745,7 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         // #14138: a withheld owner opt-out id refuses with `owner_opt_out`.
         let item = snapshot.require_item(canonical_id)?;
+        refuse_source_moved_during_refresh(snapshot, item, "repair card")?;
         // A saved tracked-worktree snapshot serves a card only when its source
         // custody was established at refresh (#7357): the findings and the seam
         // inventory consumed the same Rust bytes. Anything else refuses with
@@ -654,7 +757,7 @@ impl WorkspaceSession {
             )
         {
             let reason = match &snapshot.custody {
-                super::workspace::SourceCustody::NotEstablished { reason } => reason.as_str(),
+                super::workspace::SourceCustody::NotEstablished { reason, .. } => reason.as_str(),
                 _ => "source custody was not recorded for this worktree snapshot",
             };
             return Err(agent_card_failure(AgentCardError::refusal(
@@ -862,6 +965,16 @@ impl WorkspaceSession {
         let mcp_detail_routes = mcp_detail_routes(&card_value, &item_canonical_id);
         let finding_guidance =
             card_is_not_ready(&card_value).then(|| super::gaps::finding_guidance(item));
+        // A ready card's own next action is a CLI command, and every
+        // `mcp_detail_routes` entry is an evidence read. The MCP step that
+        // starts the repair is ripr_prepare_repair on this item: name it, only
+        // when readiness is explicitly true (fail-closed, like the guidance).
+        let repair_route = (!card_is_not_ready(&card_value)).then(|| {
+            json!({
+                "tool": "ripr_prepare_repair",
+                "arguments": { "canonical_id": item_canonical_id },
+            })
+        });
         let mut document = json!({
             "schema_version": REPAIR_CARD_SCHEMA_VERSION,
             "snapshot_id": snapshot_id,
@@ -887,9 +1000,13 @@ impl WorkspaceSession {
         if let Some(guidance) = finding_guidance {
             document["finding_guidance"] = guidance;
         }
+        if let Some(route) = repair_route {
+            document["repair_route"] = route;
+        }
         if !mcp_detail_routes.is_empty() {
             document["mcp_detail_routes"] = Value::Array(mcp_detail_routes);
         }
+        super::workspace::mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_REPAIR_TOO_LARGE)
     }
 }
@@ -918,8 +1035,12 @@ fn card_is_not_ready(card: &Value) -> bool {
 
 /// The CLI routes a card names whose finding-level detail `ripr_get_gap`
 /// carries (evidence, related tests, `missing`, `recommended_next_step`).
-/// `ripr_get_gap` is not the unbounded agent packet; the CLI route string is
+/// `ripr_get_gap` is not the unbounded agent packet; the CLI route strings are
 /// preserved unchanged for that.
+///
+/// One entry names the tool and the id once and lists the routes (#17485):
+/// every route maps to the same `ripr_get_gap` call, so repeating the tool
+/// and the full canonical id beside each route told a reader nothing more.
 fn mcp_detail_routes(card: &Value, canonical_id: &str) -> Vec<Value> {
     let mut cli_routes: Vec<&str> = Vec::new();
     if let Some(route) = card
@@ -936,7 +1057,7 @@ fn mcp_detail_routes(card: &Value, canonical_id: &str) -> Vec<Value> {
         );
     }
     let mut seen = std::collections::BTreeSet::new();
-    cli_routes
+    let cli_routes: Vec<&str> = cli_routes
         .into_iter()
         .filter(|route| {
             route.starts_with("ripr agent packet")
@@ -944,14 +1065,15 @@ fn mcp_detail_routes(card: &Value, canonical_id: &str) -> Vec<Value> {
                 || route.starts_with("ripr check")
         })
         .filter(|route| seen.insert(*route))
-        .map(|route| {
-            json!({
-                "cli_route": route,
-                "mcp_tool": "ripr_get_gap",
-                "canonical_id": canonical_id,
-            })
-        })
-        .collect()
+        .collect();
+    if cli_routes.is_empty() {
+        return Vec::new();
+    }
+    vec![json!({
+        "mcp_tool": "ripr_get_gap",
+        "canonical_id": canonical_id,
+        "cli_routes": cli_routes,
+    })]
 }
 
 #[cfg(test)]

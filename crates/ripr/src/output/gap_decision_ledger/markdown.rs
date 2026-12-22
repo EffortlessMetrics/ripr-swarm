@@ -76,11 +76,12 @@ pub(crate) fn render_gap_decision_ledger_markdown(report: &GapDecisionLedgerRepo
     out.push_str("## Summary\n\n");
     out.push_str(&format!("- Records: `{}`\n", report.summary.records_total));
     out.push_str(&format!(
-        "- Repairable: `{}`; static limitations: `{}`; no action: `{}`; missing artifacts: `{}`\n",
+        "- Repairable: `{}`; static limitations: `{}`; no action: `{}`; missing artifacts: `{}`; unknown: `{}`\n",
         report.summary.repairable_total,
         report.summary.static_limitation_total,
         report.summary.no_action_total,
-        report.summary.missing_artifact_total
+        report.summary.missing_artifact_total,
+        report.summary.unknown_total
     ));
     out.push_str(&format!(
         "- Projections: PR comments=`{}`, gate candidates=`{}`, agent packets=`{}`\n",

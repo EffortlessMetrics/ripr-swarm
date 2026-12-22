@@ -1,0 +1,23 @@
+{
+  "id": "javascript_hook_require_binding_restubbed",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_hook_require_binding_restubbed",
+  "vector": "hook_binding_replaced_by_a_stub_is_not_the_module",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}
