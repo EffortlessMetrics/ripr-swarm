@@ -5548,6 +5548,56 @@ fn expression_diverges(
     function: &ast::Fn,
     process: &StdProcessNames,
 ) -> bool {
+    expression_diverges_itself(expression, function, process)
+        || operand_always_diverges(expression, process)
+}
+
+/// #19988: whether `expression` holds a process exit or a `panic!`-family
+/// macro in an operand that runs whenever the expression does: an element
+/// of a tuple or array, a call or method argument or receiver, a struct
+/// field, a cast, unary or reference operand, or a non-short-circuit binary
+/// operand (`(1, std::process::exit(0))`, `g(exit(0))`, `exit(0) as u8`,
+/// `S { a: panic!() }`). [`runs_whenever_entered`] decides which positions
+/// always run, so a closure, a short-circuit right side, a branch or an
+/// `[x; n]` repeat keeps its operand optional. Whatever runs before the exit
+/// (an earlier operand that panics or returns) also ends the run, so a later
+/// statement never runs either way.
+fn operand_always_diverges(expression: &ast::Expr, process: &StdProcessNames) -> bool {
+    let Some(boundary) = expression.syntax().parent() else {
+        return false;
+    };
+    expression
+        .syntax()
+        .descendants()
+        .skip(1)
+        .filter(|node| {
+            ast::Expr::cast(node.clone()).is_some_and(|nested| match nested {
+                ast::Expr::CallExpr(call) => call.expr().is_some_and(|callee| {
+                    let path: String = callee
+                        .syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect();
+                    process.diverges(path.strip_prefix("::").unwrap_or(&path))
+                }),
+                ast::Expr::MacroExpr(call) => call.macro_call().is_some_and(|call| {
+                    call.path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| DIVERGING_MACROS.contains(&name.text()))
+                }),
+                _ => false,
+            })
+        })
+        .any(|node| runs_whenever_entered(&node, &boundary))
+}
+
+fn expression_diverges_itself(
+    expression: &ast::Expr,
+    function: &ast::Fn,
+    process: &StdProcessNames,
+) -> bool {
     match expression {
         ast::Expr::LoopExpr(body) => !loop_is_left_by_break(body.syntax()),
         ast::Expr::WhileExpr(body) => {
