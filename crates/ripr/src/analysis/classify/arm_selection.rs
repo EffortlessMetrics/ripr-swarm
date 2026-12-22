@@ -150,6 +150,9 @@ pub(in crate::analysis) use witness::{
 
 mod tuple_scrutinee;
 
+mod reference_scrutinee;
+use reference_scrutinee::ReferenceForm;
+
 mod conditional_body;
 use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
@@ -269,6 +272,9 @@ enum ScrutineeBinding {
     /// `match <param> { .. }`: the call's argument at this index (the
     /// `self` receiver, if any, is not counted).
     Parameter(usize),
+    /// `match *<param> { .. }` with `param: &T` (#19663): the call's
+    /// argument at this index, read only when it is exactly `&<expr>`.
+    DerefParameter(usize),
     /// `match (a, b) { .. }` on plain parameters: the call's arguments at
     /// these indexes, in the scrutinee's order (#17419).
     /// A projected component reads entry `N` of a tuple-literal argument.
@@ -634,10 +640,12 @@ impl ArmSelector {
             arms_from_changed,
             match_is_tail,
             result_remapped,
-        } = enclosing_match(
+            borrow_ignored,
+        } = enclosing_match_reading(
             owner,
             probe.location.line,
             matches!(changed_from, Some(Some(_))),
+            true,
         )?;
         let (scrutinee, arithmetic) = match integer_scrutinee(&scrutinee) {
             Some((name, arithmetic)) => (name.to_string(), Some(arithmetic)),
@@ -732,15 +740,45 @@ impl ArmSelector {
                 }
                 (ScrutineeBinding::Tuple(positions), None, None)
             } else {
-                let parameter = field
-                    .as_ref()
-                    .map_or(scrutinee.as_str(), |(parameter, _)| parameter.as_str());
+                let reference = reference_scrutinee::scrutinee_reference(&scrutinee);
+                let parameter = reference.map_or_else(
+                    || {
+                        field
+                            .as_ref()
+                            .map_or(scrutinee.as_str(), |(parameter, _)| parameter.as_str())
+                    },
+                    |(_, name)| name,
+                );
                 let parameters = function_parameters(owner);
                 let index = parameters
                     .iter()
                     .position(|candidate| parameter_name(candidate) == parameter)?;
                 let declared = parameter_declaration(owner, parameter)?;
-                if parameter_may_change(owner, parameter, declared.mutable) {
+                let may_change = match reference {
+                    Some((ReferenceForm::Borrow, _)) => parameter_may_change_in(
+                        &reference_scrutinee::blank_borrow_scrutinee(
+                            &owner_body_after_signature(owner),
+                            parameter,
+                        ),
+                        parameter,
+                        declared.mutable,
+                    ),
+                    _ => parameter_may_change(owner, parameter, declared.mutable),
+                };
+                if may_change {
+                    return None;
+                }
+                // #19663: `*p` reads a `&T` parameter and `&p` a by-value one
+                // whose arms do not see through the borrow; any other
+                // declaration leaves the scrutinee unread.
+                if let Some((form, _)) = reference
+                    && (declared.mutable
+                        || arithmetic.is_some()
+                        || !match form {
+                            ReferenceForm::Deref => declared.shared_reference,
+                            ReferenceForm::Borrow => declared.by_value && borrow_ignored,
+                        })
+                {
                     return None;
                 }
                 // Arithmetic is evaluated only on a primitive integer
@@ -771,7 +809,11 @@ impl ArmSelector {
                     )
                 } else {
                     let bare = declared.type_name.clone().filter(|_| !declared.qualified);
-                    (ScrutineeBinding::Parameter(index), declared.type_name, bare)
+                    let binding = match reference {
+                        Some((ReferenceForm::Deref, _)) => ScrutineeBinding::DerefParameter(index),
+                        _ => ScrutineeBinding::Parameter(index),
+                    };
+                    (binding, declared.type_name, bare)
                 }
             };
         let self_is_scrutinee_type = match &owner.impl_context {
@@ -1613,6 +1655,10 @@ impl ArmSelector {
         let input = match &self.binding {
             ScrutineeBinding::Receiver => call.receiver,
             ScrutineeBinding::Parameter(index) => call.arguments.get(*index).copied(),
+            ScrutineeBinding::DerefParameter(index) => call
+                .arguments
+                .get(*index)
+                .and_then(|argument| reference_scrutinee::borrowed_argument(argument)),
             ScrutineeBinding::Tuple(_) => None,
         }?;
         match &self.field_selector {
@@ -3214,6 +3260,10 @@ struct EnclosingMatch {
     /// or a `let` binding that the owner does not return as its bare tail.
     /// Such a consumer may map unequal arm results to one value (#12143).
     result_remapped: bool,
+    /// Whether no arm pattern uses `&` or `ref` (#19663): a `match &p` then
+    /// sees `p`'s own variants. Computed only for a reference-reading
+    /// `enclosing_match`.
+    borrow_ignored: bool,
 }
 
 /// `with_later_arms` asks for the changed and later arms' bodies, which only
@@ -3222,6 +3272,17 @@ fn enclosing_match(
     owner: &FunctionSummary,
     arm_line: usize,
     with_later_arms: bool,
+) -> Option<EnclosingMatch> {
+    enclosing_match_reading(owner, arm_line, with_later_arms, false)
+}
+
+/// `enclosing_match`; `reading_references` also admits a `*param` or
+/// `&param` scrutinee (#19663), which only the arm selector reads.
+fn enclosing_match_reading(
+    owner: &FunctionSummary,
+    arm_line: usize,
+    with_later_arms: bool,
+    reading_references: bool,
 ) -> Option<EnclosingMatch> {
     let relative = arm_line.checked_sub(owner.start_line)?;
     let masked = mask_comments_and_strings(&owner.body);
@@ -3261,6 +3322,7 @@ fn enclosing_match(
         || is_identifier(scrutinee) && !is_variant_name(scrutinee)
         || integer_scrutinee(scrutinee).is_some()
         || tuple_scrutinee::scrutinee_parameters(scrutinee).is_some()
+        || reading_references && reference_scrutinee::scrutinee_reference(scrutinee).is_some()
         || scrutinee.split_once('.').is_some_and(|(base, field)| {
             is_identifier(base) && !is_variant_name(base) && is_identifier(field)
         }))
@@ -3269,6 +3331,14 @@ fn enclosing_match(
     }
     let earlier_patterns = earlier_arm_patterns(&masked, &source, brace + 1, arm_offset)?;
     let close = matching_close_brace(&masked, brace);
+    let borrow_ignored = reading_references
+        && close
+            .and_then(|close| arms_with_bodies(&masked, &source, brace + 1, close))
+            .is_some_and(|arms| {
+                reference_scrutinee::patterns_ignore_borrow(
+                    arms.iter().map(|(pattern, _)| pattern.as_str()),
+                )
+            });
     let arms_from_changed = with_later_arms
         .then_some(close)
         .flatten()
@@ -3293,6 +3363,7 @@ fn enclosing_match(
         arms_from_changed,
         match_is_tail,
         result_remapped,
+        borrow_ignored,
     })
 }
 
@@ -3657,6 +3728,10 @@ struct ParameterDeclaration {
     type_name: Option<String>,
     /// Whether the type is written as a path (`other::Kind`).
     qualified: bool,
+    /// Whether the type is exactly `&T` / `&'a T` (#19663).
+    shared_reference: bool,
+    /// Whether the type does not start with `&` (#19663).
+    by_value: bool,
 }
 
 /// How `name` is declared in the owner's one-line signature: whether it is
@@ -3693,6 +3768,8 @@ fn parameter_declaration(owner: &FunctionSummary, name: &str) -> Option<Paramete
         mutable,
         type_name,
         qualified: base.contains("::"),
+        shared_reference: reference_scrutinee::is_shared_reference_type(ty),
+        by_value: reference_scrutinee::is_by_value_type(ty),
     })
 }
 

@@ -986,6 +986,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         super::admission::mark_helper_reach(source, &module.body, &mut snapshot.tests);
     }
     super::oracles::unittest_list::withhold_modified_oracles(&mut snapshot.tests);
+    super::bound_receiver_guard::attach_replacing_helpers(
+        written,
+        &module.body,
+        &mut snapshot.tests,
+    );
     collect_source_facts_from_statements(
         file,
         source,

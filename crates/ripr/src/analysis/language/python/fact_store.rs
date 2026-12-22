@@ -122,7 +122,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// a class-body function records whether every path of it returns `cls(...)`
 /// (#18811); `43` entries lack them, so a repair card for a method run on such
 /// a receiver would stay withheld.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "44";
+/// `45`: each test records the source of the same-module and same-class
+/// helpers it calls (`replacing_helpers`, #19495); `44` entries lack them, so
+/// a helper that replaces the owner method on its receiver is not read.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

@@ -308,3 +308,18 @@ fn line_comment_starts_name_only_actual_line_comments() {
     assert_eq!(tails, ["// one", "// two // still two", "// three"]);
     assert!(line_comment_starts("let a = b / c;").is_empty());
 }
+
+/// A fragment cut out of a larger text masks only when it leaves no string or
+/// block comment open: an unclosed opening would hide the rest of it (#19606).
+#[test]
+fn a_closed_fragment_masks_and_an_open_one_is_left_to_the_caller() {
+    let masked = mask_closed_fragment("(\"as\", x as u32).1").unwrap_or_default();
+    assert_eq!(masked.len(), "(\"as\", x as u32).1".len());
+    assert!(!masked.contains("\"as\""));
+    assert!(masked.contains("x as u32"));
+    assert!(mask_closed_fragment("/* as */ x as u32").is_some());
+    assert!(mask_closed_fragment("x as u32 // as").is_some());
+    assert!(mask_closed_fragment("/* , as").is_none());
+    assert!(mask_closed_fragment("\"as, x as u32").is_none());
+    assert!(mask_closed_fragment("r#\"as").is_none());
+}
