@@ -2003,6 +2003,11 @@ pub(super) fn python_repair_placement(
             Some(OwnerKind::Method | OwnerKind::ClassMethod)
         )
     });
+    // #19942: a test that builds a class whose method or construction is
+    // replaced where it is imported may never run the changed code.
+    if method_owner.is_some_and(|owner| owner.class_facts.replaced_at_import) {
+        return None;
+    }
     let error_path = matches!(repair_family, ProbeFamily::ErrorPath);
     repair_placement_from(
         class,

@@ -381,6 +381,14 @@ const ASSOC_GUARDED: &str = "    struct H;\n    impl H {\n        fn f(x: u32) {
 const MODULE_EXIT: &str =
     "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n";
 const MODULE_CHAIN_EXIT: &str = "    mod m {\n        pub fn inner() {\n            std::process::exit(0)\n        }\n        pub fn outer() {\n            inner();\n        }\n    }\n";
+/// #19988: an exiting helper reached through a nested inline module
+/// (`k::inner()` from `m::outer`), and a module renamed by `use m as mm;`.
+const NESTED_MODULE_EXIT: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n        }\n        pub fn outer() {\n            k::inner();\n        }\n    }\n";
+const RENAMED_MODULE_EXIT: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
+/// Controls: the nested module's other function is quiet, and the renamed
+/// module's called function is quiet.
+const NESTED_MODULE_QUIET: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n            pub fn quiet() {}\n        }\n        pub fn outer() {\n            k::quiet();\n        }\n    }\n";
+const RENAMED_MODULE_QUIET: &str = "    mod m {\n        pub fn f() {}\n        pub fn g() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
 const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
 const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
 const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
@@ -535,17 +543,6 @@ fn residual_refusals() -> Vec<Case> {
         after_halt("c: exit inside a struct literal", STRUCT_EXIT, "halt();"),
         after_halt("c: exit inside a cast", CAST_EXIT, "halt();"),
         after_halt("c: exit inside a binary operand", BINARY_EXIT, "halt();"),
-        // #19988: an eager macro's argument runs whenever the macro does.
-        after_halt(
-            "c: exit in a println argument",
-            "",
-            "println!(\"{}\", 1u32.max(::std::process::exit(0)));",
-        ),
-        after_halt(
-            "c: exit in a vec element",
-            "",
-            "let _v = vec![1u32, std::process::exit(0)];",
-        ),
         after_halt(
             "c: helper passed to Some map",
             MAPPED_EXIT,
@@ -557,6 +554,16 @@ fn residual_refusals() -> Vec<Case> {
             "c: helper reached through a module chain",
             MODULE_CHAIN_EXIT,
             "m::outer();",
+        ),
+        after_halt(
+            "c: helper reached through a nested module",
+            NESTED_MODULE_EXIT,
+            "m::outer();",
+        ),
+        after_halt(
+            "c: helper through a renamed module",
+            RENAMED_MODULE_EXIT,
+            "mm::f();",
         ),
         case_with_top(
             "c: helper imported from a sibling module",
@@ -587,6 +594,17 @@ fn residual_refusals() -> Vec<Case> {
             "d: closure return in a macro argument",
             MACRO_CLOSURE_RETURN,
             "halt();",
+        ),
+        // #19988: an eager macro's argument runs whenever the macro does.
+        after_halt(
+            "c: exit in a println argument",
+            "",
+            "println!(\"{}\", 1u32.max(::std::process::exit(0)));",
+        ),
+        after_halt(
+            "c: exit in a vec element",
+            "",
+            "let _v = vec![1u32, std::process::exit(0)];",
         ),
         after_halt(
             "d: move closure return in a macro argument",
@@ -772,19 +790,14 @@ fn residual_controls() -> Vec<Case> {
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
         after_halt(
-            "exit in an assertion message",
-            "",
-            "assert!(true, \"{}\", 1u32.max(std::process::exit(0)));",
+            "nested module helper that calls a quiet sibling",
+            NESTED_MODULE_QUIET,
+            "m::outer();",
         ),
         after_halt(
-            "exit on the right of a false && in a println argument",
-            "",
-            "let b = false;\n        println!(\"{}\", b && std::process::exit(0));",
-        ),
-        after_halt(
-            "exit in a branch of a println argument",
-            "",
-            "let b = false;\n        println!(\"{}\", if b { std::process::exit(0) } else { 1 });",
+            "quiet function of a renamed module",
+            RENAMED_MODULE_QUIET,
+            "mm::f();",
         ),
         after_halt(
             "function-pointer alias of a quiet helper",
@@ -805,6 +818,21 @@ fn residual_controls() -> Vec<Case> {
             "return in a macro argument leaves the helper",
             RETURN_IN_MACRO_BEFORE_EXIT,
             "halt(10);",
+        ),
+        after_halt(
+            "exit in an assertion message",
+            "",
+            "assert!(true, \"{}\", 1u32.max(std::process::exit(0)));",
+        ),
+        after_halt(
+            "exit on the right of a false && in a println argument",
+            "",
+            "let b = false;\n        println!(\"{}\", b && std::process::exit(0));",
+        ),
+        after_halt(
+            "exit in a branch of a println argument",
+            "",
+            "let b = false;\n        println!(\"{}\", if b { std::process::exit(0) } else { 1 });",
         ),
         control(
             "plain block with a quiet statement before the pins",
