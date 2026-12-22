@@ -1665,6 +1665,36 @@ impl ClosedChange {
         after_exit == before_exit && after != before && (pinned == after || pinned == before)
     }
 
+    /// RIPR-SPEC-0197 (#19534): the `f64` each version returns for `call`
+    /// (before, after) when both run on the call's literal arguments to the
+    /// same exit and each exit is a finite float literal; `None` is "no
+    /// evidence". Only the `&str` and integer-guard readings answer, and only
+    /// for an owner declared `-> f64`, the width their float literals are read
+    /// at. The decision a tolerance macro makes over the pair is
+    /// `tolerance_macro::fails`'s.
+    pub(super) fn guard_float_returns(&self, name: &str, call: &str) -> Option<(f64, f64)> {
+        if !self.after.opaque()
+            || self.after.returns.as_deref() != Some("f64")
+            || self.before.returns.as_deref() != Some("f64")
+        {
+            return None;
+        }
+        let arguments = self.after.call_arguments(call, name)?;
+        let (
+            (after_exit, Outcome::Lit(Lit::Float(after))),
+            (before_exit, Outcome::Lit(Lit::Float(before))),
+        ) = (
+            self.after.run_with_exit(&arguments)?,
+            self.before.run_with_exit(&arguments)?,
+        )
+        else {
+            return None;
+        };
+        (after_exit == before_exit)
+            .then_some((f64::from_bits(before), f64::from_bits(after)))
+            .filter(|(before, after)| before.is_finite() && after.is_finite())
+    }
+
     /// #19142: the one declared return type both versions share, when it is a
     /// bare fixed-width integer name (`u8`..`u64`, `i8`..`i64`).
     pub(super) fn fixed_width_return_type(&self) -> Option<&str> {
@@ -2550,6 +2580,8 @@ mod read_current_tests;
 #[cfg(test)]
 mod str_guard_tests;
 
+#[cfg(test)]
+mod float_guard_tests;
 #[cfg(test)]
 mod int_guard_tests;
 

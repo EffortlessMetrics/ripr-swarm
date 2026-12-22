@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript preview: tests registered through a local helper (`runTest(name, fn, { ... })` looping over its table inside `describe`) are read with their assertions when the call passes an imported function and a literal table with an entry. A file that registers every test this way no longer reports all of them as unindexed, which left each finding in it without a usable verdict (#19086).

@@ -63,6 +63,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// call.
     pub(in crate::analysis) owner_is_free_function: bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
+    /// of a test that the owner pin admits, already graded as the exact pin
+    /// they are read as. Everything else a tolerance call is stays unlisted.
+    pub(in crate::analysis) tolerance_pins: &'a dyn Fn(&TestSummary) -> Vec<OracleFact>,
     /// #9766: this exact assertion passed the fixture-receiver owner gate
     /// itself, not merely some other owner-pin route (chain entry, display,
     /// field projection, fallible check). Only this per-assertion fact may
@@ -281,6 +285,7 @@ fn reveal_evidence_closed_constant(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -344,6 +349,7 @@ fn reveal_evidence_with_exit(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -425,6 +431,7 @@ fn reveal_evidence_proximity_reach_pinning(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -4759,17 +4766,21 @@ fn analyze_related_assertions(
     // The paired old line must itself be an exact construction of the SAME
     // enum with a DIFFERENT variant. Whether a test's input reaches the
     // changed line is decided per test (`removed_exit_entered`).
-    let removed_variant_exit = matches!(probe.family, ProbeFamily::ErrorPath)
-        .then(|| {
-            let qualifier = error_construction_qualifier.as_deref()?;
-            let variant = error_construction_variant.as_deref()?;
-            let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
-            let mut segments = removed.rsplit("::");
-            let removed_variant = segments.next()?;
-            (segments.next()? == qualifier && removed_variant != variant)
-                .then(|| (qualifier.to_string(), removed_variant.to_string()))
-        })
-        .flatten();
+    // #20036: the same line's `return_value` probe reads the same swap.
+    let removed_variant_exit = matches!(
+        probe.family,
+        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+    )
+    .then(|| {
+        let qualifier = error_construction_qualifier.as_deref()?;
+        let variant = error_construction_variant.as_deref()?;
+        let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
+        let mut segments = removed.rsplit("::");
+        let removed_variant = segments.next()?;
+        (segments.next()? == qualifier && removed_variant != variant)
+            .then(|| (qualifier.to_string(), removed_variant.to_string()))
+    })
+    .flatten();
     let removed_variant_exit_payload = removed_variant_exit
         .as_ref()
         .zip(probe.before.as_deref())
@@ -5057,6 +5068,12 @@ fn analyze_related_assertions(
         } else {
             Vec::new()
         };
+        let tolerance_candidates: Vec<OracleFact> =
+            if matches!(probe.family, ProbeFamily::ReturnValue) {
+                (return_admission.tolerance_pins)(test)
+            } else {
+                Vec::new()
+            };
         // #14968: an unconditional literal-only assertion (`assert!(true)`
         // as a top-level statement) reads nothing, so it is never credited.
         // It still counts toward the single-assertion fallback (below), except
@@ -5104,9 +5121,12 @@ fn analyze_related_assertions(
             .filter(|assertion| !constant_only_assertion(assertion))
             .filter(|assertion| (return_admission.assertion_admitted)(test, assertion))
             .chain(claims_candidates.iter())
+            .chain(tolerance_candidates.iter())
             .collect();
         let refused_here = assertions.len()
-            != test.assertions.len().saturating_sub(literal_only) + claims_candidates.len();
+            != test.assertions.len().saturating_sub(literal_only)
+                + claims_candidates.len()
+                + tolerance_candidates.len();
         refused_context |= refused_here;
         if assertions.is_empty() {
             related.push(RelatedTest {
@@ -8253,7 +8273,15 @@ fn assertion_matches_probe_detail_with_literals(
         if matches!(family, ProbeFamily::ErrorPath) {
             return (variant_matches, variant_confirms);
         }
-        return (token_match || effect_literal_match, variant_confirms);
+        // #20036: a removed-variant pin at a swapped exit names no token of
+        // the new construction, so it matches the same line's `return_value`
+        // probe only through the selection the `error_path` probe reads.
+        let removed_exit_pin =
+            removed_variant_selected && matches!(family, ProbeFamily::ReturnValue);
+        return (
+            token_match || effect_literal_match || removed_exit_pin,
+            variant_confirms,
+        );
     }
     let family_match = oracle_matches_family(family, assertion);
     let matched = token_match
