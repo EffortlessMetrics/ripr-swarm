@@ -523,14 +523,24 @@ fn a_callback_that_uses_a_name_declared_in_the_test_or_its_file_is_unresolved() 
         inline("const parseStrict = () => lib()", "() => parseStrict('')"),
         Unresolved
     ));
-    // The promise before `.catch` counts too.
-    assert!(matches!(
-        inline(
-            "const pending = parse('')",
-            "pending.catch(() => parseStrict(''))"
-        ),
-        Unresolved
-    ));
+    // A handler that replaces the rejection of a local promise is all the
+    // assertion sees; one that lets it through is not.
+    let pending = "const pending = parse('')";
+    for (observed, missed) in [
+        ("pending.catch(() => parseStrict(''))", true),
+        ("pending.finally(() => { throw new TypeError('x') })", true),
+        ("pending.catch(() => run())", false),
+        ("pending.catch(e => { throw e })", false),
+        ("pending.catch(() => pending)", false),
+        ("pending.finally(() => parseStrict(''))", false),
+        ("pending.finally(() => { parseStrict('') })", false),
+    ] {
+        assert_eq!(
+            matches!(inline(pending, observed), ConfirmedMiss),
+            missed,
+            "{observed}"
+        );
+    }
     assert!(matches!(
         read_bad(&format!(
             "parse('a/b')\n{run}\nconst bad = () => run()\nassert.throws(bad, {{ message: 'x' }})"

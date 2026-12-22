@@ -108,12 +108,36 @@ fn read_callback_miss(
     is_import: &dyn Fn(&str) -> bool,
 ) -> PayloadCallReach {
     if inline_callback_expression_masked(masked).is_some()
-        && uses_only_imports_and_globals(masked_body, masked, is_import)
+        && uses_only_imports_and_globals(
+            masked_body,
+            without_replaced_promise(masked.trim()),
+            is_import,
+        )
     {
         PayloadCallReach::ConfirmedMiss
     } else {
         PayloadCallReach::Unresolved
     }
+}
+
+/// `masked` without the local promise whose rejection its handler replaces.
+/// The asserted error of `pending.catch(() => other())` is the handler's own,
+/// whatever `pending` was bound to. A `.finally(..)` handler replaces it only
+/// by throwing; otherwise the rejection of `pending` passes through.
+fn without_replaced_promise(masked: &str) -> &str {
+    let throws = |handler: &str| {
+        handler
+            .split_once('{')
+            .is_some_and(|(_, block)| block.trim_start().starts_with("throw "))
+    };
+    masked
+        .find('.')
+        .map(|dot| masked.split_at(dot))
+        .filter(|(receiver, call)| {
+            is_plain_identifier(receiver)
+                && (call.starts_with(".catch(") || (call.starts_with(".finally(") && throws(call)))
+        })
+        .map_or(masked, |(_, call)| call)
 }
 
 /// Keywords, literals and built-in globals a callback may use without leading
