@@ -3183,7 +3183,7 @@ fn mounted_parent_by_search(
             };
             children.sort();
             children.dedup();
-            if children.iter().any(|child| *child == target) {
+            if children.contains(&target) {
                 matches.push((candidate_path.clone(), declaration.scopes));
             }
         }
