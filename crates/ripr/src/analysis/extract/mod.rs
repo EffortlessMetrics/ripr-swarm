@@ -22,7 +22,7 @@ pub(crate) use literals::{extract_literal_facts, extract_literals};
 // `string_literal_spans` offsets index the unmasked text: a literal's
 // contents are `text[open + 1..close]`, escapes unprocessed (#7133).
 pub(crate) use mask::{
-    line_comment_starts, mask_comments_and_strings, mask_with_char_literals,
+    line_comment_starts, mask_closed_fragment, mask_comments_and_strings, mask_with_char_literals,
     mask_with_string_delimiter_quotes, rust_identity_spans, string_literal_spans,
 };
 pub(crate) use oracles::{

@@ -519,10 +519,11 @@ const CHECK_VALUE_OPTIONS: &[&str] = &[
     "--write-artifact",
     "--git-timeout",
     "--timeout",
+    "--color",
 ];
 
 /// Value-taking options whose values are enumerated names (never flag-shaped).
-const CHECK_ENUM_OPTIONS: &[&str] = &["--mode", "--format"];
+const CHECK_ENUM_OPTIONS: &[&str] = &["--mode", "--format", "--color"];
 
 /// `Some(all)` when `--help`/`-h` is a real flag among `args` (not an option's
 /// value). Help wins over every other argument, so it never fails on a later
@@ -959,6 +960,7 @@ fn check_inner(
     // or `--worktree`, a dirty tree is analyzed as a working tree.
     let mut committed_explicitly_provided = false;
     let mut legend_requested = false;
+    let mut color_choice: Option<crate::output::style::ColorChoice> = None;
     // #4535: the output selection that argv made, spelled as the user wrote
     // it, so a second selection that disagrees is refused by name instead of
     // silently winning.
@@ -1054,6 +1056,31 @@ fn check_inner(
             }
             // #10481: print the Evidence legend even after the first run.
             "--legend" => legend_requested = true,
+            "--color" => {
+                i += 1;
+                let value = expect_value(args, i, "--color")?;
+                // An empty value names the flag as the refusal token, like
+                // the other value flags; an empty unknown-value token would
+                // not validate against the CLI refusal schema.
+                if value.trim().is_empty() {
+                    return Err(crate::cli::usage_refusal::empty_value(
+                        "--color",
+                        "--color requires a value: auto, always, or never",
+                    ));
+                }
+                color_choice = Some(match value {
+                    "auto" => crate::output::style::ColorChoice::Auto,
+                    "always" => crate::output::style::ColorChoice::Always,
+                    "never" => crate::output::style::ColorChoice::Never,
+                    other => {
+                        return Err(crate::cli::suggest::unknown_value(
+                            "color",
+                            other,
+                            &["auto", "always", "never"],
+                        ));
+                    }
+                });
+            }
             "--committed" => {
                 // Not a scope provider: it picks how the default or explicit
                 // base is diffed, not what the base is.
@@ -1518,6 +1545,20 @@ fn check_inner(
     {
         eprintln!("{}", terminal_safe(warning));
     }
+    // #17531: the walk may also climb past a closer project of a language
+    // this root does not analyze; name it and its `--root` spelling.
+    if candidate_tree.is_none()
+        && let Some(start) = implicit_invocation.as_deref()
+        && let Ok(analysis_root) = std::fs::canonicalize(&input.root)
+        && let Some(note) = closer_project::skipped_closer_project_note(
+            start,
+            &analysis_root,
+            config.languages().enabled(),
+            closer_project::analyzes_at,
+        )
+    {
+        eprintln!("{}", terminal_safe(note));
+    }
     apply_to_check_input(&mut input, &config, explicit);
     // Post-config-merge snapshot: mode may now come from ripr.toml.
     envelope_input = input.clone();
@@ -1968,6 +2009,7 @@ fn check_inner(
                     )?
                     .with_rust_inventory(
                         report.corpus_key.as_ref(),
+                        report.portable_workspace_identity.as_deref(),
                         &report.analyzed_production_files,
                     );
                 analysis::cancellation::begin_cli_publication()?;
@@ -2109,9 +2151,29 @@ fn check_inner(
             },
         )
     };
+    let pr_target = (!base_explicitly_provided
+        && !input_diff_file_is_some
+        && candidate_tree.is_none()
+        && !format.is_repo_scope())
+    .then(|| super::check_pr_target::ci_review_target(|name| std::env::var(name).ok()))
+    .flatten();
     let mut output = match output_result {
         Ok(output) => output,
         Err(err) => {
+            // #17756/#18115: in a CI review job, name the branch it merges into.
+            let err = match (err, pr_target.as_ref()) {
+                (
+                    crate::core_error::CoreError::CheckFailure {
+                        kind: crate::core_error::CheckFailureKind::BaseUnresolvable,
+                        detail,
+                    },
+                    Some(target),
+                ) => crate::core_error::CoreError::base_unresolvable(format!(
+                    "{detail}{}",
+                    super::check_pr_target::unresolved_default_base_hint(target)
+                )),
+                (err, _) => err,
+            };
             // The requested source selection the CLI established; the
             // analysis effort mode rides separately in the projection and is
             // never confused with it.
@@ -2211,16 +2273,32 @@ fn check_inner(
                 .as_ref()
                 .is_some_and(|outcome| outcome.counts.changed_file_count > 0)
         {
-            for message in disclosures {
+            for message in last_commit_fallback_notes(disclosures) {
                 eprintln!("{message}");
             }
-            eprintln!(
-                "ripr: analyzed the last commit (--base HEAD~1). Pass --base to choose another range."
-            );
             output = retried;
             // Drill-in, stub and repair routes rebuild their commands from
             // this input; keep them on the range that was actually shown.
             limited_check_input.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
+        }
+    }
+    // #17756/#18115: a CI review job whose default base is not the branch it
+    // merges into. The base is unchanged; stderr names the `--base` to use.
+    if let (Some(target), Some(base)) = (pr_target.as_ref(), output.base.as_deref())
+        && base != app::diff_source::LAST_COMMIT_BASE
+    {
+        let root = &limited_check_input.root;
+        let timeout = limited_check_input.git_timeout;
+        let target_ref = format!("origin/{}", target.branch);
+        let target_fetched =
+            analysis::resolve_base_commit(root, Some(&target_ref), timeout).is_some();
+        // Only a clone that tracks `origin` can be on the wrong remote
+        // branch; a local-only repository keeps its own default.
+        if (target_fetched || base.starts_with("origin/"))
+            && let Some(note) =
+                super::check_pr_target::default_base_mismatch_note(target, base, target_fetched)
+        {
+            eprintln!("{}", terminal_safe(note));
         }
     }
     // The findings formats apply suppression only through the explicit flag.
@@ -2274,6 +2352,29 @@ fn check_inner(
             )
         })?;
     }
+    // #17771: say where a configured base came from. Only when the run
+    // actually used `analysis.base_ref` (no explicit --base/--diff and the
+    // resolved base is the configured ref); stderr only, so stdout and
+    // machine formats are unchanged.
+    if !quiet
+        && !base_explicitly_provided
+        && !input_diff_file_is_some
+        && candidate_tree.is_none()
+        && !format.is_repo_scope()
+        && let Some(base) = output.base.as_deref()
+        && crate::config::configured_base_ref(&limited_check_input.root)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(base)
+    {
+        eprintln!(
+            "{}",
+            terminal_safe(format!(
+                "ripr: base `{base}` (from analysis.base_ref in ripr.toml). Pass `--base <ref>` to compare against another ref."
+            ))
+        );
+    }
     // RIPR-SPEC-0083: disclose when no scope was provided and the result is empty.
     // #4012: gate on what was actually analyzed, not on what was typed. A
     // resolved default branch that analyzed changed files is a real
@@ -2320,28 +2421,33 @@ fn check_inner(
         }
     }
     // #16956: an empty diff at a nested root hides edits made elsewhere in the
-    // same repository. Computed once here; the human render formats it in its
-    // next action, other formats get the same fact as one stderr note. Only a
-    // default-scope run gets it: the suggested `ripr check --root <top>` keeps
-    // the default source and base, so after an explicit --base, --worktree,
-    // --committed or --path it would analyze a different file set.
-    if output.findings.is_empty()
-        && !scope_explicitly_provided
+    // same repository. #17537: a root with findings still leaves those edits
+    // out of the result, so it gets the same fact worded as a partial scope.
+    // Computed once here; the human render formats it (next action when the
+    // root is unchanged, scope note otherwise), other formats get the same fact
+    // as one stderr note. Only a default-scope run gets it: the suggested
+    // `ripr check --root <top> --base <base>` keeps the default source and this
+    // run's base, so after an explicit --base, --worktree, --committed or
+    // --path it would analyze a different file set.
+    if !scope_explicitly_provided
         && !committed_explicitly_provided
         && !file_scope_provided
-        && !analyzed_changed_files
         && !input_diff_file_is_some
         && candidate_tree.is_none()
         && !format.is_repo_scope()
     {
+        let root_has_changes = !output.findings.is_empty() || analyzed_changed_files;
         output.outside_root_changes = crate::git::outside_root_changes(
             &limited_check_input.root,
             output.base.as_deref(),
             limited_check_input.git_timeout,
-        );
-        if !matches!(format, OutputFormat::Human)
-            && let Some(changes) = output.outside_root_changes.as_ref()
-        {
+        )
+        .map(|changes| changes.with_root_changes(root_has_changes));
+        // The human render prints the unchanged-root case in its next action;
+        // both human renders print the partial-scope case as a scope note.
+        let rendered_on_stdout = matches!(format, OutputFormat::Human)
+            || (root_has_changes && matches!(format, OutputFormat::HumanFull));
+        if !rendered_on_stdout && let Some(changes) = output.outside_root_changes.as_ref() {
             eprintln!("{}", terminal_safe(changes.note()));
         }
     }
@@ -2589,7 +2695,30 @@ fn check_inner(
             err,
         )
     })?;
-    write_stdout_chunked(&rendered)
+    // Presentation-only styling for the human surface, applied after the
+    // report's terminal escaping so trusted structural tokens can carry
+    // ANSI while repository text stays escaped. Machine formats and the
+    // first-run legend accounting below read the unstylized render.
+    let rendered_for_write;
+    let rendered = if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
+        use std::io::IsTerminal as _;
+        // Precedence: the --color flag wins over RIPR_COLOR; NO_COLOR
+        // suppresses styling under every choice (ADR 0029).
+        let choice = color_choice.unwrap_or_else(|| {
+            std::env::var("RIPR_COLOR")
+                .map(|value| crate::output::style::ColorChoice::parse(&value))
+                .unwrap_or_default()
+        });
+        let enabled = choice.enabled(
+            std::io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").is_some(),
+        );
+        rendered_for_write = crate::output::style::style_human_report(&rendered, enabled);
+        rendered_for_write.as_str()
+    } else {
+        rendered.as_str()
+    };
+    write_stdout_chunked(rendered)
         .inspect_err(|err| {
             if let Some(sink) = &progress
                 && crate::cli::is_closed_stdout_error(err)
@@ -2758,6 +2887,25 @@ fn render_check_gap_ledger_badge(
     format: &OutputFormat,
     config: &RiprConfig,
 ) -> Result<String, String> {
+    // #19227: refuse a FIFO, device or socket before the read below opens it.
+    // Only for the badge formats, so a non-badge format keeps its own refusal.
+    if matches!(
+        format,
+        OutputFormat::RepoBadgeJson
+            | OutputFormat::RepoBadgeShields
+            | OutputFormat::RepoBadgePlusJson
+            | OutputFormat::RepoBadgePlusShields
+    ) {
+        // A missing or unreadable path falls through to the read, which names it.
+        if crate::bounded_input::refuse_non_regular_input(gap_ledger)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::InvalidInput)
+        {
+            return Err(format!(
+                "failed to read gap ledger {}: it is not a regular file (FIFO, device or socket); pass a regular file to `--gap-ledger`",
+                gap_ledger.display()
+            ));
+        }
+    }
     let (kind, shields) = match format {
         OutputFormat::RepoBadgeJson => (output::badge::BadgeKind::Ripr, false),
         OutputFormat::RepoBadgeShields => (output::badge::BadgeKind::Ripr, true),
@@ -2770,7 +2918,7 @@ fn render_check_gap_ledger_badge(
         }
     };
     let text = crate::bounded_input::read_artifact_text(gap_ledger)
-        .map_err(|err| format!("failed to read gap ledger {}: {err}; check the path passed to `--gap-ledger` exists and you can read it", gap_ledger.display()))?;
+        .map_err(|err| format!("failed to read gap ledger {}: {}; check the path passed to `--gap-ledger` exists and you can read it", gap_ledger.display(), crate::bounded_input::read_failure_detail(&err)))?;
     let policy = output::badge::BadgePolicy {
         suppressions_path: config.suppressions().display_path(),
         ..output::badge::BadgePolicy::default()
@@ -2813,6 +2961,44 @@ pub(super) fn gap_check_findings_snapshot(
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
+
+/// #16960: stderr notes for an adopted clean-tree `--base HEAD~1` fallback.
+/// When the last commit contained only non-source or unanalyzed files, its
+/// buffered disclosure already says nothing was analyzed; printing
+/// `"analyzed the last commit"` right after it contradicts that line. State
+/// one coherent outcome instead.
+fn last_commit_fallback_notes(disclosures: Vec<String>) -> Vec<String> {
+    let nothing_analyzed = disclosures.iter().any(|message| {
+        message.contains("Nothing was analyzed")
+            || message.contains("were not analyzed")
+            || message.contains("no analyzable ")
+    });
+    if !nothing_analyzed {
+        let mut notes = disclosures;
+        notes.push(
+            "ripr: analyzed the last commit (--base HEAD~1). Pass --base to choose another range."
+                .to_string(),
+        );
+        return notes;
+    }
+    if disclosures.len() == 1
+        && let Some(body) = disclosures[0].strip_prefix("ripr: ")
+    {
+        return vec![format!(
+            "ripr: checked the last commit (--base HEAD~1) because the working tree is clean: {body} Pass --base to choose another range."
+        )];
+    }
+    let mut notes = Vec::with_capacity(disclosures.len() + 1);
+    notes.push(
+        "ripr: checked the last commit (--base HEAD~1) because the working tree is clean. Pass --base to choose another range."
+            .to_string(),
+    );
+    notes.extend(disclosures);
+    notes
+}
+
+#[path = "check_closer_project.rs"]
+mod closer_project;
 
 #[cfg(test)]
 #[path = "check_argv_refusal_tests.rs"]

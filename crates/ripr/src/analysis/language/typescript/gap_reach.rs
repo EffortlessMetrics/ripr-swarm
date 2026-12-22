@@ -75,7 +75,8 @@ impl<'a> GapReach<'a> {
         root: &Path,
         cross_language_consumer: bool,
     ) -> Self {
-        let package_json = super::bounded_read::read_config_capped(&root.join("package.json")).ok();
+        let package_json =
+            super::bounded_read::read_config_capped(root, &root.join("package.json")).ok();
         let package_names = package_json
             .as_deref()
             .map(package_json_name)
@@ -324,6 +325,30 @@ impl ConfigHiding {
     }
 }
 
+/// Whether some config in the workspace can load a different module for an
+/// import written in `file` (relative to `root`). An affirmative claim about
+/// what a test receives through an import must not survive this (#11034).
+pub(super) fn import_may_be_remapped(
+    root: &Path,
+    alias_map: Option<&TsAliasMap>,
+    file: &Path,
+) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    let file = file.to_string_lossy().replace('\\', "/");
+    hiding.everywhere
+        || hiding.dirs.iter().any(|dir| {
+            file.strip_prefix(dir.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+}
+
+/// A positive module-identity proof cannot rely on a spelling when a runner
+/// or package config can redirect that spelling.
+pub(super) fn has_hidden_resolution(root: &Path, alias_map: Option<&TsAliasMap>) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    hiding.everywhere || !hiding.dirs.is_empty()
+}
+
 /// Config that lets a bare or relative specifier resolve somewhere the import
 /// scan cannot see. Checked over every `tsconfig*` / `jsconfig*` / `package.json`
 /// within a few levels of the root, since a package-level config is not loaded
@@ -369,7 +394,7 @@ fn resolution_config_hides_imports(root: &Path, alias_map: Option<&TsAliasMap>) 
             if visited > 200 {
                 return ConfigHiding::everywhere();
             }
-            let Ok(text) = super::bounded_read::read_config_capped(&path) else {
+            let Ok(text) = super::bounded_read::read_config_capped(root, &path) else {
                 return ConfigHiding::everywhere();
             };
             if ALWAYS.iter().any(|marker| text.contains(marker)) || mentions_alias_key(&text) {
@@ -412,7 +437,7 @@ fn resolution_config_hides_imports(root: &Path, alias_map: Option<&TsAliasMap>) 
                         _ => {}
                     }
                 }
-                resolves |= extends_may_remap(&config, &dir)
+                resolves |= extends_may_remap(&config, root, &dir)
                     || references_leave_the_scan(&config, &dir, root);
                 // Only the config the alias map was compiled from, and the
                 // bases it followed, are visible. A sibling such as
@@ -466,8 +491,8 @@ fn declares_resolution_remap(config: &serde_json::Value) -> bool {
     false
 }
 
-fn read_tsconfig(path: &Path) -> Option<serde_json::Value> {
-    let text = super::bounded_read::read_config_capped(path).ok()?;
+fn read_tsconfig(root: &Path, path: &Path) -> Option<serde_json::Value> {
+    let text = super::bounded_read::read_config_capped(root, path).ok()?;
     let normalized = super::tsconfig::strip_jsonc(&text).ok()?;
     serde_json::from_str(&normalized).ok()
 }
@@ -489,7 +514,7 @@ fn extends_specifiers(config: &serde_json::Value) -> Option<Vec<&str>> {
 /// A package base config (`@scope/tsconfig`) can carry `paths`, so it keeps
 /// the gap; a workspace-relative chain is followed and only a chain that
 /// declares `paths`, `baseUrl` or `rootDirs`, or cannot be read, does.
-fn extends_may_remap(config: &serde_json::Value, dir: &Path) -> bool {
+fn extends_may_remap(config: &serde_json::Value, root: &Path, dir: &Path) -> bool {
     const MAX_CHAIN: usize = 8;
     let mut pending: Vec<(serde_json::Value, std::path::PathBuf, usize)> =
         vec![(config.clone(), dir.to_path_buf(), 0)];
@@ -505,10 +530,13 @@ fn extends_may_remap(config: &serde_json::Value, dir: &Path) -> bool {
             let mut with_json = base.clone().into_os_string();
             with_json.push(".json");
             let with_json = std::path::PathBuf::from(with_json);
-            let Some(path) = [base, with_json].into_iter().find(|path| path.is_file()) else {
+            let Some(path) = [base, with_json]
+                .into_iter()
+                .find(|path| super::bounded_read::config_regular_file_present(root, path))
+            else {
                 return true;
             };
-            let Some(parsed) = read_tsconfig(&path) else {
+            let Some(parsed) = read_tsconfig(root, &path) else {
                 return true;
             };
             if declares_resolution_remap(&parsed) {

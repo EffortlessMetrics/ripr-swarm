@@ -1,0 +1,7 @@
+diff --git a/libs/a/liba/mathx.py b/libs/a/liba/mathx.py
+--- a/libs/a/liba/mathx.py
++++ b/libs/a/liba/mathx.py
+@@ -1,2 +1,2 @@
+ def f(x):
+-    return x > 18
++    return x >= 18

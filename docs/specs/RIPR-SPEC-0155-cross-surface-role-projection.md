@@ -90,10 +90,10 @@ carry-over pin; `analysis/workspace/select.rs` role pin.
 
 ## Implementation Mapping
 
-- `lsp/diagnostics.rs` — converged partition + context construction.
-- `analysis/workspace/classify.rs` — predicate retired; package-root
+- `crates/ripr/src/lsp/diagnostics.rs` — converged partition + context construction.
+- `crates/ripr/src/analysis/workspace/classify.rs` — predicate retired; package-root
   helpers remain.
-- `analysis/seam_inventory.rs` — test-path consumers converged.
+- `crates/ripr/src/analysis/seam_inventory.rs` — test-path consumers converged.
 
 ## Metrics
 
