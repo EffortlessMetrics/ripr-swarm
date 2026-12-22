@@ -48,7 +48,7 @@ const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
 index 0000000..1111111 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -28,7 +28,7 @@ impl fmt::Display for Version {
+@@ -26,7 +26,7 @@ impl fmt::Display for Version {
              write!(formatter, \"{}{}\", self.major, self.pre)
          } else {
              let len = digits(self.major)
@@ -112,6 +112,21 @@ fn changed_line_finding(repo: &TempRepo) -> Result<ripr::Finding, String> {
         .into_iter()
         .find(|finding| finding.probe.expression.contains("self.pre.len()"))
         .ok_or_else(|| "premise: the changed line yields a finding".to_string())
+        .and_then(|finding| {
+            // The hunk must place the probe on the changed source line.
+            let changed_line = LIB
+                .lines()
+                .position(|line| line.trim() == "- self.pre.len();")
+                .map(|index| index + 1);
+            if Some(finding.probe.location.line) == changed_line {
+                Ok(finding)
+            } else {
+                Err(format!(
+                    "premise: probe on line {} but the change is on line {changed_line:?}",
+                    finding.probe.location.line
+                ))
+            }
+        })
 }
 
 #[test]
