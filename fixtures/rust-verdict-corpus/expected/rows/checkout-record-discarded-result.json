@@ -15,7 +15,7 @@
     "infection_unknown"
   ],
   "stop_reasons": [
-    "static_probe_unknown"
+    "infection_evidence_unknown"
   ],
   "outcome": "abstained",
   "contradictions": [],
