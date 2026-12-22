@@ -381,6 +381,16 @@ const ASSOC_GUARDED: &str = "    struct H;\n    impl H {\n        fn f(x: u32) {
 const MODULE_EXIT: &str =
     "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n";
 const MODULE_CHAIN_EXIT: &str = "    mod m {\n        pub fn inner() {\n            std::process::exit(0)\n        }\n        pub fn outer() {\n            inner();\n        }\n    }\n";
+/// #19988: a helper whose every path exits or calls itself again; controls
+/// return on one path, yield a value on one path, call a quiet free function
+/// of the method's name from an `impl`, or call a nested item of their own
+/// name.
+const RECURSIVE_EXIT: &str = "    fn halt(n: u32) {\n        if n == 0 {\n            std::process::exit(0)\n        } else {\n            halt(n - 1)\n        }\n    }\n";
+const RECURSIVE_RETURN: &str = "    fn halt(n: u32) {\n        if n == 0 {\n            return;\n        }\n        halt(n - 1)\n    }\n";
+const RECURSIVE_VALUE: &str =
+    "    fn halt(n: u32) -> u32 {\n        if n == 0 { 1 } else { halt(n - 1) }\n    }\n";
+const IMPL_CALLS_FREE_NAMESAKE: &str = "    fn halt() {}\n    struct H;\n    impl H {\n        fn halt() {\n            halt()\n        }\n    }\n";
+const SHADOWED_RECURSION: &str = "    fn halt(n: u32) {\n        fn halt(_: u32) {}\n        if n == 0 {\n            std::process::exit(0)\n        } else {\n            halt(n)\n        }\n    }\n";
 const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
 const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
 const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
@@ -541,6 +551,11 @@ fn residual_refusals() -> Vec<Case> {
             "Some(1).map(f);",
         ),
         after_halt("c: associated function helper", ASSOC_EXIT, "H::f();"),
+        after_halt(
+            "c: helper that exits or recurses",
+            RECURSIVE_EXIT,
+            "halt(3);",
+        ),
         after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
         after_halt(
             "c: helper reached through a module chain",
@@ -760,6 +775,26 @@ fn residual_controls() -> Vec<Case> {
             "H::f(0);",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
+        after_halt(
+            "recursive helper that returns",
+            RECURSIVE_RETURN,
+            "halt(3);",
+        ),
+        after_halt(
+            "recursive helper that yields a value",
+            RECURSIVE_VALUE,
+            "halt(3);",
+        ),
+        after_halt(
+            "impl function calling its free namesake",
+            IMPL_CALLS_FREE_NAMESAKE,
+            "H::halt();",
+        ),
+        after_halt(
+            "recursion shadowed by a nested item",
+            SHADOWED_RECURSION,
+            "halt(3);",
+        ),
         after_halt(
             "function-pointer alias of a quiet helper",
             QUIET,

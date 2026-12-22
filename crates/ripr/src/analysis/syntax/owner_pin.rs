@@ -6240,6 +6240,33 @@ fn calls_qualified_exiting_helper(
     })
 }
 
+/// #19988: whether a bare call of `name` inside `function` (declared in
+/// `scope`) calls `function` itself: `scope` is not an `impl` or `trait`
+/// item list, and no item or binding inside the body reuses the name.
+fn recursion_names_itself(scope: &SyntaxNode, name: &str, function: &ast::Fn) -> bool {
+    if scope.kind() == SyntaxKind::ASSOC_ITEM_LIST {
+        return false;
+    }
+    let Some(body) = function.body() else {
+        return false;
+    };
+    let shadowed = body.syntax().descendants().any(|node| {
+        ast::Fn::cast(node.clone())
+            .and_then(|inner| inner.name())
+            .or_else(|| ast::IdentPat::cast(node.clone()).and_then(|binding| binding.name()))
+            .is_some_and(|declared| unraw(declared.text()) == name)
+    });
+    let parameter_shadows = function.param_list().is_some_and(|parameters| {
+        parameters
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter_map(|binding| binding.name())
+            .any(|declared| unraw(declared.text()) == name)
+    });
+    !shadowed && !parameter_shadows
+}
+
 thread_local! {
     /// The exiting functions of the last parse tree scanned on this thread.
     static EXITING_MEMO: std::cell::RefCell<Option<(SyntaxNode, ExitingFunctions)>> =
@@ -6347,8 +6374,20 @@ impl StdProcessNames {
         loop {
             let mut grew = false;
             for (scope, name, function) in &functions {
-                let known = exiting.get(scope).cloned().unwrap_or_default();
-                if known.contains(name) || !self.exits_at_top_level(function, &known) {
+                let mut known = exiting.get(scope).cloned().unwrap_or_default();
+                if known.contains(name) {
+                    continue;
+                }
+                // #19988: a free function whose every path exits or calls
+                // itself again never returns normally, so its own name counts
+                // as exiting while its body is read. A bare call inside an
+                // `impl` or `trait` names a free function, not the method,
+                // and a nested item of the same name shadows it, so neither
+                // is read as recursion.
+                if recursion_names_itself(scope, name, function) {
+                    known.insert(name.clone());
+                }
+                if !self.exits_at_top_level(function, &known) {
                     continue;
                 }
                 exiting
