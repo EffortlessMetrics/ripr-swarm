@@ -74,6 +74,76 @@ pub(super) fn helper_parameter_bound_to_literals(
         })
 }
 
+/// The one same-file helper that holds `assertion` and that `test_body`
+/// calls: its body text and, for every parameter, the argument every call
+/// in the test passes at that parameter's position. `None` when there is
+/// not exactly one such helper with one body, when a parameter cannot be
+/// placed or is named outside the assertion, or when a call has a
+/// different arity (#20024).
+pub(super) fn same_file_helper_parameters(
+    assertion: &str,
+    test_body: &str,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> Option<(String, Vec<(String, Vec<String>)>)> {
+    let assertion = assertion.trim();
+    if assertion.is_empty() {
+        return None;
+    }
+    let masked_test = mask_comments_and_strings(test_body);
+    if masked_test.len() != test_body.len() {
+        return None;
+    }
+    let mut holders = Vec::new();
+    for name in free_call_names(&masked_test) {
+        let bodies = callee_bodies(&name);
+        if bodies.iter().any(|body| body.contains(assertion)) {
+            holders.push((name, bodies));
+        }
+    }
+    let [(helper, bodies)] = holders.as_slice() else {
+        return None;
+    };
+    let [body] = bodies.as_slice() else {
+        return None;
+    };
+    let masked = mask_comments_and_strings(body);
+    let signature = format!("fn {helper}");
+    let at = masked.find(&signature)? + signature.len();
+    let open = at + masked[at..].find('(')?;
+    if !masked[at..open].trim().is_empty() && !masked[at..open].trim().starts_with('<') {
+        return None;
+    }
+    let close = matching_parenthesis(&masked, open)?;
+    let mut slots = split_top_level(&masked[open + 1..close]);
+    if slots.last().is_some_and(|slot| slot.trim().is_empty()) {
+        slots.pop();
+    }
+    let calls = free_call_arguments(test_body, &masked_test, helper)?;
+    if calls.is_empty() {
+        return None;
+    }
+    let mut parameters = Vec::with_capacity(slots.len());
+    for slot in &slots {
+        let (pattern, _) = slot.split_once(':')?;
+        let pattern = pattern.trim();
+        let name = pattern.strip_prefix("mut ").map_or(pattern, str::trim);
+        if bare_identifier(name) != Some(name) {
+            return None;
+        }
+        let (position, count) = parameter_position(body, assertion, helper, name)?;
+        let arguments = calls
+            .iter()
+            .map(|arguments| {
+                (arguments.len() == count)
+                    .then(|| arguments.get(position).cloned())
+                    .flatten()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        parameters.push((name.to_string(), arguments));
+    }
+    Some((body.clone(), parameters))
+}
+
 /// The identifier `operand` names, after leading `&`, `*` and `mut`.
 fn bare_identifier(operand: &str) -> Option<&str> {
     let mut rest = operand.trim();
