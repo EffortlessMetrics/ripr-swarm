@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_rebound_owner_class_receiver (3)
+
+Reason:
+RIPR-SPEC-0238: a method repair target needs a receiver bound to the owner's class (#11058); also refreshes the output to main's current render
+
+Command:
+`cargo xtask goldens bless python_rebound_owner_class_receiver --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

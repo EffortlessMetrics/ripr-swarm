@@ -218,7 +218,8 @@ edit keeps the value's type:
   another of them, or one comparison operator among `<`, `<=`, `>`, `>=`,
   `==`, `!=`, `===`, `!==` swapped for another of them. `+` does not
   qualify: it also concatenates strings. A number or a quoted literal
-  alone between `[` and `]` does not qualify either: it selects another
+  alone between `[` and `]` or as the sole numeric argument to `.at(..)`
+  (including `?.at(..)`) does not qualify either: it selects another
   element or property, whose type the line does not show; or
 - the change replaces lines one for one, the old and new changed lines
   are each one whole `key: value,` property, `return value;` statement or

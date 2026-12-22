@@ -175,3 +175,37 @@ fn given_statements_after_the_exit_in_the_taken_arm_then_they_are_not_read() {
     });
     assert_eq!(exact, 0, "{:?}", test.map(|test| &test.assertions));
 }
+
+/// The early exit recorded on the named test of `source` (#19498).
+fn taken_exit_of(source: &str, test: &str) -> Option<super::TakenExit> {
+    extract_tests(Path::new("tests/test_sizes.py"), source)
+        .into_iter()
+        .find(|candidate| candidate.name == test)
+        .and_then(|found| found.taken_exit)
+}
+
+#[test]
+fn given_a_taken_exit_that_hides_an_assertion_then_the_test_names_its_line_and_condition() {
+    assert_eq!(
+        taken_exit_of(&unittest_class("enabled = False", GATED), "test_one"),
+        Some(super::TakenExit {
+            line: 10,
+            condition: "not self.enabled".to_string(),
+        })
+    );
+    // The untaken exit and a condition the source cannot settle name none.
+    assert_eq!(
+        taken_exit_of(&unittest_class("enabled = True", GATED), "test_one"),
+        None
+    );
+    assert_eq!(
+        taken_exit_of(&unittest_class("enabled = flag()", GATED), "test_one"),
+        None
+    );
+    // A taken exit with every assertion before it hides nothing.
+    let before = "        self.assertEqual(size(1), \"1 Byte\")\n        if not self.enabled:\n            return\n        print(size(2))\n";
+    assert_eq!(
+        taken_exit_of(&unittest_class("enabled = False", before), "test_one"),
+        None
+    );
+}
