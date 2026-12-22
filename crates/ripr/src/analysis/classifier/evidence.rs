@@ -5,14 +5,15 @@ use crate::analysis::classify::{
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, OwnerInputs, OwnerPinSyntax,
     OwnerReturnPin, ProbeContext, PropagationWitnessV1, RecordFieldLine, ReturnOracleAdmission,
     TransitiveReachIndex, WrapperEntryPairing, activation_and_boundary_input,
-    assertion_compares_hand_built_field, assertion_observes_collection_argument,
-    assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
-    body_contains_owner_call, bool_field_assertion, call_parameter_names,
-    call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
-    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
-    confidence_score, constructor_starts_empty, contains_as_whole_word,
-    current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
-    error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
+    adaptor_tail_return_pairing_probe, assertion_compares_hand_built_field,
+    assertion_observes_collection_argument, assertion_observes_scope_end, assertion_out_parameter,
+    assertion_pins_pushed_collection_count, body_contains_owner_call, bool_field_assertion,
+    call_parameter_names, call_text_may_call_free_function, callee_is_unique,
+    chain_entry_pin_admits, chain_forwards_to_observed_hops,
+    chain_passes_effect_target_to_observed_hops, classify, confidence_score,
+    constructor_starts_empty, contains_as_whole_word, current_path_witness_with_operators,
+    diff_flow_sinks, direct_collection_mutation_receiver, error_path_arm_probe,
+    expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
@@ -1988,7 +1989,11 @@ impl ClassifiedProbeEvidence {
             .owner_fn
             .zip(context.owner_sole_change.as_deref())
             .filter(|_| {
-                context.workspace_complete && matches!(context.probe.family, ProbeFamily::ErrorPath)
+                context.workspace_complete
+                    && matches!(
+                        context.probe.family,
+                        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+                    )
             })
             .and_then(|(owner, old_line)| {
                 removed_exit_guard(context.probe, owner, old_line, context.index)
@@ -2534,8 +2539,11 @@ impl ClassifiedProbeEvidence {
             });
         // #12110: an exact pin of the removed variant discriminates the
         // change, so the new variant's missing exact assertion is obsolete.
-        if matches!(context.probe.family, ProbeFamily::ErrorPath)
-            && reveal.removed_variant_pin_credited
+        // #20036: the same line's `return_value` probe reads the same pin.
+        if matches!(
+            context.probe.family,
+            ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+        ) && reveal.removed_variant_pin_credited
         {
             activation.missing_discriminators.retain(|fact| {
                 fact.flow_sink
@@ -2610,11 +2618,25 @@ impl ClassifiedProbeEvidence {
                 view.family = ProbeFamily::Predicate;
                 view
             });
+        // #17961: a `return_value` probe on the whole adaptor tail
+        // (`v.iter().filter(|x| **x > 18).count()`) is the closure
+        // comparison's tail twin, so it pairs exactly as the predicate
+        // does: the exact return pin alone cannot tell `>` from `>=`
+        // when no pinned element sits on the boundary.
+        let adaptor_return_pairing = matches!(context.probe.family, ProbeFamily::ReturnValue)
+            .then(|| {
+                context
+                    .owner_fn
+                    .and_then(|owner| adaptor_tail_return_pairing_probe(context.probe, owner))
+            })
+            .flatten();
         let pairing_probe = returned_comparison_pairing
             .as_ref()
+            .or(adaptor_return_pairing.as_ref())
             .unwrap_or(context.probe);
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
-            || returned_comparison_pairing.is_some())
+            || returned_comparison_pairing.is_some()
+            || adaptor_return_pairing.is_some())
             && infect.state == StageState::Yes
             && discriminate.state == StageState::Yes
             && !guard_side_flip_paired

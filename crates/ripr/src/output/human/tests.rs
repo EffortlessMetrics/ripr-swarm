@@ -11058,3 +11058,38 @@ fn explicit_empty_range_puts_the_untracked_repair_under_start_here_once() -> Res
     );
     Ok(())
 }
+
+/// #18905: a reach-family static limitation carries the route-specific
+/// `Next:`, so the generic `transitive_reach_unresolved` line is not printed
+/// above it. A limitation of another family, and no limitation at all, keep
+/// the generic line.
+#[test]
+fn reach_limitation_replaces_the_generic_reach_next_step() {
+    use crate::domain::{StaticLimitKind, StopReason};
+    let generic = format!(
+        "    Next: {}\n",
+        StopReason::TransitiveReachUnresolved.next_step()
+    );
+    let mut finding = sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.stop_reasons = vec![StopReason::TransitiveReachUnresolved];
+    for kind in [
+        StaticLimitKind::PythonTransitiveReachUnresolved,
+        StaticLimitKind::RustTransitiveReachUnresolved,
+        StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+    ] {
+        finding.static_limit_kind = Some(kind);
+        let rendered = render_finding(&finding);
+        assert!(
+            rendered.contains("(transitive_reach_unresolved)\n"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains(&generic), "{kind:?}: {rendered}");
+    }
+    finding.static_limit_kind = Some(StaticLimitKind::MissingImportGraph);
+    let other = render_finding(&finding);
+    assert!(other.contains(&generic), "{other}");
+    finding.static_limit_kind = None;
+    let plain = render_finding(&finding);
+    assert!(plain.contains(&generic), "{plain}");
+}
