@@ -565,8 +565,7 @@ pub(crate) struct GapItem {
     static_limit_reason: Option<String>,
     /// The producer limit's next step when the finding's missing lines record
     /// a Python cause the human section also reads (`python_static_limit_guidance`,
-    /// #18099, #19934); otherwise the kind's own language step applies
-    /// (`static_limit_recovery`).
+    /// #19934); otherwise the kind's own language step applies.
     static_limit_specific_recovery: Option<&'static str>,
     /// Whether the finding's probe family is `predicate`, captured for the
     /// terminal-static-limit marker (#11622).
@@ -764,9 +763,7 @@ impl GapItem {
                 .static_limit_reason
                 .clone()
                 .unwrap_or_else(|| kind.describe().to_string()),
-            "recovery": self
-                .static_limit_specific_recovery
-                .unwrap_or_else(|| self.static_limit_recovery(kind)),
+            "recovery": self.static_limit_recovery(kind),
         }))
     }
 
@@ -808,9 +805,7 @@ impl GapItem {
                     .static_limit_reason
                     .clone()
                     .unwrap_or_else(|| kind.describe().to_string()),
-                "recovery": self
-                    .static_limit_specific_recovery
-                    .unwrap_or_else(|| self.static_limit_recovery(kind)),
+                "recovery": self.static_limit_recovery(kind),
                 "retryable": false,
                 "prohibited_claim": "any exposure verdict or repair route stronger than the producer's typed static limitation: no `exposed` grip, no repair-ready item, and no runtime outcome is claimed",
                 "restart": restart,
