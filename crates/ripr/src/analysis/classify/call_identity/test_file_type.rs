@@ -89,9 +89,10 @@ use crate::analysis::facts::FunctionImplContext;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, TextRange, TextSize,
-    ast::{self, HasGenericParams, HasName, HasVisibility},
+    ast::{self, HasArgList, HasGenericParams, HasName, HasVisibility},
 };
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::Mutex;
 
 /// How many aliases and imports one resolution follows.
@@ -550,10 +551,9 @@ pub(super) fn production_sibling_rival_is_callable(rival: &FunctionSummary) -> b
 }
 
 /// #19948: whether a call through a sibling-module rival path should withhold
-/// #19641 credit. Withholds unless positive evidence shows the rival method
-/// reaches the owner (`super::a::…`, helper, closure, `cfg` alternative). A
-/// non-forwarding body that uses `if`, `match`, `Option`/`Result`/`Err` over
-/// parameters alone still withholds.
+/// #19641 credit. Withholds unless the rival method body is a tail call that
+/// forwards the method's own parameters unchanged to the owner, or through one
+/// in-scope helper or closure hop with the same rule.
 pub(super) fn production_rival_method_withholds_credit(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -563,7 +563,9 @@ pub(super) fn production_rival_method_withholds_credit(
         && !production_sibling_rival_reaches_owner(index, owner, rival)
 }
 
-/// Positive evidence that the rival's method body can run the owner (#19948).
+/// Positive evidence that the rival's method body forwards execution to the
+/// owner (#19948). Any other mention of the owner's path in the body does not
+/// count.
 pub(super) fn production_sibling_rival_reaches_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -577,22 +579,41 @@ pub(super) fn production_sibling_rival_reaches_owner(
     };
     let owner_name = owner.name.trim_start_matches("r#");
     let self_type = self_type.trim_start_matches("r#");
+    rival_method_forwards_to_owner(index, owner, rival, &owner_path, self_type, owner_name, 0)
+}
+
+fn rival_method_forwards_to_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    rival: &FunctionSummary,
+    owner_path: &[String],
+    self_type: &str,
+    owner_name: &str,
+    depth: usize,
+) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
     let Some((tree, function)) = rival_method_syntax(index, rival) else {
+        return false;
+    };
+    let Some(param_names) = function_param_names(&function) else {
         return false;
     };
     let Some(body) = function.body() else {
         return false;
     };
-    body_syntax_reaches_owner(
-        body.syntax(),
+    expr_forwards_as_method_body(
+        ast::Expr::BlockExpr(body),
         &tree,
         index,
         owner,
         rival,
-        &owner_path,
+        owner_path,
         self_type,
         owner_name,
-        0,
+        &param_names,
+        depth,
     )
 }
 
@@ -619,8 +640,33 @@ fn rival_method_syntax(
     Some((tree, function))
 }
 
-fn body_syntax_reaches_owner(
-    root: &SyntaxNode,
+fn function_param_names(function: &ast::Fn) -> Option<Vec<String>> {
+    function
+        .param_list()
+        .and_then(|list| binding_names_from_param_list(list.params()))
+}
+
+fn closure_param_names(closure: &ast::ClosureExpr) -> Option<Vec<String>> {
+    closure
+        .param_list()
+        .and_then(|list| binding_names_from_param_list(list.params()))
+}
+
+fn binding_names_from_param_list(params: impl Iterator<Item = ast::Param>) -> Option<Vec<String>> {
+    let names: Vec<String> = params
+        .filter_map(|parameter| parameter.pat())
+        .filter_map(|pattern| match pattern {
+            ast::Pat::IdentPat(ident) => ident
+                .name()
+                .map(|name| name.text().trim_start_matches("r#").to_string()),
+            _ => None,
+        })
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
+fn expr_forwards_as_method_body(
+    body: ast::Expr,
     tree: &ast::SourceFile,
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -628,189 +674,435 @@ fn body_syntax_reaches_owner(
     owner_path: &[String],
     self_type: &str,
     owner_name: &str,
+    param_names: &[String],
     depth: usize,
 ) -> bool {
-    if depth > MAX_DEPTH {
+    let ast::Expr::BlockExpr(block) = body else {
         return false;
-    }
-    for node in root.descendants() {
-        if let Some(call) = ast::CallExpr::cast(node.clone()) {
-            if call_reaches_owner(
-                call, tree, index, owner, rival, owner_path, self_type, owner_name, depth,
-            ) {
-                return true;
-            }
-        }
-        if let Some(closure) = ast::ClosureExpr::cast(node.clone()) {
-            if let Some(body) = closure.body() {
-                if body_syntax_reaches_owner(
-                    body.syntax(),
-                    tree,
-                    index,
-                    owner,
-                    rival,
-                    owner_path,
-                    self_type,
-                    owner_name,
-                    depth,
-                ) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    };
+    block_stmt_list_forwards(
+        block,
+        tree,
+        index,
+        owner,
+        rival,
+        owner_path,
+        self_type,
+        owner_name,
+        param_names,
+        depth,
+    )
 }
 
-fn call_reaches_owner(
-    call: ast::CallExpr,
-    _tree: &ast::SourceFile,
+fn block_stmt_list_forwards(
+    block: ast::BlockExpr,
+    tree: &ast::SourceFile,
     index: &RustIndex,
     owner: &FunctionSummary,
     rival: &FunctionSummary,
     owner_path: &[String],
     self_type: &str,
     owner_name: &str,
+    param_names: &[String],
     depth: usize,
 ) -> bool {
-    let Some(expr) = call.expr() else {
+    let Some(stmt_list) = block.stmt_list() else {
         return false;
     };
-    match expr {
-        ast::Expr::PathExpr(path_expr) => {
-            let Some(path) = path_expr.path() else {
+    if block_masked_body_escapes(stmt_list.syntax()) {
+        return false;
+    }
+    let statements: Vec<_> = stmt_list.statements().collect();
+    let Some(tail) = stmt_list.tail_expr() else {
+        return false;
+    };
+    match statements.len() {
+        0 => tail_call_forwards(
+            &tail,
+            tree,
+            index,
+            owner,
+            rival,
+            owner_path,
+            self_type,
+            owner_name,
+            param_names,
+            depth,
+        ),
+        1 => {
+            let stmt = &statements[0];
+            let Some(let_stmt) = ast::LetStmt::cast(stmt.syntax().clone()) else {
                 return false;
             };
-            let Some(segments) = path_segments(&path) else {
+            let Some(binding) = let_pat_ident(let_stmt.pat()) else {
                 return false;
             };
-            if path_call_targets_owner(&segments, owner_path, self_type, owner_name) {
-                return true;
-            }
-            if segments.len() == 1 {
-                let callee = &segments[0];
-                if let Some(helper) = sibling_module_helper_fn(index, rival, callee) {
-                    if depth + 1 > MAX_DEPTH {
-                        return false;
-                    }
-                    if let Some((tree, function)) = rival_method_syntax(index, helper) {
-                        if let Some(body) = function.body() {
-                            return body_syntax_reaches_owner(
-                                body.syntax(),
-                                &tree,
-                                index,
-                                owner,
-                                helper,
-                                owner_path,
-                                self_type,
-                                owner_name,
-                                depth + 1,
-                            );
-                        }
-                    }
-                }
-            } else if let Some(callee) = segments.last() {
-                if let Some(helper) = sibling_module_helper_fn(index, rival, callee) {
-                    if depth + 1 > MAX_DEPTH {
-                        return false;
-                    }
-                    if let Some((tree, function)) = rival_method_syntax(index, helper) {
-                        if let Some(body) = function.body() {
-                            return body_syntax_reaches_owner(
-                                body.syntax(),
-                                &tree,
-                                index,
-                                owner,
-                                helper,
-                                owner_path,
-                                self_type,
-                                owner_name,
-                                depth + 1,
-                            );
-                        }
-                    }
-                }
-            }
-            false
-        }
-        ast::Expr::MethodCallExpr(method) => {
-            let Some(name) = method.name_ref() else {
+            let Some(init) = let_stmt.initializer() else {
                 return false;
             };
-            if name.text().trim_start_matches("r#") != owner_name {
+            let ast::Expr::ClosureExpr(closure) = init else {
+                return false;
+            };
+            let Some(closure_body) = closure.body() else {
+                return false;
+            };
+            let Some(closure_params) = closure_param_names(&closure) else {
+                return false;
+            };
+            if !closure_body_forwards(
+                closure_body,
+                tree,
+                index,
+                owner,
+                rival,
+                owner_path,
+                self_type,
+                owner_name,
+                &closure_params,
+                depth,
+            ) {
                 return false;
             }
-            let Some(ast::Expr::PathExpr(receiver_path)) = method.receiver() else {
-                return false;
-            };
-            let Some(path) = receiver_path.path() else {
-                return false;
-            };
-            let Some(mut segments) = path_segments(&path) else {
-                return false;
-            };
-            segments.push(self_type.to_string());
-            segments.push(owner_name.to_string());
-            path_call_targets_owner(&segments, owner_path, self_type, owner_name)
+            tail_binding_call_with_params(&tail, &binding, param_names)
         }
         _ => false,
     }
 }
 
-fn path_call_targets_owner(
-    segments: &[String],
+fn closure_body_forwards(
+    body: ast::Expr,
+    tree: &ast::SourceFile,
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    rival: &FunctionSummary,
     owner_path: &[String],
     self_type: &str,
     owner_name: &str,
+    param_names: &[String],
+    depth: usize,
 ) -> bool {
-    let (Some(last), Some(type_seg)) = (
-        segments.last(),
-        segments.get(segments.len().wrapping_sub(2)),
-    ) else {
+    match body {
+        ast::Expr::BlockExpr(block) => block_stmt_list_forwards(
+            block,
+            tree,
+            index,
+            owner,
+            rival,
+            owner_path,
+            self_type,
+            owner_name,
+            param_names,
+            depth,
+        ),
+        other => tail_call_forwards(
+            &other,
+            tree,
+            index,
+            owner,
+            rival,
+            owner_path,
+            self_type,
+            owner_name,
+            param_names,
+            depth,
+        ),
+    }
+}
+
+fn block_masked_body_escapes(stmt_list: &SyntaxNode) -> bool {
+    let masked = mask_comments_and_strings(&stmt_list.text().to_string());
+    masked.contains('?')
+        || ast::ReturnExpr::cast(stmt_list.clone()).is_some()
+        || stmt_list
+            .descendants()
+            .any(|node| ast::ReturnExpr::can_cast(node.kind()))
+}
+
+fn let_pat_ident(pat: Option<ast::Pat>) -> Option<String> {
+    match pat? {
+        ast::Pat::IdentPat(ident) => ident
+            .name()
+            .map(|name| name.text().trim_start_matches("r#").to_string()),
+        _ => None,
+    }
+}
+
+fn tail_binding_call_with_params(tail: &ast::Expr, binding: &str, param_names: &[String]) -> bool {
+    let ast::Expr::CallExpr(call) = tail else {
         return false;
     };
-    if last != owner_name || type_seg != self_type {
+    let Some(callee) = call.expr() else {
         return false;
-    }
-    let module_part = &segments[..segments.len().saturating_sub(2)];
-    module_prefix_matches_owner(module_part, owner_path)
+    };
+    let ast::Expr::PathExpr(path_expr) = callee else {
+        return false;
+    };
+    let Some(path) = path_expr.path() else {
+        return false;
+    };
+    let Some(segments) = path_segments(&path) else {
+        return false;
+    };
+    segments.len() == 1 && segments[0] == binding && call_args_are_param_idents(call, param_names)
 }
 
-fn module_prefix_matches_owner(module_part: &[String], owner_path: &[String]) -> bool {
-    if module_part.is_empty() || owner_path.is_empty() {
-        return module_part == owner_path;
-    }
-    if module_part == owner_path {
+fn tail_call_forwards(
+    tail: &ast::Expr,
+    tree: &ast::SourceFile,
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    rival: &FunctionSummary,
+    owner_path: &[String],
+    self_type: &str,
+    owner_name: &str,
+    param_names: &[String],
+    depth: usize,
+) -> bool {
+    let ast::Expr::CallExpr(call) = tail else {
+        return false;
+    };
+    if qualified_path_call_forwards_to_owner(
+        call,
+        tree,
+        index,
+        rival,
+        owner_path,
+        self_type,
+        owner_name,
+        param_names,
+    ) {
         return true;
     }
-    if owner_path.len() == 1 {
-        if module_part == [String::from("super"), owner_path[0].clone()] {
-            return true;
-        }
-        let mut via_crate = vec!["crate".to_string()];
-        via_crate.extend(owner_path.iter().cloned());
-        if module_part == via_crate {
-            return true;
-        }
-    }
-    module_part.len() >= owner_path.len()
-        && module_part[module_part.len() - owner_path.len()..] == owner_path[..]
+    let Some((helper_module, helper_name)) =
+        helper_call_target(call, tree, index, rival, param_names)
+    else {
+        return false;
+    };
+    let Some(helper) = unique_helper_fn(index, rival, &helper_module, &helper_name) else {
+        return false;
+    };
+    rival_method_forwards_to_owner(
+        index,
+        owner,
+        helper,
+        owner_path,
+        self_type,
+        owner_name,
+        depth + 1,
+    )
 }
 
-fn sibling_module_helper_fn<'a>(
+fn qualified_path_call_forwards_to_owner(
+    call: &ast::CallExpr,
+    tree: &ast::SourceFile,
+    index: &RustIndex,
+    rival: &FunctionSummary,
+    owner_path: &[String],
+    self_type: &str,
+    owner_name: &str,
+    param_names: &[String],
+) -> bool {
+    let Some(callee) = call.expr() else {
+        return false;
+    };
+    let ast::Expr::PathExpr(path_expr) = callee else {
+        return false;
+    };
+    let Some(path) = path_expr.path() else {
+        return false;
+    };
+    let Some(segments) = path_segments(&path) else {
+        return false;
+    };
+    if segments.len() < 2 {
+        return false;
+    }
+    let (module_part, tail) = segments.split_at(segments.len() - 2);
+    if tail[0] != self_type || tail[1] != owner_name {
+        return false;
+    }
+    let Some(resolved) = resolve_module_path_from_rival(tree, index, rival, module_part) else {
+        return false;
+    };
+    resolved == owner_path && call_args_are_param_idents(call, param_names)
+}
+
+fn helper_call_target(
+    call: &ast::CallExpr,
+    tree: &ast::SourceFile,
+    index: &RustIndex,
+    rival: &FunctionSummary,
+    param_names: &[String],
+) -> Option<(Vec<String>, String)> {
+    if !call_args_are_param_idents(call, param_names) {
+        return None;
+    }
+    let Some(callee) = call.expr() else {
+        return None;
+    };
+    let ast::Expr::PathExpr(path_expr) = callee else {
+        return None;
+    };
+    let Some(path) = path_expr.path() else {
+        return None;
+    };
+    let Some(segments) = path_segments(&path) else {
+        return None;
+    };
+    let callee_name = segments.last()?.clone();
+    if callee_name == "Self" {
+        return None;
+    }
+    let module_part = &segments[..segments.len().saturating_sub(1)];
+    let rival_module = super::module_path_of(rival, true)?;
+    let resolved = if module_part.is_empty() {
+        rival_module
+    } else {
+        resolve_module_path_from_rival(tree, index, rival, module_part)?
+    };
+    Some((resolved, callee_name))
+}
+
+fn call_args_are_param_idents(call: &ast::CallExpr, param_names: &[String]) -> bool {
+    let Some(arg_list) = call.arg_list() else {
+        return false;
+    };
+    let args: Vec<String> = arg_list
+        .args()
+        .filter_map(|arg| match arg {
+            ast::Expr::PathExpr(path) => path
+                .path()
+                .and_then(|path| path_segments(&path))
+                .filter(|segments| segments.len() == 1)
+                .map(|segments| segments[0].clone()),
+            _ => None,
+        })
+        .collect();
+    args == param_names
+}
+
+fn resolve_module_path_from_rival(
+    tree: &ast::SourceFile,
+    index: &RustIndex,
+    rival: &FunctionSummary,
+    path: &[String],
+) -> Option<Vec<String>> {
+    let start = super::module_path_of(rival, true)?;
+    let function = rival_method_syntax(index, rival).map(|(_, function)| function)?;
+    resolve_module_path_segments(tree, index, rival, &function, &start, path)
+}
+
+fn resolve_module_path_segments(
+    tree: &ast::SourceFile,
+    index: &RustIndex,
+    rival: &FunctionSummary,
+    function: &ast::Fn,
+    start: &[String],
+    path: &[String],
+) -> Option<Vec<String>> {
+    let mut current = start.to_vec();
+    for segment in path {
+        match segment.as_str() {
+            "super" => {
+                current.pop();
+            }
+            "crate" => current.clear(),
+            "self" => {}
+            name => {
+                let mut child = current.clone();
+                child.push(name.to_string());
+                if file_has_module_path(index, &rival.file, &child)
+                    || rival_inline_module_named(tree, &current, name)
+                {
+                    current = child;
+                } else if let Some(import_path) = rival_import_path_for_name(function, name) {
+                    current = resolve_module_path_segments(
+                        tree,
+                        index,
+                        rival,
+                        function,
+                        &current,
+                        &import_path,
+                    )?;
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(current)
+}
+
+fn file_has_module_path(index: &RustIndex, file: &Path, path: &[String]) -> bool {
+    index.functions().iter().any(|function| {
+        function.file == file && super::module_path_of(function, true).as_deref() == Some(path)
+    })
+}
+
+fn rival_inline_module_named(tree: &ast::SourceFile, parent_path: &[String], name: &str) -> bool {
+    let Some(module) = module_node_at_path(tree, parent_path) else {
+        return false;
+    };
+    items(module.syntax()).any(|item| {
+        matches!(item, ast::Item::Module(inner) if inner
+            .name()
+            .is_some_and(|ident| ident.text().trim_start_matches("r#") == name))
+    })
+}
+
+fn module_node_at_path(tree: &ast::SourceFile, path: &[String]) -> Option<ast::Module> {
+    let mut current = tree.syntax().clone();
+    for segment in path {
+        let next = items(&current).find_map(|item| match item {
+            ast::Item::Module(module)
+                if module
+                    .name()
+                    .is_some_and(|name| name.text().trim_start_matches("r#") == segment) =>
+            {
+                Some(module)
+            }
+            _ => None,
+        })?;
+        current = next.syntax().clone();
+    }
+    ast::Module::cast(current)
+}
+
+fn rival_import_path_for_name(function: &ast::Fn, name: &str) -> Option<Vec<String>> {
+    for module in function.syntax().ancestors().filter_map(ast::Module::cast) {
+        let binders = binders_in(module.syntax(), name);
+        if binders.unreadable || !binders.globs.is_empty() {
+            return None;
+        }
+        if binders.count() != 1 {
+            continue;
+        }
+        if !binders.modules.is_empty() {
+            return None;
+        }
+        if let Some(leaf) = binders.imports.into_iter().next() {
+            return Some(leaf.path);
+        }
+    }
+    None
+}
+
+fn unique_helper_fn<'a>(
     index: &'a RustIndex,
-    rival: &'a FunctionSummary,
+    rival: &FunctionSummary,
+    module_path: &[String],
     name: &str,
 ) -> Option<&'a FunctionSummary> {
-    let rival_module = super::module_path_of(rival, true)?;
-    index.functions().iter().find(|function| {
-        function.id != rival.id
-            && function.file == rival.file
+    let mut matches = index.functions().iter().filter(|function| {
+        function.file == rival.file
             && function.name.trim_start_matches("r#") == name
-            && super::module_path_of(function, true).is_some_and(|path| {
-                path.len() >= rival_module.len() && path[..rival_module.len()] == rival_module[..]
-            })
-    })
+            && function.item.container == crate::analysis::facts::FunctionContainer::Free
+            && super::module_path_of(function, true).as_deref() == Some(module_path)
+    });
+    let (Some(helper), None) = (matches.next(), matches.next()) else {
+        return None;
+    };
+    Some(helper)
 }
 
 fn indexed_attrs_are_inert(attrs: &[String]) -> bool {

@@ -216,6 +216,90 @@ fn closed_sibling_rival_still_withholds_credit() -> Result<(), String> {
     Ok(())
 }
 
+const NESTED_MOD_A: &str = "pub mod b {
+    mod a {
+        pub struct C;
+
+        impl C {
+            pub fn check(qty: u32) -> bool {
+                qty > 99
+            }
+        }
+    }
+
+    pub struct C;
+
+    impl C {
+        pub fn check(qty: u32) -> bool {
+            a::C::check(qty)
+        }
+    }
+}
+";
+
+const DROPPED_OWNER_RESULT: &str = "pub mod b {
+    pub struct C;
+
+    impl C {
+        pub fn check(qty: u32) -> bool {
+            let _ = super::a::C::check(qty);
+            qty > 99
+        }
+    }
+}
+";
+
+const CONSTANT_OWNER_ARG: &str = "pub mod b {
+    pub struct C;
+
+    impl C {
+        pub fn check(qty: u32) -> bool {
+            super::a::C::check(5) && qty > 99
+        }
+    }
+}
+";
+
+const SHADOWED_HELPER: &str = "pub mod b {
+    fn forward(qty: u32) -> bool {
+        super::a::C::check(qty)
+    }
+
+    pub struct C;
+
+    impl C {
+        pub fn check(qty: u32) -> bool {
+            let forward = |q: u32| q > 99;
+            forward(qty)
+        }
+    }
+}
+";
+
+fn assert_withholds_credit(lib: &str, label: &str) -> Result<(), String> {
+    let (class, relations) = check_owner(lib, "assert_eq!(demo::b::C::check(10), false);", true)?;
+    assert_eq!(
+        relations,
+        vec![Some(RelationReason::WeakTokenSubstring)],
+        "{label}"
+    );
+    assert_ne!(class, ExposureClass::Exposed, "{label}");
+    Ok(())
+}
+
+#[test]
+fn false_forward_mentions_still_withhold_credit() -> Result<(), String> {
+    for (label, lib) in [
+        ("nested mod a", NESTED_MOD_A),
+        ("dropped owner result", DROPPED_OWNER_RESULT),
+        ("constant owner arg", CONSTANT_OWNER_ARG),
+        ("shadowed helper", SHADOWED_HELPER),
+    ] {
+        assert_withholds_credit(lib, label)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn forwarding_sibling_restores_direct_owner_credit() -> Result<(), String> {
     for (label, lib) in [
