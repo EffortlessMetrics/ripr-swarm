@@ -253,6 +253,9 @@ fn a_loader_nothing_builds_stays_uncredited() -> Result<(), String> {
         ExposureClass::NoStaticPath,
     )?;
     // An explicit table of the loader's name replaces the discovered target.
+    // Cargo builds neither the shadowed `tests/other.rs` nor the file only
+    // it loads, so both leave the index and nothing reaches the owner
+    // (#19642); before that the unbuilt root kept the file related.
     control(
         "shadowed by an explicit target",
         &manifest("\n[[test]]\nname = \"other\"\npath = \"elsewhere/main.rs\"\n"),
@@ -261,7 +264,7 @@ fn a_loader_nothing_builds_stays_uncredited() -> Result<(), String> {
             ("tests/sub/gate.rs", CHECK),
             ("elsewhere/main.rs", "#[test]\nfn t() {}\n"),
         ],
-        ExposureClass::InfectionUnknown,
+        ExposureClass::NoStaticPath,
     )?;
     // `harness = false` runs no libtest tests.
     control(

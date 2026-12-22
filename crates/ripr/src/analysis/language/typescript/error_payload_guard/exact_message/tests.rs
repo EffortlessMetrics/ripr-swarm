@@ -10,7 +10,8 @@ fn credits(text: &str, old: &str, new: &str) -> bool {
 }
 
 fn credits_in(text: &str, old: &str, new: &str, owner: &str) -> bool {
-    let facts = ErrorChangeFacts::read(Some(old), new).with_owner_source(Some(owner), &[], new);
+    let facts =
+        ErrorChangeFacts::read(Some(old), new).with_owner_source(Some(owner), &[], new, None, None);
     exact_message_payload_credits(text, &facts)
 }
 
@@ -34,6 +35,8 @@ fn another_site_that_may_throw_the_pinned_message_withholds_the_credit() {
         assert!(!credits_in(payload, old, new, &unread), "{payload}");
         let distinct = owner_with("throw new TypeError('no header')");
         assert!(credits_in(payload, old, new, &distinct), "{payload}");
+        let helper = owner_with("fail('invalid media type')");
+        assert!(!credits_in(payload, old, new, &helper), "{payload}");
     }
 }
 

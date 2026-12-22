@@ -52,22 +52,53 @@ use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 
+/// How a changed `self.<field>` store can reach the owner's returned value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum FieldStoreCarry {
+    /// The line is not a field store, the owner is not a method, or a read
+    /// of a stored field reaches the returned value: credit unchanged.
+    #[default]
+    Carried,
+    /// No `return`/`yield` able to follow the store carries the field: the
+    /// bound-receiver credit is withheld (#19409).
+    Unreturned,
+    /// Only a returned `self` carries the stored fields (named here): the
+    /// result is the receiver, so an assertion observes the store only when
+    /// it reads one of these fields (#19495 item 2: `assert r == c` compares
+    /// the receiver with itself on both versions).
+    SelfOnly(Vec<String>),
+}
+
 /// Whether the changed `line_text` of method owner `owner` stores to a
 /// `self.<field>` that no part of the owner can carry into its returned
 /// value. `owner_source` is the owner's file; answers `false` (credit
 /// unchanged) when the line is not part of a field store or the owner is not a
 /// method, and `true` (credit withheld) when the owner cannot be parsed and
 /// the changed text itself is a field store.
+#[cfg(test)]
 pub(super) fn unreturned_field_store(
     owner_source: &str,
     owner: &PythonOwner,
     line: usize,
     line_text: &str,
 ) -> bool {
+    field_store_carry(owner_source, owner, line, line_text) == FieldStoreCarry::Unreturned
+}
+
+/// How the changed `line_text` of method owner `owner` reaches its returned
+/// value when it stores a `self.<field>` (see [`FieldStoreCarry`]).
+/// `owner_source` is the owner's file. An owner that cannot be parsed reads
+/// `Unreturned` when the changed text itself is a field store.
+pub(super) fn field_store_carry(
+    owner_source: &str,
+    owner: &PythonOwner,
+    line: usize,
+    line_text: &str,
+) -> FieldStoreCarry {
     if !matches!(owner.owner_kind, Some(OwnerKind::Method))
         || !(owner.start_line..=owner.end_line).contains(&line)
     {
-        return false;
+        return FieldStoreCarry::Carried;
     }
     let text_field = stored_field(line_text.trim());
     let span = owner_source
@@ -94,7 +125,11 @@ pub(super) fn unreturned_field_store(
     };
     // Unparsable: withhold only when the changed text itself is a store.
     let Some(body) = body else {
-        return text_field.is_some();
+        return if text_field.is_some() {
+            FieldStoreCarry::Unreturned
+        } else {
+            FieldStoreCarry::Carried
+        };
     };
     let line_of = |offset: usize| {
         owner.start_line + wrapped[..offset.min(wrapped.len())].matches('\n').count() - 1
@@ -104,6 +139,11 @@ pub(super) fn unreturned_field_store(
     // tuple or annotated target, or a one-line `if x: self.f = v` is read
     // from the parse, not from the line text.
     let mut fields: BTreeSet<&str> = BTreeSet::new();
+    // A store statement that also binds a local (`result, self.total = ...`)
+    // can hand the change back through that local, which the field reads
+    // below do not follow, so it never narrows to a returned `self`
+    // (#19905 review).
+    let mut binds_local = false;
     for statement in leaf_statements(body) {
         let range = statement.range();
         let (first, last) = (
@@ -111,6 +151,7 @@ pub(super) fn unreturned_field_store(
             line_of(usize::from(range.end())),
         );
         if (first..=last).contains(&line) {
+            binds_local |= store_binds_local(statement);
             stored_self_fields(statement, &mut fields);
         }
     }
@@ -124,14 +165,55 @@ pub(super) fn unreturned_field_store(
     if !held && let Some(field) = text_field {
         fields.insert(field);
     }
-    !fields.is_empty()
-        && (store_is_dead(body, line, &line_of)
-            || !fields.iter().any(|field| {
-                let member_reads = |member: &str, called: bool| {
-                    class_member_reads_field(owner_source, owner, member, called, field)
-                };
-                field_reaches_result(body, field, line, &line_of, &member_reads)
-            }))
+    if fields.is_empty() {
+        return FieldStoreCarry::Carried;
+    }
+    if store_is_dead(body, line, &line_of) {
+        return FieldStoreCarry::Unreturned;
+    }
+    let reaches: Vec<Reach> = fields
+        .iter()
+        .map(|field| {
+            let member_reads = |member: &str, called: bool| {
+                class_member_reads_field(owner_source, owner, member, called, field)
+            };
+            field_reaches_result(body, field, line, &line_of, &member_reads)
+        })
+        .collect();
+    if reaches.contains(&Reach::Read) || (binds_local && reaches.contains(&Reach::SelfOnly)) {
+        FieldStoreCarry::Carried
+    } else if reaches.contains(&Reach::SelfOnly) {
+        FieldStoreCarry::SelfOnly(fields.iter().map(|field| (*field).to_string()).collect())
+    } else {
+        FieldStoreCarry::Unreturned
+    }
+}
+
+/// How one stored field reaches the owner's result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// No result that can follow the store carries it.
+    None,
+    /// Only a returned `self` carries it.
+    SelfOnly,
+    /// A read of the field (or of a member that reads it) reaches a result.
+    Read,
+}
+
+/// Whether an assertion's text reads one of `fields` as an attribute
+/// (`.total`), the only way an assertion on a returned receiver can tell a
+/// changed field store apart (#19495 item 2). Text inside strings counts,
+/// which only keeps the credit a plain-text reader already gave.
+pub(super) fn assertion_reads_field(text: &str, fields: &[String]) -> bool {
+    fields.iter().any(|field| {
+        let needle = format!(".{field}");
+        text.match_indices(&needle).any(|(at, _)| {
+            !text[at + needle.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_python_identifier_char)
+        })
+    })
 }
 
 /// The `self.<field>` names a store statement writes: each target (a
@@ -146,6 +228,26 @@ fn stored_self_fields<'a>(statement: &'a Stmt, fields: &mut BTreeSet<&'a str>) {
     };
     for target in targets {
         target_self_fields(target, fields);
+    }
+}
+
+/// Whether an assignment statement binds a plain local name in any target
+/// (a tuple/list/starred element included).
+fn store_binds_local(statement: &Stmt) -> bool {
+    fn binds(target: &Expr) -> bool {
+        match target {
+            Expr::Name(_) => true,
+            Expr::Tuple(tuple) => tuple.elts.iter().any(binds),
+            Expr::List(list) => list.elts.iter().any(binds),
+            Expr::Starred(starred) => binds(&starred.value),
+            _ => false,
+        }
+    }
+    match statement {
+        Stmt::Assign(stmt) => stmt.targets.iter().any(binds),
+        Stmt::AugAssign(stmt) => binds(&stmt.target),
+        Stmt::AnnAssign(stmt) => binds(&stmt.target),
+        _ => false,
     }
 }
 
@@ -577,7 +679,7 @@ fn field_reaches_result(
     changed_line: usize,
     line_of: &dyn Fn(usize) -> usize,
     member_reads: &dyn Fn(&str, bool) -> bool,
-) -> bool {
+) -> Reach {
     let mut flow = OwnerFlow::default();
     let mut returns_self = false;
     let mut bound_once = BTreeSet::new();
@@ -725,10 +827,10 @@ fn field_reaches_result(
             _ => {}
         });
     }
-    if returns_self || result_names.contains(&None) {
-        return true;
+    if result_names.contains(&None) {
+        return Reach::Read;
     }
-    flow.assigns.iter().any(|(names, value, first)| {
+    let read_through_local = flow.assigns.iter().any(|(names, value, first)| {
         carries(*first)
             && names.iter().any(|name| {
                 result_names.contains(&Some((*name).to_string()))
@@ -745,7 +847,14 @@ fn field_reaches_result(
                 });
                 read
             }
-    })
+    });
+    if read_through_local {
+        Reach::Read
+    } else if returns_self {
+        Reach::SelfOnly
+    } else {
+        Reach::None
+    }
 }
 
 fn reads_self_field(attribute: &ast::ExprAttribute, field: &str) -> bool {
@@ -1034,6 +1143,19 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     if decorated {
         return true;
     }
+    // #19495: a same-module helper or same-class method the test calls can
+    // replace the method on a receiver it is handed (`stub(counter)` with
+    // `def stub(obj): obj.add = ...`). Each one is read by the same rules as
+    // the test body.
+    if test.replacing_helpers.iter().any(|helper| {
+        let mut stand_in = test.clone();
+        stand_in.body_text.clone_from(helper);
+        stand_in.decorators.clear();
+        stand_in.replacing_helpers.clear();
+        test_replaces_method(&stand_in, method)
+    }) {
+        return true;
+    }
     let Some((_, body)) = super::sink_alignment::parse_test_function_scope(&test.body_text) else {
         return true;
     };
@@ -1050,9 +1172,24 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
         _ => {}
     });
     super::module_constants::visit_exprs_in_statements(&body, &mut |expr| {
+        if let Expr::Call(call) = expr {
+            replaced |= instance_dict_call_writes(call, method);
+        }
         if let Expr::Call(call) = expr
-            && callee_text(&call.func).is_some_and(|callee| names_patch_api(&callee))
+            && let Some(callee) = callee_text(&call.func)
+            && names_patch_api(&callee)
         {
+            // #19495 item 3: `patch.multiple(c, add=...)` names the method as
+            // a keyword (other patch keywords such as `patch.dict(d,
+            // clear=True)` are options), and `setattr(c, name, f)` hides it
+            // behind a name ripr cannot read.
+            let multiple = callee.rsplit('.').next() == Some("multiple");
+            replaced |= (multiple
+                && call
+                    .keywords
+                    .iter()
+                    .any(|keyword| keyword.arg.as_deref() == Some(method)))
+                || unreadable_setattr_name(&callee, &call.args, &call.keywords);
             for argument in call
                 .args
                 .iter()
@@ -1071,6 +1208,128 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     replaced
 }
 
+/// The most helpers followed from one test (#19495). Past it the test is
+/// still read, with the helpers found so far.
+const MAX_REPLACING_HELPERS: usize = 16;
+
+/// Attach to each test the source text of the module-level functions it
+/// calls by bare name and the methods of its own class it calls through
+/// `self.`, followed through those helpers' own such calls up to
+/// [`MAX_REPLACING_HELPERS`] (#19495). [`test_replaces_method`] reads each
+/// one like the test body, so a helper that replaces the owner method on a
+/// receiver it is handed withholds the bound-receiver credit. Every
+/// definition of a name is kept, so a name defined twice is read both ways.
+/// A helper imported from another module is not followed (named limit in
+/// RIPR-SPEC-0238).
+pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mut [PythonTest]) {
+    let text_of = |range: rustpython_parser::text_size::TextRange| {
+        source
+            .get(range.start().to_usize()..range.end().to_usize())
+            .map(str::to_string)
+    };
+    let definition = |stmt: &Stmt| match stmt {
+        Stmt::FunctionDef(function) => Some((function.name.to_string(), function.range())),
+        Stmt::AsyncFunctionDef(function) => Some((function.name.to_string(), function.range())),
+        _ => None,
+    };
+    // (class or "", name, text)
+    let mut functions: Vec<(String, String, String)> = Vec::new();
+    for stmt in module {
+        if let Some((name, range)) = definition(stmt) {
+            functions.extend(text_of(range).map(|text| (String::new(), name, text)));
+        } else if let Stmt::ClassDef(class) = stmt {
+            for member in &class.body {
+                if let Some((name, range)) = definition(member) {
+                    functions
+                        .extend(text_of(range).map(|text| (class.name.to_string(), name, text)));
+                }
+            }
+        }
+    }
+    if functions.is_empty() {
+        return;
+    }
+    for test in tests.iter_mut() {
+        let own_class = test
+            .qualified_name
+            .rsplit_once('.')
+            .map_or("", |(class, _)| class);
+        let mut taken: Vec<usize> = Vec::new();
+        let mut pending: Vec<String> = vec![test.body_text.clone()];
+        while let Some(text) = pending.pop() {
+            if taken.len() >= MAX_REPLACING_HELPERS {
+                break;
+            }
+            for (at, (class, name, body)) in functions.iter().enumerate() {
+                if taken.len() >= MAX_REPLACING_HELPERS {
+                    break;
+                }
+                if taken.contains(&at) {
+                    continue;
+                }
+                let qualified = if class.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{class}.{name}")
+                };
+                if qualified == test.qualified_name {
+                    continue;
+                }
+                let called = if class.is_empty() {
+                    super::related_tests::contains_call_name(&text, name)
+                } else {
+                    class == own_class && calls_through_self(&text, name)
+                };
+                if called {
+                    taken.push(at);
+                    pending.push(body.clone());
+                }
+            }
+        }
+        test.replacing_helpers = taken
+            .into_iter()
+            .filter_map(|at| functions.get(at).map(|(_, _, body)| body.clone()))
+            .collect();
+    }
+}
+
+/// Whether `text` calls `self.<name>(`, with no identifier character before
+/// `self`.
+fn calls_through_self(text: &str, name: &str) -> bool {
+    let needle = format!("self.{name}(");
+    text.match_indices(&needle).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_python_identifier_char(ch) || ch == '.')
+    })
+}
+
+/// Whether `callee(args)` is a `setattr`-style call (`setattr`,
+/// `object.__setattr__`, `monkeypatch.setattr`) whose attribute-name argument
+/// is not a string constant, so the attribute it replaces cannot be read.
+/// `monkeypatch.setattr("pkg.Ledger.add", f)` names a dotted target in its
+/// first argument and is read by the string-constant scan.
+fn unreadable_setattr_name(callee: &str, args: &[Expr], keywords: &[ast::Keyword]) -> bool {
+    let last = callee.rsplit('.').next().unwrap_or(callee);
+    if !matches!(last, "setattr" | "__setattr__") {
+        return false;
+    }
+    let is_str = |expr: &Expr| matches!(expr, Expr::Constant(constant) if matches!(constant.value, Constant::Str(_)));
+    // `monkeypatch.setattr(c, name="offset", value=2)` passes the name as a
+    // keyword; the string-constant scan reads it.
+    let keyword_name = keywords
+        .iter()
+        .find(|keyword| keyword.arg.as_deref() == Some("name"))
+        .map(|keyword| &keyword.value);
+    match (args, keyword_name) {
+        (_, Some(name)) => !is_str(name),
+        ([first, ..], None) if is_str(first) && args.len() <= 2 => false,
+        ([_, name, ..], None) => !is_str(name),
+        _ => true,
+    }
+}
+
 /// Whether text names a patching API as a whole identifier (`setattr`,
 /// `__setattr__`, `patch`, `monkeypatch`, as in `mocker.patch.object`), so
 /// `dispatch` does not.
@@ -1079,13 +1338,73 @@ fn names_patch_api(text: &str) -> bool {
         .any(|word| matches!(word, "setattr" | "__setattr__" | "patch" | "monkeypatch"))
 }
 
-/// Whether the target tree holds `<anything>.<method>` as an assigned name.
+/// Whether the target tree holds `<anything>.<method>` as an assigned name,
+/// or writes an instance dict (`c.__dict__[..]`, `vars(c)[..]`) under the
+/// method's name or a key ripr cannot read (#19495 item 3).
 fn target_has_attr(target: &Expr, method: &str) -> bool {
     match target {
         Expr::Attribute(attribute) => attribute.attr.as_str() == method,
+        Expr::Subscript(subscript) if is_instance_dict(&subscript.value) => {
+            match subscript.slice.as_ref() {
+                Expr::Constant(constant) => match &constant.value {
+                    Constant::Str(key) => key.as_str() == method,
+                    _ => false,
+                },
+                _ => true,
+            }
+        }
         Expr::Tuple(tuple) => tuple.elts.iter().any(|elt| target_has_attr(elt, method)),
         Expr::List(list) => list.elts.iter().any(|elt| target_has_attr(elt, method)),
         Expr::Starred(starred) => target_has_attr(&starred.value, method),
+        _ => false,
+    }
+}
+
+/// #19495: whether `call` writes the method into an instance dict through a
+/// call: `c.__dict__.update(add=f)`, `vars(c).update({"add": f})`,
+/// `c.__dict__.setdefault("add", f)`. A `**` keyword, a positional argument
+/// that is not a dict literal, or a key ripr cannot read may name the method.
+fn instance_dict_call_writes(call: &ast::ExprCall, method: &str) -> bool {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    if !is_instance_dict(&attribute.value) {
+        return false;
+    }
+    let key_may_name = |key: &Expr| match key {
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(text) => text.as_str() == method,
+            _ => false,
+        },
+        _ => true,
+    };
+    match attribute.attr.as_str() {
+        "update" => {
+            call.keywords
+                .iter()
+                .any(|keyword| keyword.arg.as_deref().is_none_or(|name| name == method))
+                || call.args.iter().any(|argument| match argument {
+                    Expr::Dict(dict) => dict
+                        .keys
+                        .iter()
+                        .any(|key| key.as_ref().is_none_or(key_may_name)),
+                    _ => true,
+                })
+        }
+        "setdefault" => call.args.first().is_some_and(key_may_name),
+        _ => false,
+    }
+}
+
+/// Whether `expr` reads an object's attribute dict: `<x>.__dict__` or
+/// `vars(<x>)`.
+fn is_instance_dict(expr: &Expr) -> bool {
+    match expr {
+        Expr::Attribute(attribute) => attribute.attr.as_str() == "__dict__",
+        Expr::Call(call) => {
+            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "vars")
+                && call.args.len() == 1
+        }
         _ => false,
     }
 }
