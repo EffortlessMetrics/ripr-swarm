@@ -420,10 +420,13 @@ fn reaches_owner_from_elsewhere(
     // here only as the reach a different writer word uses.
     let writer = writer_words(source).any(|word| word != "modules");
     for word in source_words(source) {
-        mention |= word == method
-            || word == class
-            || word == module_name
-            || GENERIC_REACH_WORDS.contains(&word);
+        // The split yields empty words, and a top-level `__init__.py` has no
+        // module name.
+        mention |= !word.is_empty()
+            && (word == method
+                || word == class
+                || word == module_name
+                || GENERIC_REACH_WORDS.contains(&word));
     }
     writer && mention
 }

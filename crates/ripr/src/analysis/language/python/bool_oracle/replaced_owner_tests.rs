@@ -401,3 +401,39 @@ fn only_owners_in_scope_are_read() -> Result<(), String> {
     assert!(!replaced(&source, &[], false)?);
     Ok(())
 }
+
+#[test]
+fn an_owner_in_a_top_level_initializer_has_no_module_name_to_match() -> Result<(), String> {
+    // `__init__.py` at the root has no module name; an unrelated writer word
+    // in a file it imports must not count as naming the owner.
+    let file = Path::new("__init__.py");
+    let source = format!("{CLASS}\n\nimport patcher\n");
+    let replaced = |patcher: &'static str| {
+        let mut owners = extract_owners(file, &source);
+        mark_replaced_method_owners(
+            &mut owners,
+            |_| true,
+            |path| {
+                if path == file {
+                    Some(source.as_str())
+                } else if path == Path::new("patcher.py") {
+                    Some(patcher)
+                } else {
+                    None
+                }
+            },
+        );
+        owners
+            .iter()
+            .find(|owner| owner.qualified_name == "Shop.is_open")
+            .map(|owner| owner.class_facts.replaced_at_import)
+            .ok_or_else(|| "fixture must hold `Shop.is_open`".to_string())
+    };
+    assert!(!replaced(
+        "class Bag:\n    def fill(self, rows):\n        for key, value in rows:\n            setattr(self, key, value)\n"
+    )?);
+    assert!(replaced(
+        "def wire(target):\n    setattr(target, \"Shop\", None)\n"
+    )?);
+    Ok(())
+}
