@@ -240,3 +240,47 @@ fn a_same_named_local_in_a_sibling_test_does_not_drop_the_import() -> Result<(),
     assert_eq!(finding["related_tests_total"], 0);
     Ok(())
 }
+
+/// A pattern in the test body that binds the name hides the import as a plain
+/// declaration does, for a default and a named import. A pattern that binds
+/// another name, or sits in another test, does not.
+#[test]
+fn a_destructured_body_local_does_not_reach_the_import() -> Result<(), Box<dyn Error>> {
+    const FAKE: &str = "{ formatError: () => 'this goes here' }";
+    let named_class = CLASS.replace("export default class", "export class");
+    let named_test = TEST.replace("import Local", "import { ValidationError as Local }");
+    let spread = |test: &str| {
+        test.replace("const str = Local", "const str = [...Local")
+            .replace("', {});", "', {})].join('');")
+    };
+    for (class, test) in [(CLASS, TEST), (&named_class, &named_test)] {
+        for pattern in [
+            format!("const {{ Local }} = {{ Local: {FAKE} }};"),
+            format!("const {{ other: Local }} = {{ other: {FAKE} }};"),
+            format!("const [Local] = [{FAKE}];"),
+            format!("const {{\n    Local = {FAKE},\n  }} = {{}};"),
+            format!("const o = {{ Local: {FAKE} }}, {{ Local }} = o;"),
+        ] {
+            let body = format!("{pattern}\n  const str");
+            for test in [
+                test.replace("const str", &body),
+                spread(test).replace("const str", &body),
+            ] {
+                let finding = check(class, &test)?;
+                assert_eq!(finding["related_tests_total"], 0, "{test}");
+                assert_eq!(finding["classification"], "no_static_path", "{test}");
+            }
+        }
+        let sibling = format!(
+            "{test}\nit('counts', () => {{\n  const {{ Local }} = {{ Local: 1 }};\n  expect(Local).toBe(1);\n}});\n"
+        );
+        for test in [
+            test.replace("const str", "const { other } = { other: 1 };\n  const str"),
+            sibling,
+        ] {
+            let finding = check(class, &test)?;
+            assert_eq!(finding["related_tests_total"], 1, "{test}");
+        }
+    }
+    Ok(())
+}

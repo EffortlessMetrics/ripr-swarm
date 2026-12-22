@@ -5677,6 +5677,7 @@ pub(crate) fn class_names_for_class_method_owner(
         && !local_identifier_declared_in_test_body(&test.body_text, class_name)
         && !body_declares_class_named(&test.body_text, class_name)
         && !enclosing_scope_shadows(test, class_name)
+        && !local_destructured_in_test_body(&test.body_text, class_name)
     {
         push_unique_string(&mut names, class_name.to_string());
     }
@@ -5716,6 +5717,7 @@ pub(crate) fn class_names_for_class_method_owner(
         if !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && !body_declares_class_named(&test.body_text, &import.local)
             && !enclosing_scope_shadows(test, &import.local)
+            && !local_destructured_in_test_body(&test.body_text, &import.local)
         {
             push_unique_string(&mut names, import.local.clone());
         }

@@ -2027,7 +2027,9 @@ declaration (`export { Cart as Trolley }`) reaches it under the alias, direct
 or through a barrel; `export { Other as Cart }` does not. A shadowed local, a
 replaced method or a property such as `other.Basket` does not establish the
 imported receiver. A spread operand (`...Basket.items()`) is a use of
-`Basket`, so a declaration in the test body shadows it as in any other call.
+`Basket`, so a declaration in the test body shadows it as in any other call. An
+object or array pattern in the test body that names the local shadows it too,
+wherever the value comes from.
 
 Amended 2026-11-11 (#14241): a class declared first and exported as the default
 by a later statement (`class Cart {}` then `export default Cart;` or
