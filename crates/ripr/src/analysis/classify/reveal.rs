@@ -6183,10 +6183,17 @@ fn analyze_related_assertions(
                 // cannot have written: literals, a struct literal of them, or
                 // a local bound once to one (`let other = Bag { items:
                 // vec![20] }`) and named nowhere else in the test.
-                let effect_operands_owner_independent = !assertion_outside_test(test, assertion)
+                let effect_operands_owner_independent = (!assertion_outside_test(test, assertion)
                     && owner_independent_operands::compares_only_owner_independent_values(
                         &assertion.text,
                         &test.body,
+                    ))
+                    // #20024: or inside the one same-file helper the test
+                    // calls, with its parameters read at their call sites.
+                    || owner_independent_operands::compares_only_owner_independent_values_via_helper(
+                        &assertion.text,
+                        &test.body,
+                        return_admission.callee_bodies,
                     );
                 let direct_collection_read = collection_observer_confirms(
                     &probe.expression,

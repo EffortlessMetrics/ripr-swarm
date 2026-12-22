@@ -18,7 +18,9 @@ whole value to a struct literal (`assert_eq!(other, Bag { items: vec![20] })`).
 
 Neither operand is the receiver the owner ran on, so the comparison passes on
 both versions of the push. The whole-object effect observer does not credit
-it, and both findings stay below `exposed` (#20020).
+it, and both findings stay below `exposed` (#20020). The third test moves the
+first comparison into a same-file helper whose parameter is bound to the
+fresh bag at its only call; it reads the same way (#20024).
 
 ## Must Not
 
