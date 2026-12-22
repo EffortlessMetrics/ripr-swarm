@@ -166,16 +166,15 @@ impl ParentModule {
             // Only an attribute is read: a doc comment that mentions
             // `#[path = ".."]` moves nothing (#20074).
             let path_literal = module.attrs().find_map(|attr| {
-                let text: String = attr
-                    .syntax()
-                    .text()
-                    .to_string()
-                    .split_whitespace()
-                    .collect();
-                let rest = text.strip_prefix("#[path=")?;
-                let start = rest.find('"')? + 1;
-                let end = rest[start..].find('"')? + start;
-                Some(rest[start..end].to_string())
+                // Spacing is free before the string (`#[ path = "a b.rs" ]`)
+                // and part of the file's name inside it.
+                let text = attr.syntax().text().to_string();
+                let (head, tail) = text.split_once('"')?;
+                let head: String = head.split_whitespace().collect();
+                let head = head.trim_end_matches('#');
+                matches!(head, "#[path=" | "#[path=r")
+                    .then(|| tail.split('"').next().map(str::to_string))
+                    .flatten()
             });
             declarations.push(MountedDeclaration {
                 name,

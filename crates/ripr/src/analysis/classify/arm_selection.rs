@@ -3126,18 +3126,15 @@ struct ParentCache {
         std::path::PathBuf,
         Option<(std::path::PathBuf, Vec<ParentModule>)>,
     >,
-    declarations: std::collections::BTreeMap<
-        std::path::PathBuf,
-        std::rc::Rc<Option<(ParentModule, Vec<parent_scope::MountedDeclaration>)>>,
-    >,
+    declarations: std::collections::BTreeMap<std::path::PathBuf, FileDeclarations>,
 }
 
+/// A declaring file's root module and `mod name;` items; `None` inside when
+/// the file does not parse cleanly.
+type FileDeclarations = std::rc::Rc<Option<(ParentModule, Vec<parent_scope::MountedDeclaration>)>>;
+
 impl ParentCache {
-    fn declarations(
-        &mut self,
-        path: &std::path::Path,
-        source: &str,
-    ) -> std::rc::Rc<Option<(ParentModule, Vec<parent_scope::MountedDeclaration>)>> {
+    fn declarations(&mut self, path: &std::path::Path, source: &str) -> FileDeclarations {
         std::rc::Rc::clone(
             self.declarations
                 .entry(path.to_path_buf())
@@ -3191,7 +3188,12 @@ fn mounted_parent_by_search(
     let file_name = file.file_name()?.to_str()?;
     let plain_item = format!("mod {name}");
     let raw_item = format!("mod r#{name}");
-    let mut matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    // A declaration of the module's own name is read first. One that only
+    // a `#[path]` ties to the file (`#[path = "tz.rs"] mod tests;`) counts
+    // when no declaration of the name mounts the file, and only at the place
+    // rustc resolves it from: the declaring module's directory.
+    let mut named: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let mut renamed: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     for (candidate_path, facts) in index.files().iter() {
         // A default layout names the module; a `#[path]` names the file.
         let by_name = facts.source.contains(&plain_item) || facts.source.contains(&raw_item);
@@ -3204,11 +3206,11 @@ fn mounted_parent_by_search(
             continue;
         };
         for declaration in declarations {
-            let named = match &declaration.path_literal {
-                Some(_) => true,
-                None => declaration.name == name,
-            };
-            if !named || declaration.inline_names.is_empty() || declaration.scopes.is_empty() {
+            let own_name = declaration.name == name;
+            if !(own_name || declaration.path_literal.is_some())
+                || declaration.inline_names.is_empty()
+                || declaration.scopes.is_empty()
+            {
                 continue;
             }
             let Some(mut directory) = candidate_path.parent().map(std::path::Path::to_path_buf)
@@ -3226,7 +3228,7 @@ fn mounted_parent_by_search(
                 directory.push(inline);
             }
             let mut children = match &declaration.path_literal {
-                Some(literal) => vec![
+                Some(literal) if own_name => vec![
                     normalize_path(&directory.join(literal)),
                     normalize_path(
                         &candidate_path
@@ -3235,6 +3237,7 @@ fn mounted_parent_by_search(
                             .unwrap_or_default(),
                     ),
                 ],
+                Some(literal) => vec![normalize_path(&directory.join(literal))],
                 None => vec![
                     normalize_path(&directory.join(format!("{name}.rs"))),
                     normalize_path(&directory.join(name).join("mod.rs")),
@@ -3243,10 +3246,16 @@ fn mounted_parent_by_search(
             children.sort();
             children.dedup();
             if children.contains(&target) {
-                matches.push((candidate_path.clone(), declaration.scopes.clone()));
+                let found = (candidate_path.clone(), declaration.scopes.clone());
+                if own_name {
+                    named.push(found);
+                } else {
+                    renamed.push(found);
+                }
             }
         }
     }
+    let matches = if named.is_empty() { renamed } else { named };
     let found = match matches.as_slice() {
         [single] => Some(single.clone()),
         _ => None,

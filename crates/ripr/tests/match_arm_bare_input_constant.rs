@@ -737,3 +737,41 @@ fn importing_the_library_root_itself_keeps_the_exemption() -> Result<(), String>
     )?;
     assert_exposed("library root import", &classes)
 }
+
+/// #20074 review: a `#[path]` item of another module name is no rival for
+/// the declaration of the module's own name, and a space inside the path
+/// string is part of the file's name.
+#[test]
+fn a_path_item_of_another_name_does_not_hide_the_inline_parent() -> Result<(), String> {
+    let decoy: &[&str] = &[
+        "mod tests;",
+        "#[cfg(any())]",
+        "mod inner {",
+        "    #[path = \"../tests.rs\"]",
+        "    mod helper;",
+        "}",
+    ];
+    assert_not_exposed(
+        "path item of another name",
+        &inline_parent_classes_mounted("use crate::consts::Beta;", 1, decoy, "src/outer/tests.rs")?,
+    )?;
+    let spaced: &[&str] = &["#[path = \"my dir/tests.rs\"]", "mod tests;"];
+    assert_not_exposed(
+        "space in the path",
+        &inline_parent_classes_mounted(
+            "use crate::consts::Beta;",
+            1,
+            spaced,
+            "src/outer/my dir/tests.rs",
+        )?,
+    )?;
+    assert_exposed(
+        "space in the path",
+        &inline_parent_classes_mounted(
+            "use self::Kind::*;",
+            7,
+            spaced,
+            "src/outer/my dir/tests.rs",
+        )?,
+    )
+}
