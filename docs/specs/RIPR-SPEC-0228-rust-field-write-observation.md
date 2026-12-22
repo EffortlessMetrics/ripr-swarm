@@ -269,8 +269,13 @@ literals, `vec!`/`format!` around them, an empty std constructor
 format!("{:?}", vec![20]))` stays below `exposed`. A call, a method, a path, a
 constant, `self`, a struct-update spread, an inline format capture, an
 annotated or `mut` binding, and a local the test also names elsewhere (a move
-`let d = c;`) keep the plain verdict. The same comparison inside a same-file
-test helper is not read this way yet. Fail closed (#18003): when one compared
+`let d = c;`) keep the plain verdict. The same comparison inside the one
+same-file test helper the test calls is read the same way (#20024): the
+helper's parameters resolve at their call sites, so a parameter every call
+binds to an owner-independent argument (a literal, or a fresh local like
+`other`) reads as that value, and a parameter the helper names outside the
+assertion, a helper with a second body, or a call of a different arity
+keeps the plain verdict. Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
