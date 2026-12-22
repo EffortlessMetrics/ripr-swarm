@@ -6181,6 +6181,16 @@ fn imported_exiting_helpers(
                     found.insert(unraw(bound).to_string());
                 }
             }
+            // #19988: `use m as mm;` (or `use m;`) renames an inline module
+            // this module declares, so `mm::f` names its exiting `f`.
+            if let (UseBinding::Name(bound), [target]) = (&leaf.binding, leaf.path.as_slice()) {
+                let prefix = format!("{target}::");
+                found.extend(scope_names(exiting, module).iter().filter_map(|declared| {
+                    declared
+                        .strip_prefix(&prefix)
+                        .map(|rest| format!("{}::{rest}", unraw(bound)))
+                }));
+            }
             continue;
         }
         let mut scope = Some(module.clone());
@@ -6397,7 +6407,15 @@ impl StdProcessNames {
         loop {
             let mut grew = false;
             for (scope, name, function) in &functions {
-                let known = exiting.get(scope).cloned().unwrap_or_default();
+                // #19988: a call that spells a path to an exiting function of
+                // a module or inherent `impl` the scope declares (`k::inner()`)
+                // reaches it as well.
+                let mut known = exiting.get(scope).cloned().unwrap_or_default();
+                for (inner, declared) in &exiting {
+                    if let Some(path) = path_below(inner, scope) {
+                        known.extend(declared.iter().map(|name| format!("{path}::{name}")));
+                    }
+                }
                 if known.contains(name) || !self.exits_at_top_level(function, &known) {
                     continue;
                 }
@@ -6472,7 +6490,7 @@ impl StdProcessNames {
                     .and_then(|path| path.segment())
                     .and_then(|segment| segment.name_ref())
                     .is_some_and(|name| known.contains(unraw(name.text()))));
-                self.diverges(path) || named
+                self.diverges(path) || named || known.contains(path)
             })
             .any(|call| {
                 boundary
