@@ -65,9 +65,9 @@ link is established from syntax:
    `Debug`), or `.to_string()` is called for `Display` when no indexed
    `to_string` belongs to an impl of the type.
 4. The placeholders account for every positional argument and every named
-   argument exactly; width/precision arguments (`$`, `*`) refuse. A
-   character followed by an alignment marker is the fill, not an argument
-   (`{:*^20}`).
+   argument exactly; width/precision arguments (`$`, `*`) refuse. On the
+   helper-value route below, a character followed by an alignment marker is
+   read as the fill, not an argument (`{:*^20}`).
 5. The argument is built as the type by a struct literal, tuple struct, enum
    variant, the bare type name, or a `let` initialized that way or annotated
    with the type. Associated consts and factory functions are not typed,
@@ -128,23 +128,21 @@ This route applies only **below** `fmt`: the changed owner is a function
 never reads a helper-built receiver, and the production-caller hop does not
 either.
 
-A test that only a helper value connects to the change is reach evidence and
-nothing more: it **never confirms observation**. `fmt` may take a branch that
-never calls the changed function, and ripr does not read which. "Only a helper
-value" is decided by the relation itself, not by names in the test: the test is
-related first with no helper value typed, and the helper typing is asked only
-when those rules give the test no relation to the changed function, or only a
-`weak_token_substring` one, which credits no oracle. Such a test is related as
-`helper_owner_call` and marked reach-only. A method call, a test-local `fn` or
-any other expression that merely spells the name of the changed function, or of
-a function between it and `fmt`, is not a relation by those rules and does not
-lift the mark. No assertion of a marked test confirms through a shared token or
-literal, an effect observer, a field or argument read, or a pin; none counts
-above a weak oracle for the change, so a finding it is the only confirmation
-for does not read `exposed`. A test those rules relate (a direct call of the
-owner, a struct-literal value, another entry route, the companion file or a
-test named for the owner) keeps their reading, whether or not it also formats
-a helper value.
+**The closed rule.** A helper-built value only turns a reading with no related
+test into at most a weak reading; any finding the other rules already relate
+reads exactly as before. ripr decides it where the finding is assembled, not
+route by route: when the helper typing related any test for a probe, the probe
+is first classified with the helper typing off. If that reading relates any
+test (a `weak_token_substring` one included), it is the finding, unchanged, and
+the helper value adds no row, reach, oracle or confirmation to it. Only when it
+relates no test does the finding with the helper value apply, and that finding
+is never `exposed`.
+
+In that case the test is related as `helper_owner_call` and is reach evidence
+only. `fmt` may take a branch that never calls the changed function, and ripr
+does not read which, so none of its assertions confirms observation (no shared
+token or literal, effect observer, field or argument read, or pin) and none
+counts above a weak oracle for the change.
 
 A change inside `fmt` itself is **not** related through a helper value and
 reads as if the helper were unknown. The typing shows that `fmt` runs, not
@@ -373,10 +371,11 @@ relates in either package.
 - `crates/ripr/tests/fmt_helper_binding_reach.rs`: public-API controls for the
   helper-built value (let binding, `to_string()`, format argument), its
   refusals, the change inside `fmt` that stays unrelated, the absent
-  display-string pin, and the reach-only rule below `fmt` (effect observer,
+  display-string pin, the reach-only rule below `fmt` (effect observer,
   shared literal on a deleted or modified write, false `contains`, names the
-  test only spells, two changed owners) and the reading a struct literal or a
-  direct call keeps.
+  test only spells, two changed owners), and the closed rule (a finding with a
+  struct-literal test, a direct call or a same-file unit test reads as without
+  the helper test).
 
 ## Implementation Mapping
 
@@ -402,6 +401,8 @@ relates in either package.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/helper_value.rs`:
   the declared return type and import identity of a test-side helper, over
   `related_tests/module_helper.rs` for which `fn` a bare call means.
+- `crates/ripr/src/analysis/classifier.rs`: the closed rule, comparing the
+  reading with the helper typing off before any finding takes it.
 
 ## Metrics
 

@@ -1085,6 +1085,7 @@ pub(in crate::analysis) fn find_related_tests_marking_helper_values<'a>(
     helper_chain: Option<&super::helper_transfer::HelperChain>,
     dependency_edges: Option<&DependencyEdgeContext<'_>>,
     candidate_index: &RelatedTestCandidateIndex,
+    helper_values: bool,
 ) -> RelatedWithHelperValues<'a> {
     let mut helper_value_only = Vec::new();
     let related = collect_related_tests(
@@ -1095,7 +1096,7 @@ pub(in crate::analysis) fn find_related_tests_marking_helper_values<'a>(
         helper_chain,
         dependency_edges,
         RelatedTestCandidates::Indexed(candidate_index),
-        &mut helper_value_only,
+        helper_values.then_some(&mut helper_value_only),
     );
     RelatedWithHelperValues {
         related,
@@ -1164,7 +1165,7 @@ fn find_related_tests_with_candidates<'a>(
         helper_chain,
         dependency_edges,
         candidates,
-        &mut Vec::new(),
+        None,
     )
 }
 
@@ -1180,8 +1181,9 @@ fn collect_related_tests<'a>(
     helper_chain: Option<&super::helper_transfer::HelperChain>,
     dependency_edges: Option<&DependencyEdgeContext<'_>>,
     candidates: RelatedTestCandidates<'_>,
-    helper_value_only: &mut Vec<&'a TestSummary>,
+    mut helper_value_only: Option<&mut Vec<&'a TestSummary>>,
 ) -> Vec<(&'a TestSummary, RelationReason)> {
+    let reads_helper_values = helper_value_only.is_some();
     let mut related: Vec<(&TestSummary, RelationReason)> = Vec::new();
     let owner_name = owner_fn.map(|f| f.name.as_str()).unwrap_or("");
     // A language keyword (`return`, `while`) names no behavior: relating a
@@ -2190,12 +2192,15 @@ fn collect_related_tests<'a>(
                 )
             });
         // #5334: the same entry read with test-side helper values typed too.
-        // Asked only where the rules above give no relation or one that never
-        // credits an oracle, so it never changes what they credit. It counts
-        // only below `fmt`: a changed `fmt` (called by another `fmt`) is not
-        // related through a helper value.
+        // Asked only where the rules above give no relation or only a
+        // `weak_token_substring` one. It counts only below `fmt`: a changed
+        // `fmt` (called by another `fmt`) is not related through a helper
+        // value. The classifier keeps what it adds out of every finding these
+        // rules relate to some test without it; callers that pass no mark list
+        // never read it.
         let formats_a_helper_value = || {
-            !calls_helper_entry
+            reads_helper_values
+                && !calls_helper_entry
                 && !property_only_owner_call
                 && test_in_owner_package
                 && !owner_fn.is_some_and(fmt_dispatch::is_fmt_dispatch_owner)
@@ -2352,8 +2357,10 @@ fn collect_related_tests<'a>(
             && !helper_chain_reaches
             && !calls_seam_callee
         {
-            if formats_a_helper_value() {
-                helper_value_only.push(test);
+            if formats_a_helper_value()
+                && let Some(marks) = helper_value_only.as_deref_mut()
+            {
+                marks.push(test);
                 related.push((test, RelationReason::HelperOwnerCall));
                 continue;
             }
@@ -2447,11 +2454,14 @@ fn collect_related_tests<'a>(
             // of those weak signals is present here.
             RelationReason::WeakTokenSubstring
         };
-        let reason = if reason == RelationReason::WeakTokenSubstring && formats_a_helper_value() {
-            helper_value_only.push(test);
-            RelationReason::HelperOwnerCall
-        } else {
-            reason
+        let reason = match helper_value_only.as_deref_mut() {
+            Some(marks)
+                if reason == RelationReason::WeakTokenSubstring && formats_a_helper_value() =>
+            {
+                marks.push(test);
+                RelationReason::HelperOwnerCall
+            }
+            _ => reason,
         };
 
         related.push((test, reason));

@@ -58,6 +58,9 @@ pub(in crate::analysis) struct PolledHops<'a> {
     pub(in crate::analysis) chain: Option<HelperChain>,
     /// The related tests only a helper-built value connects (#5334).
     pub(in crate::analysis) helper_value_only: Vec<&'a TestSummary>,
+    /// The helper-value route related or marked some test on the way, so this
+    /// result may differ from the one computed with the route off (#5334).
+    pub(in crate::analysis) saw_helper_value: bool,
 }
 
 /// Position of the first hop that is not provably synchronous. Hops run
@@ -81,6 +84,7 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
     resolved: Option<HelperChain>,
     dependency_edges: Option<&DependencyEdgeContext<'_>>,
     candidate_index: &RelatedTestCandidateIndex,
+    helper_values: bool,
 ) -> PolledHops<'a> {
     let cut = resolved
         .as_ref()
@@ -107,12 +111,15 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
         base.as_ref(),
         dependency_edges,
         candidate_index,
+        helper_values,
     );
+    let mut saw_helper_value = !helper_value_only.is_empty();
     let (Some(full), Some(cut)) = (resolved.as_ref(), cut) else {
         return PolledHops {
             related,
             chain: base,
             helper_value_only,
+            saw_helper_value,
         };
     };
     let through = super::related_tests::find_related_tests_marking_helper_values(
@@ -123,12 +130,15 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
         Some(full),
         dependency_edges,
         candidate_index,
+        helper_values,
     );
+    saw_helper_value |= !through.helper_value_only.is_empty();
     let Some(owner) = owner_fn else {
         return PolledHops {
             related,
             chain: base,
             helper_value_only,
+            saw_helper_value,
         };
     };
     let oracle = PollOracle {
@@ -180,6 +190,7 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
         related,
         chain,
         helper_value_only,
+        saw_helper_value,
     }
 }
 

@@ -979,3 +979,109 @@ fn a_helper_value_takes_no_credit_from_a_direct_call() -> Result<(), String> {
     assert_eq!(read(&lib, OLD_LINE, NEW_LINE, &both)?, alone);
     Ok(())
 }
+
+/// A crate with a unit test in `src/lib.rs` beside `fmt`, so main's rules
+/// relate a test (`renders_text`) that never calls the changed function.
+fn with_unit_test(lib: &str, assertion: &str) -> String {
+    format!(
+        "{lib}
+#[cfg(test)]
+mod tests {{
+    use super::*;
+    #[test]
+    fn renders_text() {{
+        {assertion}
+    }}
+}}
+"
+    )
+}
+
+/// The closed rule: a finding main's rules relate reads as before. The unit
+/// test brings the oracle and never runs the deleted write; the helper test
+/// must not add the reach that would combine with it into `exposed`.
+#[test]
+fn a_helper_value_adds_nothing_beside_a_same_file_unit_test() -> Result<(), String> {
+    let lib = with_unit_test(
+        &padding_lib(UNRUN_DIGITS),
+        "assert_eq!(\"123\", format!(\"{}\", 123u64));",
+    );
+    let findings = read_deletion(
+        &lib,
+        "        formatter.write_str(\"123\")?;\n",
+        "        let _ = major;\n",
+        "    let version = version(\"123\");\n    let _ = format!(\"{}\", version);\n",
+    )?;
+    assert!(
+        !findings.is_empty(),
+        "premise: the deletion yields a finding"
+    );
+    for finding in &findings {
+        let related: Vec<&str> = finding
+            .related_tests
+            .iter()
+            .map(|test| test.name.as_str())
+            .collect();
+        assert_eq!(
+            (&finding.class, related),
+            (&ExposureClass::WeaklyExposed, vec!["renders_text"]),
+            "{finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The other direction: the helper test must not lower what another test
+/// earns. The unit test discriminates the changed literal and keeps its
+/// reading.
+#[test]
+fn a_helper_value_takes_nothing_from_a_same_file_unit_test() -> Result<(), String> {
+    let lib = with_unit_test(
+        &format!(
+            "{}\npub const FIVE: Version = Version {{ major: 5 }};\n",
+            LIB.replace(
+                "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
+                "        formatter.write_str(&label(self.major))\n",
+            ) + "\nfn label(major: u64) -> String {\n    format!(\"w{}\", major)\n}\n"
+        ),
+        "assert_eq!(\"v5\", format!(\"{}\", FIVE));",
+    );
+    let old = "    format!(\"v{}\", major)\n";
+    let new = "    format!(\"w{}\", major)\n";
+    let alone = read(&lib, old, new, "")?;
+    assert!(
+        alone
+            .iter()
+            .all(|(class, related)| *class == ExposureClass::WeaklyExposed
+                && related == &["renders_text"]),
+        "premise: the unit test alone: {alone:?}"
+    );
+    let both = read(
+        &lib,
+        old,
+        new,
+        "    let version = version(\"123\");\n    assert_eq!(\"123\", &format!(\"{}\", version)[1..]);\n",
+    )?;
+    assert_eq!(both, alone);
+    Ok(())
+}
+
+/// With no other test, a strong exact assertion on a helper value relates the
+/// test and never reads `exposed`.
+#[test]
+fn a_strong_assertion_on_a_helper_value_alone_is_never_exposed() -> Result<(), String> {
+    let findings = read(
+        LIB,
+        OLD_LINE,
+        NEW_LINE,
+        "    let version = version(\"11\");\n    assert_eq!(\"3:11\", format!(\"{}\", version));\n",
+    )?;
+    assert!(
+        !findings.is_empty()
+            && findings.iter().all(|(class, related)| {
+                *class != ExposureClass::Exposed && related == &[TEST_NAME]
+            }),
+        "{findings:?}"
+    );
+    Ok(())
+}

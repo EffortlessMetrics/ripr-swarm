@@ -897,7 +897,7 @@ fn args_dispatch(
     let Some(format) = string_literal_content(format_raw) else {
         return false;
     };
-    let Some(placeholders) = placeholders(format) else {
+    let Some(placeholders) = placeholders(format, !scope.helpers.is_empty()) else {
         return false;
     };
     let mut positional: Vec<&str> = Vec::new();
@@ -976,7 +976,7 @@ struct Placeholder<'a> {
 
 /// Placeholders of a format string, or `None` when the string uses width or
 /// precision arguments (`$`, `*`) that shift argument positions.
-fn placeholders(format: &str) -> Option<Vec<Placeholder<'_>>> {
+fn placeholders(format: &str, read_fill: bool) -> Option<Vec<Placeholder<'_>>> {
     let bytes = format.as_bytes();
     let mut found = Vec::new();
     let mut at = 0usize;
@@ -992,10 +992,11 @@ fn placeholders(format: &str) -> Option<Vec<Placeholder<'_>>> {
                 }
                 let (arg, spec) = inner.split_once(':').unwrap_or((inner, ""));
                 // A character before an alignment marker is the fill, not a
-                // count: `{:*^20}` takes no argument for its `*`.
+                // count: `{:*^20}` takes no argument for its `*`. Read only
+                // on the helper-value route, so no other relation moves.
                 let mut chars = spec.chars();
                 let counts = match (chars.next(), chars.next()) {
-                    (Some(_), Some('<' | '^' | '>')) => chars.as_str(),
+                    (Some(_), Some('<' | '^' | '>')) if read_fill => chars.as_str(),
                     _ => spec,
                 };
                 if counts.contains('$') || counts.contains('*') {

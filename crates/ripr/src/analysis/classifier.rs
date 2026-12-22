@@ -116,6 +116,54 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
 ) -> (Finding, Option<bool>) {
     let read_trace = super::probe_read_trace::Scope::begin(probe);
+    let reading = classify_reading(
+        probe,
+        index,
+        workspace_complete,
+        dependency_edges,
+        candidate_index,
+        transitive_reach,
+        propagation_origin,
+        value_origins,
+        whole_function_arm,
+        changed_file,
+        true,
+    );
+    read_trace.finish();
+    (reading.finding, reading.pre_cap_syntax_only)
+}
+
+/// One classification of a probe, with the helper-value route on or off.
+struct ClassifiedReading {
+    finding: Finding,
+    pre_cap_syntax_only: Option<bool>,
+    /// Some test is related to the change, by a relation or a rendered row.
+    relates_a_test: bool,
+}
+
+/// RIPR-SPEC-0297 (#5334), the one place a helper-built value may change a
+/// finding. Read with `helper_values` off, a probe gets the finding it would
+/// have without the route. When the route related a test, that reading is
+/// computed first and returned as is if it relates any test; only a probe it
+/// leaves with no related test takes the reading with the route, and that one
+/// is never `exposed`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "classification inputs plus explicit run-local origin context"
+)]
+fn classify_reading(
+    probe: &Probe,
+    index: &RustIndex,
+    workspace_complete: bool,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidate_index: &RelatedTestCandidateIndex,
+    transitive_reach: &TransitiveReachIndex<'_>,
+    propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
+    value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    whole_function_arm: Option<super::probes::WholeFunctionArm>,
+    changed_file: Option<&crate::analysis::diff::ChangedFile>,
+    helper_values: bool,
+) -> ClassifiedReading {
     let owner_fn = resolve_owner_function(probe, index);
     if probe.after.is_some()
         && owner_fn.is_some_and(|owner| {
@@ -127,8 +175,11 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
                 )
         })
     {
-        read_trace.finish();
-        return (test_input_generator::finding(probe), None);
+        return ClassifiedReading {
+            finding: test_input_generator::finding(probe),
+            pre_cap_syntax_only: None,
+            relates_a_test: false,
+        };
     }
     // #3296: one chain resolution per probe, shared by the relation
     // stage and the activation rows (single authority, single scan).
@@ -156,7 +207,9 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         resolved_chain.clone(),
         dependency_edges,
         candidate_index,
+        helper_values,
     );
+    let mut saw_helper_value = polled.saw_helper_value;
     // #15932 / #5334: ignoring an integration test's call of a lone private
     // production function's name may let the chain progress to a real
     // relation. When it relates no test, the finding is the reading without
@@ -179,13 +232,43 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             resolved_chain.clone(),
             dependency_edges,
             candidate_index,
+            helper_values,
         );
+        saw_helper_value |= polled.saw_helper_value;
     }
     let super::classify::PolledHops {
         related: mut related_tests,
         chain: helper_chain,
         mut helper_value_only,
+        saw_helper_value: _,
     } = polled;
+    // #5334: the reading without the helper value wins whenever it relates a
+    // test. Its value origins are kept apart so a discarded reading records
+    // none.
+    if saw_helper_value {
+        let origins = value_origins.map(|_| std::sync::Mutex::default());
+        let without = classify_reading(
+            probe,
+            index,
+            workspace_complete,
+            dependency_edges,
+            candidate_index,
+            transitive_reach,
+            propagation_origin,
+            origins.as_ref(),
+            whole_function_arm,
+            changed_file,
+            false,
+        );
+        if without.relates_a_test {
+            if let (Some(shared), Some(own)) = (value_origins, origins)
+                && let (Ok(mut shared), Ok(own)) = (shared.lock(), own.into_inner())
+            {
+                shared.extend(own);
+            }
+            return without;
+        }
+    }
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing
@@ -645,6 +728,13 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         .tier_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_tier_flow(flow));
+    // #5334: every test a helper-reading probe relates here is related by the
+    // helper value alone, so the change is at most weakly exposed.
+    let class = if saw_helper_value && class == ExposureClass::Exposed {
+        ExposureClass::WeaklyExposed
+    } else {
+        class
+    };
     // #7532: `build_finding` rewrites a `no_static_path` finding's misses;
     // keep reveal's so a withheld finding can report them again.
     let reveal_misses: Vec<Option<RelatedTestMiss>> = evidence
@@ -679,8 +769,12 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     {
         super::language::apply_complete_proximity_macro_limit(&mut finding, index, &owner.name);
     }
-    read_trace.finish();
-    (finding, pre_cap_syntax_only)
+    let relates_a_test = !context.related_tests.is_empty() || !finding.related_tests.is_empty();
+    ClassifiedReading {
+        finding,
+        pre_cap_syntax_only,
+        relates_a_test,
+    }
 }
 
 /// Evidence line that marks a finding whose classification stopped on an
