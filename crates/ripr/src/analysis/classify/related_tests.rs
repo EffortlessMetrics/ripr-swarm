@@ -1077,6 +1077,10 @@ pub(in crate::analysis) fn find_related_tests_with_candidate_index<'a>(
 
 /// [`find_related_tests_with_candidate_index`] that also names the tests only
 /// a helper-built value connects to the change (#5334).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the related-test finder's explicit inputs and the route switch"
+)]
 pub(in crate::analysis) fn find_related_tests_marking_helper_values<'a>(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
