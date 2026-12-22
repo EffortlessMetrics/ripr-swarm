@@ -13367,6 +13367,12 @@ fn classify_resolved_owner_once(
     let discriminate =
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
 
+    let error_advice_form = super::oracle::throws_advice::throws_advice_form(
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate_observes_owner_call(candidate))
+            .map(|candidate| candidate.test),
+    );
     let recommended = if let Some(limit) = &static_limit {
         // #17401: the limit's `repair_route` names analyzer work ("add
         // import graph support"), which a user cannot do; the next step is
@@ -13459,7 +13465,12 @@ fn classify_resolved_owner_once(
             "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }
         ExposureClass::NoStaticPath => no_static_path_recommendation(owner),
-        _ if message_payload_unconfirmed => {
+        // The Jest form of the broad-error advice offers a class reference,
+        // which already failed to separate these messages. The other runners'
+        // forms name the exact message, so they keep their own next step.
+        _ if message_payload_unconfirmed
+            && error_advice_form == super::oracle::throws_advice::ThrowsAdviceForm::Jest =>
+        {
             "Check the thrown or rejected message with an assertion that matches only one of the old and new messages.".to_string()
         }
         _ if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() => {
@@ -13474,12 +13485,7 @@ fn classify_resolved_owner_once(
             && matches!(strongest_kind, OracleKind::BroadError) =>
         {
             super::oracle::throws_advice::broad_error_recommendation(
-                super::oracle::throws_advice::throws_advice_form(
-                    related_candidates
-                        .iter()
-                        .filter(|candidate| candidate_observes_owner_call(candidate))
-                        .map(|candidate| candidate.test),
-                ),
+                error_advice_form,
                 &discriminator.value,
             )
         }
