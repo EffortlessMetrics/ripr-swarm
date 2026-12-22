@@ -6153,6 +6153,33 @@ fn with_pointer_aliases(names: &mut BTreeSet<String>, test: &SyntaxNode) {
     }
 }
 
+/// #19988: whether a bare call of `name` inside `function` (declared in
+/// `scope`) calls `function` itself: `scope` is not an `impl` or `trait`
+/// item list, and no item or binding inside the body reuses the name.
+fn recursion_names_itself(scope: &SyntaxNode, name: &str, function: &ast::Fn) -> bool {
+    if scope.kind() == SyntaxKind::ASSOC_ITEM_LIST {
+        return false;
+    }
+    let Some(body) = function.body() else {
+        return false;
+    };
+    let shadowed = body.syntax().descendants().any(|node| {
+        ast::Fn::cast(node.clone())
+            .and_then(|inner| inner.name())
+            .or_else(|| ast::IdentPat::cast(node.clone()).and_then(|binding| binding.name()))
+            .is_some_and(|declared| unraw(declared.text()) == name)
+    });
+    let parameter_shadows = function.param_list().is_some_and(|parameters| {
+        parameters
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter_map(|binding| binding.name())
+            .any(|declared| unraw(declared.text()) == name)
+    });
+    !shadowed && !parameter_shadows
+}
+
 /// The exiting functions of the modules above `module` that it imports: all
 /// of them through `use super::*` (a glob also reads the parent's own
 /// imports, so the walk continues upward), one through `use super::name`.
@@ -6298,33 +6325,6 @@ fn calls_qualified_exiting_helper(
         }
         false
     })
-}
-
-/// #19988: whether a bare call of `name` inside `function` (declared in
-/// `scope`) calls `function` itself: `scope` is not an `impl` or `trait`
-/// item list, and no item or binding inside the body reuses the name.
-fn recursion_names_itself(scope: &SyntaxNode, name: &str, function: &ast::Fn) -> bool {
-    if scope.kind() == SyntaxKind::ASSOC_ITEM_LIST {
-        return false;
-    }
-    let Some(body) = function.body() else {
-        return false;
-    };
-    let shadowed = body.syntax().descendants().any(|node| {
-        ast::Fn::cast(node.clone())
-            .and_then(|inner| inner.name())
-            .or_else(|| ast::IdentPat::cast(node.clone()).and_then(|binding| binding.name()))
-            .is_some_and(|declared| unraw(declared.text()) == name)
-    });
-    let parameter_shadows = function.param_list().is_some_and(|parameters| {
-        parameters
-            .syntax()
-            .descendants()
-            .filter_map(ast::IdentPat::cast)
-            .filter_map(|binding| binding.name())
-            .any(|declared| unraw(declared.text()) == name)
-    });
-    !shadowed && !parameter_shadows
 }
 
 thread_local! {
