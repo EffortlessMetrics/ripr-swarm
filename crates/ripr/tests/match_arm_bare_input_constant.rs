@@ -163,6 +163,42 @@ fn a_bare_input_that_is_no_variant_of_the_scrutinee_is_not_read_as_one() -> Resu
     Ok(())
 }
 
+/// #20056: a test-side constant spelled as a raw identifier (`const r#Beta`,
+/// at the file root or in the test body) binds `Beta` too and shadows the
+/// glob-imported variant.
+/// The control spells `r#Beta` only as a struct field, which
+/// leaves the test's `Beta` the variant, so the changed arm stays `exposed`.
+#[test]
+fn a_raw_identifier_test_side_constant_is_not_read_as_the_variant() -> Result<(), String> {
+    for (prelude, body) in [
+        (
+            "#[allow(non_upper_case_globals)]\nconst r#Beta: Kind = Kind::Alpha;\n",
+            "assert_eq!(pick(Beta), 1);",
+        ),
+        (
+            "",
+            "#[allow(non_upper_case_globals)]\n    const r#Beta: Kind = Kind::Alpha;\n    assert_eq!(pick(Beta), 1);",
+        ),
+    ] {
+        let test = kind_test(prelude, body);
+        let classes = changed_arm_classes(KIND_LIB, KIND_DIFF, 9, &test)?;
+        if classes.iter().any(|class| class == "exposed") {
+            return Err(format!("pick(Beta) credited the changed arm:\n{test}"));
+        }
+    }
+    let control = kind_test(
+        "#[allow(dead_code, non_snake_case)]\nstruct Holder {\n    r#Beta: u32,\n}\n",
+        "assert_eq!(pick(Beta), 7);",
+    );
+    let classes = changed_arm_classes(KIND_LIB, KIND_DIFF, 9, &control)?;
+    if !classes.iter().any(|class| class == "exposed") {
+        return Err(format!(
+            "a raw field name dropped the variant reading: {classes:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// Controls: a real variant input keeps its reading. `None` and a
 /// glob-imported `Beta` select the changed arm and stay `exposed`;
 /// `Some(0)` selects another arm and stays below it.
