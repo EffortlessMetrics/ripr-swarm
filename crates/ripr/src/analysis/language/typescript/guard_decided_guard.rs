@@ -411,10 +411,10 @@ fn reassigns(line: &str, variable: &str) -> bool {
     }
     let trimmed = line.trim();
     (trimmed.starts_with('[') || trimmed.starts_with('{'))
-        && trimmed
-            .split(['=', ';'])
-            .next()
-            .is_some_and(|lhs| lhs.split(['.', ',', '[', ']', '{', '}', ' ']).any(|part| part == variable))
+        && trimmed.split(['=', ';']).next().is_some_and(|lhs| {
+            lhs.split(['.', ',', '[', ']', '{', '}', ' '])
+                .any(|part| part == variable)
+        })
 }
 
 fn reassigns_exact(line: &str, variable: &str) -> bool {
@@ -736,7 +736,9 @@ fn has_call(line: &str) -> bool {
     let trimmed = line.trim_start();
     if ["if", "for", "while", "switch", "catch"]
         .iter()
-        .any(|word| trimmed.starts_with(&format!("{word} ")) || trimmed.starts_with(&format!("{word}(")))
+        .any(|word| {
+            trimmed.starts_with(&format!("{word} ")) || trimmed.starts_with(&format!("{word}("))
+        })
     {
         return false;
     }
