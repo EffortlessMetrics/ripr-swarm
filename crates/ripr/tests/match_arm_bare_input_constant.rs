@@ -765,6 +765,16 @@ fn a_path_item_of_another_name_does_not_hide_the_inline_parent() -> Result<(), S
             "src/outer/my dir/tests.rs",
         )?,
     )?;
+    let commented: &[&str] = &["#[path = /* why */ \"sub/tests.rs\"]", "mod tests;"];
+    assert_not_exposed(
+        "comment in the path attribute",
+        &inline_parent_classes_mounted(
+            "use crate::consts::Beta;",
+            1,
+            commented,
+            "src/outer/sub/tests.rs",
+        )?,
+    )?;
     assert_exposed(
         "space in the path",
         &inline_parent_classes_mounted(

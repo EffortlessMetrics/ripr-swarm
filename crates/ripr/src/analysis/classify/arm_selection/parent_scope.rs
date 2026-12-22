@@ -63,6 +63,56 @@ pub(super) struct MountedDeclaration {
     pub(super) inline_names: Vec<String>,
     /// The `#[path = "..."]` literal on the declaration, when present.
     pub(super) path_literal: Option<String>,
+    /// An attribute names `path` in a form that is not read (`cfg_attr`, an
+    /// escape in the string, a second `#[path]`): where the file is mounted
+    /// from is then unknown, and the default layout is not assumed.
+    pub(super) path_unread: bool,
+}
+
+/// What one attribute says about where an out-of-line module's file is.
+enum PathAttribute {
+    Absent,
+    Literal(String),
+    Unread,
+}
+
+/// Reads `#[path = "..."]` from the attribute's tokens, so spacing and
+/// comments between them are free and a space inside the string is part of
+/// the file's name (#20074).
+fn path_attribute(attr: &SyntaxNode) -> PathAttribute {
+    let tokens: Vec<String> = attr
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| token.text().to_string())
+        .collect();
+    if !tokens.iter().any(|token| plain(token) == "path") {
+        return PathAttribute::Absent;
+    }
+    let [pound, open, name, equals, string, close] = tokens.as_slice() else {
+        return PathAttribute::Unread;
+    };
+    if (
+        pound.as_str(),
+        open.as_str(),
+        name.as_str(),
+        equals.as_str(),
+        close.as_str(),
+    ) != ("#", "[", "path", "=", "]")
+    {
+        return PathAttribute::Unread;
+    }
+    let raw = string.strip_prefix('r').map(|rest| rest.trim_matches('#'));
+    let quoted = raw.unwrap_or(string.as_str());
+    let literal = quoted
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'));
+    match literal {
+        Some(literal) if raw.is_some() || !literal.contains('\\') => {
+            PathAttribute::Literal(literal.to_string())
+        }
+        _ => PathAttribute::Unread,
+    }
 }
 
 /// A name as it binds: `r#Beta` and `Beta` are the same identifier.
@@ -165,23 +215,24 @@ impl ParentModule {
             inline_names.reverse();
             // Only an attribute is read: a doc comment that mentions
             // `#[path = ".."]` moves nothing (#20074).
-            let path_literal = module.attrs().find_map(|attr| {
-                // Spacing is free before the string (`#[ path = "a b.rs" ]`)
-                // and part of the file's name inside it.
-                let text = attr.syntax().text().to_string();
-                let (head, tail) = text.split_once('"')?;
-                let head: String = head.split_whitespace().collect();
-                let head = head.trim_end_matches('#');
-                matches!(head, "#[path=" | "#[path=r")
-                    .then(|| tail.split('"').next().map(str::to_string))
-                    .flatten()
-            });
+            let mut path_literal = None;
+            let mut path_unread = false;
+            for attr in module.attrs() {
+                match path_attribute(attr.syntax()) {
+                    PathAttribute::Absent => {}
+                    PathAttribute::Literal(literal) if path_literal.is_none() => {
+                        path_literal = Some(literal);
+                    }
+                    PathAttribute::Literal(_) | PathAttribute::Unread => path_unread = true,
+                }
+            }
             declarations.push(MountedDeclaration {
                 name,
                 line: line_of(usize::from(node.text_range().start())),
                 scopes,
                 inline_names,
                 path_literal,
+                path_unread,
             });
         }
         Some((root, declarations))

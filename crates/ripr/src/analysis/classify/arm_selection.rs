@@ -3208,6 +3208,7 @@ fn mounted_parent_by_search(
         for declaration in declarations {
             let own_name = declaration.name == name;
             if !(own_name || declaration.path_literal.is_some())
+                || declaration.path_unread
                 || declaration.inline_names.is_empty()
                 || declaration.scopes.is_empty()
             {
@@ -3227,16 +3228,10 @@ fn mounted_parent_by_search(
             for inline in &declaration.inline_names {
                 directory.push(inline);
             }
+            // rustc resolves a `#[path]` on a declaration inside inline
+            // modules from the directory those modules name, like the
+            // default layout; no other place mounts the file.
             let mut children = match &declaration.path_literal {
-                Some(literal) if own_name => vec![
-                    normalize_path(&directory.join(literal)),
-                    normalize_path(
-                        &candidate_path
-                            .parent()
-                            .map(|parent| parent.join(literal))
-                            .unwrap_or_default(),
-                    ),
-                ],
                 Some(literal) => vec![normalize_path(&directory.join(literal))],
                 None => vec![
                     normalize_path(&directory.join(format!("{name}.rs"))),
