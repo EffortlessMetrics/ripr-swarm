@@ -4571,7 +4571,12 @@ assertions. This repair shares the existing callback without that larger migrati
     method of a cast to a primitive integer that answers one value for every
     receiver (`.wrapping_mul(0)` and its siblings, `.pow(0)` and its
     siblings, `.clamp(5, 5)` with one literal spelled twice, `.min(0)` on an
-    unsigned cast, `.checked_shl(8)` on a `u8`); a helper whose exit sits inside a
+    unsigned cast, `.checked_shl(8)` on a `u8`), or a closed literal fold
+    read as the constant it folds to (`* (1 - 1)`, a `let` or `const` bound
+    to `1 - 1`, `.pow(1 - 1)`, `.clamp(1 - 1, 2 - 2)`; only integer literals
+    joined by arithmetic, parentheses, negation and integer casts fold, with
+    checked arithmetic, so a fold naming a value, dividing by zero or using
+    a float keeps its reading; #19988); a helper whose exit sits inside a
     tuple, array, struct literal, cast, range or non-short-circuit operand
     (not an `[x; n]` repeat or the right side of `&&` / `||`), a helper
     whose exit sits in the part a construct evaluates first (the left side

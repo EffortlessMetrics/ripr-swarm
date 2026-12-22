@@ -18,7 +18,12 @@
 //! `.wrapping_mul(0)` and its `saturating`/`checked`/`overflowing` siblings,
 //! `.pow(0)` and its siblings, `.clamp(5, 5)` with one literal spelled twice,
 //! `.min(0)` on an unsigned cast, and `.checked_shl(n)`/`.checked_shr(n)` with
-//! `n` at least the cast type's width (#19988). A name bound to a folded value
+//! `n` at least the cast type's width (#19988). A closed literal fold is the
+//! constant it folds to (`* (1 - 1)`, `const Z: u32 = 1 - 1;`, `.pow(1 - 1)`,
+//! `.clamp(1 - 1, 2 - 2)`): only integer literals joined by `+ - * / % & | ^
+//! << >>`, parentheses, negation and integer casts fold, with checked
+//! arithmetic, so a name, a call, a float or a division by zero is not read
+//! (#19988). A name bound to a folded value
 //! is a constant, and so is
 //! an operand built from such names and literals alone (`a + 0`, `a.min(5)`,
 //! `(a, 1)`): an operand that also reaches the owner, or any name or call
@@ -134,9 +139,7 @@ pub(super) fn result_bindings(
         .filter_map(|item| {
             let name_node = item.name()?;
             let name = name_node.text().to_string();
-            let is_zero = item
-                .body()
-                .is_some_and(|value| literal_text(&value).as_deref() == Some("0"))
+            let is_zero = item.body().is_some_and(|value| is_zero_value(&value))
                 && in_scope(item.syntax(), name_node.syntax().text_range(), &name, false);
             Some((name, is_zero))
         })
@@ -159,7 +162,8 @@ pub(super) fn result_bindings(
         .filter(|name| {
             super::super::argument_fold::is_const_like(name)
                 && pattern_count(name) == 0
-                && body_const_zero(name).unwrap_or_else(|| scope.zero_const(name))
+                && body_const_zero(name)
+                    .unwrap_or_else(|| scope.zero_const(name) || scope.folded_const_is_zero(name))
         })
         .collect();
     // `let z = 0u32;`, bound once and immutably, holds zero wherever the
@@ -178,7 +182,7 @@ pub(super) fn result_bindings(
             && body_const_zero(&name).is_none()
             && binding
                 .initializer()
-                .is_some_and(|value| literal_text(&value).as_deref() == Some("0"))
+                .is_some_and(|value| is_zero_value(&value))
             && name_range.is_some_and(|range| in_scope(binding.syntax(), range, &name, true))
         {
             zero.insert(name);
@@ -395,14 +399,15 @@ fn step_discards(
     match op {
         ArithOp(ast::ArithOp::Mul | ast::ArithOp::BitAnd) => {
             literal.as_deref() == Some("0")
+                || const_int_value(&other) == Some(0)
                 || bare_name(&other).is_some_and(|name| bound.zero.contains(&name))
         }
         // `x % 1` is 0 only with the call on the left and an integer one:
         // a float `x % 1.0` keeps the fraction.
         ArithOp(ast::ArithOp::Rem) => {
             binary.lhs().is_some_and(|lhs| lhs.syntax() == child)
-                && literal.as_deref() == Some("1")
-                && is_integer_literal(&other)
+                && ((literal.as_deref() == Some("1") && is_integer_literal(&other))
+                    || const_int_value(&other) == Some(1))
         }
         LogicOp(ast::LogicOp::And) => literal.as_deref() == Some("false"),
         LogicOp(ast::LogicOp::Or) => literal.as_deref() == Some("true"),
@@ -432,9 +437,11 @@ fn method_discards(method: &ast::MethodCallExpr, child: &ra_ap_syntax::SyntaxNod
         .map(|list| list.args().collect())
         .unwrap_or_default();
     let integer = |expr: &ast::Expr| {
-        is_integer_literal(expr)
-            .then(|| literal_text(expr))
-            .flatten()
+        if is_integer_literal(expr) {
+            literal_text(expr)
+        } else {
+            const_int_value(expr).map(|value| value.to_string())
+        }
     };
     match (name.as_str(), arguments.as_slice()) {
         (
@@ -456,7 +463,11 @@ fn method_discards(method: &ast::MethodCallExpr, child: &ra_ap_syntax::SyntaxNod
                 };
                 literal.then(|| expr.syntax().text().to_string().replace(['_', ' '], ""))
             };
-            spelled(low).is_some() && spelled(low) == spelled(high)
+            (spelled(low).is_some() && spelled(low) == spelled(high))
+                || (const_int_value(low).is_some()
+                    && const_int_value(low) == const_int_value(high)
+                    && !(matches!(unsigned_operand(low), Some(ast::Expr::Literal(_)))
+                        && matches!(unsigned_operand(high), Some(ast::Expr::Literal(_)))))
         }
         ("checked_shl" | "checked_shr", [shift]) => {
             let width: u128 = match ty.as_str() {
@@ -468,10 +479,9 @@ fn method_discards(method: &ast::MethodCallExpr, child: &ra_ap_syntax::SyntaxNod
                 // `usize`/`isize` width depends on the target.
                 _ => return false,
             };
-            matches!(shift, ast::Expr::Literal(_))
-                && integer(shift)
-                    .and_then(|value| value.parse::<u128>().ok())
-                    .is_some_and(|value| value >= width)
+            integer(shift)
+                .and_then(|value| value.parse::<u128>().ok())
+                .is_some_and(|value| value >= width)
         }
         _ => false,
     }
@@ -561,6 +571,65 @@ fn unsigned_operand(expr: &ast::Expr) -> Option<ast::Expr> {
     let boolean = matches!(&expr, ast::Expr::Literal(literal)
         if matches!(literal.kind(), ast::LiteralKind::Bool(_)));
     (!(negated && boolean)).then_some(expr)
+}
+
+/// Whether `expr` holds zero: a literal zero in any spelling, or a closed
+/// literal fold to zero (#19988).
+fn is_zero_value(expr: &ast::Expr) -> bool {
+    literal_text(expr).as_deref() == Some("0") || const_int_value(expr) == Some(0)
+}
+
+/// The value of a closed integer fold (#19988): integer literals joined by
+/// `+ - * / % & | ^ << >>`, parentheses, prefix negation and casts to a
+/// primitive integer type, with checked `i128` arithmetic. A name, a call, a
+/// float, a boolean, an overflow or a division by zero is not read, so the
+/// fold never claims a value the expression may not hold.
+fn const_int_value(expr: &ast::Expr) -> Option<i128> {
+    use ast::{ArithOp, BinaryOp, UnaryOp};
+    match expr {
+        ast::Expr::ParenExpr(paren) => const_int_value(&paren.expr()?),
+        ast::Expr::Literal(_) => {
+            // `1f32` lexes as an integer token and `0x0g` parses leniently,
+            // so the spelling checks decide what a literal is.
+            if is_integer_literal(expr) {
+                literal_text(expr)?.parse::<i128>().ok()
+            } else {
+                None
+            }
+        }
+        ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(UnaryOp::Neg) => {
+            const_int_value(&prefix.expr()?)?.checked_neg()
+        }
+        ast::Expr::CastExpr(cast) => {
+            let ast::Type::PathType(path) = cast.ty()? else {
+                return None;
+            };
+            let path = path.path()?;
+            if path.qualifier().is_some() {
+                return None;
+            }
+            let name = path.segment()?.name_ref()?.text().to_string();
+            is_integer_type_name(&name).then(|| const_int_value(&cast.expr()?))?
+        }
+        ast::Expr::BinExpr(binary) => {
+            let lhs = const_int_value(&binary.lhs()?)?;
+            let rhs = const_int_value(&binary.rhs()?)?;
+            match binary.op_kind()? {
+                BinaryOp::ArithOp(ArithOp::Add) => lhs.checked_add(rhs),
+                BinaryOp::ArithOp(ArithOp::Sub) => lhs.checked_sub(rhs),
+                BinaryOp::ArithOp(ArithOp::Mul) => lhs.checked_mul(rhs),
+                BinaryOp::ArithOp(ArithOp::Div) => lhs.checked_div(rhs),
+                BinaryOp::ArithOp(ArithOp::Rem) => lhs.checked_rem(rhs),
+                BinaryOp::ArithOp(ArithOp::BitAnd) => Some(lhs & rhs),
+                BinaryOp::ArithOp(ArithOp::BitOr) => Some(lhs | rhs),
+                BinaryOp::ArithOp(ArithOp::BitXor) => Some(lhs ^ rhs),
+                BinaryOp::ArithOp(ArithOp::Shl) => lhs.checked_shl(u32::try_from(rhs).ok()?),
+                BinaryOp::ArithOp(ArithOp::Shr) => lhs.checked_shr(u32::try_from(rhs).ok()?),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Whether `expr` is an integer literal, in parentheses or not (`1`, `1u8`,

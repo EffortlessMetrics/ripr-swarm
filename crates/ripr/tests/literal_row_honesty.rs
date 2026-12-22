@@ -574,6 +574,41 @@ fn residual_refusals() -> Vec<Case> {
             "",
             "        for (q, e) in [(10, None), (9, None::<u8>)] {\n            assert_eq!((over(q) as u8).checked_shl(8), e);\n        }",
         ),
+        // #19988: closed literal folds are the constant they fold to.
+        folded(
+            "b: inline fold to zero",
+            "",
+            "assert_eq!(over(q) as u32 * (1 - 1), e);",
+        ),
+        folded(
+            "b: zero bound by a folded let",
+            "let z = 1 - 1;",
+            "assert_eq!(over(q) as u32 * z, e);",
+        ),
+        folded(
+            "b: zero declared by a folded body const",
+            "const Z: u32 = 1 - 1;",
+            "assert_eq!(over(q) as u32 * Z, e);",
+        ),
+        case_with_top(
+            "b: zero named by a folded file constant",
+            &OVER,
+            "\nconst ZERO: u32 = 1 - 1;\n",
+            "",
+            &format!("{ROWS}            assert_eq!(over(q) as u32 * ZERO, e);\n        }}"),
+        ),
+        case(
+            "b: zeroth power by a fold",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 1)] {\n            assert_eq!((over(q) as u32).pow(1 - 1), e);\n        }",
+        ),
+        case(
+            "b: clamp to one folded value",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 0u32), (9, 0)] {\n            assert_eq!((over(q) as u32).clamp(1 - 1, 2 - 2), e);\n        }",
+        ),
         // (c) exits.
         after_halt("c: exit inside a tuple", TUPLE_EXIT, "halt();"),
         after_halt("c: exit inside an array", ARRAY_EXIT, "halt();"),
@@ -919,6 +954,30 @@ fn residual_controls() -> Vec<Case> {
             PREDICATE,
             "    const ONE: u32 = 1;\n",
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * ONE, e);\n        }",
+        ),
+        control(
+            "inline fold to one",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * (2 - 1), e);\n        }",
+        ),
+        Case {
+            top: "\nconst ONE: u32 = 2 - 1;\n",
+            ..control(
+                "file constant folded to one",
+                &OVER,
+                PREDICATE,
+                "",
+                "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * ONE, e);\n        }",
+            )
+        },
+        control(
+            "clamp over a folded range",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!((over(q) as u32).clamp(1 - 1, 5), e);\n        }",
         ),
         control(
             "negative float that is not zero",
