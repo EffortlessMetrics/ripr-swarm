@@ -682,4 +682,18 @@ Command:
 `cargo xtask goldens bless infect_wildcard_discard --reason "..."`
 
 Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+- `expected/human.txt`
+
+## Pending — infect_wildcard_discard (42)
+
+Reason:
+RIPR-SPEC-0096: wildcard-discard let call reads infection_unknown
+
+Command:
+`cargo xtask goldens bless infect_wildcard_discard --reason "..."`
+
+Updated:
+- `expected/check.json`
 - `expected/human.txt`

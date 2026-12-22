@@ -82,6 +82,7 @@ fn options() -> PrEvidenceOptions {
         base_explicit: true,
         head: "HEAD".to_string(),
         check: false,
+        canonical_delta: false,
     }
 }
 
@@ -202,6 +203,7 @@ fn write_diff_ignores_textconv_like_analysis_loaders() -> Result<(), String> {
         base_explicit: true,
         head: "HEAD".to_string(),
         check: false,
+        canonical_delta: false,
     };
     // Byte-compatibility: with no ambient diff configuration yet, the
     // routed packet diff must be byte-identical to the pre-repair argv

@@ -93,6 +93,7 @@ mod refusal_miss;
 mod related_tests;
 mod reveal;
 mod self_copy_comparison;
+mod tolerance_macro;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 mod scanner_transfer;
 mod slice_boundary;
@@ -121,25 +122,27 @@ pub(in crate::analysis) use activation::{
     moved_threshold_boundary_probe, mutation_read_keeps_assigned_field_rules,
     owner_plain_written_value, owner_receiver_borrow, owner_writes_field_more_than_once,
     owner_writes_field_only_at_probe, predicate_line_bool_guards, pushed_collection_compared_whole,
-    pushed_collection_compared_whole_with_getter, pushed_literal_path,
-    repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
-    repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
-    returned_comparison_view, signature_parameters, test_binds_owner_type,
-    unresolved_guard_error_edge,
+    pushed_collection_compared_whole_with_getter, pushed_literal_path, reached_test_views,
+    reached_view_of, repo_seam_arm_direct_selections, repo_seam_arm_selected,
+    repo_seam_enclosing_arms_selected, repo_seam_enclosing_if_unentered,
+    repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, returned_comparison_view,
+    signature_parameters, test_binds_owner_type, unresolved_guard_error_edge,
 };
 pub(in crate::analysis) use activation::{
     mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
-    match_arm_selection_witness_schema_version, unresolved_parameter_field_selector,
+    match_arm_selection_witness_schema_version, removed_exit_guard,
+    unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, binding_return_assertion_runs,
     evaluate_binding_return_flow, same_file_binding_helpers,
 };
 pub(in crate::analysis) use boundary_pairing::{
-    WrapperEntryPairing, assertion_is_discriminating, assertion_reads_bound_boundary_bool,
+    WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
+    assertion_reads_bound_boundary_bool, every_owner_call_casts_an_argument,
     has_same_test_boundary_oracle_pairing, has_wrapper_boundary_oracle_pairing,
     observed_owner_call_rows_on_line, returned_boundary_probe,
     same_file_helper_routes_boundary_pairing, same_test_pairing_missing_summary,
@@ -151,12 +154,12 @@ pub(in crate::analysis) use builder_override::{
     setter_plainly_writes,
 };
 pub(in crate::analysis) use call_identity::{
-    CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities,
-    bare_owner_call_settles_on_owner, bound_free_owner_calls, prime_call_identity_shapes,
-    qualified_owner_calls_resolve, shared_owner_call_identity, test_call_settles_on_owner,
-    test_calls_only_a_local_binding, test_calls_only_a_local_value_item,
-    test_calls_only_a_renamed_other_function, test_calls_only_through_local_rival_module,
-    text_calls_owner,
+    CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
+    bare_owner_call_settles_on_owner, bound_free_owner_calls, integration_test_root,
+    owner_or_solo_call_identity, prime_call_identity_shapes, qualified_owner_calls_resolve,
+    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
+    test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
+    test_calls_only_through_local_rival_module, text_calls_owner,
 };
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
@@ -165,7 +168,7 @@ pub(in crate::analysis) use const_flow::{
     shares_module_scope,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
-pub(in crate::analysis) use context::ProbeContext;
+pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
 pub(in crate::analysis) use decision::{
     WRAPPER_ERROR_BINDING_NEXT_STEP, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,
@@ -210,6 +213,8 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
+#[cfg(test)]
+pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{
     ARITHMETIC_FIELD_LIMIT_PREFIX, FieldProjectionReceipt, field_projection_receipt,
     transformed_field_arithmetic_observer,
@@ -220,9 +225,9 @@ pub(in crate::analysis) use helper_transfer::{
     chain_entry_pin_admits, chain_forwards_return_to_observed_hops,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
     free_mapped_entry_result_identity, helper_only_reach, hop_reach_keeps_weak_oracle_gap,
-    method_entry_result_identity, receivers_are_entry_type, resolve_chain,
-    resolve_repo_boundary_chain, returned_ledger, returned_ledger_caller_is_observed,
-    selected_inherent_calls, single_tuple_field_type,
+    method_entry_result_identity, receivers_are_entry_type, resolve_chain_noting_private_rule,
+    resolve_chain_without_private_rule, resolve_repo_boundary_chain, returned_ledger,
+    returned_ledger_caller_is_observed, selected_inherent_calls, single_tuple_field_type,
 };
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{
@@ -326,6 +331,7 @@ pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
+pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
 pub(crate) use reveal::compares_value_with_its_own_copy;
 pub(in crate::analysis) use reveal::is_inline_expect_snapshot;
 pub(in crate::analysis) use reveal::unconditional_owner_insert_field;
@@ -343,8 +349,9 @@ pub(in crate::analysis) use reveal::{
     predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    assertion_shares_only_constant_names, only_proximity_oracles, reveal_outcome,
-    test_body_shadows_owner,
+    assertion_shares_only_constant_names, file_imports_foreign_callee_name_in_test_file,
+    file_use_statements, only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+    use_statement_binds_name,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;

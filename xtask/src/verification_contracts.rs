@@ -104,6 +104,18 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // The plan-only receipt `cargo xtask readiness-rehearsal --sha <rev>
+        // --plan --json` prints. The 1.0 receipt shares the kind and the Rust
+        // model but has no published schema, so only the plan version is
+        // registered here.
+        "readiness-rehearsal-plan",
+        &[producer(
+            "xtask/src/readiness_snapshot/model.rs",
+            "pub(crate) const REHEARSAL_PLAN_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // The refusal envelope `ripr rerun --json` writes when it cannot
         // produce a targeted rerun report, keyed with that report's version
         // through its own mirrored constant.

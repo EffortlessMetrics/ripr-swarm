@@ -6,6 +6,7 @@ use crate::domain::{
     StageEvidence, StageState, ValueFact,
 };
 use crate::output::markdown::{code_span, inline_prose_literal};
+use std::collections::BTreeMap;
 
 fn unique_suffix() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -400,6 +401,7 @@ fn classified_at(file: &str, owner: &str, line: usize, class: SeamGripClass) -> 
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     ClassifiedSeam {

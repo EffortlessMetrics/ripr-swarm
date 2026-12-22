@@ -355,17 +355,20 @@ fn buried_if_expression_does_not_pair_via_activation_equality() {
 fn subtraction_from_boundary_literal_does_not_pair() {
     let probe = predicate_probe("input >= 10");
     let owner = gate_owner();
-    let subtracted = test_summary(
+    let mut subtracted = test_summary(
         "subtracted",
         "let offset = 1;\nassert_eq!(gate(10-offset), false);",
         vec![call("gate", "assert_eq!(gate(10-offset), false);")],
         vec![exact("assert_eq!(gate(10-offset), false);")],
         &["10", "1"],
     );
+    subtracted.calls[0].line = 2;
+    subtracted.assertions[0].line = 2;
+    subtracted.end_line = 3;
     let activation = ActivationEvidence {
         observed_values: vec![ValueFact {
             file: None,
-            line: 1,
+            line: 2,
             text: "assert_eq!(gate(10-offset), false); | first scalar".to_string(),
             value: "input == 10".to_string(),
             context: ValueContext::FunctionArgument,
@@ -2752,6 +2755,68 @@ fn adaptor_element_boundary_pairs_only_a_run_that_reaches_it() {
     assert!(!pairs(any, "x > 0", "assert!(gate(&[-2, 0]) == false);"));
 }
 
+/// #17961: the whole-tail `return_value` probe re-reads as the closure
+/// comparison's predicate view only when the closure body compares the
+/// element against a literal boundary; the paired view then requires a
+/// pinned run that reaches that boundary.
+#[test]
+fn adaptor_tail_return_probe_pairs_as_its_closure_predicate() {
+    let view_for = |body: &str, expression: &str| {
+        let mut owner = gate_owner();
+        owner.body = format!("pub fn gate(xs: &[i32]) -> usize {{ {body} }}").into();
+        owner.item.has_body = true;
+        let mut probe = predicate_probe(expression);
+        probe.family = ProbeFamily::ReturnValue;
+        adaptor_tail_return_pairing_probe(&probe, &owner)
+    };
+    let tail = "xs.iter().filter(|&&x| x > 0).count()";
+    let view = view_for(tail, tail);
+    assert!(view.is_some(), "comparison tail re-reads as its predicate");
+    let Some(view) = view else {
+        return;
+    };
+    assert_eq!(view.family, ProbeFamily::Predicate);
+    assert_eq!(view.expression, "x > 0");
+    // The view pairs only on a run that reaches the boundary.
+    let mut owner = gate_owner();
+    owner.body = format!("pub fn gate(xs: &[i32]) -> usize {{ {tail} }}").into();
+    owner.item.has_body = true;
+    let pairs = |assertion: &str| {
+        let test = test_summary(
+            "element",
+            assertion,
+            vec![call("gate", assertion)],
+            vec![exact(assertion)],
+            &[],
+        );
+        pairing_with_admitted_oracles(
+            &view,
+            Some(&owner),
+            &[&test],
+            &ActivationEvidence::default(),
+        )
+    };
+    assert!(pairs("assert_eq!(gate(&[-1, 0, 3]), 1);"));
+    assert!(!pairs("assert_eq!(gate(&[3, 7]), 2);"));
+    // An arithmetic closure body and a non-tail expression keep the
+    // return-value reading.
+    assert!(
+        view_for(
+            "xs.iter().map(|&x| x * 2).sum()",
+            "xs.iter().map(|&x| x * 2).sum()"
+        )
+        .is_none()
+    );
+    assert!(view_for(tail, "x > 0").is_none());
+    assert!(
+        view_for(
+            "xs.iter().filter(|&&x| x > LIMIT).count()",
+            "xs.iter().filter(|&&x| x > LIMIT).count()"
+        )
+        .is_none()
+    );
+}
+
 /// RIPR-SPEC-0265: activation's element fact on a `let` line never
 /// makes the bound local a boundary local; `r[1]` and `r.len()`
 /// observe projections that cannot tell `x > 0` from `x >= 0`.
@@ -2904,6 +2969,430 @@ fn mentions_owner_call_sees_a_turbofish_owner_call() {
     ));
     assert!(!mentions_owner_call("assert_eq!(wrapper(10), 3);", "owner"));
     assert_eq!(owner_call_count("owner::<u8>(2)", "owner"), 0);
+}
+
+#[test]
+fn byte_string_arguments_are_whole_scalar_literals() {
+    for literal in ["b\"ab\"", "br\"ab\"", "br#\"a\"b\"#", "b'a'"] {
+        assert!(argument_is_whole_byte_string_literal(literal), "{literal}");
+    }
+    for refused in [
+        "ab\"ab\"",
+        "x + b\"1\"",
+        "b\"a\" + b\"b\"",
+        "decode(b\"ab\")",
+        "b\"",
+        "br#\"#",
+        "br\"",
+    ] {
+        assert!(!argument_is_whole_byte_string_literal(refused), "{refused}");
+    }
+}
+
+#[test]
+fn malformed_byte_string_literals_do_not_panic() {
+    for literal in ["b\"", "br#\"#", "br\"", "b'"] {
+        let _ = argument_is_whole_byte_string_literal(literal);
+    }
+}
+
+#[test]
+fn diagnostic_arguments_mentioning_owner_do_not_count_as_pairing_operands() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let line = "assert_eq!(gate(10), true, \"msg {:?}\", gate(50));";
+    let test = test_summary(
+        "diag",
+        line,
+        vec![call("gate", line)],
+        vec![exact(line)],
+        &["10", "50"],
+    );
+    assert!(
+        pairing_with_admitted_oracles(
+            &probe,
+            Some(&owner),
+            &[&test],
+            &ActivationEvidence::default(),
+        ),
+        "boundary call in the compared operand still pairs"
+    );
+    let boundary_only_in_diag = test_summary(
+        "diag_only",
+        "assert!(true, \"got {:?}\", gate(50));",
+        vec![call("gate", "assert!(true, \"got {:?}\", gate(50));")],
+        vec![exact("assert!(true, \"got {:?}\", gate(50));")],
+        &["50"],
+    );
+    assert!(
+        !pairing_with_admitted_oracles(
+            &probe,
+            Some(&owner),
+            &[&boundary_only_in_diag],
+            &ActivationEvidence::default(),
+        ),
+        "an owner call only in a diagnostic argument must not pair"
+    );
+}
+
+#[test]
+fn computed_owner_arguments_do_not_use_activation_line_fallback() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let line = "assert_eq!(gate(10 * 2), true);";
+    let test = test_summary(
+        "computed",
+        line,
+        vec![call("gate", line)],
+        vec![exact(line)],
+        &["20"],
+    );
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 1,
+            text: String::new(),
+            value: "input == 10".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        !pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        "computed arguments must not earn activation fallback credit"
+    );
+}
+
+#[test]
+fn trailing_comment_after_wrapped_assert_does_not_extend_physical_span() {
+    let body = concat!(
+        "assert_eq!(\n",
+        "    gate(10),\n",
+        "    true\n",
+        "); // trailing\n",
+        "gate(50);\n"
+    );
+    let mut oracle = exact("assert_eq!(");
+    oracle.line = 2;
+    oracle.text = "assert_eq!(".to_string();
+    let mut test = test_summary(
+        "span",
+        body,
+        vec![call("gate", "gate(50);")],
+        vec![oracle],
+        &[],
+    );
+    test.end_line = 6;
+    test.calls[0].line = 6;
+    test.calls.push(call("gate", "    gate(10),"));
+    test.calls[1].line = 3;
+    assert!(
+        !assertion_line_is_strongly_asserted(&test, &test.assertions[0], 6),
+        "a following call line must not inherit the wrapped assertion span"
+    );
+    assert!(
+        assertion_line_is_strongly_asserted(&test, &test.assertions[0], 3),
+        "continuation lines stay inside the span"
+    );
+}
+
+#[test]
+fn multiline_owner_call_arguments_parse_for_pairing() {
+    let inner = "decode_to_slice(b\"6\", &mut output_3),\n            Err(FromHexError::OddLength)";
+    let args = super::super::activation::call_arguments(inner, "decode_to_slice");
+    assert!(args.is_some(), "multiline call arguments");
+    assert_eq!(args.unwrap_or_default().len(), 2);
+}
+
+#[test]
+fn rust_hex_decode_to_slice_wrapped_odd_length_pairs() {
+    let mut probe = predicate_probe("data.len() % 2 == 1");
+    probe.before = Some("data.len() % 2 != 0".to_string());
+    let mut owner = gate_owner();
+    owner.name = "decode_to_slice".to_string();
+    owner.id = SymbolId("src/lib.rs::decode_to_slice".to_string());
+    owner.body = concat!(
+        "pub fn decode_to_slice<T: AsRef<[u8]>>(data: T, out: &mut [u8]) -> Result<(), ()> {\n",
+        "    let data = data.as_ref();\n",
+        "    if data.len() % 2 == 1 { return Err(()); }\n",
+        "    Ok(())\n",
+        "}\n"
+    )
+    .into();
+    let wrapped = "assert_eq!(\n            decode_to_slice(b\"6\", &mut output_3),\n            Err(FromHexError::OddLength)\n        );";
+    let prefix = concat!(
+        "        let mut output_1 = [0; 4];\n",
+        "        decode_to_slice(b\"6b697769\", &mut output_1).unwrap();\n",
+        "        assert_eq!(&output_1, b\"kiwi\");\n",
+        "\n",
+        "        let mut output_2 = [0; 5];\n",
+        "        decode_to_slice(b\"6b69776973\", &mut output_2).unwrap();\n",
+        "        assert_eq!(&output_2, b\"kiwis\");\n",
+        "\n",
+        "        let mut output_3 = [0; 4];\n",
+        "\n",
+    );
+    let body = format!("{prefix}{wrapped}\n");
+    assert!(
+        body.contains("decode_to_slice(b\"6\", &mut output_3)"),
+        "fixture must embed the wrapped continuation-line call"
+    );
+    assert!(
+        !body.contains("{wrapped}"),
+        "fixture must not retain a concat/format placeholder"
+    );
+    let mut odd_call = call("decode_to_slice", "decode_to_slice(b\"6\", &mut output_3),");
+    odd_call.line = 496;
+    let wrapped_oracle = OracleFact {
+        line: 495,
+        text: wrapped.to_string(),
+        kind: OracleKind::ExactErrorVariant,
+        strength: OracleStrength::Strong,
+        observed_tokens: extract_identifier_tokens(wrapped),
+        ok_value_observed: None,
+    };
+    let mut test = test_summary(
+        "test_decode_to_slice",
+        &body,
+        vec![
+            CallFact {
+                line: 486,
+                ..call(
+                    "decode_to_slice",
+                    "decode_to_slice(b\"6b697769\", &mut output_1).unwrap();",
+                )
+            },
+            CallFact {
+                line: 490,
+                ..call(
+                    "decode_to_slice",
+                    "decode_to_slice(b\"6b69776973\", &mut output_2).unwrap();",
+                )
+            },
+            odd_call,
+        ],
+        vec![
+            exact("assert_eq!(&output_1, b\"kiwi\");"),
+            exact("assert_eq!(&output_2, b\"kiwis\");"),
+            wrapped_oracle,
+        ],
+        &["6"],
+    );
+    test.file = PathBuf::from("src/lib.rs");
+    test.start_line = 484;
+    test.end_line = 499;
+    test.assertions[0].line = 487;
+    test.assertions[1].line = 491;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: Some(PathBuf::from("src/lib.rs")),
+            line: 496,
+            text: String::new(),
+            value: "data.len() % 2 == 1".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        pairing_in_owner_file(
+            &probe,
+            Some(&owner),
+            &[&test],
+            &activation,
+            owner.body.as_ref(),
+        ),
+        "materialized rust-hex row must pair"
+    );
+}
+
+#[test]
+fn wrapped_owner_call_assertions_pair_with_boundary_facts_on_continuation_lines() {
+    let probe = predicate_probe("data.len() % 2 != 0");
+    let mut owner = gate_owner();
+    owner.body = "pub fn decode<T: AsRef<[u8]>>(data: T) -> Result<usize, u8> {\n    let data = data.as_ref();\n    if data.len() % 2 != 0 { return Err(1); }\n    Ok(data.len() / 2)\n}\n".into();
+    owner.name = "decode".into();
+    let wrapped =
+        "assert_eq!(decode(\"6b\"), Ok(1));\nassert_eq!(\n    decode(b\"6\"),\n    Err(1)\n);";
+    let mut odd_call = call("decode", "decode(b\"6\")");
+    odd_call.line = 4;
+    let mut even_call = call("decode", "assert_eq!(decode(\"6b\"), Ok(1));");
+    even_call.line = 2;
+    let mut oracle = exact("assert_eq!(\n    decode(b\"6\"),\n    Err(1)\n);");
+    oracle.line = 3;
+    let mut test = test_summary(
+        "wrapped_byte_row",
+        wrapped,
+        vec![even_call, odd_call],
+        vec![exact("assert_eq!(decode(\"6b\"), Ok(1));"), oracle],
+        &["6b", "6"],
+    );
+    test.assertions[0].line = 2;
+    test.end_line = 6;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 4,
+            text: "decode(b\"6\")".to_string(),
+            value: "data == b\"6\"".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation,),
+        "wrapped byte-string row must pair"
+    );
+}
+
+#[test]
+fn wrapped_assertion_without_owner_result_pin_stays_unpaired() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(\n    gate(9),\n    gate(10)\n);";
+    let mut odd_call = call("gate", "gate(9)");
+    odd_call.line = 3;
+    let mut test = test_summary(
+        "both_calls",
+        body,
+        vec![odd_call],
+        vec![exact("assert_eq!(\n    gate(9),\n    gate(10)\n);")],
+        &["9", "10"],
+    );
+    test.assertions[0].line = 2;
+    test.end_line = 5;
+    assert!(
+        !pairing_with_admitted_oracles(
+            &probe,
+            Some(&owner),
+            &[&test],
+            &ActivationEvidence::default(),
+        ),
+        "comparing two owner calls must not pair a boundary input with a discriminating oracle"
+    );
+}
+
+#[test]
+fn later_owner_call_outside_assertion_span_does_not_attach_to_opening_oracle() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(&out, b\"kiwi\");\n    gate(10);";
+    let mut test = test_summary(
+        "later_call",
+        body,
+        vec![call("gate", "gate(10);")],
+        vec![exact("assert_eq!(&out, b\"kiwi\");")],
+        &["10"],
+    );
+    test.assertions[0].line = 2;
+    test.end_line = 4;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 3,
+            text: String::new(),
+            value: "input == 10".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        !pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        "an oracle without the owner call must not pair via a later gate call outside the assertion span"
+    );
+}
+
+#[test]
+fn callback_assertion_without_owner_does_not_line_fallback_pair() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(open, true); check(gate(10));";
+    let mut gate_call = call("gate", "check(gate(10));");
+    gate_call.line = 2;
+    let mut test = test_summary(
+        "callback",
+        body,
+        vec![gate_call],
+        vec![exact("assert_eq!(open, true);")],
+        &["10"],
+    );
+    test.assertions[0].line = 2;
+    test.end_line = 3;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 2,
+            text: "check(gate(10)); | exact input input = 10; literal operand 10 = 10".to_string(),
+            value: "input == 10".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        !pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        "a callback oracle must not pair via line fallback when it never names the owner call"
+    );
+}
+
+#[test]
+fn same_line_sibling_assertion_keeps_its_own_spaced_owner_call() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(gate(10), true); assert_eq!(gate (9), true);";
+    let mut second = exact("assert_eq!(gate (9), true);");
+    second.line = 2;
+    let mut first = exact("assert_eq!(gate(10), true);");
+    first.line = 2;
+    let mut test = test_summary(
+        "siblings",
+        body,
+        vec![
+            call("gate", "assert_eq!(gate(10), true);"),
+            call("gate", "assert_eq!(gate (9), true);"),
+        ],
+        vec![first, second],
+        &["9", "10"],
+    );
+    test.end_line = 3;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 2,
+            text: "assert_eq!(gate (9), true); | exact input input = 9; literal operand 9 = 9"
+                .to_string(),
+            value: "input == 9".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        "the spaced second assert on a shared row must pair with its own owner call"
+    );
+}
+
+#[test]
+fn wrapped_assertions_on_a_different_call_stay_unpaired() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(\n    other(9),\n    true\n);";
+    let mut test = test_summary(
+        "other_call",
+        body,
+        vec![],
+        vec![exact("assert_eq!(\n    other(9),\n    true\n);")],
+        &["9"],
+    );
+    test.assertions[0].line = 2;
+    test.end_line = 5;
+    assert!(
+        !pairing_with_admitted_oracles(
+            &probe,
+            Some(&owner),
+            &[&test],
+            &ActivationEvidence::default(),
+        ),
+        "a wrapped assertion on another call must not pair with gate's boundary"
+    );
 }
 
 #[test]

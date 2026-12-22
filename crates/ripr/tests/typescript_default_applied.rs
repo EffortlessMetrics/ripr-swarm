@@ -273,11 +273,40 @@ fn a_call_that_omits_the_changed_default_infects() -> Result<(), String> {
             found.text
         ));
     }
-    // Default application is infection evidence only: it grants no
-    // discrimination credit, so the class stays weakly exposed.
+    // #17065: literal evaluation shows `8` tracks `n = 3` vs `n = 4` here.
+    if found.class != "exposed" {
+        return Err(format!(
+            "omitting call with discriminating exact assertion must read exposed: {}",
+            found.text
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_same_result_default_change_stays_weakly_exposed() -> Result<(), String> {
+    let owner = "export function f(x: number, n: number = 4): number {\n  return x * n;\n}\n";
+    let old_line = "export function f(x: number, n: number = 3): number {";
+    let test = "import { expect, test } from 'vitest';\nimport { f } from '../src/lib';\ntest('case', () => {\n  expect(f(0)).toBe(0);\n});\n";
+    let found = owner_finding(
+        "same-value",
+        &[("src/lib.ts", owner), ("tests/lib.test.ts", test)],
+        "src/lib.ts",
+        (1, old_line),
+        "f",
+    )?;
+    if !found
+        .text
+        .contains("typescript_infection: yes (default_applied)")
+    {
+        return Err(format!(
+            "expected default_applied infection: {}",
+            found.text
+        ));
+    }
     if found.class != "weakly_exposed" {
         return Err(format!(
-            "omitting call must read weakly_exposed: {}",
+            "same evaluated result must not credit exposed: {}",
             found.text
         ));
     }

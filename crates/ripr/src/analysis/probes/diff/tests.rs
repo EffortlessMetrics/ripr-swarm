@@ -3568,6 +3568,11 @@ fn probes_for_file_preserves_wildcard_discard_head() -> Result<(), String> {
                 "wildcard discard did not produce an unknown sink: {probe:?}"
             ));
         }
+        if probe.family != ProbeFamily::CallDeletion {
+            return Err(format!(
+                "wildcard-discard call must reach infection stage via call_deletion, got {probe:?}"
+            ));
+        }
     }
     Ok(())
 }
@@ -3660,6 +3665,7 @@ fn ownerless_fields_consume_only_resolved_test_context() -> Result<(), String> {
             declaration: "mod support;".to_string(),
             line: 2,
             requires_test: true,
+            block_level: false,
         }],
         earliest_unresolved_reason: None,
         ..Default::default()
@@ -3704,6 +3710,7 @@ fn ownerless_fields_consume_only_resolved_test_context() -> Result<(), String> {
                 declaration: "mod support;".to_string(),
                 line: 2,
                 requires_test: true,
+                block_level: false,
             }],
             earliest_unresolved_reason: Some("rust_module_context_conflict".to_string()),
             ..Default::default()
@@ -3716,6 +3723,7 @@ fn ownerless_fields_consume_only_resolved_test_context() -> Result<(), String> {
                 declaration: "mod support;".to_string(),
                 line: 2,
                 requires_test: false,
+                block_level: false,
             }],
             earliest_unresolved_reason: None,
             ..Default::default()

@@ -16,6 +16,7 @@ use crate::analysis::seams::{
 };
 use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::{Confidence, StageEvidence, StageState};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn empty_key() -> RepoSeamCacheKey {
@@ -88,6 +89,7 @@ fn classified_with_pad(pad: &str) -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
