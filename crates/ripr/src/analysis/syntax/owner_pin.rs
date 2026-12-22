@@ -4939,7 +4939,7 @@ pub(crate) fn debug_assert_eq_calls(source: &str) -> Vec<(usize, String)> {
 }
 
 pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, false, None)
+    owner_pin_assertions_with_matches(source, trusted, false, None, false)
 }
 
 /// [`owner_pin_assertions`] for a test file whose package enables
@@ -4958,7 +4958,7 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features)
+    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
 }
 
 fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -> bool {
@@ -5001,17 +5001,39 @@ fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -
             == BTreeSet::from(["assert", "matches"])
 }
 
+/// `whole_file` says `source` is a test file's own text, the only reading
+/// whose consumer proves a crate-qualified drop-in assertion against the
+/// file's bindings and the crate's manifests (#19683). A macro expansion, a
+/// property block or a doc example shows none of the file's imports, so a
+/// qualified drop-in stays refused there.
 fn owner_pin_assertions_with_matches(
     source: &str,
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    whole_file: bool,
 ) -> OwnerPinAssertions {
     let mut result = OwnerPinAssertions::default();
     let Some(parse) = parse_clean_source_file(source) else {
         return result;
     };
     result.parsed = true;
+    // A macro body is tokens, not calls: a drop-in path it writes is in no
+    // call list the consumer proves, and its expansion may land in a test
+    // body, so a file whose macro definitions name a drop-in crate admits
+    // no qualified drop-in at all.
+    let drop_ins = whole_file
+        && !parse.tree().syntax().descendants().any(|node| {
+            matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF)
+                && node.descendants_with_tokens().any(|token| {
+                    token.kind() == SyntaxKind::IDENT
+                        && token.as_token().is_some_and(|token| {
+                            let name = token.text();
+                            DROP_IN_ASSERTION_CRATES
+                                .contains(&name.strip_prefix("r#").unwrap_or(name))
+                        })
+                })
+        });
     let _extern_crate_scan = ExternCrateScan::enter();
     let _module_scan = scan_memo::ModuleScan::enter(
         super::native_host_items::is_native_host_test_build(default_features),
@@ -5132,7 +5154,7 @@ fn owner_pin_assertions_with_matches(
                 LITERAL_NESTED_EXPANSIONS,
                 QualifiedPaths {
                     matches: matches_context,
-                    drop_ins: true,
+                    drop_ins,
                 },
                 operand_try,
             ) {
@@ -5198,7 +5220,7 @@ fn owner_pin_assertions_with_matches(
                     &[COMPARISON_NESTED_MACROS, LITERAL_NESTED_EXPANSIONS].concat(),
                     QualifiedPaths {
                         matches: false,
-                        drop_ins: true,
+                        drop_ins,
                     },
                     operand_try,
                 )

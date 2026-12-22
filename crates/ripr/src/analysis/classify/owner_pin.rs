@@ -3008,7 +3008,19 @@ impl OwnerPinSyntax {
             .iter()
             .filter_map(|name| std_rooted_macro_path(&assertion.text, name))
             .chain(rooted.calls.iter().cloned())
-            .chain(rooted.drop_in_calls.iter().cloned())
+            // A qualified drop-in is admitted only in a test's own body
+            // (helpers refuse it), so only a test that spells the crate
+            // root needs the file's drop-in calls proved.
+            .chain(
+                rooted
+                    .drop_in_calls
+                    .iter()
+                    .filter(|path| {
+                        crate::analysis::syntax::qualified_drop_in_root(path)
+                            .is_some_and(|root| test.body.contains(root))
+                    })
+                    .cloned(),
+            )
             .collect();
         if matches_context {
             qualified.extend(rooted.matches_calls.iter().filter_map(|path| {

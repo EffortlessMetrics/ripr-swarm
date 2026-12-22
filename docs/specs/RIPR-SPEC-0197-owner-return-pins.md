@@ -263,10 +263,15 @@ wrong credits.
    counts on the same terms as `use pretty_assertions::assert_eq;`: the file
    has no module, import, `extern crate` rename or item-position macro call
    that could bind the root, and no glob import; and the crate name passes
-   the manifest check below. Every path-qualified `pretty_assertions`
-   assertion in the file must pass that check, not only the credited one,
-   because an unverified one may expand to an early return. A doc example
-   has no manifest check of its own, so it stays refused there. Its oracle kind is exact-value,
+   the manifest check below. When the test's body names the crate, every
+   path-qualified `pretty_assertions` assertion the file calls must pass
+   that check, not only the credited one, because an unverified one may
+   expand to an early return; a call in another test does not affect a
+   test that never names the crate. A macro definition's body is tokens the
+   check cannot read as calls, so a file whose `macro_rules!` or `macro`
+   definitions name the crate admits no path-qualified call, and a test
+   written by a macro, a property block and a doc example (which has no
+   manifest check of its own) stay refused. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The

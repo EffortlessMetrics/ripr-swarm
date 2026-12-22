@@ -1644,6 +1644,20 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
     let sibling = format!(
         "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        pretty_assertions::assert_eq!(1, 1);\n        assert_eq!(weight(4), 12);\n    }}\n}}\n"
     );
+    // A macro body is tokens: no call list the manifest proof reads holds
+    // its qualified path, so neither a test it writes nor an assertion it
+    // expands to is admitted, whatever the manifest says.
+    let generated = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    macro_rules! case {{\n        ($name:ident) => {{\n            #[test]\n            fn $name() {{\n                pretty_assertions::assert_eq!(weight(4), 12);\n            }}\n        }};\n    }}\n    case!(checks);\n}}\n"
+    );
+    let wrapped = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    macro_rules! check {{\n        ($left:expr, $right:expr) => {{\n            pretty_assertions::assert_eq!($left, $right);\n        }};\n    }}\n    #[test]\n    fn checks() {{\n        check!(weight(4), 12);\n    }}\n}}\n"
+    );
+    // Another test's unverified qualified call cannot skip this test's
+    // standard assertion, so it keeps its credit.
+    let other_test = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        assert_eq!(weight(4), 12);\n    }}\n    #[test]\n    fn other() {{\n        pretty_assertions::assert_eq!(1, 1);\n    }}\n}}\n"
+    );
     let registry = "pretty_assertions = \"1\"";
     let renamed = "pretty_assertions = { package = \"fake-assertions\", path = \"../fake\" }";
     for (case, source, dependency, exposed) in [
@@ -1654,6 +1668,16 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
         // An unverified qualified call anywhere in the test may expand to an
         // early return, so the later standard assertion earns no credit.
         ("qualified_unverified_sibling", &sibling, renamed, false),
+        ("generated_renamed_package", &generated, renamed, false),
+        ("generated_registry", &generated, registry, false),
+        ("wrapped_renamed_package", &wrapped, renamed, false),
+        ("wrapped_registry", &wrapped, registry, false),
+        (
+            "unverified_call_in_another_test",
+            &other_test,
+            renamed,
+            true,
+        ),
     ] {
         // The fake package sits outside the analyzed root, as a registry or
         // path dependency would.
@@ -1699,7 +1723,7 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
             "{case}: {}",
             findings[0]["classification"]
         );
-        if exposed || case == "qualified_unverified_sibling" {
+        if exposed || dependency == registry || case == "qualified_unverified_sibling" {
             // Running the registry case needs the network; the shipped crate
             // panics exactly when the standard macro does. The sibling case
             // is unproven, not wrong: this fake macro does not return early.
