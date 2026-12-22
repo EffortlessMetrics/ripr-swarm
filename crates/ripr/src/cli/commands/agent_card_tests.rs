@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 /// #5007: every deliberate named refusal kind renders the versioned
@@ -42,6 +43,7 @@ fn refusal_envelope_names_kind_seam_message_and_remedy() -> Result<(), String> {
             root: std::path::PathBuf::from("."),
             root_explicit: true,
             seam_id: "seam-a".to_string(),
+            base: None,
             json: true,
         };
         let rendered = render_agent_card_refusal(&options, kind, "the exact human prose.")?;
@@ -510,6 +512,43 @@ fn plain_brief_not_ready_uses_plain_words_and_stays_capped() -> Result<(), Strin
     }
     if !text.contains("and 4 more") || lines.len() > 18 {
         return Err(format!("limits/cap wrong ({} lines):\n{text}", lines.len()));
+    }
+    Ok(())
+}
+
+/// #17731: a limit is a full sentence, so the brief joins two of them
+/// without leaving `.;` between them, and the done-when line names the
+/// result `ripr check` prints after the repair (the change stays listed).
+#[test]
+fn plain_brief_joins_sentence_limits_and_names_the_check_result() -> Result<(), String> {
+    let mut card = prose_test_card();
+    card.limitations = vec![
+        "No exact assertion location.".to_string(),
+        "No runtime proof. ".to_string(),
+    ];
+    let brief = |card: &RepairCardV1| {
+        agent_card_plain_lines(
+            card,
+            "ripr agent packet --seam-id seam:demo --json",
+            None,
+            None,
+            None,
+        )
+    };
+    let lines = brief(&card);
+    let limits = "  Limits: No exact assertion location; No runtime proof";
+    if !lines.iter().any(|line| line == limits) {
+        return Err(format!("limits line wrong:\n{}", lines.join("\n")));
+    }
+    card.limitations.push("A third limit.".to_string());
+    let lines = brief(&card);
+    let capped = format!("{limits}; and 1 more (see --verbose)");
+    if !lines.contains(&capped) {
+        return Err(format!("capped limits line wrong:\n{}", lines.join("\n")));
+    }
+    let done = "  Done when: the new test passes and `ripr check` reports no test gap for it.";
+    if !lines.iter().any(|line| line == done) {
+        return Err(format!("done-when line wrong:\n{}", lines.join("\n")));
     }
     Ok(())
 }

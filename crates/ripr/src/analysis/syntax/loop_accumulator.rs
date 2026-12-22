@@ -7,8 +7,8 @@
 //! and keeps the update's existing `static_unknown`.
 
 use ra_ap_syntax::{
-    AstNode, AstToken, SyntaxKind,
-    ast::{self, HasArgList, HasName},
+    AstNode, AstToken, SyntaxKind, SyntaxToken,
+    ast::{self, HasArgList, HasGenericArgs, HasName},
 };
 
 /// The accumulator update an owner returns through its tail.
@@ -91,8 +91,10 @@ pub(crate) fn loop_accumulator(
             && ast::BinExpr::cast(update.rhs()?.syntax().clone())?
                 .op_token()
                 .is_some_and(|op| op.text() == "-"));
-    // A plain term, or a call of one other function on the loop variable.
-    let (call_term, awaited) = if is_plain_term(&term, &loop_variable) {
+    let method_chain = builtin_method_chain_term(&term, &loop_variable);
+    // A plain term, a whitelisted method chain on the loop variable, or a call
+    // of one other function on the loop variable.
+    let (call_term, awaited) = if is_plain_term(&term, &loop_variable) || method_chain {
         (None, false)
     } else {
         let (call, awaited) = call_term(&term, &loop_variable, subtracts)?;
@@ -111,10 +113,13 @@ pub(crate) fn loop_accumulator(
     if function.async_token().is_some() && call_term.is_none() {
         return None;
     }
-    let position = function
-        .param_list()?
-        .params()
-        .position(|param| parameter_is_integer_slice_named(&param, &walked))?;
+    let position = function.param_list()?.params().position(|param| {
+        if method_chain {
+            parameter_is_str_lines_slice_named(&param, &walked)
+        } else {
+            parameter_is_integer_slice_named(&param, &walked)
+        }
+    })?;
     // The owner returns the local as its whole tail.
     let tail = stmts.tail_expr()?;
     if path_ident(&tail).as_deref() != Some(local.as_str()) {
@@ -175,7 +180,11 @@ pub(crate) fn loop_accumulator(
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == local)
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT
+                && token.text() == local
+                && !token_is_method_name_ref(token)
+        })
         .count();
     let expected = if update.op_token().is_some_and(|op| op.text() == "=") {
         4
@@ -266,6 +275,41 @@ fn is_plain_term(term: &ast::Expr, loop_variable: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// A built-in method chain on the loop binding whose value is fixed by the
+/// element alone: `line.split_whitespace().count()`. User methods (`w.weight`)
+/// could carry a custom `AddAssign`, and operators inside the term have
+/// mutants a total pin does not separate.
+fn builtin_method_chain_term(term: &ast::Expr, loop_variable: &str) -> bool {
+    let ast::Expr::MethodCallExpr(count_call) = term else {
+        return false;
+    };
+    if count_call
+        .name_ref()
+        .is_none_or(|name| name.text() != "count")
+        || count_call
+            .arg_list()
+            .is_some_and(|args| args.args().next().is_some())
+    {
+        return false;
+    }
+    let Some(ast::Expr::MethodCallExpr(split_call)) = count_call.receiver() else {
+        return false;
+    };
+    if split_call
+        .name_ref()
+        .is_none_or(|name| name.text() != "split_whitespace")
+        || split_call
+            .arg_list()
+            .is_some_and(|args| args.args().next().is_some())
+    {
+        return false;
+    }
+    let Some(receiver) = split_call.receiver() else {
+        return false;
+    };
+    path_ident(&receiver).as_deref() == Some(loop_variable)
 }
 
 /// `callee(*x)`, `callee(x)`, either followed by `.await`, and optionally
@@ -370,6 +414,22 @@ fn path_ident(expr: &ast::Expr) -> Option<String> {
     Some(path.segment()?.name_ref()?.text().to_string())
 }
 
+fn token_is_method_name_ref(token: &SyntaxToken) -> bool {
+    let Some(name_ref) = token
+        .parent()
+        .filter(|parent| parent.kind() == SyntaxKind::NAME_REF)
+    else {
+        return false;
+    };
+    name_ref
+        .parent()
+        .and_then(ast::MethodCallExpr::cast)
+        .is_some_and(|call| {
+            call.name_ref()
+                .is_some_and(|method| method.syntax().text_range() == name_ref.text_range())
+        })
+}
+
 /// The parameter name `for _ in items` / `items.iter()` walks.
 fn walked_parameter(for_expr: &ast::ForExpr) -> Option<String> {
     let iterable = for_expr.iterable()?;
@@ -383,6 +443,63 @@ fn walked_parameter(for_expr: &ast::ForExpr) -> Option<String> {
         return None;
     }
     path_ident(&call.receiver()?)
+}
+
+/// `lines: &[&str]` (or `&mut [&str]`) walked by `for line in lines`.
+fn parameter_is_str_lines_slice_named(param: &ast::Param, name: &str) -> bool {
+    let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
+        return false;
+    };
+    if pattern.name().is_none_or(|ident| ident.text() != name) {
+        return false;
+    }
+    let Some(ty) = param.ty() else {
+        return false;
+    };
+    // Read the reference and its `mut` from the syntax tree: flattened type
+    // text would let a by-value user type spelled `mutVec<&str>` pass.
+    let walked = match ty {
+        ast::Type::RefType(reference) => reference.ty(),
+        by_value => Some(by_value),
+    };
+    let element = match walked {
+        Some(ast::Type::SliceType(slice)) => slice.ty(),
+        Some(ast::Type::PathType(path)) => vec_element(&path),
+        _ => None,
+    };
+    element.is_some_and(|element| type_spelling_without_lifetimes(&element) == "&str")
+}
+
+/// The element type of an unqualified `Vec<T>`.
+fn vec_element(path: &ast::PathType) -> Option<ast::Type> {
+    let path = path.path()?;
+    if path.qualifier().is_some() {
+        return None;
+    }
+    let segment = path.segment()?;
+    if segment.name_ref()?.text() != "Vec" {
+        return None;
+    }
+    let mut args = segment.generic_arg_list()?.generic_args();
+    let (Some(ast::GenericArg::TypeArg(arg)), None) = (args.next(), args.next()) else {
+        return None;
+    };
+    arg.ty()
+}
+
+fn type_spelling_without_lifetimes(ty: &ast::Type) -> String {
+    let mut spelling = String::new();
+    for token in ty
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        if token.kind() == SyntaxKind::LIFETIME_IDENT {
+            continue;
+        }
+        spelling.push_str(token.text());
+    }
+    spelling.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
 fn parameter_is_integer_slice_named(param: &ast::Param, name: &str) -> bool {

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 fn row(file: &str, line: u64) -> Value {
@@ -61,6 +62,43 @@ fn a_clean_pull_request_gets_no_comment() {
         &GateState::default(),
     );
     assert_eq!(request, None);
+}
+
+#[test]
+fn unlisted_preview_language_files_start_no_comment_but_are_never_called_clean()
+-> Result<(), String> {
+    // #17884: the review report lists Rust seams only. Changed Python or
+    // TypeScript files give this comment no row to show, so they start no
+    // comment; an existing comment must not turn into a clean statement.
+    let mut preview = guidance(vec![]);
+    preview["warnings"] = json!([{
+        "kind": "other",
+        "message": "preview_language_findings_not_projected: findings for the changed preview-language files (app.py) are not projected",
+    }]);
+    let fresh = summary_request(&preview, &json!([]), "7", "ab", RUN, &GateState::default());
+    assert_eq!(fresh, None);
+    let pages = json!([[{
+        "id": 41, "body": format!("{SUMMARY_MARKER}\nold"),
+        "user": { "login": "github-actions[bot]", "type": "Bot" }
+    }]]);
+    let update = summary_request(&preview, &pages, "7", "ab", RUN, &GateState::default())
+        .ok_or("expected the earlier comment to be updated")?;
+    let body = update.payload["body"].as_str().ok_or("body")?;
+    assert!(body.contains("not a clean result for them"), "{body}");
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+    // Discriminating alternate: the same update without the warning is clean.
+    let clean = summary_request(
+        &guidance(vec![]),
+        &pages,
+        "7",
+        "ab",
+        RUN,
+        &GateState::default(),
+    )
+    .ok_or("expected the earlier comment to be updated")?;
+    let body = clean.payload["body"].as_str().ok_or("body")?;
+    assert!(body.contains("found no weak-evidence"), "{body}");
+    Ok(())
 }
 
 #[test]
@@ -139,7 +177,8 @@ fn findings_create_one_comment_on_the_pull_request() -> Result<(), String> {
     let body = request.payload["body"].as_str().ok_or("body")?;
     assert!(body.starts_with(SUMMARY_MARKER));
     assert!(body.contains("| `src/lib.rs:2` |"));
-    assert!(body.contains("`5 (equality boundary)`"));
+    // #17807: the third cell is prose (what the tests may miss), not code.
+    assert!(body.contains("| 5 (equality boundary) |"), "{body}");
     assert!(body.contains("ripr agent repair"));
     assert!(body.contains(&format!("]({RUN})")));
     assert!(body.contains("`abcdef0`"));
@@ -231,7 +270,7 @@ fn text_from_the_analyzed_change_cannot_inject_markup_or_mentions() -> Result<()
     assert!(!body.contains("<img"));
     assert!(!body.contains("@admin"));
     assert!(!body.contains("x.test"));
-    assert!(body.contains("| `a/b'.rs:1` | `predicate_boundary in src/lib.rs::discount` | `x' @\u{200b}admin (img src=x) / [l](u)` |"));
+    assert!(body.contains("| `a/b'.rs:1` | `predicate_boundary in src/lib.rs::discount` | x' @\u{200b}admin (img src=x) / \\[l\\](u) |"));
     Ok(())
 }
 
@@ -254,7 +293,7 @@ fn summary_only_items_are_counted_beyond_the_shown_rows() -> Result<(), String> 
     let request = summary_request(&g, &json!([]), "7", "ab", RUN, &GateState::default())
         .ok_or("expected a comment")?;
     let body = request.payload["body"].as_str().ok_or("body")?;
-    assert!(body.contains("1 changed-behavior spot(s)"));
+    assert!(body.contains("1 changed-behavior spot where"));
     assert!(body.contains("3 item(s) lack verified changed-line placement"));
     assert!(!body.contains("…and"));
     Ok(())
@@ -408,11 +447,216 @@ fn changed_line_limitation_survives_off_line_context_and_a_bounded_report() -> R
     let body = body_for(&g, &GateState::default())?;
     assert!(body.contains("Changed-line findings requiring manual review: 1"));
     assert!(body.contains("no_static_path in is_stable"));
-    assert!(body.contains("Repository context outside the changed lines: 1"));
+    assert!(body.contains("RIPR also noted 1 spot in unchanged code near this change"));
     assert!(!body.contains("hidden by policy") && !body.contains("…and"));
     let mut capped = guidance(vec![]);
     capped["analysis_scope"] = json!({"cap_omitted_seams":2});
     let body = body_for(&capped, &GateState::default())?;
-    assert!(body.contains("reported subset") && !body.contains("found no weak-evidence"));
+    assert!(body.contains("may be incomplete") && !body.contains("found no weak-evidence"));
+    Ok(())
+}
+
+/// #17806: context rows (unchanged code near the change) and a cap that
+/// those rows filled do not make a comment appear; a cap that may have
+/// dropped a changed-line seam, or a document that does not say, still
+/// discloses an incomplete list.
+#[test]
+fn context_and_a_context_filled_cap_post_no_comment() -> Result<(), String> {
+    let context_row = json!({"summary_reason": "no_safe_changed_line_placement"});
+    let mut context_only = guidance(vec![]);
+    context_only["summary_only"] = json!([context_row.clone(), context_row.clone()]);
+    context_only["summary"] = json!({"summary_only": 2});
+    context_only["analysis_scope"] = json!({"cap_omitted_seams": 8,
+        "cap_omitted_seams_may_include_changed_lines": false});
+    let state = GateState::default();
+    assert_eq!(
+        summary_request(&context_only, &json!([]), "7", "abcdef0123", RUN, &state),
+        None
+    );
+
+    // An earlier comment is corrected to the clean text, context last.
+    let earlier = json!([[{"id": 5, "user": {"login": "github-actions[bot]", "type": "Bot"},
+        "body": "<!-- ripr:summary -->\nold"}]]);
+    let request = summary_request(&context_only, &earlier, "7", "abcdef0123", RUN, &state)
+        .ok_or("expected an update")?;
+    let body = request.payload["body"].as_str().ok_or("body")?;
+    assert!(
+        body.contains("found no weak-evidence spots on the changed lines"),
+        "{body}"
+    );
+    assert!(
+        body.contains("RIPR also noted 2 spots in unchanged code near this change; they are in the full report."),
+        "{body}"
+    );
+    assert!(!body.contains("may be incomplete"), "{body}");
+
+    // A cap that may have dropped a changed-line seam, or a producer that
+    // does not say, keeps the incomplete-list disclosure.
+    for scope in [
+        json!({"cap_omitted_seams": 8, "cap_omitted_seams_may_include_changed_lines": true}),
+        json!({"cap_omitted_seams": 8}),
+    ] {
+        let mut capped = context_only.clone();
+        capped["analysis_scope"] = scope.clone();
+        let body = body_for(&capped, &state)?;
+        assert!(body.contains("may be incomplete"), "{scope}: {body}");
+        assert!(!body.contains("found no weak-evidence"), "{scope}: {body}");
+    }
+    Ok(())
+}
+
+/// #17806 with #17884: context rows do not hide changed preview-language
+/// files. Together they still start no comment, and an earlier comment is
+/// corrected to the not-clean preview note with the context line last.
+#[test]
+fn context_with_unlisted_preview_files_is_never_called_clean() -> Result<(), String> {
+    let mut g = guidance(vec![]);
+    g["summary_only"] = json!([{"summary_reason": "no_safe_changed_line_placement"}]);
+    g["summary"] = json!({"summary_only": 1});
+    g["warnings"] = json!([{
+        "kind": "other",
+        "message": "preview_language_findings_not_projected: findings for the changed preview-language files (app.py) are not projected",
+    }]);
+    let state = GateState::default();
+    assert_eq!(
+        summary_request(&g, &json!([]), "7", "ab", RUN, &state),
+        None
+    );
+    let earlier = json!([[{"id": 5, "user": {"login": "github-actions[bot]", "type": "Bot"},
+        "body": "<!-- ripr:summary -->\nold"}]]);
+    let request =
+        summary_request(&g, &earlier, "7", "ab", RUN, &state).ok_or("expected an update")?;
+    let body = request.payload["body"].as_str().ok_or("body")?;
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+    let preview = body.find("not a clean result for them").ok_or(body)?;
+    let context = body
+        .find("RIPR also noted 1 spot in unchanged code")
+        .ok_or("context")?;
+    assert!(preview < context, "{body}");
+    Ok(())
+}
+
+#[test]
+fn context_follows_the_changed_line_table() -> Result<(), String> {
+    let mut g = guidance(vec![row("src/lib.rs", 2)]);
+    g["summary_only"] = json!([{"summary_reason": "no_safe_changed_line_placement"}]);
+    let body = body_for(&g, &GateState::default())?;
+    let table = body.find("| Where |").ok_or("table")?;
+    let context = body
+        .find("RIPR also noted 1 spot in unchanged code")
+        .ok_or("context")?;
+    assert!(table < context, "{body}");
+    Ok(())
+}
+
+fn body_of(rows: Vec<Value>) -> Result<String, String> {
+    let request = summary_request(
+        &guidance(rows),
+        &json!([]),
+        "7",
+        "ab",
+        RUN,
+        &GateState::default(),
+    )
+    .ok_or("expected a request")?;
+    Ok(request.payload["body"].as_str().ok_or("body")?.to_string())
+}
+
+fn limitation_row() -> Value {
+    json!({
+        "seam": {
+            "file": "src/parse.rs",
+            "line": 12,
+            "expression": "Err(format!(\"input is longer than 64 bytes: {}\", value.len()))",
+        },
+        "placement": {"path": "src/parse.rs", "line": 12, "mode": "exact_seam_line"},
+        "owner": "src/parse.rs::impl str::FromStr for ByteSize::from_str",
+        "kind": "error_variant",
+        "reason": "RIPR has no test to suggest here: it could not follow this change through to a test assertion.",
+        "missing_discriminator": null,
+    })
+}
+
+#[test]
+fn a_row_shows_the_changed_code_and_what_the_tests_may_miss() -> Result<(), String> {
+    let mut with_check = row("src/lib.rs", 3);
+    with_check["seam"]["expression"] = json!("amount >= discount_threshold");
+    let body = body_of(vec![limitation_row(), with_check])?;
+    assert!(body.contains("| Where | Changed code | What the tests may miss |"));
+    assert!(!body.contains("Missing check"));
+    // No missing discriminator: the row's own reason, as plain text.
+    assert!(body.contains(
+        "| `src/parse.rs:12` | `Err(format!(\"input is longer than 64 bytes: {}\", value.len()))` in `from_str` | RIPR has no test to suggest here: it could not follow this change through to a test assertion. |"
+    ));
+    // A missing discriminator wins over the reason.
+    assert!(body.contains(
+        "| `src/lib.rs:3` | `amount >= discount_threshold` in `discount` | 5 (equality boundary) |"
+    ));
+    assert!(!body.contains("see the full report"));
+    Ok(())
+}
+
+/// #18748: inside the changed-code span a comparison keeps its operators,
+/// while a backtick or `|` that would end the span or the cell is still
+/// replaced, and the prose cell still turns `<` into `(`. Other code spans
+/// (gate text, paths) keep the stricter mapping, pinned in
+/// `gate_text_from_the_analyzed_change_cannot_inject_markup_or_mentions`.
+#[test]
+fn the_changed_code_cell_keeps_comparison_operators() -> Result<(), String> {
+    let mut compare = row("src/lib.rs", 3);
+    compare["seam"]["expression"] = json!("a < b && c <= d || e > `f`");
+    compare["missing_discriminator"] = json!("a < b");
+    let body = body_of(vec![compare])?;
+    assert!(
+        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a ( b |"),
+        "{body}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_row_without_expression_or_reason_keeps_the_old_fallbacks() -> Result<(), String> {
+    let mut bare = row("src/lib.rs", 4);
+    bare["missing_discriminator"] = Value::Null;
+    let body = body_of(vec![bare])?;
+    assert!(body.contains(
+        "| `src/lib.rs:4` | `predicate_boundary in src/lib.rs::discount` | see the full report |"
+    ));
+    Ok(())
+}
+
+#[test]
+fn the_spot_count_agrees_with_its_plural() -> Result<(), String> {
+    let one = body_of(vec![limitation_row()])?;
+    assert!(
+        one.contains("\n1 changed-behavior spot where the tests may not notice a wrong result.")
+    );
+    let two = body_of(vec![limitation_row(), row("src/lib.rs", 3)])?;
+    assert!(
+        two.contains("\n2 changed-behavior spots where the tests may not notice a wrong result.")
+    );
+    assert!(!one.contains("spot(s)") && !two.contains("spot(s)"));
+    Ok(())
+}
+
+#[test]
+fn a_long_changed_expression_is_cut_with_an_ellipsis_and_cleaned() -> Result<(), String> {
+    let mut long = limitation_row();
+    long["seam"]["expression"] = json!(format!("@admin`|{}", "x".repeat(400)));
+    long["owner"] = json!("src/a.rs::f<T>");
+    long["reason"] = json!("**bold** [l](https://x.test) <b> #1 & ~s~ _e_ \\");
+    let body = body_of(vec![long])?;
+    let cell = format!(
+        "`@\u{200b}admin'/{}…` in `f(T)`",
+        "x".repeat(MAX_CELL_CHARS - 9)
+    );
+    assert!(body.contains(&cell), "{body}");
+    assert!(
+        body.contains(
+            "| \\*\\*bold\\*\\* \\[l\\](https://x.test) (b) \\#1 &amp; \\~s\\~ \\_e\\_ \\\\ |"
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("@admin"));
     Ok(())
 }

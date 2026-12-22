@@ -1,0 +1,11 @@
+# An owner's opaque attribute call withholds the boundary `missing_input` miss (#19501).
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::an_opaque_attribute_call_withholds_missing_input",
+  "crates/ripr/src/analysis/language/python/row_miss_tests.rs::a_classmethod_call_through_its_metaclass_withholds_missing_input",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/module_callees.rs",
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+]

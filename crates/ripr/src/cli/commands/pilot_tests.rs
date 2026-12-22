@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -332,6 +333,26 @@ fn pilot_rejects_non_positive_timeout() {
     );
 }
 
+/// #17423: `--base` reaches the options; omitting it keeps default-branch
+/// detection.
+#[test]
+fn pilot_parses_an_explicit_base() {
+    let options =
+        parse_pilot_options(&args(&["--base", "origin/release-1.2"])).map(|options| options.base);
+    assert_eq!(options, Ok(Some("origin/release-1.2".to_string())));
+    assert_eq!(
+        parse_pilot_options(&args(&[])).map(|options| options.base),
+        Ok(None)
+    );
+    let missing = parse_pilot_options(&args(&["--base"])).err();
+    assert!(
+        missing
+            .as_deref()
+            .is_some_and(|error| error.contains("--base")),
+        "{missing:?}"
+    );
+}
+
 #[test]
 fn pilot_parses_root_out_mode_max_seams_quiet_and_timeout() {
     let options = parse_pilot_options(&args(&[
@@ -353,6 +374,7 @@ fn pilot_parses_root_out_mode_max_seams_quiet_and_timeout() {
         Ok(PilotOptions {
             root: PathBuf::from("repo"),
             root_explicit: true,
+            base: None,
             out_dir: PathBuf::from("target/pilot"),
             out_explicit: true,
             mode: Mode::Ready,
@@ -499,6 +521,7 @@ fn pilot_deadline_extension_keeps_the_running_analysis() {
             Ok(analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                portable_workspace_identity: None,
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,
@@ -1029,6 +1052,7 @@ fn timed_out_pilot_removes_prior_run_packet_siblings() -> Result<(), String> {
         PilotStdoutFormat::Human,
         output::pilot::PilotSummaryContext {
             root: &root,
+            config: None,
             mode: &Mode::Draft,
             config_path: None,
             max_seams: 5,
@@ -1041,6 +1065,7 @@ fn timed_out_pilot_removes_prior_run_packet_siblings() -> Result<(), String> {
             seam_limit: None,
             repo_exposure_byte_bound: None,
             inventory_evidence_limitations: &[],
+            requested_base: None,
         },
     )?;
 
