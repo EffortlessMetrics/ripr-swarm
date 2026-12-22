@@ -1,5 +1,7 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for crediting a bare boolean assertion on a `bool` owner (#9542).
 
+mod method_receivers;
 mod parametrized_names;
 mod patch_scope_controls;
 
@@ -121,6 +123,39 @@ fn given_an_owner_that_may_not_return_a_bool_then_the_assertion_stays_smoke() {
     ] {
         let strengths = credited_strengths(owner_source, ADULT_TEST);
         assert_eq!(strengths, vec![OracleStrength::Smoke; 2], "{owner_source}");
+    }
+}
+
+#[test]
+fn given_a_string_predicate_on_an_untyped_operand_then_the_assertion_stays_smoke() {
+    // `assert is_adult(18)` on `age.startswith(..)` raises AttributeError before
+    // and after any change to the return, so it pins nothing (#18687).
+    for owner_source in [
+        "def is_adult(age):\n    return age.startswith(\"/x\")\n",
+        "def is_adult(age):\n    return age.isdigit()\n",
+        "PREFIX = Custom()\n\n\ndef is_adult(age):\n    return PREFIX.startswith(age)\n",
+        "def is_adult(age):\n    return (5).isdigit()\n",
+        // The argument side raises TypeError the same way.
+        "def is_adult(age):\n    return \"abc/def\".startswith(age)\n",
+        "def is_adult(age):\n    return \"abc\".endswith(None)\n",
+        "def is_adult(age):\n    return b\"abc\".startswith(\"a\")\n",
+        "def is_adult(age):\n    return \"abc\".startswith((\"a\", b\"b\"))\n",
+        "def is_adult(age):\n    return \"abc\".startswith(\"a\", age)\n",
+        "def is_adult(age):\n    return \"abc\".startswith()\n",
+        "def is_adult(age):\n    return \"abc\".isdigit(age)\n",
+        "def is_adult(age):\n    return \"abc\".startswith(prefix=\"a\")\n",
+        "def is_adult(age):\n    return b\"1\".isdecimal()\n",
+    ] {
+        let strengths = credited_strengths(owner_source, ADULT_TEST);
+        assert_eq!(strengths, vec![OracleStrength::Smoke; 2], "{owner_source}");
+    }
+    for literal in [
+        "def is_adult(age):\n    return \"18\".startswith(\"1\") and b\"1\".isdigit()\n",
+        "def is_adult(age):\n    return \"18\".endswith((\"8\", \"9\"))\n",
+        "def is_adult(age):\n    return b\"18\".startswith(b\"1\")\n",
+    ] {
+        let strengths = credited_strengths(literal, ADULT_TEST);
+        assert_eq!(strengths, vec![OracleStrength::Strong; 2], "{literal}");
     }
 }
 
@@ -925,6 +960,115 @@ fn negative_control_given_a_testcase_that_may_override_the_assertion_then_the_fi
     );
     assert_eq!(is_adult_finding(&stock)?.class, ExposureClass::Exposed);
     Ok(())
+}
+
+const ADULT_BODY: &str =
+    "        self.assertTrue(is_adult(18))\n        self.assertFalse(is_adult(17))\n";
+
+#[test]
+fn given_a_mixin_or_an_unseen_base_elsewhere_in_the_file_then_a_stock_class_is_still_credited()
+-> Result<(), String> {
+    let header = "from unittest import TestCase\nimport unittest\nfrom collections.abc import Set\nfrom helpers import LooseCase\nfrom src.rules import is_adult\n";
+    for classes in [
+        // The more-itertools shape (#17331): a local mixin with no base, a
+        // test class over it and `TestCase`, and an unrelated class with an
+        // imported base elsewhere in the file.
+        "class Frozen(Set):\n    pass\n\n\nclass Mixin:\n    def helper(self):\n        return 1\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A local mixin chain ending in `object` or `TestCase`.
+        "class Root(object):\n    pass\n\n\nclass Mixin(Root):\n    pass\n\n\nclass T(Mixin, unittest.TestCase):\n    def test_adult(self):\n",
+        // A sibling test class with an unseen base does not refuse this one.
+        "class Other(LooseCase):\n    def test_other(self):\n        self.assertTrue(True)\n\n\nclass T(unittest.TestCase):\n    def test_adult(self):\n",
+    ] {
+        let source = format!("{header}\n\n{classes}{ADULT_BODY}");
+        assert_eq!(
+            is_adult_finding(&source)?.class,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+        assert!(
+            credited_strengths(BOOL_OWNER, &source).contains(&OracleStrength::Strong),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn negative_control_given_a_class_whose_own_mro_may_redefine_the_assertion_then_it_stays_uncredited()
+-> Result<(), String> {
+    let header = "from unittest import TestCase\nimport unittest\nfrom helpers import LooseCase, Meta, wrap\nfrom src.rules import is_adult\n";
+    for classes in [
+        // The call's own class has an unseen base, beside a stock sibling.
+        "class Stock(TestCase):\n    def test_other(self):\n        self.assertTrue(True)\n\n\nclass T(LooseCase):\n    def test_adult(self):\n",
+        // A local mixin whose own base is unseen.
+        "class Mixin(LooseCase):\n    pass\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A decorated local mixin may be replaced by any class.
+        "@wrap\nclass Mixin:\n    pass\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A local mixin name the file binds again.
+        "class Mixin:\n    pass\n\n\nMixin = LooseCase\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A metaclass may rewrite the class.
+        "class T(TestCase, metaclass=Meta):\n    def test_adult(self):\n",
+        // A mixin intercepting every attribute read or rewriting subclasses.
+        "class Mixin:\n    def __getattribute__(self, name):\n        return print\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    def __init_subclass__(cls):\n        cls.check = print\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A local `TestCase` that is not unittest's.
+        "class TestCase(LooseCase):\n    pass\n\n\nclass T(TestCase):\n    def test_adult(self):\n",
+        // A nested class is judged by its own bases, not its enclosing class.
+        "class Outer(TestCase):\n    class T(LooseCase):\n        def test_adult(self):\n",
+        // #17450 review: a mixin binding a guarded name through shapes the
+        // text screen cannot see still precedes `TestCase` in the MRO.
+        "class Mixin:\n    from helpers import wrap as assertTrue\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    assertTrue, _ignored = wrap, None\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    [assertFalse] = [wrap]\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    for assertTrue in [wrap]:\n        pass\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    pass\n\n\nMixin.assertTrue, _ignored = wrap, None\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    pass\n\n\nsetattr(Mixin, \"assertTrue\", wrap)\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+    ] {
+        let body = if classes.starts_with("class Outer") {
+            ADULT_BODY
+                .lines()
+                .map(|line| format!("    {line}\n"))
+                .collect::<String>()
+        } else {
+            ADULT_BODY.to_string()
+        };
+        let source = format!("{header}\n\n{classes}{body}");
+        assert_ne!(
+            is_adult_finding(&source)?.class,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+        assert!(
+            credited_strengths(BOOL_OWNER, &source)
+                .iter()
+                .all(|strength| *strength != OracleStrength::Strong),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn stock_receiver_scan_judges_the_innermost_class_and_keeps_the_file_rule_outside_classes() {
+    use super::oracles::stock_receivers::stock_unittest_receivers;
+    let text = "import unittest\nfrom helpers import LooseCase\n\n\nclass Loose(LooseCase):\n    pass\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(f(1))\n\n\ndef helper(self):\n    self.assertTrue(f(1))\n";
+    let receivers = stock_unittest_receivers(text);
+    let offset = |needle: &str| text.find(needle).unwrap_or(usize::MAX);
+    assert!(
+        !receivers.at(offset("pass")),
+        "inside the unseen-base class"
+    );
+    assert!(
+        receivers.at(offset("self.assertTrue")),
+        "inside the stock class"
+    );
+    // A module helper may receive any class's `self`: the file-wide rule.
+    assert!(!receivers.at(text.rfind("self.assertTrue").unwrap_or(usize::MAX)));
+    let stock_only = text.replace("class Loose(LooseCase)", "class Loose");
+    let stock_receivers = stock_unittest_receivers(&stock_only);
+    assert!(stock_receivers.at(stock_only.rfind("self.assertTrue").unwrap_or(usize::MAX)));
+    // An unparseable file refuses everywhere.
+    assert!(!stock_unittest_receivers("class T(unittest.TestCase:\n").at(0));
 }
 
 #[test]

@@ -200,7 +200,9 @@ literal `if false` / `while false` (an `else` branch stays live), the
 statement under `#[cfg(any())]` or `#[cfg(false)]`, a free nested `fn` whose name
 nothing else mentions (methods inside a local `impl`/`trait`/`mod` are called
 implicitly or by the harness and stay live), a `let name = |..| ..;` closure whose binding is never
-mentioned again (or is `_`), and the statements (not the hoisted items) after a top-level `return`.
+mentioned again (or is `_`), the statements (not the hoisted items) after a top-level `return`,
+and the argument of a plain or `std::`/`core::`-rooted `stringify!(..)`, which only spells its
+tokens as a string (#20090).
 Shapes that do not match exactly stay live, so this only removes credit from
 dead code. It applies to the direct route and the helper-entry route alike
 because both go through `test_dispatches_to_fmt`.
@@ -238,7 +240,8 @@ relates in either package.
   `m.to_string();`, an unknown condition, the `else` of a literal `if false`,
   a called closure and a called nested fn; negative for a literal `if false`
   or `while false` block, `#[cfg(any())]`, code after `return`, a never-called
-  closure and a never-called nested fn, on the direct route and on the
+  closure, a never-called nested fn and a `stringify!` argument (positive for
+  formatting beside one, #20090), on the direct route and on the
   helper-entry route (`crates/ripr/tests/fmt_dispatch_live_reach.rs`).
 - Dead code in `fmt` (#8999): negative for a changed line in a literal
   `if false` block or after a top-level `return` of `fmt`, and for a helper

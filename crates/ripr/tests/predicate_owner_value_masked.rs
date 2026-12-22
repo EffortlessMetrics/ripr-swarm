@@ -84,6 +84,69 @@ fn predicate_finding(body: &str) -> Result<Value, String> {
         .ok_or_else(|| format!("no predicate finding: {json}"))
 }
 
+fn method_predicate_finding(assertion: &str) -> Result<Value, String> {
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+    let lib = format!(
+        "pub struct Meta;\n\nimpl Meta {{\n    pub fn new() -> Self {{\n        Meta\n    }}\n\n    pub fn discount(&self, price: u32) -> u32 {{\n        if price >= 100 {{\n            price - 9\n        }} else {{\n            price\n        }}\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn zero_scaled_comparison() {{\n        let m = Meta::new();\n        {assertion}\n    }}\n}}\n"
+    );
+    std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,1 +9,1 @@\n-        if price > 100 {\n+        if price >= 100 {\n";
+    let diff_file = scratch.0.join("change.diff");
+    std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(diff_file),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .find(|finding| finding["probe"]["family"] == "predicate")
+        .cloned()
+        .ok_or_else(|| format!("no predicate finding: {json}"))
+}
+
+/// #17872: a zero-scaled comparison of an owner's method call observes
+/// nothing about the call's value, while a nonzero scale still does.
+#[test]
+fn a_zero_scaled_method_call_does_not_observe_the_owner_value() -> Result<(), String> {
+    let finding = method_predicate_finding("assert_eq!(m.discount(100) * 0, 0);")?;
+    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+    let summary = finding["ripr"]["discriminate"]["summary"]
+        .as_str()
+        .ok_or("missing discriminate summary")?;
+    assert!(
+        summary.contains("discards or masks the call's value")
+            && summary.contains("(observation_unverified)"),
+        "{summary}"
+    );
+    assert_eq!(
+        finding["ripr"]["discriminate"]["state"], "weak",
+        "{finding}"
+    );
+    for assertion in [
+        "assert_eq!(m.discount(100), 91);",
+        "assert_eq!(m.discount(100) * 1, 91);",
+        "assert_eq!(m.discount(100) * 3, 273);",
+    ] {
+        let finding = method_predicate_finding(assertion)?;
+        assert_eq!(
+            finding["classification"], "exposed",
+            "{assertion}: {finding}"
+        );
+    }
+    Ok(())
+}
+
 /// Bodies whose assertion passes for either version of `over`.
 const MASKED: &[&str] = &[
     "assert_eq!(Some(over(10)).is_some(), true);",
