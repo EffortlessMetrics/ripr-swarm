@@ -20,18 +20,6 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    /// A complete repo-exposure snapshot with no classified seams, for example
-    /// when a workspace subtree did not exist at the base revision (#18668).
-    pub(super) fn empty_complete() -> Self {
-        Self {
-            available: true,
-            status: "complete".to_string(),
-            limitations: Vec::new(),
-            items: Vec::new(),
-            unknown_items: 0,
-        }
-    }
-
     /// Preserve the cause when a snapshot could not be obtained.
     pub(super) fn unavailable(reason: String) -> Self {
         Self {

@@ -134,6 +134,12 @@ This packet is diff-scoped and advisory. It does not post review
 comments, edit source, or change gate semantics.
 ";
 
+/// A complete snapshot with no classified seams, for example when a workspace
+/// subtree did not exist at the base revision (#18668).
+fn empty_complete_snapshot(label: &str) -> Result<super::pr_causal_delta::Snapshot, String> {
+    super::pr_causal_delta::parse_snapshot(r#"{"run_status":"complete","seams":[]}"#, label)
+}
+
 /// Whether `subtree` is absent at an existing `revision` commit.
 /// Empty stdout from `git ls-tree` is absence; git failures stay errors.
 fn revision_subtree_absent_at_revision(
@@ -178,7 +184,7 @@ fn write_workspace_delta(
 ) -> Result<(), String> {
     use super::causal_projection::DEFAULT_CANONICAL_DELTA;
     use super::pr_causal_delta::{
-        Snapshot, compare_snapshots, parse_snapshot, record_resolved_commits,
+        compare_snapshots, parse_snapshot, record_resolved_commits,
     };
 
     let root = command_root_path(repo, &options.root);
@@ -200,7 +206,7 @@ fn write_workspace_delta(
     let subtree = prefix.trim_end_matches('/');
     let snapshot = |revision: &str, label: &str| {
         if revision_subtree_absent_at_revision(&git_root, revision, subtree)? {
-            return Ok(Snapshot::empty_complete());
+            return empty_complete_snapshot(label);
         }
         let tree = if subtree.is_empty() {
             format!("{revision}^{{tree}}")
