@@ -339,6 +339,20 @@ fn a_requested_fixture_that_skips_controls_the_test() -> Result<(), String> {
             body,
         )?;
     }
+    // An `await` hands control to the event loop, not to the test.
+    for body in [
+        "    await connect()\n    pytest.skip('no backend')\n",
+        "    if HAS:\n        await connect()\n    pytest.skip('no backend')\n",
+    ] {
+        let conftest = format!("import pytest\n\n\n@pytest.fixture\nasync def backend():\n{body}");
+        assert_setup_skip(
+            &[
+                ("tests/conftest.py", &conftest),
+                ("tests/test_calc.py", SKIP_TEST),
+            ],
+            body,
+        )?;
+    }
     Ok(())
 }
 
@@ -357,6 +371,13 @@ fn a_fixture_that_may_not_skip_keeps_the_credit() -> Result<(), String> {
         "    if HAS:\n        return 1\n    pytest.skip('no backend')\n",
         "    with ctx():\n        yield 1\n    pytest.skip('teardown')\n",
         "    try:\n        x = yield\n    finally:\n        pass\n    pytest.skip('teardown')\n",
+        // A `yield` anywhere in a statement's own expressions (#18778 review).
+        "    x = yield from gen()\n    pytest.skip('teardown')\n",
+        "    x: int = yield 1\n    pytest.skip('teardown')\n",
+        "    print((yield 1))\n    pytest.skip('teardown')\n",
+        "    if (yield 1):\n        pass\n    pytest.skip('teardown')\n",
+        "    pytest.skip((yield 1))\n",
+        "    if HAS:\n        print((yield 1))\n    pytest.skip('no backend')\n",
         // A helper named like a skip is not the runner's skip.
         "    helpers.skip('no backend')\n    return 1\n",
     ] {

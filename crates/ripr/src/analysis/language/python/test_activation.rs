@@ -348,24 +348,25 @@ pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]
         }
     };
     for stmt in body {
+        if matches!(
+            stmt,
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+        ) {
+            continue;
+        }
+        // Read before the skip itself: `pytest.skip((yield 1))` yields first.
+        if yields(stmt) {
+            return false;
+        }
         match stmt {
             Stmt::Expr(expr) => {
                 if skip_call(expr.value.as_ref()) {
                     return true;
                 }
-                if matches!(
-                    expr.value.as_ref(),
-                    Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Await(_)
-                ) {
-                    return false;
-                }
             }
             Stmt::Assign(assign) => {
                 if skip_call(assign.value.as_ref()) {
                     return true;
-                }
-                if matches!(assign.value.as_ref(), Expr::Yield(_) | Expr::Await(_)) {
-                    return false;
                 }
             }
             Stmt::Return(statement) => {
@@ -383,7 +384,6 @@ pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]
             // may hand control to the test before a later skip, so the skip is
             // conditional on that branch not being taken. A `raise` there
             // errors the test instead, so the test body still never runs.
-            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
             compound => {
                 if super::admission::nested_blocks(compound)
                     .into_iter()
@@ -404,14 +404,25 @@ fn block_may_leave(block: &[Stmt]) -> bool {
     block.iter().any(|stmt| match stmt {
         Stmt::Return(_) => true,
         Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => false,
-        Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Yield(_) | Expr::YieldFrom(_)),
-        Stmt::Assign(assign) => {
-            matches!(assign.value.as_ref(), Expr::Yield(_) | Expr::YieldFrom(_))
+        other => {
+            yields(other)
+                || super::admission::nested_blocks(other)
+                    .into_iter()
+                    .any(block_may_leave)
         }
-        compound => super::admission::nested_blocks(compound)
-            .into_iter()
-            .any(block_may_leave),
     })
+}
+
+/// Whether an expression `stmt` itself holds contains a `yield` or
+/// `yield from`, wherever it sits (`x: int = yield 1`, `print((yield 1))`,
+/// `if (yield):`). An `await` hands control to the event loop, not to the
+/// test, so an async fixture that awaits and then skips still skips every run.
+fn yields(stmt: &Stmt) -> bool {
+    let mut found = false;
+    super::module_constants::visit_statement_exprs(stmt, &mut |expr| {
+        found |= matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_));
+    });
+    found
 }
 
 /// How many statements of `statements` may bind `name` (a superset).
