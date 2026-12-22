@@ -4537,16 +4537,16 @@ fn analyze_related_assertions(
         probe.family,
         ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
     )
-        .then(|| {
-            let qualifier = error_construction_qualifier.as_deref()?;
-            let variant = error_construction_variant.as_deref()?;
-            let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
-            let mut segments = removed.rsplit("::");
-            let removed_variant = segments.next()?;
-            (segments.next()? == qualifier && removed_variant != variant)
-                .then(|| (qualifier.to_string(), removed_variant.to_string()))
-        })
-        .flatten();
+    .then(|| {
+        let qualifier = error_construction_qualifier.as_deref()?;
+        let variant = error_construction_variant.as_deref()?;
+        let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
+        let mut segments = removed.rsplit("::");
+        let removed_variant = segments.next()?;
+        (segments.next()? == qualifier && removed_variant != variant)
+            .then(|| (qualifier.to_string(), removed_variant.to_string()))
+    })
+    .flatten();
     let removed_variant_exit_payload = removed_variant_exit
         .as_ref()
         .zip(probe.before.as_deref())

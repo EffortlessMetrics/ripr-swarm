@@ -2457,8 +2457,7 @@ impl ClassifiedProbeEvidence {
         if matches!(
             context.probe.family,
             ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
-        )
-            && reveal.removed_variant_pin_credited
+        ) && reveal.removed_variant_pin_credited
         {
             activation.missing_discriminators.retain(|fact| {
                 fact.flow_sink
