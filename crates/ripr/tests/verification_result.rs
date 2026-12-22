@@ -128,8 +128,7 @@ const ZERO_DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000
 fn command_spec() -> CommandSpec {
     CommandSpec {
         schema_version: CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: CommandId::parse("ripr:test:verification")
-            .unwrap_or_else(|_| CommandId::from_stored("ripr:test:verification")),
+        command_id: CommandId::from_stored("ripr:test:verification"),
         role: CommandRole::Verify,
         execution_mode: CommandExecutionMode::Direct,
         program: "cargo".to_string(),
