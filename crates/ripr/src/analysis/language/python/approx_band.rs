@@ -104,6 +104,9 @@ pub(super) fn python_band_reading(
     let mut banded = Vec::new();
     let mut unbanded_strong = false;
     let mut only_default_bands = true;
+    // The narrowest default band among the bare `approx(<number>)` pins, or
+    // None once one of them has an expected value this cannot read (#17881).
+    let mut narrowest_default: Option<f64> = Some(f64::INFINITY);
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -120,6 +123,9 @@ pub(super) fn python_band_reading(
             banded.push((candidate.test, assertion));
             only_default_bands = false;
         } else if approx_call_has_default_band(&assertion.gate_text) {
+            narrowest_default = narrowest_default
+                .zip(default_band_width(&assertion.gate_text))
+                .map(|(narrowest, width)| narrowest.min(width));
             banded.push((candidate.test, assertion));
         } else {
             unbanded_strong = true;
@@ -133,8 +139,16 @@ pub(super) fn python_band_reading(
     // it only nudges a numeric literal by a margin that band could absorb
     // (#17641): `+ 1e-9`, `3.14159265` -> `3.14159266`.
     let unread = if only_default_bands
-        && !old_line.is_some_and(|old_line| sub_tolerance_literal_edit(old_line, new_line))
-    {
+        && !old_line.is_some_and(|old_line| {
+            sub_tolerance_literal_edit(old_line, new_line)
+                || narrowest_default.is_some_and(|band| {
+                    literal_edit_within(old_line, new_line, band)
+                        // A scaled product leaves a non-zero expected
+                        // value's band (#19429); around zero the other
+                        // factor may be zero, so that stays unread.
+                        && !(band > 1e-12 && factor_literal_edit(old_line, new_line))
+                })
+        }) {
         PythonBandReading::NotBanded
     } else {
         PythonBandReading::Unread
@@ -529,6 +543,134 @@ fn sub_tolerance_literal_edit(old_line: &str, new_line: &str) -> bool {
         .any(|value| value.abs() <= SUB_TOLERANCE_LITERAL)
 }
 
+/// The width of pytest's default band around a bare `approx(<number>)`:
+/// the larger of `1e-6 * |expected|` and `1e-12`. None unless the single
+/// argument is one plain decimal literal, optionally signed.
+fn default_band_width(assertion: &str) -> Option<f64> {
+    let mut widths = [false, true]
+        .into_iter()
+        .flat_map(|attribute| {
+            super::no_behavior::call_arglists_with_offsets(assertion, "approx", attribute)
+        })
+        .map(|(_, arglist)| {
+            let text = arglist.trim();
+            let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text).trim();
+            // A finite decimal, with or without a signed exponent
+            // (`1.000001e6` is the same expected value as `1000001`, review
+            // on #18257). Hex, complex and named values stay unread.
+            match numeric_literals(unsigned).as_slice() {
+                [expected]
+                    if unsigned.bytes().all(|byte| {
+                        byte.is_ascii_digit()
+                            || matches!(byte, b'.' | b'_' | b'e' | b'E' | b'+' | b'-')
+                    }) && unsigned.replace('_', "").parse::<f64>().is_ok() =>
+                {
+                    Some((1e-6 * expected.abs()).max(1e-12))
+                }
+                _ => None,
+            }
+        });
+    let first = widths.next()??;
+    widths.try_fold(first, |narrowest, width| Some(narrowest.min(width?)))
+}
+
+/// Whether the edit replaces numeric literals, one for one, and no replaced
+/// literal moves by more than `band` (#17881): `int(text) * 1000000 + 1` to
+/// `+ 2` under `approx(1000001)` moves the result by 1, inside
+/// `1e-6 * 1000001`. The literal's effect on the result is not evaluated, so
+/// this names an edit the band may absorb, and the caller abstains.
+fn literal_edit_within(old_line: &str, new_line: &str, band: f64) -> bool {
+    let old = numeric_literals(old_line);
+    let new = numeric_literals(new_line);
+    let mut changed = old
+        .iter()
+        .zip(&new)
+        .filter(|(before, after)| before.to_bits() != after.to_bits())
+        .peekable();
+    old.len() == new.len()
+        && changed.peek().is_some()
+        && changed.all(|(before, after)| (before - after).abs() <= band)
+}
+
+/// Whether the edit only replaces one numeric literal that is a factor or
+/// divisor of a returned pure product (#19429): `return int(text) * 2` to
+/// `* 3`. Both lines are `return <expr>` where the expression is `*` and `/`
+/// (and unary minus) down to each changed literal, every other operand is
+/// unchanged, and each changed literal is non-zero and moves by more than
+/// [`SUB_TOLERANCE_LITERAL`] of itself. Such an edit scales the whole result
+/// by that ratio, far outside a default band of `1e-6` relative, so the
+/// expected-value band of [`literal_edit_within`] does not apply to it. A
+/// sum beside the product (`x * 2 + 1`), a literal under a sum inside a
+/// factor (`(x + 1) * k`) and a literal in a call argument are not this
+/// shape.
+fn factor_literal_edit(old_line: &str, new_line: &str) -> bool {
+    let read = |line: &str| {
+        let text = line.trim().strip_prefix("return ")?.to_string();
+        let expr = parse_expression(&text)?;
+        Some((text, expr))
+    };
+    let (Some((old_text, old)), Some((new_text, new))) = (read(old_line), read(new_line)) else {
+        return false;
+    };
+    let mut changed = 0usize;
+    // Exactly one literal: two changed factors can cancel (`x * 2 / 2` to
+    // `x * 3 / 3`) and leave the result where it was.
+    factor_edit_walk(&old, &new, &old_text, &new_text, &mut changed) && changed == 1
+}
+
+/// Parallel walk for [`factor_literal_edit`]: false as soon as the two
+/// expressions differ anywhere other than a scaled numeric factor.
+fn factor_edit_walk(
+    old: &Expr,
+    new: &Expr,
+    old_text: &str,
+    new_text: &str,
+    changed: &mut usize,
+) -> bool {
+    if expression_text(old, old_text)
+        .zip(expression_text(new, new_text))
+        .is_some_and(|(before, after)| before == after)
+    {
+        return true;
+    }
+    match (old, new) {
+        (Expr::BinOp(before), Expr::BinOp(after))
+            if before.op == after.op
+                && matches!(before.op, ast::Operator::Mult | ast::Operator::Div) =>
+        {
+            factor_edit_walk(&before.left, &after.left, old_text, new_text, changed)
+                && factor_edit_walk(&before.right, &after.right, old_text, new_text, changed)
+        }
+        (Expr::UnaryOp(before), Expr::UnaryOp(after))
+            if before.op == after.op && matches!(before.op, ast::UnaryOp::USub) =>
+        {
+            factor_edit_walk(&before.operand, &after.operand, old_text, new_text, changed)
+        }
+        (Expr::Constant(_), Expr::Constant(_)) => {
+            let empty = BTreeMap::new();
+            let (Some(before), Some(after)) = (evaluate(old, &empty), evaluate(new, &empty)) else {
+                return false;
+            };
+            *changed += 1;
+            before != 0.0
+                && after != 0.0
+                && (before - after).abs() > SUB_TOLERANCE_LITERAL * before.abs().max(after.abs())
+        }
+        _ => false,
+    }
+}
+
+/// The source of `expr` inside `text`, without whitespace. `text` is what
+/// [`parse_expression`] parsed, which it wraps as `_ = (\n{text}\n)`.
+fn expression_text(expr: &Expr, text: &str) -> Option<String> {
+    const WRAP: usize = "_ = (\n".len();
+    let range = expr.range();
+    let slice = text.get(
+        range.start().to_usize().checked_sub(WRAP)?..range.end().to_usize().checked_sub(WRAP)?,
+    )?;
+    Some(slice.split_whitespace().collect())
+}
+
 /// The decimal numeric literals of a line, in order (`1`, `2.5`, `.5`,
 /// `1e-9`, `1_000`). Digits inside an identifier are not literals; a hex,
 /// octal or binary literal, and anything that does not parse, is skipped.
@@ -716,32 +858,58 @@ impl OwnerDefinition {
     }
 }
 
+/// Whether an `lru_cache(...)` call passes only literals that cannot be the
+/// decorated function: `maxsize` (first positional or keyword) an int or
+/// `None`, `typed` (second positional or keyword) a bool, no other keyword,
+/// no further positional, no `*`/`**` unpacking. A callable `maxsize` with a
+/// bool `typed` is treated by CPython as the user function and replaces it.
+pub(super) fn lru_cache_arguments_are_size_literals(call: &ast::ExprCall) -> bool {
+    let is_size = |value: &Expr| {
+        matches!(
+            value,
+            Expr::Constant(constant)
+                if matches!(constant.value, ast::Constant::Int(_) | ast::Constant::None)
+        )
+    };
+    let is_flag = |value: &Expr| {
+        matches!(
+            value,
+            Expr::Constant(constant) if matches!(constant.value, ast::Constant::Bool(_))
+        )
+    };
+    let positional = call
+        .args
+        .iter()
+        .enumerate()
+        .all(|(index, arg)| match index {
+            0 => is_size(arg),
+            1 => is_flag(arg),
+            _ => false,
+        });
+    positional
+        && call.keywords.iter().all(|keyword| {
+            match keyword.arg.as_ref().map(|name| name.as_str()) {
+                Some("maxsize") => is_size(&keyword.value),
+                Some("typed") => is_flag(&keyword.value),
+                _ => false,
+            }
+        })
+}
+
 /// `functools.lru_cache` / `functools.cache` return the decorated function's
 /// own result for equal arguments, and this evaluation reads only arithmetic
 /// over the arguments, so the cache cannot change the value (#13723). The
 /// name must resolve to `functools` (the shared transparency check) and be
 /// bound once in the owner's module; `lru_cache` may be called with only a
-/// literal `maxsize` and `typed` (a callable first argument makes it wrap
-/// that callable instead). `cached_property` turns the function into a
-/// descriptor and is not read.
+/// literal `maxsize` and `typed` (a callable argument makes it wrap that
+/// callable instead; see `lru_cache_arguments_are_size_literals`). The decision
+/// keys on the canonical member the name imports, not its spelling.
+/// `cached_property` turns the function into a descriptor and is not read.
 fn memoizing_decorator(decorator: &Expr, owner: &PythonOwner, facts: &ModuleBindingFacts) -> bool {
     let (target, arguments_read) = match decorator {
         Expr::Call(call) => (
             call.func.as_ref(),
-            call.args.is_empty() && call.keywords.iter().all(|keyword| {
-                match keyword.arg.as_ref().map(|name| name.as_str()) {
-                    Some("maxsize") => matches!(
-                        &keyword.value,
-                        Expr::Constant(constant)
-                            if matches!(constant.value, ast::Constant::Int(_) | ast::Constant::None)
-                    ),
-                    Some("typed") => matches!(
-                        &keyword.value,
-                        Expr::Constant(constant) if matches!(constant.value, ast::Constant::Bool(_))
-                    ),
-                    _ => false,
-                }
-            }),
+            lru_cache_arguments_are_size_literals(call),
         ),
         other => (other, true),
     };
@@ -750,15 +918,30 @@ fn memoizing_decorator(decorator: &Expr, owner: &PythonOwner, facts: &ModuleBind
     };
     let last = name.rsplit('.').next().unwrap_or_default();
     let first = name.split('.').next().unwrap_or_default();
-    let called = matches!(decorator, Expr::Call(_));
     arguments_read
-        && (last == "lru_cache" || (last == "cache" && !called))
+        && memoization_member_followable(
+            super::static_limits::functools_memoization_member(&name, &owner.imports),
+            matches!(decorator, Expr::Call(_)),
+        )
         && owner.decorators.contains(&name)
         && is_imported_functools_memoization_decorator(&name, &owner.imports)
         && facts.bound_once(first)
         // `functools.lru_cache = ...` replaces the decorator under a bound
         // `functools`, so a write to the decorator's own name refuses it.
         && !facts.may_assign_attribute(last)
+}
+
+/// Whether the canonical `functools` member keeps the decorated function's own
+/// behavior in this form: `cache` only bare (it takes no arguments), and
+/// `lru_cache` bare or called. `cached_property` and anything unresolved fail
+/// closed. Shared with the owner transparency rule so both resolve the
+/// imported member, not the spelling (`cache as lru_cache` is `cache`).
+pub(super) fn memoization_member_followable(member: Option<&str>, called: bool) -> bool {
+    match member {
+        Some("lru_cache") => true,
+        Some("cache") => !called,
+        _ => false,
+    }
 }
 
 /// The owner's class when a fresh instance of it calls the method's own
