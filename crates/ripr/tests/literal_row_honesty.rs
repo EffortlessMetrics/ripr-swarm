@@ -631,6 +631,17 @@ fn residual_refusals() -> Vec<Case> {
             MACRO_CLOSURE_RETURN,
             "halt();",
         ),
+        // #19988: an eager macro's argument runs whenever the macro does.
+        after_halt(
+            "c: exit in a println argument",
+            "",
+            "println!(\"{}\", 1u32.max(::std::process::exit(0)));",
+        ),
+        after_halt(
+            "c: exit in a vec element",
+            "",
+            "let _v = vec![1u32, std::process::exit(0)];",
+        ),
         after_halt(
             "d: move closure return in a macro argument",
             MACRO_MOVE_CLOSURE_RETURN,
@@ -869,6 +880,21 @@ fn residual_controls() -> Vec<Case> {
             "return in a macro argument leaves the helper",
             RETURN_IN_MACRO_BEFORE_EXIT,
             "halt(10);",
+        ),
+        after_halt(
+            "exit in an assertion message",
+            "",
+            "assert!(true, \"{}\", 1u32.max(std::process::exit(0)));",
+        ),
+        after_halt(
+            "exit on the right of a false && in a println argument",
+            "",
+            "let b = false;\n        println!(\"{}\", b && std::process::exit(0));",
+        ),
+        after_halt(
+            "exit in a branch of a println argument",
+            "",
+            "let b = false;\n        println!(\"{}\", if b { std::process::exit(0) } else { 1 });",
         ),
         control(
             "plain block with a quiet statement before the pins",
