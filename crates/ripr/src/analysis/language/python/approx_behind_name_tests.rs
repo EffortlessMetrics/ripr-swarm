@@ -131,12 +131,10 @@ fn explicit_approx_band_behind_a_module_constant_matches_inline_abstention() -> 
 
 #[test]
 fn explicit_approx_band_behind_a_parametrize_row_matches_inline_abstention() -> Result<(), String> {
-    let source = format!(
-        "import pytest\nfrom src.score import f\n\n\
+    let source = "import pytest\nfrom src.score import f\n\n\
          @pytest.mark.parametrize(\"n, want\", [(2, pytest.approx(6.5, abs=1))])\n\
-         def test_score(n, want):\n    assert f(n) == want\n"
-    );
-    assert_eq!(classify_edit(&source, IN_BAND_RETURN)?, GAP);
+         def test_score(n, want):\n    assert f(n) == want\n";
+    assert_eq!(classify_edit(source, IN_BAND_RETURN)?, GAP);
     Ok(())
 }
 
