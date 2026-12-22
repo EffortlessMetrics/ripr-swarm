@@ -2049,7 +2049,13 @@ its own name (`{ name }` or `{ name: name }`) or a distinct, static key
 (`{ publicKey: name }`, #17493). Only the exported key names a member call
 on the default import. The object may also be a file-local `const` used
 by `export default`, or the single object literal passed to
-`Object.assign` on a local function. The resulting callable and target may be called directly. An ambiguous
+`Object.assign` on a local function. The assign target may be declared as
+`export function` (#17493): that export exposes the function itself, and
+every other use of its name in the module still counts against the
+exclusive references; a specifier or variable export of the target name
+withholds the relation, as the sindresorhus/is shape
+(`const is = Object.assign(detect, { ... }); export default is`, with the
+target an exported function declaration) otherwise reads no path. The resulting callable and target may be called directly. An ambiguous
 target, rebound or escaped object, shadowed `Object`, or special function
 property withholds the relation. A spread, computed key, method, getter,
 explicit `__proto__` initializer or duplicate key leaves every owner unmarked, as does a
