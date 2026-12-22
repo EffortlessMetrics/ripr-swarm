@@ -2040,7 +2040,7 @@ fn test_may_reach_owner_by_name_unknown_call_or_implicit_dispatch() {
     // #6297: `from_str` has no path to `seconds`, so a test calling only
     // it and a constructor cannot run the owner; a wrapper, an unindexed
     // lower-case call, or an owner behind `Display::fmt` (reached through
-    // `format!` with no call fact) may.
+    // `format!` with no call fact, #20090: when the test can run it) may.
     let plain = index_with(
         vec![
             make_fn("seconds", vec![]),
@@ -2143,10 +2143,22 @@ fn test_may_reach_owner_by_name_unknown_call_or_implicit_dispatch() {
                 &make_test("t", Vec::new())
             )
     );
+    // #20090: an owner behind `Display::fmt` runs only when the test can run
+    // that `fmt`. A test that names no impl self type and calls nothing does
+    // not; one that formats a `Unit` may.
+    assert!(
+        !TransitiveReachIndex::new(&trait_only)
+            .owner_reach("seconds")
+            .test_may_reach(&make_test("t", Vec::new()))
+    );
+    let mut formats_unit = make_test("t", Vec::new());
+    formats_unit.body = "let u = Unit(3);\nlet _ = format!(\"{}\", u);"
+        .to_string()
+        .into();
     assert!(
         TransitiveReachIndex::new(&trait_only)
             .owner_reach("seconds")
-            .test_may_reach(&make_test("t", Vec::new()))
+            .test_may_reach(&formats_unit)
     );
 }
 
