@@ -1549,17 +1549,23 @@ impl Reader<'_> {
             }
             return Some(format!("name:{name}"));
         }
-        // Raw text with whitespace runs collapsed to one space: string
-        // literals keep their value and token boundaries survive, so
-        // `over("123456789")` never keys like `over("1234567890")` and
+        // Key from syntax tokens, skipping only whitespace and comments:
+        // literal tokens are kept verbatim (so `over("a  b")` never keys
+        // like `over("a b")`) and token boundaries survive, so
         // `a as u32` never keys like `aasu32`.
         let text = expr
             .syntax()
-            .text()
-            .to_string()
-            .split_whitespace()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| {
+                !matches!(
+                    token.kind(),
+                    ra_ap_syntax::SyntaxKind::WHITESPACE | ra_ap_syntax::SyntaxKind::COMMENT
+                )
+            })
+            .map(|token| token.text().to_string())
             .collect::<Vec<_>>()
-            .join(" ");
+            .join("\u{1}");
         (!text.contains("f32")
             && !text.contains("f64")
             && !text.contains("f16")

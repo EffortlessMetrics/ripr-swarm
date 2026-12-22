@@ -496,6 +496,7 @@ fn a_subtraction_of_the_same_owner_value_reads_masked() {
         "let a = over(10) as u32; assert_eq!(a - 0, 1);",
         "let mut q = 10; let a = over(q) as u32; q = 9; assert_eq!(a - over(q) as u32, 1);",
         "let a = over(\"1234567890\") as u32; let b = over(\"123456789\") as u32; assert_eq!(a - b, 1);",
+        "let a = over(\"a  b\") as u32; let b = over(\"a b\") as u32; assert_eq!(a - b, 1);",
         "let a = 1; let aasu32 = 2; let v = over(a as u32) as u32; let w = over(aasu32) as u32; assert_eq!(v - w, 1);",
     ] {
         let assertion = body[body.find("assert_eq!").unwrap()..].trim_end_matches(';');
