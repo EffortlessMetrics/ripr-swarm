@@ -16,8 +16,8 @@ A `receive` that calls `util::elsewhere(self)`; the callee's writes are unknown 
 
 ## Then
 
-The finding stays `weakly_exposed`: `projection_only` refuses the helper result because it only projects unrelated history.
+The finding stays `weakly_exposed`: the last `let h` is the one in scope at the assertion, and it only projects unrelated history.
 
 ## Must Not
 
-- Promote to `exposed` through a fail-open free-call binding shape.
+- Promote to `exposed` because the name has two `let` bindings.

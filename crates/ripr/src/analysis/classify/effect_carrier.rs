@@ -49,7 +49,7 @@
 mod handoffs;
 mod initializers;
 
-use self::initializers::TestBody;
+use self::initializers::{TestBody, VisibleLet};
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionContainer;
@@ -249,8 +249,15 @@ enum Tok {
 }
 
 fn tokenize(text: &str) -> Vec<Tok> {
+    tokenize_with_lines(text).0
+}
+
+/// [`tokenize`], with the zero-based line each token ends on.
+fn tokenize_with_lines(text: &str) -> (Vec<Tok>, Vec<usize>) {
     let masked = mask_comments_and_strings(text);
     let mut tokens = Vec::new();
+    let mut lines = Vec::new();
+    let mut line = 0;
     let mut current = String::new();
     for ch in masked.chars() {
         if ch.is_alphanumeric() || ch == '_' {
@@ -259,15 +266,20 @@ fn tokenize(text: &str) -> Vec<Tok> {
         }
         if !current.is_empty() {
             tokens.push(Tok::Ident(std::mem::take(&mut current)));
+            lines.push(line);
         }
-        if !ch.is_whitespace() {
+        if ch == '\n' {
+            line += 1;
+        } else if !ch.is_whitespace() {
             tokens.push(Tok::Punct(ch));
+            lines.push(line);
         }
     }
     if !current.is_empty() {
         tokens.push(Tok::Ident(current));
+        lines.push(line);
     }
-    tokens
+    (tokens, lines)
 }
 
 fn ident(tokens: &[Tok], index: usize) -> Option<&str> {
@@ -353,7 +365,7 @@ fn function_field_use(function: &FunctionSummary) -> Option<FieldUse> {
         }
         return Some(uses);
     }
-    let (_param_index, param) = free_fn_mut_self_param_name(&signature)?;
+    let param = free_fn_mut_self_param_name(&signature)?;
     Some(free_fn_field_use(&body, &param))
 }
 
@@ -371,209 +383,96 @@ fn free_fn_field_use(body: &[Tok], param: &str) -> FieldUse {
     scan_field_use(&aliased, "self")
 }
 
-fn name_at(tokens: &[Tok], index: usize) -> Option<&str> {
-    ident(tokens, index)
-}
-
-/// Index and identifier of the first shared `&Self`-typed parameter on a free `fn`.
-fn free_fn_borrow_self_param_name(signature: &[Tok], self_ty: &str) -> Option<(usize, String)> {
+/// The `&Self` parameter of a free `fn` whose body is only a member chain on
+/// it (`s.history().to_vec()`), so a call returns a projection of the receiver
+/// it borrows. A body with a statement, a second binding, a copy of the whole
+/// parameter, or a return type that names the self type is not one.
+fn projecting_borrow_param(signature: &[Tok], body: &[Tok], self_ty: &str) -> Option<String> {
     let base = base_type_name(self_ty)?;
     let open = signature
         .iter()
         .position(|token| *token == Tok::Punct('('))?;
-    let mut index = open + 1;
-    let mut param_index = 0usize;
-    while index < signature.len() && !punct(signature, index, ')') {
-        let start = index;
-        let mut depth = 0isize;
-        let mut end = index;
-        while let Some(token) = signature.get(end) {
-            match token {
-                Tok::Punct('(' | '[' | '<') => depth += 1,
-                Tok::Punct(')' | ']' | '>') if depth == 0 => break,
-                Tok::Punct(')' | ']' | '>') => depth -= 1,
-                Tok::Punct(',') if depth == 0 => break,
-                _ => {}
-            }
-            end += 1;
-        }
-        let param = &signature[start..end];
-        let shared_borrow = param.iter().enumerate().any(|(at, token)| {
-            *token == Tok::Punct('&') && param.get(at + 1) != Some(&Tok::Ident("mut".to_string()))
-        });
-        let names_type = param
-            .iter()
-            .any(|token| matches!(token, Tok::Ident(name) if name == base));
-        if shared_borrow && names_type {
-            let name = param.iter().find_map(|token| {
-                let Tok::Ident(name) = token else {
-                    return None;
-                };
-                (!KEYWORDS.contains(&name.as_str())).then(|| name.clone())
-            })?;
-            return Some((param_index, name));
-        }
-        param_index += 1;
-        index = end + 1;
-    }
-    free_fn_mut_self_param_name(signature)
-}
-
-fn resolve_unique_free_helper<'a>(index: &'a RustIndex, name: &str) -> Option<&'a FunctionSummary> {
-    let name = name.strip_prefix("r#").unwrap_or(name);
-    let candidates: Vec<_> = index
-        .functions()
+    let close = matching_close(signature, open)?;
+    // An opaque or generic return may be the receiver itself.
+    if signature[close..]
         .iter()
-        .filter(|function| {
-            function.name == name
-                && !function.item.has_self_param
-                && matches!(
-                    function.item.container,
-                    FunctionContainer::Free | FunctionContainer::Unknown
-                )
-        })
-        .collect();
-    match candidates.as_slice() {
-        [only] => Some(*only),
-        _ => None,
-    }
-}
-
-fn free_fn_return_expression_tokens(function: &FunctionSummary, self_ty: &str) -> Option<Vec<Tok>> {
-    let (signature, body) = split_signature(function)?;
-    if signature
-        .iter()
-        .enumerate()
-        .any(|(index, _)| punct(&signature, index, '-') && punct(&signature, index + 1, '>'))
-        && signature_return_names_receiver(&signature, self_ty)
+        .any(|token| matches!(token, Tok::Ident(name) if name == base || name == "impl" || name == "dyn"))
     {
         return None;
     }
-    let open = body.iter().position(|token| *token == Tok::Punct('{'))?;
-    let mut return_tokens = None;
-    let mut index = open + 1;
-    while index < body.len() {
-        if matches!(body.get(index), Some(Tok::Ident(word)) if word == "return") {
-            let start = index + 1;
-            let mut end = start;
-            let mut depth = 0isize;
-            while let Some(token) = body.get(end) {
-                match token {
-                    Tok::Punct('(' | '[' | '{') => depth += 1,
-                    Tok::Punct(')' | ']' | '}') if depth == 0 => break,
-                    Tok::Punct(')' | ']' | '}') => depth -= 1,
-                    Tok::Punct(';') if depth <= 0 => break,
-                    _ => {}
-                }
-                end += 1;
-            }
-            return_tokens = Some(body[start..end].to_vec());
-            break;
-        }
-        index += 1;
+    let (Some(Tok::Punct('{')), Some(Tok::Punct('}'))) = (body.first(), body.last()) else {
+        return None;
+    };
+    let mut expression = &body[1..body.len() - 1];
+    while punct(expression, 0, '&') {
+        expression = &expression[1..];
     }
-    if let Some(tokens) = return_tokens {
-        return Some(tokens);
-    }
-    let close = body.iter().rposition(|token| *token == Tok::Punct('}'))?;
-    let mut start = open + 1;
-    while start < close && matches!(body.get(start), Some(Tok::Punct(';'))) {
-        start += 1;
-    }
-    let mut end = close;
-    while end > start && matches!(body.get(end - 1), Some(Tok::Punct(';'))) {
-        end -= 1;
-    }
-    if start >= end {
+    let param = ident(expression, 0)?;
+    let borrows_self = top_level_elements(&signature[open + 1..close])
+        .into_iter()
+        .any(|element| {
+            let element = element
+                .strip_prefix(&[Tok::Ident("mut".into())])
+                .unwrap_or(element);
+            ident(element, 0) == Some(param)
+                && punct(element, 1, ':')
+                && punct(element, 2, '&')
+                && ident(element, element.len() - 1) == Some(base)
+                && !element.contains(&Tok::Ident("mut".into()))
+        });
+    if !borrows_self
+        || !punct(expression, 1, '.')
+        || ident(expression, 2).is_none_or(|member| {
+            matches!(
+                member,
+                "clone" | "to_owned" | "borrow" | "as_ref" | "into" | "deref"
+            )
+        })
+    {
         return None;
     }
-    Some(body[start..end].to_vec())
+    let only_a_chain = expression
+        .iter()
+        .enumerate()
+        .skip(1)
+        .all(|(index, token)| match token {
+            Tok::Ident(name) => {
+                punct(expression, index - 1, '.') || name.starts_with(|c: char| c.is_ascii_digit())
+            }
+            Tok::Punct(ch) => matches!(ch, '.' | '(' | ')' | '[' | ']' | ','),
+        });
+    only_a_chain.then(|| param.to_owned())
 }
 
-fn signature_return_names_receiver(signature: &[Tok], self_ty: &str) -> bool {
-    let arrow = signature
-        .iter()
-        .position(|token| *token == Tok::Punct('-'))
-        .filter(|index| punct(signature, index + 1, '>'));
-    let Some(arrow) = arrow else {
-        return false;
-    };
-    let tail: String = signature[arrow + 2..]
-        .iter()
-        .filter_map(|token| match token {
-            Tok::Ident(name) => Some(name.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("");
-    tail == "Self" || base_type_name(self_ty).is_some_and(|base| tail == base)
-}
-
-fn top_level_argument_at(args: &[Tok], want: usize) -> Option<&[Tok]> {
-    let mut arg_index = 0usize;
-    let mut start = 0usize;
+/// `tokens` split at the commas outside brackets, without a trailing empty
+/// element.
+fn top_level_elements(tokens: &[Tok]) -> Vec<&[Tok]> {
+    let mut elements = Vec::new();
     let mut depth = 0isize;
-    for (at, token) in args.iter().enumerate() {
+    let mut start = 0;
+    for (index, token) in tokens.iter().enumerate() {
         match token {
-            Tok::Punct('(' | '[' | '<' | '{') => depth += 1,
-            Tok::Punct(')' | ']' | '>' | '}') => depth -= 1,
+            Tok::Punct('(' | '[' | '{') => depth += 1,
+            Tok::Punct(')' | ']' | '}') => depth -= 1,
             Tok::Punct(',') if depth == 0 => {
-                if arg_index == want {
-                    return Some(&args[start..at]);
-                }
-                arg_index += 1;
-                start = at + 1;
+                elements.push(&tokens[start..index]);
+                start = index + 1;
             }
             _ => {}
         }
     }
-    (arg_index == want).then(|| &args[start..])
+    if start < tokens.len() {
+        elements.push(&tokens[start..]);
+    }
+    elements
 }
 
-fn receiver_argument_binding_tokens(args: &[Tok], param_index: usize) -> Option<Vec<Tok>> {
-    let arg = top_level_argument_at(args, param_index)?;
-    let mut at = 0usize;
-    while at < arg.len() && punct(arg, at, ',') {
-        at += 1;
-    }
-    if punct(arg, at, '&') {
-        at += 1;
-        if ident(arg, at) == Some("mut") {
-            return None;
-        }
-    }
-    let name = ident(arg, at)?.to_string();
-    if name == "self" || name.starts_with(|c: char| c.is_uppercase()) {
-        return None;
-    }
-    let rest = at + 1;
-    if rest < arg.len() && !punct(arg, rest, ',') {
-        return None;
-    }
-    Some(vec![Tok::Ident(name)])
-}
-
-fn substitute_param_tokens(tokens: &[Tok], param: &str, arg_root: &[Tok]) -> Vec<Tok> {
-    let mut out = Vec::with_capacity(tokens.len());
-    for token in tokens {
-        if let Tok::Ident(name) = token
-            && name == param
-        {
-            out.extend(arg_root.iter().cloned());
-            continue;
-        }
-        out.push(token.clone());
-    }
-    out
-}
-
-/// Index and identifier of the first `&mut` parameter on a free `fn`.
-fn free_fn_mut_self_param_name(signature: &[Tok]) -> Option<(usize, String)> {
+/// The identifier of the first `&mut` parameter whose type names the self type.
+fn free_fn_mut_self_param_name(signature: &[Tok]) -> Option<String> {
     let open = signature
         .iter()
         .position(|token| *token == Tok::Punct('('))?;
     let mut index = open + 1;
-    let mut param_index = 0usize;
     while index < signature.len() && !punct(signature, index, ')') {
         let start = index;
         let mut depth = 0isize;
@@ -599,9 +498,8 @@ fn free_fn_mut_self_param_name(signature: &[Tok]) -> Option<(usize, String)> {
                 };
                 (!KEYWORDS.contains(&name.as_str())).then(|| name.clone())
             })?;
-            return Some((param_index, name));
+            return Some(name);
         }
-        param_index += 1;
         index = end + 1;
     }
     None
@@ -1398,21 +1296,24 @@ impl<'a> EffectStateCarrier<'a> {
     /// Whether every compared operand is a projection of a binding with no
     /// whole receiver anywhere (`None` when a whole receiver or an unknown
     /// value may carry the unbounded write).
+    ///
+    /// `at` is the token of `body` whose scope the operand is read in.
     fn projection_only(
         &self,
         tokens: &[Tok],
         body: &TestBody,
         depth: usize,
-        visibility_byte: Option<usize>,
+        at: usize,
     ) -> Option<bool> {
         let mut projected = false;
+        let mut resume_at = 0;
         for (index, token) in tokens.iter().enumerate() {
+            if index < resume_at {
+                continue;
+            }
             let Tok::Ident(name) = token else { continue };
             let name = name.as_str();
             if index > 0 && punct(tokens, index - 1, '.') {
-                continue;
-            }
-            if index > 0 && punct(tokens, index - 1, '&') {
                 continue;
             }
             if name == self.self_ty || name == "Self" || name == "self" {
@@ -1437,10 +1338,13 @@ impl<'a> EffectStateCarrier<'a> {
                 {
                     continue;
                 }
-                if let Some(call_projection) =
-                    self.projection_of_free_helper_call(tokens, index, body, depth, visibility_byte)
+                if path_root(tokens, index).is_none()
+                    && !(index > 0 && punct(tokens, index - 1, ':'))
+                    && matches!(body.visible_let(name, at), VisibleLet::Unbound)
+                    && self.is_projecting_free_helper(name)
                 {
-                    projected |= call_projection;
+                    projected = true;
+                    resume_at = matching_close(tokens, index + 1)?;
                     continue;
                 }
                 // A free function result may be the receiver itself.
@@ -1458,12 +1362,23 @@ impl<'a> EffectStateCarrier<'a> {
                 projected = true;
                 continue;
             }
-            // A bare binding: resolved through its single `let` initializer.
+            // A bare binding: resolved through the `let` in scope at `at`,
+            // or its single `let` where none is.
             if depth >= MAX_BINDING_DEPTH {
                 return None;
             }
-            let (annotation, initializer) =
-                body.single_let_initializer_at(name, visibility_byte)?;
+            let (annotation, initializer, bound_at) = match body.visible_let(name, at) {
+                VisibleLet::Bound {
+                    annotation,
+                    initializer,
+                    at,
+                } => (annotation, initializer, at),
+                VisibleLet::Opaque => return None,
+                VisibleLet::Unbound => {
+                    let (annotation, initializer) = body.single_let_initializer(name)?;
+                    (annotation, initializer, at)
+                }
+            };
             if annotation
                 .iter()
                 .any(|token| matches!(token, Tok::Ident(ty) if *ty == self.self_ty || ty == "Self"))
@@ -1475,52 +1390,44 @@ impl<'a> EffectStateCarrier<'a> {
             }) {
                 return None;
             }
-            projected |= self.projection_only(initializer, body, depth + 1, visibility_byte)?;
+            projected |= self.projection_only(initializer, body, depth + 1, bound_at)?;
         }
         Some(projected)
     }
 
-    /// A read-only helper whose return expression is a projection of the
-    /// receiver argument (`history_of(&s)`) can refuse an unbounded effect.
-    fn projection_of_free_helper_call(
-        &self,
-        tokens: &[Tok],
-        index: usize,
-        body: &TestBody,
-        depth: usize,
-        visibility_byte: Option<usize>,
-    ) -> Option<bool> {
-        if depth >= MAX_BINDING_DEPTH {
-            return None;
-        }
-        let open = index + 1;
-        let close = matching_close(tokens, open)?;
-        let args = &tokens[open + 1..close];
-        if path_root(tokens, index).is_some() || (index >= 2 && punct(tokens, index - 1, ':')) {
-            return None;
-        }
-        let callee = resolve_unique_free_helper(self.index, name_at(tokens, index)?)?;
-        let (signature, callee_body) = split_signature(callee)?;
-        let (param_index, param) = free_fn_borrow_self_param_name(&signature, &self.self_ty)?;
-        let uses = free_fn_field_use(&callee_body, &param);
-        if !uses.writes.is_empty()
-            || uses.whole_self
-            || uses.opaque
-            || uses
-                .reads
-                .iter()
-                .any(|field| self.written_fields.contains(field))
-            || uses
-                .self_calls
-                .iter()
-                .any(|call| self.reader_methods.contains(call))
+    /// Whether `name` is the workspace's one free `fn` of that name and only
+    /// projects the receiver it borrows, away from every field the callee is
+    /// known to write (`fn history_of(s: &Store) -> Vec<Event>
+    /// { s.history().to_vec() }`).
+    fn is_projecting_free_helper(&self, name: &str) -> bool {
+        let mut named = self
+            .index
+            .functions()
+            .iter()
+            .filter(|function| function.name == name);
+        let (Some(helper), None) = (named.next(), named.next()) else {
+            return false;
+        };
+        if helper.item.has_self_param
+            || !matches!(
+                helper.item.container,
+                FunctionContainer::Free | FunctionContainer::Unknown
+            )
         {
-            return None;
+            return false;
         }
-        let return_expr = free_fn_return_expression_tokens(callee, &self.self_ty)?;
-        let arg_root = receiver_argument_binding_tokens(args, param_index)?;
-        let substituted = substitute_param_tokens(&return_expr, &param, &arg_root);
-        self.projection_only(&substituted, body, depth + 1, visibility_byte)
+        let Some((signature, body)) = split_signature(helper) else {
+            return false;
+        };
+        let Some(param) = projecting_borrow_param(&signature, &body, &self.self_ty) else {
+            return false;
+        };
+        let uses = free_fn_field_use(&body, &param);
+        uses.writes.is_empty()
+            && !uses.whole_self
+            && !uses.opaque
+            && uses.reads.is_disjoint(&self.written_fields)
+            && uses.self_calls.is_disjoint(&self.reader_methods)
     }
 
     fn test_body_cache_key(test: &TestSummary) -> TestBodyCacheKey {
@@ -1556,7 +1463,7 @@ impl<'a> EffectStateCarrier<'a> {
         let body = self.cached_test_body(test);
         if self.unbounded {
             return self.owner_binding_untouched_for_assertion(test, assertion)
-                && !self.refuses_unbounded(assertion, &body, test);
+                && !self.refuses_unbounded(test, assertion, &body);
         }
         if self.owner_binding_untouched_for_assertion(test, assertion) {
             // An inline format capture names its value inside the string
@@ -1565,14 +1472,7 @@ impl<'a> EffectStateCarrier<'a> {
                 || inline_format_captures(&assertion.text)
                     .into_iter()
                     .any(|name| self.may_carry(&[Tok::Ident(name)], &body, 0))
-                || {
-                    let operands = Self::whole_object_assertion_operand_tokens(&assertion.text);
-                    if operands.is_empty() {
-                        self.may_carry(&tokenize(&assertion.text), &body, 0)
-                    } else {
-                        self.may_carry(&operands, &body, 0)
-                    }
-                }
+                || self.may_carry(&tokenize(&assertion.text), &body, 0)
             {
                 return true;
             }
@@ -1588,61 +1488,18 @@ impl<'a> EffectStateCarrier<'a> {
     /// binding, a free call or an inline format capture keeps Part C.
     fn refuses_unbounded(
         &self,
+        test: &TestSummary,
         assertion: &OracleFact,
         body: &TestBody,
-        test: &TestSummary,
     ) -> bool {
-        let mut tokens = Self::whole_object_assertion_operand_tokens(&assertion.text);
-        if tokens.is_empty() {
-            tokens = tokenize(&assertion.text);
-        }
+        let mut tokens = tokenize(&assertion.text);
+        let at = body.position_of(assertion.line.saturating_sub(test.start_line), &tokens);
         for name in inline_format_captures(&assertion.text) {
             // `{s:?}` compares the whole value.
             tokens.push(Tok::Punct(','));
             tokens.push(Tok::Ident(name));
         }
-        let visibility = Some(body.byte_offset_for_line(test.start_line, assertion.line));
-        self.projection_only(&tokens, body, 0, visibility) == Some(true)
-            && !self.operand_observes_written_fields(&tokens, body, 0, visibility)
-    }
-
-    /// Whether compared tokens read a written field the established carrier
-    /// bounds (so a projection-only operand still confirms the effect).
-    fn operand_observes_written_fields(
-        &self,
-        tokens: &[Tok],
-        body: &TestBody,
-        depth: usize,
-        visibility_byte: Option<usize>,
-    ) -> bool {
-        for (index, token) in tokens.iter().enumerate() {
-            let Tok::Ident(name) = token else { continue };
-            let name = name.as_str();
-            if index > 0
-                && punct(tokens, index - 1, '.')
-                && let Some(field) = ident(tokens, index)
-                && self.written_fields.contains(field)
-            {
-                return true;
-            }
-            if index > 0 && punct(tokens, index - 1, '.') {
-                continue;
-            }
-            if index > 0 && punct(tokens, index - 1, '&') {
-                continue;
-            }
-            if depth >= MAX_BINDING_DEPTH {
-                continue;
-            }
-            let Some((_, initializer)) = body.single_let_initializer_at(name, visibility_byte)
-            else {
-                continue;
-            };
-            if self.operand_observes_written_fields(initializer, body, depth + 1, visibility_byte) {
-                return true;
-            }
-        }
-        false
+        self.projection_only(&tokens, body, 0, at) == Some(true)
     }
 
     /// #6579 / #7688 review: refuse a whole-object equality when the test
@@ -1685,32 +1542,6 @@ impl<'a> EffectStateCarrier<'a> {
                 assertion.line,
             )
         })
-    }
-
-    /// Tokens inside the parentheses of a std whole-object assertion macro.
-    fn whole_object_assertion_operand_tokens(assertion: &str) -> Vec<Tok> {
-        let tokens = tokenize(assertion.trim());
-        let macro_at = tokens.iter().position(|token| {
-            matches!(
-                token,
-                Tok::Ident(name)
-                    if name == "assert_eq" || name == "assert_ne" || name == "assert"
-            )
-        });
-        let Some(macro_at) = macro_at else {
-            return Vec::new();
-        };
-        let open = (macro_at + 1..tokens.len()).find(|index| punct(&tokens, *index, '('));
-        let Some(open) = open else {
-            return Vec::new();
-        };
-        let Some(close) = matching_close(&tokens, open) else {
-            return Vec::new();
-        };
-        if open + 1 >= close {
-            return Vec::new();
-        }
-        tokens[open + 1..close].to_vec()
     }
 
     /// The compared receiver binding(s) in a whole-object `assert_eq!` /
