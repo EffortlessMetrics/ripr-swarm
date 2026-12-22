@@ -304,18 +304,24 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_caplog_custom
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_caplog_renamed_fixture
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_coarse_residue
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_coarse_sign
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_forwarded_param_dropped
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_forwarded_param_bound
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_coarse_text_length
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_conditional_foreign_callable_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_conditional_foreign_version_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_conditional_version_annotated_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_conditional_version_attribute_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_conditional_walrus_replacement
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_dropped_next_default
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_dropped_next_default_exhausting
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_dynamic_namespace_dunder_setattr
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_dynamic_namespace_reload
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_dynamic_namespace_renamed_delattr
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_effect_order_guarded_before_call
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_effect_order_module_before_call
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_factor_reorder_unknown_operands
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guard_body_loop_input
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guard_body_loop_negative_input
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_field_value_untaken
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_alias_overwrite
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_call_overwrite
@@ -333,6 +339,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_receiver_rebound
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_same_line_mask
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_unicode_rebound
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_installed_package_path_rival_weak
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_installed_package_unique_name_exposed
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_method_replaced_by_test_no_same_stem
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_backslash_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_continuation_return
@@ -1759,12 +1767,16 @@ golden fixtures/python_class_method_owner/expected human.txt
 golden fixtures/python_cli_output_repair_gap/expected human.txt
 golden fixtures/python_coarse_residue/expected human-full.txt human.txt
 golden fixtures/python_coarse_sign/expected human-full.txt human.txt
+golden fixtures/python_forwarded_param_dropped/expected human-full.txt human.txt
+golden fixtures/python_forwarded_param_bound/expected human-full.txt human.txt
 golden fixtures/python_coarse_text_length/expected human-full.txt human.txt
 golden fixtures/python_conditional_foreign_callable_write/expected human-full.txt human.txt
 golden fixtures/python_conditional_foreign_version_write/expected human-full.txt human.txt
 golden fixtures/python_conditional_version_annotated_write/expected human-full.txt human.txt
 golden fixtures/python_conditional_version_attribute_write/expected human-full.txt human.txt
 golden fixtures/python_conditional_walrus_replacement/expected human-full.txt human.txt
+golden fixtures/python_constructor_raise_argument_call_no_credit/expected human-full.txt human.txt
+golden fixtures/python_constructor_raise_sibling_assertion_no_credit/expected human-full.txt human.txt
 golden fixtures/python_cross_file_construct_call/expected human.txt
 golden fixtures/python_cross_file_import_reference/expected human.txt
 golden fixtures/python_cross_test_import_alias/expected human-full.txt human.txt
@@ -1776,6 +1788,8 @@ golden fixtures/python_dataclass_default_unknown_method_decorator/expected human
 golden fixtures/python_decorator_indirection_limit/expected human.txt
 golden fixtures/python_dict_field_repair_gap/expected human.txt
 golden fixtures/python_disabled/expected human.txt
+golden fixtures/python_dropped_next_default/expected human-full.txt human.txt
+golden fixtures/python_dropped_next_default_exhausting/expected human-full.txt human.txt
 golden fixtures/python_dunder_truthiness_assert_message/expected human-full.txt human.txt
 golden fixtures/python_dunder_truthiness_cross_file_direct/expected human-full.txt human.txt
 golden fixtures/python_dunder_truthiness_cross_file_generated/expected human-full.txt human.txt
@@ -1810,6 +1824,8 @@ golden fixtures/python_fixture_name_relation/expected human.txt
 golden fixtures/python_full_list_selector_integer_pin_no_exposed_credit/expected github.txt human-full.txt human.txt sarif.json
 golden fixtures/python_functools_memoization_not_indirection/expected human.txt
 golden fixtures/python_generated_file_excluded/expected human.txt
+golden fixtures/python_guard_body_loop_input/expected human-full.txt human.txt
+golden fixtures/python_guard_body_loop_negative_input/expected human-full.txt human.txt
 golden fixtures/python_guarded_field_value_untaken/expected human-full.txt human.txt
 golden fixtures/python_guarded_write_alias_overwrite/expected human-full.txt human.txt
 golden fixtures/python_guarded_write_call_overwrite/expected human-full.txt human.txt
@@ -1828,6 +1844,8 @@ golden fixtures/python_guarded_write_receiver_rebound/expected human-full.txt hu
 golden fixtures/python_guarded_write_same_line_mask/expected human-full.txt human.txt
 golden fixtures/python_guarded_write_unicode_rebound/expected human-full.txt human.txt
 golden fixtures/python_infinity_seeded_selector_integer_pin_no_exposed_credit/expected human-full.txt human.txt
+golden fixtures/python_installed_package_path_rival_weak/expected human-full.txt human.txt
+golden fixtures/python_installed_package_unique_name_exposed/expected human-full.txt human.txt
 golden fixtures/python_len_local_boundary_repair_gap/expected human.txt
 golden fixtures/python_literal_value_inside_longer_number/expected human-full.txt human.txt
 golden fixtures/python_local_callable_binding/expected human.txt
@@ -2166,6 +2184,7 @@ golden fixtures/rust_tuple_guard_literal_first/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_other_branch/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_unrelated_neighbour/expected human-full.txt human.txt
 golden fixtures/rust_turbofish_owner_call/expected human-full.txt human.txt
+golden fixtures/rust_twin_collection_read_cleared_rerun/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_helper_built/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_literal_control/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_self_computed/expected human-full.txt human.txt
@@ -2416,6 +2435,8 @@ golden fixtures/typescript_snapshot_effect_unrelated_subject/expected human-full
 golden fixtures/typescript_snapshot_hidden_second_call/expected human-full.txt human.txt
 golden fixtures/typescript_snapshot_nested_counter/expected human-full.txt human.txt
 golden fixtures/typescript_snapshot_single_call_control/expected human-full.txt human.txt
+golden fixtures/typescript_spy_other_method_call_record/expected human-full.txt human.txt
+golden fixtures/typescript_spy_same_method_call_record/expected human-full.txt human.txt
 golden fixtures/typescript_static_limit_taxonomy/expected human.txt
 golden fixtures/typescript_strict_actionability/expected human.txt
 golden fixtures/typescript_strong_oracle/expected human-full.txt human.txt

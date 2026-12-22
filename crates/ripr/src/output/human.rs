@@ -612,7 +612,10 @@ pub(crate) fn render_full_with_config_and_navigation(
             JsonPointerWording::CheckFlag,
             shared_sections,
             output.source_value_files(finding),
-            false,
+            sections::FindingBlockStyle {
+                plain_repair_card_wording: false,
+                full_record_command: None,
+            },
         ));
         // #13502: a candidate-tree subject cannot be replayed by `explain`.
         if let Some(FindingDrillIn::Commands(navigation)) = drill_in
@@ -937,7 +940,7 @@ pub(super) fn render_header_summary(
         .filter(|&n| n > 0)
     {
         let noun = if count == 1 { "file" } else { "files" };
-        out.push_str(&format!("Repo scope excluded {count} discovered TypeScript/JavaScript {noun} by role (declarations, docs-site files or tool configs).\n\n"));
+        out.push_str(&format!("Repo scope excluded {count} discovered TypeScript/JavaScript {noun} by role (declarations, docs-site files, tool configs or root `scripts/` files).\n\n"));
     }
     out
 }
@@ -2072,16 +2075,36 @@ pub(crate) fn render_finding_with_context_command(
     context_command: &str,
     root: &Path,
 ) -> String {
-    render_finding_with_context_command_and_files(finding, config, context_command, root, None)
+    render_finding_with_context_command_and_files(
+        finding,
+        config,
+        ExplainCommands {
+            context: context_command,
+            full_record: "ripr check --format human-full",
+        },
+        root,
+        None,
+    )
+}
+
+/// The scoped follow-up commands an `explain` render names.
+#[derive(Clone, Copy)]
+pub(crate) struct ExplainCommands<'a> {
+    /// `ripr context ... --at <selector>`, printed as the Next step.
+    pub(crate) context: &'a str,
+    /// `ripr check ... --format human-full`, where a trimmed preview
+    /// actionability record points for the full record (#18348).
+    pub(crate) full_record: &'a str,
 }
 
 pub(crate) fn render_finding_with_context_command_and_files(
     finding: &Finding,
     config: &RiprConfig,
-    context_command: &str,
+    commands: ExplainCommands<'_>,
     root: &Path,
     files: Option<&[Option<std::path::PathBuf>]>,
 ) -> String {
+    let context_command = commands.context;
     // #7476: explain reuses check's evidence window, but rejects the
     // `--format` flag that window names. The pointer wording is selected while
     // the evidence lines are built (`ExplainNamesCheck`), so it names check as
@@ -2094,7 +2117,10 @@ pub(crate) fn render_finding_with_context_command_and_files(
         JsonPointerWording::ExplainNamesCheck,
         None,
         files,
-        true,
+        sections::FindingBlockStyle {
+            plain_repair_card_wording: true,
+            full_record_command: Some(commands.full_record),
+        },
     );
     // #7796: project the owner's observed call shape (the same producer
     // `ripr agent stub` reads) into the verdict-change recipe. Only when the
@@ -2257,8 +2283,9 @@ pub(crate) use evidence_lines::{
 pub(crate) use sections::HUMAN_EVIDENCE_LEGEND;
 pub(crate) use sections::render_finding_with_config;
 pub(crate) use triage::{
-    last_commit_retry_applies, last_commit_retry_command, multi_comparison_predicate,
-    unresolved_boundary_operand,
+    has_unresolved_strong_calls, last_commit_retry_applies, last_commit_retry_command,
+    multi_comparison_predicate, python_no_card_generic_reason, uncredited_boundary_reason_and_step,
+    uncredited_boundary_test, unresolved_boundary_operand,
 };
 
 #[cfg(test)]

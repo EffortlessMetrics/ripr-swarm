@@ -23,6 +23,7 @@ use crate::output::markdown::powershell_command;
 use crate::output::path::display_path;
 use crate::output::pilot::ranking::{top_actionable_seams, withheld_static_limitations};
 use crate::output::python_repair_card::PythonRepairCard;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod framework_snapshot;
@@ -144,6 +145,7 @@ fn python_repair_card() -> PythonRepairCard {
         verify_command:
             "pytest tests/test_pricing.py::test_calculate_discount_above_threshold".to_string(),
         verify_cwd: None,
+        project_verify: None,
         verify_command_confidence: "high".to_string(),
         receipt_command: None,
         receipt_status: "unavailable_until_python_gap_ledger".to_string(),
@@ -220,6 +222,7 @@ fn classified_with(
             missing_discriminators,
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -617,6 +620,7 @@ fn pilot_summary_discloses_the_repo_exposure_byte_bound_and_only_then() -> Resul
         Some((1, crate::analysis::SeamLimitSource::Configured)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("one entry over a one-byte budget must be cut")?;
     let artifacts = pilot_artifacts();
@@ -2418,6 +2422,7 @@ fn why_line_uses_static_discriminator_summary_when_no_missing_discriminator() {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::WeaklyGripped,
@@ -2445,6 +2450,7 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::Opaque,

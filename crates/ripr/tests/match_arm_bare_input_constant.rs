@@ -1,0 +1,731 @@
+//! #19656: a bare CamelCase test input (`reason(Zero)`) is a constant, not an
+//! enum variant, when the scrutinee's type has no variant of that name or a
+//! test-side `const`/`static` of that name is in scope. Rust compares such an
+//! input by value, so match-arm selection must not read it as a variant that
+//! rules out the arm it really takes and credit a later arm it never reaches.
+//! Variant inputs (`None`, `Some(1)`, a glob-imported `Beta`) keep their
+//! readings. Every case writes a small crate and reads the finding through
+//! `check_workspace`.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-match-arm-bare-input-constant-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        // The guard owns only a directory this call created, and owns it
+        // before anything is written inside.
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let scratch = Self(path);
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `reason` matches an `Option<u32>`; the diff changes its fallback arm
+/// from `_ => 6` to `_ => 7` (line 4).
+const OPTION_LIB: &str = "pub fn reason(value: Option<u32>) -> u32 {\n    match value {\n        Some(_) => 1,\n        _ => 7,\n    }\n}\n";
+
+const OPTION_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,6 +1,6 @@\n pub fn reason(value: Option<u32>) -> u32 {\n     match value {\n         Some(_) => 1,\n-        _ => 6,\n+        _ => 7,\n     }\n }\n";
+
+/// `pick` matches a `Kind` its file declares; the diff changes its fallback
+/// arm from `_ => 6` to `_ => 7` (line 9).
+const KIND_LIB: &str = "pub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(kind: Kind) -> u32 {\n    match kind {\n        Kind::Alpha => 1,\n        _ => 7,\n    }\n}\n";
+
+const KIND_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6,6 +6,6 @@\n pub fn pick(kind: Kind) -> u32 {\n     match kind {\n         Kind::Alpha => 1,\n-        _ => 6,\n+        _ => 7,\n     }\n }\n";
+
+/// The classes of the `match_arm` findings on the changed fallback arm at
+/// `line`, with `tests/t.rs` holding `test`.
+fn changed_arm_classes(
+    lib: &str,
+    diff: &str,
+    line: u64,
+    test: &str,
+) -> Result<Vec<String>, String> {
+    changed_arm_classes_with(lib, diff, line, test, &[])
+}
+
+/// [`changed_arm_classes`] with `extra` files (path, text) written too.
+fn changed_arm_classes_with(
+    lib: &str,
+    diff: &str,
+    line: u64,
+    test: &str,
+    extra: &[(&str, &str)],
+) -> Result<Vec<String>, String> {
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+    std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("tests/t.rs"), test).map_err(|error| error.to_string())?;
+    for (path, text) in extra {
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(scratch.0.join(dir)).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(scratch.0.join(path), text).map_err(|error| error.to_string())?;
+    }
+    let diff_file = scratch.0.join("change.diff");
+    std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(diff_file),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    let classes: Vec<String> = json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .filter(|finding| {
+            finding["probe"]["family"] == "match_arm" && finding["probe"]["line"] == line
+        })
+        .map(|finding| {
+            finding["classification"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    if classes.is_empty() {
+        return Err(format!("no match_arm finding on line {line}: {json}"));
+    }
+    Ok(classes)
+}
+
+fn option_test(prelude: &str, body: &str) -> String {
+    format!("use demo::reason;\n{prelude}\n#[test]\nfn zero_reason() {{\n    {body}\n}}\n")
+}
+
+fn kind_test(prelude: &str, body: &str) -> String {
+    format!(
+        "use demo::pick;\nuse demo::Kind;\nuse demo::Kind::*;\n{prelude}\n#[test]\nfn picks() {{\n    {body}\n}}\n"
+    )
+}
+
+/// #19656: a test-side `const Zero = Some(0)` takes `Some(_)`, so no test
+/// runs the changed fallback arm.
+#[test]
+fn a_test_side_constant_input_is_not_read_as_a_variant() -> Result<(), String> {
+    let test = option_test(
+        "#[allow(non_upper_case_globals)]\nconst Zero: Option<u32> = Some(0);\n",
+        "assert_eq!(reason(Zero), 1);",
+    );
+    let classes = changed_arm_classes(OPTION_LIB, OPTION_DIFF, 4, &test)?;
+    if classes.iter().any(|class| class == "exposed") {
+        return Err("reason(Zero) credited the arm `Zero` never takes".to_string());
+    }
+    Ok(())
+}
+
+/// #19656: a bare name the scrutinee's declared enum has no variant of is a
+/// constant (`Zed = Kind::Alpha` takes `Kind::Alpha`), and so is a test-side
+/// constant named like a real variant, which shadows the glob import.
+#[test]
+fn a_bare_input_that_is_no_variant_of_the_scrutinee_is_not_read_as_one() -> Result<(), String> {
+    for (prelude, body) in [
+        (
+            "#[allow(non_upper_case_globals)]\nconst Zed: Kind = Kind::Alpha;\n",
+            "assert_eq!(pick(Zed), 1);",
+        ),
+        (
+            "#[allow(non_upper_case_globals)]\nconst Beta: Kind = Kind::Alpha;\n",
+            "assert_eq!(pick(Beta), 1);",
+        ),
+    ] {
+        let classes = changed_arm_classes(KIND_LIB, KIND_DIFF, 9, &kind_test(prelude, body))?;
+        if classes.iter().any(|class| class == "exposed") {
+            return Err(format!("{body} credited the changed arm:\n{prelude}"));
+        }
+    }
+    Ok(())
+}
+
+/// #20056: a test-side constant spelled as a raw identifier (`const r#Beta`,
+/// at the file root or in the test body) binds `Beta` too and shadows the
+/// glob-imported variant.
+/// The control spells `r#Beta` only as a struct field, which
+/// leaves the test's `Beta` the variant, so the changed arm stays `exposed`.
+#[test]
+fn a_raw_identifier_test_side_constant_is_not_read_as_the_variant() -> Result<(), String> {
+    for (prelude, body) in [
+        (
+            "#[allow(non_upper_case_globals)]\nconst r#Beta: Kind = Kind::Alpha;\n",
+            "assert_eq!(pick(Beta), 1);",
+        ),
+        (
+            "",
+            "#[allow(non_upper_case_globals)]\n    const r#Beta: Kind = Kind::Alpha;\n    assert_eq!(pick(Beta), 1);",
+        ),
+    ] {
+        let test = kind_test(prelude, body);
+        let classes = changed_arm_classes(KIND_LIB, KIND_DIFF, 9, &test)?;
+        if classes.iter().any(|class| class == "exposed") {
+            return Err(format!("pick(Beta) credited the changed arm:\n{test}"));
+        }
+    }
+    let control = kind_test(
+        "#[allow(non_snake_case)]\nstruct Holder {\n    r#Beta: u32,\n}\n",
+        "assert_eq!(pick(Beta), 7);",
+    );
+    let classes = changed_arm_classes(KIND_LIB, KIND_DIFF, 9, &control)?;
+    if !classes.iter().any(|class| class == "exposed") {
+        return Err(format!(
+            "a raw field name dropped the variant reading: {classes:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Controls: a real variant input keeps its reading. `None` and a
+/// glob-imported `Beta` select the changed arm and stay `exposed`;
+/// `Some(0)` selects another arm and stays below it.
+#[test]
+fn a_variant_input_keeps_its_reading() -> Result<(), String> {
+    let none = changed_arm_classes(
+        OPTION_LIB,
+        OPTION_DIFF,
+        4,
+        &option_test("", "assert_eq!(reason(None), 7);"),
+    )?;
+    let beta = changed_arm_classes(
+        KIND_LIB,
+        KIND_DIFF,
+        9,
+        &kind_test("", "assert_eq!(pick(Beta), 7);"),
+    )?;
+    let some = changed_arm_classes(
+        OPTION_LIB,
+        OPTION_DIFF,
+        4,
+        &option_test("", "assert_eq!(reason(Some(0)), 1);"),
+    )?;
+    let all_exposed = |classes: &[String]| classes.iter().all(|class| class == "exposed");
+    if !all_exposed(&none) || !all_exposed(&beta) || some.iter().any(|class| class == "exposed") {
+        return Err(format!(
+            "None read {none:?}, Beta read {beta:?} (want exposed); Some(0) read {some:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// #19656 review: when the scrutinee's variants are unknown (an alias
+/// `type Opt = Option<u32>`), a module glob in the test file may bring a
+/// constant of the input's name from another file, so `reason(Zero)` with
+/// `Zero` in `tests/common.rs` does not credit the changed arm.
+#[test]
+fn a_bare_input_under_a_module_glob_with_an_unknown_scrutinee_is_not_read() -> Result<(), String> {
+    let lib = OPTION_LIB.replace(
+        "pub fn reason(value: Option<u32>) -> u32 {",
+        "pub type Opt = Option<u32>;\npub fn reason(value: Opt) -> u32 {",
+    );
+    let diff = OPTION_DIFF.replace(
+        "@@ -1,6 +1,6 @@\n pub fn reason(value: Option<u32>) -> u32 {",
+        "@@ -1,7 +1,7 @@\n pub type Opt = Option<u32>;\n pub fn reason(value: Opt) -> u32 {",
+    );
+    let test = option_test(
+        "mod common;\nuse common::*;\n",
+        "assert_eq!(reason(Zero), 1);",
+    );
+    let classes = changed_arm_classes_with(
+        &lib,
+        &diff,
+        5,
+        &test,
+        &[(
+            "tests/common.rs",
+            "#[allow(non_upper_case_globals)]\npub const Zero: Option<u32> = Some(0);\n",
+        )],
+    )?;
+    if classes.iter().any(|class| class == "exposed") {
+        return Err("reason(Zero) under `use common::*` credited the changed arm".to_string());
+    }
+    Ok(())
+}
+
+/// #19656 review: a constant named like a real variant that reaches the
+/// test only through a module glob (`use demo::consts::*` with `pub const
+/// Beta: Kind = Kind::Alpha`) is not read as the variant; importing the
+/// variant itself (`use demo::Kind::*`) keeps the reading.
+#[test]
+fn a_variant_named_input_under_a_module_glob_is_not_read_as_the_variant() -> Result<(), String> {
+    let lib = format!(
+        "{KIND_LIB}\npub mod consts {{\n    use super::Kind;\n    #[allow(non_upper_case_globals)]\n    pub const Beta: Kind = Kind::Alpha;\n}}\n"
+    );
+    let test = "use demo::pick;\nuse demo::consts::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes(&lib, KIND_DIFF, 9, test)?;
+    if classes.iter().any(|class| class == "exposed") {
+        return Err("pick(Beta) under `use demo::consts::*` credited the changed arm".to_string());
+    }
+    Ok(())
+}
+
+/// #19977 review: a tuple scrutinee records no component type, so the
+/// unknown-variants rule above would refuse `Some(0)` and `None` under any
+/// module glob. A prelude variant in a tuple input keeps the reading a plain
+/// `Option` scrutinee gives it; a test-side constant of that position's
+/// name is still refused.
+#[test]
+fn a_prelude_variant_in_a_tuple_input_keeps_its_reading_under_a_module_glob() -> Result<(), String>
+{
+    let lib = "pub fn reason(value: Option<u32>, count: u32) -> u32 {\n    match (value, count) {\n        (None, _) => 0,\n        (Some(0), 1) => 7,\n        (Some(_), _) => 3,\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,7 +1,7 @@\n pub fn reason(value: Option<u32>, count: u32) -> u32 {\n     match (value, count) {\n         (None, _) => 0,\n-        (Some(0), 1) => 6,\n+        (Some(0), 1) => 7,\n         (Some(_), _) => 3,\n     }\n }\n";
+    let pinned = changed_arm_classes(
+        lib,
+        diff,
+        4,
+        "use demo::*;\n\n#[test]\nfn zero_reason() {\n    assert_eq!(reason(Some(0), 1), 7);\n}\n",
+    )?;
+    let constant = changed_arm_classes(
+        lib,
+        diff,
+        4,
+        "use demo::*;\n\n#[allow(non_upper_case_globals)]\nconst Zero: Option<u32> = None;\n\n#[test]\nfn zero_reason() {\n    assert_eq!(reason(Zero, 1), 0);\n}\n",
+    )?;
+    if pinned.iter().any(|class| class != "exposed")
+        || constant.iter().any(|class| class == "exposed")
+    {
+        return Err(format!(
+            "Some(0) under a glob read {pinned:?} (want exposed); a constant read {constant:?}"
+        ));
+    }
+    Ok(())
+}
+
+// ---- #19659: a constant the parent module imports, reached by `use super::*`.
+
+/// A one-file library whose `Kind::Beta => 7` arm changed from `6`, with
+/// `items` placed between the enum and the owner. Returns the library text,
+/// the diff and the changed arm's line.
+fn parent_lib(items: &str) -> (String, String, u64) {
+    let mut lines: Vec<String> = vec![
+        "pub enum Kind {".into(),
+        "    Alpha,".into(),
+        "    Beta,".into(),
+        "}".into(),
+    ];
+    lines.extend(items.lines().map(str::to_string));
+    lines.extend(
+        [
+            "pub fn pick(k: Kind) -> u32 {",
+            "    match k {",
+            "        Kind::Alpha => 1,",
+            "        Kind::Beta => 7,",
+            "    }",
+            "}",
+            "#[cfg(test)]",
+            "mod tests;",
+        ]
+        .map(str::to_string),
+    );
+    let at = lines
+        .iter()
+        .position(|l| l.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{0} +1,{0} @@\n",
+        lines.len()
+    );
+    for (index, line) in lines.iter().enumerate() {
+        if index == at {
+            diff.push_str("-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    (text, diff, at as u64 + 1)
+}
+
+const CONSTS_MOD: &str = "pub mod consts;\n";
+
+/// `src/consts.rs`: the constant lives outside the owner's file.
+const CONSTS_FILE: &str = "use super::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n#[allow(non_upper_case_globals)]\npub const Zed: Kind = Kind::Alpha;\n";
+
+/// The changed arm's classes when `src/tests.rs` calls `pick(Beta)` after
+/// `use super::*;` and the parent library holds `items`.
+fn parent_classes(items: &str, expected: u32) -> Result<Vec<String>, String> {
+    let (lib, diff, line) = parent_lib(items);
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        line,
+        "",
+        &[("src/tests.rs", &tests), ("src/consts.rs", CONSTS_FILE)],
+    )
+}
+
+fn assert_not_exposed(label: &str, classes: &[String]) -> Result<(), String> {
+    if classes.iter().any(|class| class == "exposed") {
+        return Err(format!("{label} read {classes:?}; Beta is the constant"));
+    }
+    Ok(())
+}
+
+fn assert_exposed(label: &str, classes: &[String]) -> Result<(), String> {
+    if classes.iter().any(|class| class != "exposed") {
+        return Err(format!("{label} read {classes:?}; want exposed"));
+    }
+    Ok(())
+}
+
+/// The issue's shape: the parent imports the constant explicitly.
+#[test]
+fn a_constant_imported_by_the_parent_is_not_read_as_the_variant() -> Result<(), String> {
+    for (label, import) in [
+        ("explicit", "use consts::Beta;"),
+        ("pub use", "pub use consts::Beta;"),
+        ("pub(crate) use", "pub(crate) use consts::Beta;"),
+        ("crate path", "use crate::consts::Beta;"),
+        ("brace list", "use consts::{Beta};"),
+        ("alias", "use consts::Beta as Beta;"),
+    ] {
+        let items = format!("{CONSTS_MOD}{import}\n");
+        assert_not_exposed(label, &parent_classes(&items, 1)?)?;
+    }
+    Ok(())
+}
+
+/// An alias binding the input's name, and a module glob of the constants.
+#[test]
+fn an_aliased_or_glob_imported_parent_constant_is_not_read_as_the_variant() -> Result<(), String> {
+    let alias = "pub mod consts;\nuse consts::Zed as Beta;\n";
+    assert_not_exposed("alias of another name", &parent_classes(alias, 1)?)?;
+    let glob = format!("{CONSTS_MOD}use consts::*;\n");
+    assert_not_exposed("module glob", &parent_classes(&glob, 1)?)
+}
+
+/// The import sits in a non-root module whose `tests` file is mounted there.
+#[test]
+fn a_constant_imported_by_a_non_root_parent_is_not_read_as_the_variant() -> Result<(), String> {
+    let lib = "pub mod consts {\n    use super::kind::Kind;\n    #[allow(non_upper_case_globals)]\n    pub const Beta: Kind = Kind::Alpha;\n}\npub mod kind;\n";
+    let kind = "use crate::consts::Beta;\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\n#[cfg(test)]\nmod tests;\n";
+    let kind_diff = "diff --git a/src/kind.rs b/src/kind.rs\n--- a/src/kind.rs\n+++ b/src/kind.rs\n@@ -9,5 +9,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        kind_diff,
+        11,
+        "",
+        &[("src/kind.rs", kind), ("src/kind/tests.rs", tests)],
+    )?;
+    assert_not_exposed("non-root parent", &classes)
+}
+
+/// `pub use consts::Beta` in a parent that is not the owner's file.
+#[test]
+fn a_constant_re_exported_by_a_foreign_parent_is_not_read_as_the_variant() -> Result<(), String> {
+    let lib = "pub mod consts {\n    use super::kind::Kind;\n    #[allow(non_upper_case_globals)]\n    pub const Beta: Kind = Kind::Alpha;\n}\npub mod outer;\n";
+    let outer = "pub use crate::consts::Beta;\npub mod kind;\n";
+    let kind = "pub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\n#[cfg(test)]\nmod tests;\n";
+    let diff = "diff --git a/src/outer/kind.rs b/src/outer/kind.rs\n--- a/src/outer/kind.rs\n+++ b/src/outer/kind.rs\n@@ -7,5 +7,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    // `tests` here globs `outer::kind`'s parent through `super::super::*`.
+    let tests = "use super::super::*;\nuse super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        9,
+        "",
+        &[
+            ("src/outer.rs", outer),
+            ("src/outer/kind.rs", kind),
+            ("src/outer/kind/tests.rs", tests),
+        ],
+    )?;
+    assert_not_exposed("foreign parent re-export", &classes)
+}
+
+/// An inline `mod tests { use super::*; }` reads the module holding it.
+#[test]
+fn an_inline_test_module_sees_its_parents_constant_import() -> Result<(), String> {
+    let (lib, diff, line) = parent_lib(&format!("{CONSTS_MOD}use consts::Beta;\n"));
+    let lib = lib.replace(
+        "#[cfg(test)]\nmod tests;\n",
+        "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn picks() {\n        assert_eq!(pick(Beta), 1);\n    }\n}\n",
+    );
+    let diff = diff.replace(
+        " #[cfg(test)]\n mod tests;\n",
+        " #[cfg(test)]\n mod tests {\n     use super::*;\n \n     #[test]\n     fn picks() {\n         assert_eq!(pick(Beta), 1);\n     }\n }\n",
+    );
+    // The hunk counts the longer file.
+    let total = lib.lines().count();
+    let diff = diff.replacen(
+        &diff[diff.find("@@").unwrap_or(0)..diff.find(" @@").map_or(0, |at| at + 3)],
+        &format!("@@ -1,{total} +1,{total} @@"),
+        1,
+    );
+    let classes =
+        changed_arm_classes_with(&lib, &diff, line, "", &[("src/consts.rs", CONSTS_FILE)])?;
+    assert_not_exposed("inline tests", &classes)
+}
+
+/// Controls: a discriminating test keeps `exposed` when the parent brings the
+/// variant in, or a constant of that name sits where `super::*` cannot see it.
+#[test]
+fn a_parent_that_imports_the_variant_keeps_its_reading() -> Result<(), String> {
+    for (label, import) in [
+        ("enum glob", "use Kind::*;"),
+        ("self enum glob", "use self::Kind::*;"),
+        ("pub use brace list", "pub use self::Kind::{Alpha, Beta};"),
+        ("explicit variant", "use Kind::Beta;"),
+    ] {
+        let items = format!("{CONSTS_MOD}{import}\n");
+        assert_exposed(label, &parent_classes(&items, 7)?)?;
+    }
+    // The constants module is declared but never imported.
+    assert_exposed(
+        "sibling constant not imported",
+        &parent_classes(&format!("{CONSTS_MOD}use Kind::*;\n"), 7)?,
+    )?;
+    assert_exposed(
+        "no import at all",
+        &parent_classes(&format!("{CONSTS_MOD}use Kind::Beta;\n"), 7)?,
+    )
+}
+
+/// The follow-up shape: a variant glob in a sibling scope is not in scope for
+/// the test, so it must not exempt `use demo::consts::*`.
+#[test]
+fn a_variant_glob_in_a_sibling_scope_does_not_exempt_a_constant_glob() -> Result<(), String> {
+    let lib = format!(
+        "pub use inner::Kind;\npub mod inner {{\n    pub enum Kind {{\n        Alpha,\n        Beta,\n    }}\n}}\n{CONSTS_MOD_PUB}pub fn pick(k: Kind) -> u32 {{\n    match k {{\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }}\n}}\n"
+    );
+    let at = lib
+        .lines()
+        .position(|l| l.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lib.lines().count();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lib.lines().enumerate() {
+        if index == at {
+            diff.push_str("-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let line = at as u64 + 1;
+    let sibling = "use demo::pick;\nuse demo::consts::*;\nmod m {\n    use demo::Kind::*;\n}\n\n#[test]\nfn a() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    assert_not_exposed(
+        "sibling-scope glob",
+        &changed_arm_classes(&lib, &diff, line, sibling)?,
+    )?;
+    // The same glob in the test's own scope still exempts the constant glob
+    // (both globs naming `Beta` would not compile, so `Beta` is the variant).
+    let own = "use demo::pick;\nuse demo::consts::*;\nuse demo::Kind::*;\n\n#[test]\nfn a() {\n    assert_eq!(pick(Beta), 7);\n}\n";
+    assert_exposed(
+        "own-scope glob",
+        &changed_arm_classes(&lib, &diff, line, own)?,
+    )
+}
+
+const CONSTS_MOD_PUB: &str = "pub mod consts {\n    use super::Kind;\n    #[allow(non_upper_case_globals)]\n    pub const Beta: Kind = Kind::Alpha;\n}\n";
+
+/// A constant the mounting parent declares itself (not the owner's test file).
+#[test]
+fn a_constant_declared_by_the_parent_is_not_read_as_the_variant() -> Result<(), String> {
+    let items = "#[allow(non_upper_case_globals)]\nconst Beta: Kind = Kind::Alpha;\n";
+    assert_not_exposed("parent const", &parent_classes(items, 1)?)
+}
+
+/// #19659 review: a standard-library glob in the mounted parent
+/// (`use std::collections::*;`) cannot rebind a variant's name, so a variant
+/// that reaches the tests through the parent's own `use super::*` keeps its
+/// reading.
+#[test]
+fn a_standard_library_glob_in_the_parent_keeps_the_variant_reading() -> Result<(), String> {
+    let lib = "use Kind::*;\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    let a = "use std::collections::*;\nuse super::*;\n#[cfg(test)]\nmod tests;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 7);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[("src/a.rs", a), ("src/a/tests.rs", tests)],
+    )?;
+    if classes.iter().any(|class| class != "exposed") {
+        return Err(format!(
+            "std glob in the parent read {classes:?} (want exposed)"
+        ));
+    }
+    Ok(())
+}
+
+/// #19659 review: `r#Beta` binds the same name as `Beta`, in an import, a
+/// rename and a declaration alike.
+#[test]
+fn a_raw_identifier_in_the_parent_binds_the_same_name() -> Result<(), String> {
+    for (label, items) in [
+        (
+            "raw rename",
+            format!("{CONSTS_MOD}use consts::Zed as r#Beta;\n"),
+        ),
+        ("raw import", format!("{CONSTS_MOD}use consts::r#Beta;\n")),
+        (
+            "raw const",
+            "#[allow(non_upper_case_globals)]\nconst r#Beta: Kind = Kind::Alpha;\n".to_string(),
+        ),
+    ] {
+        assert_not_exposed(label, &parent_classes(&items, 1)?)?;
+    }
+    Ok(())
+}
+
+/// #19659 review: a parent that declares its own `mod std;` (or renames a
+/// module to `alloc`) makes `use std::*;` a workspace glob, which can bring a
+/// constant of the variant's name.
+#[test]
+fn a_workspace_module_named_like_the_standard_library_is_not_exempt() -> Result<(), String> {
+    let lib = "pub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\npub mod consts;\npub mod h;\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,5 +7,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let local =
+        "#[allow(non_upper_case_globals)]\npub const Beta: crate::Kind = crate::Kind::Alpha;\n";
+    for (label, a) in [
+        (
+            "mod std",
+            "use crate::{pick, Kind};\nmod std;\nuse std::*;\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "self import of a module named alloc",
+            "use crate::{pick, Kind};\nuse crate::h::alloc::{self};\nuse alloc::*;\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "renamed to alloc",
+            "use crate::{pick, Kind};\nuse crate::consts as alloc;\nuse alloc::*;\n#[cfg(test)]\nmod tests;\n",
+        ),
+    ] {
+        let classes = changed_arm_classes_with(
+            lib,
+            diff,
+            9,
+            "",
+            &[
+                ("src/a.rs", a),
+                ("src/a/std.rs", local),
+                ("src/a/tests.rs", tests),
+                ("src/consts.rs", CONSTS_FILE),
+                ("src/h.rs", "pub mod alloc;\n"),
+                ("src/h/alloc.rs", local),
+            ],
+        )?;
+        assert_not_exposed(label, &classes)?;
+    }
+    Ok(())
+}
+
+/// Blocker on #20055: the parent module is inline in the owner's file
+/// (`pub mod outer { ... }` in `src/lib.rs`), so the file root does not hold
+/// its `use crate::consts::Beta;`. The mounted test file's `super::*` names
+/// `outer`, whose constant import must not be read as the variant.
+fn inline_parent_classes(import: &str, expected: u32) -> Result<Vec<String>, String> {
+    let import_line = format!("    {import}");
+    let lines = [
+        "pub mod consts;",
+        "pub mod outer {",
+        import_line.as_str(),
+        "    pub enum Kind {",
+        "        Alpha,",
+        "        Beta,",
+        "    }",
+        "    pub fn pick(k: Kind) -> u32 {",
+        "        match k {",
+        "            Kind::Alpha => 1,",
+        "            Kind::Beta => 7,",
+        "        }",
+        "    }",
+        "    #[cfg(test)]",
+        "    mod tests;",
+        "}",
+    ];
+    let lib = lines.join("\n") + "\n";
+    let at = lines
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lines.len();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lines.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[("src/consts.rs", consts), ("src/outer/tests.rs", &tests)],
+    )
+}
+
+#[test]
+fn a_constant_imported_by_an_inline_parent_is_not_read_as_the_variant() -> Result<(), String> {
+    assert_not_exposed(
+        "inline parent",
+        &inline_parent_classes("use crate::consts::Beta;", 1)?,
+    )
+}
+
+#[test]
+fn a_variant_imported_by_an_inline_parent_keeps_its_reading() -> Result<(), String> {
+    assert_exposed(
+        "inline parent variant",
+        &inline_parent_classes("use self::Kind::*;", 7)?,
+    )
+}
+
+/// #19659 review: importing the library root itself (`use ::core;`) does not
+/// rebind it, so a glob rooted there stays exempt.
+#[test]
+fn importing_the_library_root_itself_keeps_the_exemption() -> Result<(), String> {
+    let lib = "use Kind::*;\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    let a = "use ::core;\nuse core::fmt::*;\nuse super::*;\n#[cfg(test)]\nmod tests;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 7);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[("src/a.rs", a), ("src/a/tests.rs", tests)],
+    )?;
+    assert_exposed("library root import", &classes)
+}

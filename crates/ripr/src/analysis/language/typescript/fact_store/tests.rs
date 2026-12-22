@@ -18,7 +18,11 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // "18" retains the selected assertion argument offset for repair binding.
     // "19" records the default object's property names for each owner.
     // "20" records whether the test file rebinds `require`.
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "20");
+    // "21" records body-level NestJS testing-module receivers.
+    // "22" adds module entries through exported class members and their
+    // `exported_class` field (#17560).
+    // "23" adds mock call sites on test-file mock registrations (#17574).
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "23");
     // Use the previous generation's field layout with a valid digest, the
     // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;

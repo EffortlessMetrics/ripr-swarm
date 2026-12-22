@@ -1,0 +1,7 @@
+# Registers the further local suite helper shapes (#19527) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::a_named_table_a_numeric_key_and_a_bound_result_are_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/local_helper_credit_tests.rs::a_named_table_or_bound_result_that_proves_less_gets_no_credit",
+]

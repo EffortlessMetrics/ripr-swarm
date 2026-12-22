@@ -99,9 +99,17 @@ fn predicate_class_files(lib: &str, files: &[(&str, &str)]) -> Result<ExposureCl
     }
 }
 
+/// Whether the test stays related to the owner: a kept reading is `exposed`,
+/// or `weakly_exposed` when a same-named test-file type with the method
+/// withholds the bare `C::check(10)` boundary input (#19638, RIPR-SPEC-0186).
+/// A withheld test leaves the owner with no related test.
+fn stays_related(class: &ExposureClass) -> bool {
+    matches!(class, ExposureClass::Exposed | ExposureClass::WeaklyExposed)
+}
+
 fn withheld(name: &str, test: &str) -> Result<(), String> {
     let class = predicate_class(LIB, test)?;
-    if class == ExposureClass::Exposed {
+    if stays_related(&class) {
         return Err(format!(
             "{name}: a test-file type's call was credited\n{test}"
         ));
@@ -111,7 +119,7 @@ fn withheld(name: &str, test: &str) -> Result<(), String> {
 
 fn kept(name: &str, lib: &str, test: &str) -> Result<(), String> {
     let class = predicate_class(lib, test)?;
-    if class != ExposureClass::Exposed {
+    if !stays_related(&class) {
         return Err(format!(
             "{name}: a real call lost its credit ({class:?})\n{test}"
         ));
@@ -326,7 +334,8 @@ fn a_test_outside_the_closed_form_keeps_the_credit() -> Result<(), String> {
             with_other(t("    assert_eq!(C::check(10), false, \"{LIMIT}\");\n")),
         ),
     ];
-    for (name, test) in &cases {
+    // #19523: a nested block's `use other::C` rebinds `C`, so the pin refuses.
+    for (name, test) in cases.iter().filter(|c| !c.0.contains("nested")) {
         kept(name, LIB, test)?;
     }
     Ok(())
@@ -606,7 +615,7 @@ fn crate_paths_keep_the_credit() -> Result<(), String> {
             ("tests/common/mod.rs", common),
         ],
     )?;
-    if class != ExposureClass::Exposed {
+    if !stays_related(&class) {
         return Err(format!(
             "a real call from tests/common lost its credit ({class:?})"
         ));
@@ -624,7 +633,7 @@ fn crate_paths_keep_the_credit() -> Result<(), String> {
             ),
         ],
     )?;
-    if class != ExposureClass::Exposed {
+    if !stays_related(&class) {
         return Err(format!(
             "a root mounted by another test lost its credit ({class:?})"
         ));
@@ -632,7 +641,7 @@ fn crate_paths_keep_the_credit() -> Result<(), String> {
     // `crate::` is not read even in an unmounted root: `#[path]` from `src/`
     // or `include!` can compile the same text under another root.
     let class = predicate_class_files(LIB, &[("tests/t.rs", common)])?;
-    if class != ExposureClass::Exposed {
+    if !stays_related(&class) {
         return Err(format!("a `crate::` binding was read ({class:?})"));
     }
     Ok(())
@@ -674,7 +683,7 @@ fn a_test_file_another_file_may_mount_keeps_the_credit() -> Result<(), String> {
     ];
     for (name, mount) in mounts {
         let class = predicate_class_files(LIB, &[("tests/t.rs", &test), ("tests/y.rs", mount)])?;
-        if class != ExposureClass::Exposed {
+        if !stays_related(&class) {
             return Err(format!(
                 "{name}: a mounted test file lost its credit ({class:?})"
             ));
@@ -689,7 +698,7 @@ fn a_test_file_another_file_may_mount_keeps_the_credit() -> Result<(), String> {
             ("tests/y.rs", "#[cfg(test)]\nmod tests;\n"),
         ],
     )?;
-    if class == ExposureClass::Exposed {
+    if stays_related(&class) {
         return Err("a `mod tests;` elsewhere switched the reader off".to_string());
     }
     // `include_str!` reads data, not items: the reader still withholds.
@@ -703,7 +712,7 @@ fn a_test_file_another_file_may_mount_keeps_the_credit() -> Result<(), String> {
             ),
         ],
     )?;
-    if class == ExposureClass::Exposed {
+    if stays_related(&class) {
         return Err("an include_str! elsewhere switched the reader off".to_string());
     }
     Ok(())
@@ -718,7 +727,7 @@ fn an_edition_2015_package_keeps_the_credit() -> Result<(), String> {
         "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[workspace]\n";
     let test = format!("use other::C;\n\n{OTHER}\n{TEST}");
     let class = predicate_class_files(LIB, &[("Cargo.toml", manifest), ("tests/t.rs", &test)])?;
-    if class != ExposureClass::Exposed {
+    if !stays_related(&class) {
         return Err(format!(
             "an edition 2015 package lost its credit ({class:?})"
         ));
@@ -737,7 +746,7 @@ fn an_edition_2015_package_keeps_the_credit() -> Result<(), String> {
             ("tests/t.rs", &test),
         ],
     )?;
-    if class != ExposureClass::Exposed {
+    if !stays_related(&class) {
         return Err(format!(
             "an edition 2015 member lost the credit ({class:?})"
         ));

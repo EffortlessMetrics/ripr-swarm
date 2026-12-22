@@ -1,5 +1,7 @@
 //! Change classifier for the TypeScript preview adapter.
 
+#[cfg(test)]
+mod boundary_numeric_kind_tests;
 mod changed_constant;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
@@ -112,7 +114,12 @@ fn strip_synthesized_prefix(discriminator_value: &str) -> &str {
     //   "log contains "     (SideEffect console.log)
     //   "call "             (SideEffect bare call name)
     //   "throws "           (ErrorPath)
-    for prefix in &["return value == ", "log contains ", "call ", "throws "] {
+    if let Some(rest) = discriminator_value.strip_prefix("return value == ") {
+        // The producer groups a loose top-level operator in parentheses
+        // (#18993); the raw changed expression is the text inside them.
+        return super::probe_shape::ungrouped_return_expression(rest);
+    }
+    for prefix in &["log contains ", "call ", "throws "] {
         if let Some(rest) = discriminator_value.strip_prefix(prefix) {
             return rest;
         }
@@ -142,6 +149,8 @@ pub(crate) struct CreditFacts<'a> {
     /// never touched still cannot witness the change.
     pub(crate) changed_fields: &'a [TypeScriptChangedField],
     pub(crate) unchanged_shorthand: Option<&'a str>,
+    /// #17980: the old and new literal of a changed `return <literal>;`.
+    pub(crate) changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
     /// #18007: a key-level edit of a one-line returned literal (a key added,
     /// removed or renamed, or a spread member changed) and the fields it
     /// provably leaves alone.
@@ -270,6 +279,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         changed_field,
         changed_fields,
         unchanged_shorthand,
+        changed_return,
         key_change,
     } = credits;
     let owner_name = owner.name.as_str();
@@ -515,6 +525,14 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
+            // #17980: `f().length`, `f()[0]`, `f().includes(x)` or `f() > n`
+            // that is the same for the old and the new returned literal.
+            if changed_return.is_some_and(|change| {
+                change.hidden_by(observed, &owner_names, &namespace_receivers)
+            }) {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
             // #14857: when the edit moves TWO OR MORE values of the returned
             // literal, `changed_field` is `None` and the guard above is
             // skipped. A read of a field the change never touched still cannot
@@ -535,8 +553,13 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             }
             // #18185: an exact assertion whose every owner reference sits in
             // a collapsing projection (`f(1) > 0`, `Math.sign(f(1))`,
-            // `String(f(1)).length`) passes on both versions.
+            // `String(f(1)).length`) passes on both versions. A projection
+            // #17980 computed as different for the old and the new returned
+            // literal is a witness, so the guard steps aside for it.
             if assertion.oracle_kind == OracleKind::ExactValue
+                && !changed_return.is_some_and(|change| {
+                    change.separated_by(observed, &owner_names, &namespace_receivers)
+                })
                 && super::exact_actual_guard::exact_actual_is_lossy_around_owner(
                     observed,
                     &owner_names,
@@ -1740,6 +1763,89 @@ const TS_TEST_DOUBLE_FACTORIES: &[&str] = &[
     ".stub(",
 ];
 
+/// #18782: factory spellings that wrap one named method of a receiver in
+/// place (`spyOn(receiver, 'method')`).
+const TS_METHOD_SPY_FACTORIES: &[&str] = &["spyOn(", "mock.method(", "sinon.spy(", "sinon.stub("];
+
+/// How many times `name` occurs as a whole identifier in the code of `text`.
+fn ts_identifier_occurrences(text: &str, name: &str) -> usize {
+    ts_mask_literals_and_comments(text)
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$')))
+        .filter(|token| *token == name)
+        .count()
+}
+
+/// #18782: the `(receiver, method)` a test local spies on, when the local is
+/// declared once, never reassigned, and initialized by a method-spy factory
+/// call with a plain receiver path and a literal method name and nothing
+/// else (a third argument makes an accessor spy).
+fn ts_spied_method_of_local(test: &TypeScriptTest, local: &str) -> Option<(String, String)> {
+    if local.is_empty() {
+        return None;
+    }
+    let declaration = single_local_initializer(test, local)?;
+    if ts_test_local_is_mutated(test, local) {
+        return None;
+    }
+    let raw = declaration.initializer.trim();
+    let masked = ts_mask_literals_and_comments(raw);
+    if masked.len() != raw.len() {
+        return None;
+    }
+    let open = masked.find('(')?;
+    let head = masked.get(..=open)?;
+    let factory = TS_METHOD_SPY_FACTORIES
+        .iter()
+        .find(|factory| head.ends_with(**factory))?;
+    let prefix = head.strip_suffix(factory)?;
+    let prefix_ok = prefix
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        && (prefix.is_empty() || prefix.ends_with('.'));
+    if !prefix_ok {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut close = None;
+    let mut commas = Vec::new();
+    for (index, ch) in masked.char_indices().skip(open) {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    close = Some(index);
+                    break;
+                }
+            }
+            ',' if depth == 1 => commas.push(index),
+            _ => {}
+        }
+    }
+    let close = close?;
+    let [comma] = commas.as_slice() else {
+        return None;
+    };
+    let receiver = raw.get(open + 1..*comma)?.trim();
+    let name = raw.get(comma + 1..close)?.trim();
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$');
+    let receiver_ok = !receiver.is_empty()
+        && receiver.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment.chars().all(is_ident)
+                && !segment.starts_with(|c: char| c.is_ascii_digit())
+        });
+    let method = name
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+        .or_else(|| {
+            name.strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+        })?;
+    (receiver_ok && !method.is_empty() && method.chars().all(is_ident))
+        .then(|| (receiver.to_string(), method.to_string()))
+}
+
 /// #18059: `true` when a masked initializer is a literal that names no
 /// binding (`0`, `''`, `[]`, `{ n: 1 }`, `null`).
 fn ts_effect_literal_names_nothing(init: &str) -> bool {
@@ -1779,6 +1885,43 @@ fn ts_effect_observed_may_reach_changed_statement(
         .chars()
         .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
         .collect();
+    // #18782: a spy on one literal method records only that method's calls.
+    // The assertion must read that one record, and the test must name the
+    // spied receiver nowhere else (a second spy could rewire a sibling).
+    if effect_target::is_plain_state_read(observed)
+        && let Some((receiver, method)) = ts_spied_method_of_local(test, &root)
+        && ts_identifier_occurrences(&test.body_text, receiver.split('.').next().unwrap_or("")) == 1
+    {
+        let source =
+            workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+        // The test file's hooks, helpers and module statements must not be
+        // able to forward a sibling method to the spied one.
+        let receiver_root = receiver.split('.').next().unwrap_or("");
+        let test_file_is_quiet = workspace_root
+            .and_then(|root| std::fs::read_to_string(root.join(&test.file)).ok())
+            .is_some_and(|text| {
+                effect_target::receiver_is_only_spied_in_test_file(&text, receiver_root, &root)
+                    && super::spy_test_file_names::file_names_are_known(
+                        &text,
+                        std::path::Path::new(&test.file),
+                    )
+            })
+            // The owner's file is held to the same name allow-list: it
+            // could patch the output stream or read its own text.
+            && source.as_deref().is_some_and(|text| {
+                super::spy_test_file_names::owner_file_names_are_known(text, &owner.file)
+            });
+        if test_file_is_quiet
+            && !effect_target::changed_statement_may_call_spied_method(
+                &receiver,
+                &method,
+                line_text,
+                source.as_deref(),
+            )
+        {
+            return false;
+        }
+    }
     // `fn.mock.calls` (Jest/Vitest/node:test) reads a call record.
     let reads_call_record = ts_mask_literals_and_comments(observed)
         .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
@@ -2783,7 +2926,7 @@ pub(crate) fn plain_changed_return<'t>(
 /// a returned expression there can be evaluated on the call arguments: the
 /// owner declares parameters, never reassigns one, and opens no nested
 /// function before the changed line.
-fn evaluable_return_lines(
+pub(crate) fn evaluable_return_lines(
     line: usize,
     owner: &TypeScriptOwner,
     workspace_root: Option<&Path>,
@@ -3168,7 +3311,7 @@ pub(crate) fn ts_returned_expression_unexercised(
                 if !nullish_param_guard::arguments_skip_guards(&arguments, &guarded_params) {
                     return false;
                 }
-                match literal_eval::return_expressions_agree(
+                match literal_eval::return_expressions_agree_over_arrays(
                     &owner.file,
                     &old_expression,
                     &new_expression,
@@ -4784,7 +4927,7 @@ fn observed_wraps_owner_call(
 }
 
 /// The expression of a complete one-line `return <expression>;`.
-fn returned_line_expression(line_text: &str) -> Option<&str> {
+pub(crate) fn returned_line_expression(line_text: &str) -> Option<&str> {
     let expression = line_text
         .trim()
         .strip_prefix("return ")?
@@ -5165,6 +5308,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         {
             argument_lists.push(initializer_arguments);
         }
+        let strict_numeric_kind = comparison_requires_strict_numeric_kind(line_text);
         for arguments in argument_lists {
             // #4104-E3: an argument that names a boundary constant in the
             // test's own scope is the resolved constant value by entity
@@ -5222,6 +5366,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                         &effective_left,
                         &effective_right,
                         owner,
+                        strict_numeric_kind,
                     )
                 })
             };
@@ -5938,6 +6083,57 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
     // own name is the declaration's export, not a second use.
     let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
     word_occurrences(&source, &owner.name) == 1 + exported
+}
+
+/// #17978: [`owner_module_names_owner_once`] for an owner that shares its
+/// name with a property: `price(item)` that reads `item.price`, typed
+/// `item: { price: number }`. A property key in an object literal or object
+/// type, and a member read off one of the owner's own stable parameters
+/// inside the owner, are not uses of the owner. Every other mention still
+/// counts, in literals and comments too.
+fn owner_module_names_owner_once_beside_properties(
+    owner: &TypeScriptOwner,
+    root: &Path,
+    params: &[String],
+) -> bool {
+    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)
+        .map(super::bounded_read::normalize_crlf)
+    else {
+        return false;
+    };
+    let Some(owner_source) = owner.source_text.as_deref() else {
+        return false;
+    };
+    // The owner's text must be found once, so its span is the declaration's.
+    let mut spans = source.match_indices(owner_source);
+    let (Some((start, _)), None) = (spans.next(), spans.next()) else {
+        return false;
+    };
+    let masked = ts_mask_literals_and_comments(&source);
+    if !source.is_ascii() || masked.len() != source.len() {
+        return false;
+    }
+    let stable: Vec<&str> = params
+        .iter()
+        .map(String::as_str)
+        .filter(|param| ts_parameter_is_stable(owner_source, param))
+        .collect();
+    let end = start + owner_source.len();
+    let inside = super::guard_entry_guard::blank_parameter_members(
+        &masked[start..end],
+        &owner.name,
+        &stable,
+    );
+    let without_members = format!("{}{inside}{}", &masked[..start], &masked[end..]);
+    let without_properties =
+        super::guard_entry_guard::blank_object_keys(&without_members, &owner.name);
+    let properties = word_occurrences(&masked, &owner.name)
+        .saturating_sub(word_occurrences(&without_properties, &owner.name));
+    let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
+    properties > 0 && word_occurrences(&source, &owner.name) == 1 + exported + properties
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
@@ -9060,6 +9256,7 @@ fn boundary_literal_reaches_read_argument(
     left: &str,
     right: &str,
     owner: &TypeScriptOwner,
+    strict_numeric_kind: bool,
 ) -> bool {
     let operand = if is_boundary_literal(right) {
         left
@@ -9080,7 +9277,7 @@ fn boundary_literal_reaches_read_argument(
                 .position(|name| name == base)
                 .and_then(|index| arguments.get(index))
                 .is_some_and(|argument| {
-                    object_argument_pins_literal(argument, field, literal)
+                    object_argument_pins_literal(argument, field, literal, strict_numeric_kind)
                         || (field == "length"
                             && argument_pins_length(owner, base, argument, literal))
                 });
@@ -9097,8 +9294,8 @@ fn boundary_literal_reaches_read_argument(
     };
     arguments.iter().enumerate().any(|(idx, argument)| {
         readable(idx)
-            && (argument_stands_alone_as_literal(argument, literal)
-                || object_argument_pins_literal(argument, operand, literal))
+            && (argument_stands_alone_as_literal(argument, literal, strict_numeric_kind)
+                || object_argument_pins_literal(argument, operand, literal, strict_numeric_kind))
     })
 }
 
@@ -9142,15 +9339,49 @@ fn argument_pins_length(
         })
 }
 
+/// `true` when `token` is a bigint spelling accepted by [`numeric_literal_value`]
+/// (`4n`, `1_000n`): unsigned plain decimal digits with a trailing `n`.
+fn numeric_literal_is_bigint(token: &str) -> bool {
+    let token = token.trim();
+    let digits = token.replace('_', "");
+    digits.ends_with('n') && numeric_literal_value(token).is_some()
+}
+
+/// `true` when the canonical decimal values of two numeric literals match and,
+/// when `strict_numeric_kind` is set, their bigint versus number kind matches
+/// (`4` and `4n` must not match under strict equality).
+fn numeric_literals_match_kind(argument: &str, literal: &str, strict_numeric_kind: bool) -> bool {
+    let Some(expected) = numeric_literal_value(literal) else {
+        return false;
+    };
+    let Some(actual) = numeric_literal_value(argument) else {
+        return false;
+    };
+    if expected != actual {
+        return false;
+    }
+    !strict_numeric_kind
+        || numeric_literal_is_bigint(argument) == numeric_literal_is_bigint(literal)
+}
+
+fn comparison_requires_strict_numeric_kind(line_text: &str) -> bool {
+    changed_comparison_operator(line_text)
+        .is_some_and(|operator| operator == "===" || operator == "!==")
+}
+
 /// `true` when the whole argument is exactly the literal value: a plain
 /// decimal (`50`, `50.0`, `1_000`, `50n`), the same quoted string, or the
 /// bare token (`true` / `false` / `null` / `undefined` / an identifier
 /// operand).
-fn argument_stands_alone_as_literal(argument: &str, literal: &str) -> bool {
+fn argument_stands_alone_as_literal(
+    argument: &str,
+    literal: &str,
+    strict_numeric_kind: bool,
+) -> bool {
     let argument = argument.trim();
     let literal = literal.trim();
-    if let Some(expected) = numeric_literal_value(literal) {
-        return numeric_literal_value(argument).is_some_and(|value| value == expected);
+    if numeric_literal_value(literal).is_some() {
+        return numeric_literals_match_kind(argument, literal, strict_numeric_kind);
     }
     if let Some(body) = literal
         .strip_prefix(['"', '\'', '`'])
@@ -9171,7 +9402,12 @@ fn argument_stands_alone_as_literal(argument: &str, literal: &str) -> bool {
 /// `applyDiscount({ total: 50 })` for `total >= 50`. A same-value field
 /// binding keeps the effective input known, unlike containment in a larger
 /// expression.
-fn object_argument_pins_literal(argument: &str, operand: &str, literal: &str) -> bool {
+fn object_argument_pins_literal(
+    argument: &str,
+    operand: &str,
+    literal: &str,
+    strict_numeric_kind: bool,
+) -> bool {
     let key = last_identifier_segment(operand);
     if key.is_empty() {
         return false;
@@ -9191,7 +9427,7 @@ fn object_argument_pins_literal(argument: &str, operand: &str, literal: &str) ->
             return false;
         };
         name.trim().trim_matches(['"', '\'']) == key
-            && argument_stands_alone_as_literal(value.trim(), literal)
+            && argument_stands_alone_as_literal(value.trim(), literal, strict_numeric_kind)
     })
 }
 
@@ -10183,6 +10419,15 @@ pub(crate) fn ts_push_raw_eligible(
     })
 }
 
+/// The owner and the import context its test-side aliases are read in
+/// (#19528).
+#[derive(Clone, Copy)]
+pub(crate) struct OwnerImportScope<'a> {
+    pub(crate) owner: &'a TypeScriptOwner,
+    pub(crate) alias_map: Option<&'a TsAliasMap>,
+    pub(crate) workspace_root: Option<&'a Path>,
+}
+
 /// Compute the strongest oracle kind and strength that MATCHES the changed
 /// seam's probe family, by iterating assertions at the assertion level across
 /// oracle-eligible candidates (RIPR-SPEC-0104).
@@ -10211,7 +10456,7 @@ pub(crate) fn ts_push_raw_eligible(
 /// so a heuristic-only relation can never promote here.
 pub(crate) fn strongest_family_matching_oracle(
     probe_family: &ProbeFamily,
-    owner_name: &str,
+    scope: OwnerImportScope<'_>,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     error_facts: &ErrorChangeFacts,
     mock_facts: &MockCallFacts,
@@ -10231,6 +10476,24 @@ pub(crate) fn strongest_family_matching_oracle(
         if !candidate_observes_owner_call(candidate) {
             continue;
         }
+        let owner_name = scope.owner.name.as_str();
+        // #19528: the payload guard reads the owner's import aliases in
+        // this test whatever relation won, so a direct call elsewhere in
+        // the test does not hide `parseHeader(...)` in the payload.
+        // A named import binds a module export, never a class method.
+        let owner_aliases = if matches!(
+            scope.owner.owner_kind,
+            OwnerKind::Method | OwnerKind::ClassMethod
+        ) {
+            Vec::new()
+        } else {
+            import_alias_owner_locals(
+                candidate.test,
+                scope.owner,
+                scope.alias_map,
+                scope.workspace_root,
+            )
+        };
         let mock_counts =
             if matches!(probe_family, ProbeFamily::SideEffect) && !mock_facts.line_added() {
                 mock_call_count_assertions(candidate.test)
@@ -10252,6 +10515,7 @@ pub(crate) fn strongest_family_matching_oracle(
                             &candidate.test.body_text,
                             assertion.observed_expression.as_deref(),
                             owner_name,
+                            &owner_aliases,
                         ) =>
                 {
                     (OracleKind::ExactValue, OracleStrength::Strong)
@@ -10266,6 +10530,7 @@ pub(crate) fn strongest_family_matching_oracle(
                                 &candidate.test.body_text,
                                 assertion.observed_expression.as_deref(),
                                 owner_name,
+                                &owner_aliases,
                             )) =>
                 {
                     (OracleKind::BroadError, OracleStrength::Weak)
@@ -10585,6 +10850,10 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
+    /// A test loads modules by a computed path and a module it may load
+    /// imports the owner (#18359): the `missing` line a `no_static_path`
+    /// finding reads as unknown instead.
+    pub(crate) computed_module_load: Option<String>,
     pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
 }
 
@@ -10629,6 +10898,7 @@ pub(crate) fn owner_line_context<'a>(
         single_line_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
+        computed_module_load: None,
         named_object_sites: Vec::new(),
     }
 }
@@ -11387,6 +11657,13 @@ fn classify_resolved_owner_once(
         )
     });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
+    // #17980 reads the old and the new literal as the whole change, which
+    // holds only when the diff replaces this one line: a second changed line
+    // (an earlier `return` the same edit removes) can be what the test read.
+    let changed_return = context
+        .single_line_replacement
+        .then(|| ts_changed_return_literal(owner, old_line_text, line_text))
+        .flatten();
     let key_change = ts_object_key_change(old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()
@@ -11395,6 +11672,11 @@ fn classify_resolved_owner_once(
         owner.source_text.as_deref(),
         &owner.params,
         line_text,
+        Some(line),
+        owner
+            .source_text
+            .as_ref()
+            .map(|_| owner.source_start_line()),
     );
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.
@@ -11546,7 +11828,11 @@ fn classify_resolved_owner_once(
         ts_push_raw_eligible(related_candidates, &push_facts, &probe_shape.family);
     let (strongest_strength, strongest_kind) = strongest_family_matching_oracle(
         &probe_shape.family,
-        &owner.name,
+        OwnerImportScope {
+            owner,
+            alias_map,
+            workspace_root,
+        },
         related_candidates,
         &error_facts,
         &mock_facts,
@@ -11844,6 +12130,7 @@ fn classify_resolved_owner_once(
                     changed_field: changed_field.as_ref(),
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
+                    changed_return: changed_return.as_ref(),
                     key_change: key_change.as_ref(),
                 },
             ));
@@ -11865,6 +12152,18 @@ fn classify_resolved_owner_once(
         None
     };
 
+    // #17558: computed once, so the #18359 arm below can tell which
+    // empty-relation unknown fired.
+    let side_effect_module_load = if related.is_empty() {
+        super::module_load_reach::test_loading_owner_module(
+            owner,
+            all_tests,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        None
+    };
     let mut alias_gap_ladder_arm = false;
     // #19531: the generic "strong oracle, cannot tie it" limitation, kept only
     // when no change-specific limitation named a concrete reason.
@@ -11916,12 +12215,7 @@ fn classify_resolved_owner_once(
             },
         )
     } else if related.is_empty()
-        && let Some((loader, spelling)) = super::module_load_reach::test_loading_owner_module(
-            owner,
-            all_tests,
-            alias_map,
-            workspace_root,
-        )
+        && let Some((loader, spelling)) = &side_effect_module_load
     {
         // #17558: a test loads the module of this module-scope value for its
         // side effect, which runs the changed initializer; that run is not
@@ -11932,8 +12226,22 @@ fn classify_resolved_owner_once(
             StageState::Unknown,
             StageState::Unknown,
             vec![super::module_load_reach::module_load_missing(
-                owner, loader, &spelling,
+                owner, loader, spelling,
             )],
+        )
+    } else if related.is_empty()
+        && let Some(missing) = &context.computed_module_load
+    {
+        // #18359: a test loads modules by a computed path, and one of the
+        // modules it may load imports the owner. An empty relation set says
+        // nothing about whether that test reaches it. Unknown, not the
+        // confident negative `no_static_path` would be.
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            vec![missing.clone()],
         )
     } else if related.is_empty() {
         if let Some(gap) = alias_gap.as_ref() {
@@ -12174,6 +12482,10 @@ fn classify_resolved_owner_once(
                     &strongest_kind,
                     &probe_shape.family,
                     mock_payload_oracle.as_deref(),
+                    related_candidates
+                        .iter()
+                        .flat_map(|candidate| &candidate.test.assertions)
+                        .all(super::oracle::assertion_is_jest_matcher_form),
                 )
             }],
         )
@@ -12213,9 +12525,18 @@ fn classify_resolved_owner_once(
         && !private_member_unknown
         && related.is_empty()
         && context.cross_module_fan_in_limited;
+    // #18359: the computed-module-load arm, an empty-relation unknown too.
+    let computed_load_unknown = ladder_unresolved_unknown
+        && !private_member_unknown
+        && named_object_site.is_none()
+        && !fan_in_limited_unknown
+        && side_effect_module_load.is_none()
+        && related.is_empty()
+        && context.computed_module_load.is_some();
     let conditional_registration_unknown = ladder_unresolved_unknown
         && !private_member_unknown
         && !fan_in_limited_unknown
+        && !computed_load_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
         single_line_replacement: context.single_line_replacement,
@@ -12236,6 +12557,7 @@ fn classify_resolved_owner_once(
             changed_field: changed_field.as_ref(),
             changed_fields: changed_fields.as_deref().unwrap_or(&[]),
             unchanged_shorthand,
+            changed_return: changed_return.as_ref(),
             key_change: key_change.as_ref(),
         },
         mock_paths: &context.mock_paths,
@@ -12457,9 +12779,8 @@ fn classify_resolved_owner_once(
             // #14817: every related call this rule reads omits the changed
             // default, so the new default runs on those calls: infection is
             // `yes`. A filling call the body-only reader cannot see would
-            // not undo that. The class stays as the ladder read it; no value is
-            // evaluated, so an exact assertion is not credited as
-            // discriminating the old and new default.
+            // not undo that. Unless #17065 value-aware witness credits the
+            // assertion, the class stays as the ladder read it.
             infection = Some(TsInfectionVerdict {
                 state: StageState::Yes,
                 shape: "default_applied",
@@ -12499,6 +12820,38 @@ fn classify_resolved_owner_once(
             });
         }
     }
+    // #17065: after `default_applied` infection, promote to `exposed` when
+    // value-aware evaluation shows the exact assertion tracks the old vs new
+    // default on every omitting call read here.
+    if static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && strongest_strength >= OracleStrength::Strong.rank()
+        && infection
+            .as_ref()
+            .is_some_and(|infection| infection.shape == "default_applied")
+        && let (Some(old), Some(source)) = (old_line_text, owner.source_text.as_deref())
+        && let Some(changed) = line.checked_sub(owner.start_line)
+        && let Some(binding) = super::unused_default_guard::changed_default_binding(
+            &owner.file,
+            source,
+            changed,
+            line_text,
+            old,
+        )
+        && ts_default_applied(&post_ladder_context)
+        && let Some(witness) = super::default_parameter_witness::ts_changed_default_value_witness(
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+            &binding,
+        )
+    {
+        verdict.class = ExposureClass::Exposed;
+        verdict.observe_state = StageState::Yes;
+        verdict.discriminate_state = StageState::Yes;
+        verdict.missing = vec![witness];
+    }
     // #19164: the input can reach the changed fallback, but direct equality
     // on the call alone does not establish discrimination of that value.
     if static_limit.is_none()
@@ -12535,10 +12888,14 @@ fn classify_resolved_owner_once(
     // caller, not an assertion in an unresolved callback.
     let named_member_reach_unknown =
         matches!(class, ExposureClass::StaticUnknown) && named_object_site.is_some();
-    let private_reach_unknown =
-        matches!(class, ExposureClass::StaticUnknown) && private_member_unknown;
+    // #18359: so is reach through modules a test loads by a computed path.
+    // #18376: and reach through more cross-module importers than ripr follows.
+    let private_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
+        && (private_member_unknown || computed_load_unknown || fan_in_limited_unknown);
     let unresolved_callback_unknown = matches!(class, ExposureClass::StaticUnknown)
         && !private_member_unknown
+        && !computed_load_unknown
+        && !fan_in_limited_unknown
         && (ladder_unresolved_unknown || hook_owner_unknown);
     let entry_reach_unknown = matches!(class, ExposureClass::StaticUnknown) && ladder_entry_unknown;
     // Collect named TS-specific limitations (RIPR-SPEC-0085 §PR4 taxonomy).
@@ -12548,7 +12905,15 @@ fn classify_resolved_owner_once(
     // the observed behavior is opaque (RIPR-SPEC-0243).
     let named_limitations_from_static: Vec<TypeScriptNamedLimitation> = static_limit
         .as_ref()
-        .and_then(|limit| named_limitation_for_static_limit(limit, file, line))
+        .and_then(|limit| {
+            named_limitation_for_static_limit(
+                limit,
+                file,
+                line,
+                &context.mock_paths,
+                related_candidates,
+            )
+        })
         .filter(|limitation| {
             !(matches!(class, ExposureClass::Exposed)
                 && limitation.name == "typescript_mock_only_observer")
@@ -12701,6 +13066,7 @@ fn classify_resolved_owner_once(
                 changed_field: changed_field.as_ref(),
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
+                changed_return: changed_return.as_ref(),
                 key_change: key_change.as_ref(),
             },
             discriminator: missing_discriminators.first(),
@@ -12866,6 +13232,8 @@ fn classify_resolved_owner_once(
         format!(
             "TypeScript preview adapter: more than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call the changed owner, past the limit ripr follows, so reach through them was not checked; discriminate unknown (RIPR-SPEC-0243)."
         )
+    } else if computed_load_unknown {
+        "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if conditional_registration_unknown {
         "TypeScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if unresolved_default_object {
@@ -13017,6 +13385,9 @@ fn classify_resolved_owner_once(
             format!(
                 "TypeScript preview advisory: more than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call the changed owner, so reach through them was not checked; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted."
             )
+        }
+        ExposureClass::StaticUnknown if computed_load_unknown => {
+            "TypeScript preview advisory: a test loads modules by a computed path (for example `import(resolve(dir, name))` over a directory listing), and a module it may load imports the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if conditional_registration_unknown => {
             "TypeScript preview advisory: every related test is registered under a condition or loop static analysis cannot evaluate, so whether it runs is not established; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
@@ -13898,8 +14269,24 @@ fn ts_apply_post_ladder_rules(
         context.candidates,
         context.alias_map,
         context.workspace_root,
+        context.line,
+        context.line_text,
     ) {
-        DroppedTermWitness::NonZero => return,
+        // #18872: a non-zero term counts only where the changed sum is the
+        // value every observed call returns.
+        DroppedTermWitness::NonZero if ts_dropped_term_reaches_result(context) => return,
+        DroppedTermWitness::NonZero => {
+            "is not shown to reach the asserted value: the changed sum is stored, sits on a path some calls skip, or is passed through another call, so an exact assertion can pass on both versions"
+        }
+        DroppedTermWitness::EarlyExit => {
+            verdict.class = ExposureClass::WeaklyExposed;
+            verdict.discriminate_state = StageState::Weak;
+            verdict.missing = vec![format!(
+                "The change to `{}` only adds or drops the additive term `{term}`, and every tested call that makes it non-zero may leave through a `return` or `throw` before the changed line, so the changed line is not shown to run. Add a case whose input makes `{term}` non-zero and passes the earlier exit.",
+                context.owner.name
+            )];
+            return;
+        }
         DroppedTermWitness::Zero => {
             "is 0 for every tested input, so both versions return the same value"
         }
@@ -14143,6 +14530,7 @@ fn ts_excluded_guard_inputs(
     // A recursive or re-exported owner can be re-entered with another input.
     if let Some(root) = context.workspace_root
         && !owner_module_names_owner_once(owner, root)
+        && !owner_module_names_owner_once_beside_properties(owner, root, &params)
     {
         return None;
     }
@@ -14233,6 +14621,9 @@ fn ts_excluded_guard_inputs(
         }
         let mut calls = 0usize;
         for name in names {
+            // An object key spelled like the owner (`name({ name: "bo" })`)
+            // is not a reference to it.
+            let masked_body = super::guard_entry_guard::blank_object_keys(&masked_body, name);
             if local_identifier_declared_in_test_body(&test.body_text, name)
                 || !every_owner_reference_is_a_call(&masked_body, name, &receivers)
             {
@@ -15937,6 +16328,9 @@ pub(crate) enum DroppedTermWitness {
     Zero,
     /// Some observed call leaves the term unfolded, and none folds non-zero.
     Unknown,
+    /// Only calls that may take an earlier `return` / `throw` fold non-zero
+    /// (#18186): the changed line is not shown to run for them.
+    EarlyExit,
 }
 
 /// RIPR-SPEC-0248 rule 1: fold `term` for the arguments of every owner call
@@ -15951,7 +16345,30 @@ pub(crate) fn ts_dropped_term_witness(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    line: usize,
+    line_text: &str,
 ) -> DroppedTermWitness {
+    use super::guard_entry_guard::{
+        CallInputs, call_may_exit_early, early_exits_before, parameter_defaults, parameter_shapes,
+    };
+    // #18186: a call that may take an earlier `return` / `throw` does not
+    // reach the changed line, so its non-zero term witnesses nothing. `None`
+    // (an exit this reader cannot bound) counts as "may exit".
+    let exits = owner
+        .source_text
+        .as_deref()
+        .map(|source| early_exits_before(source, owner.start_line, line, line_text))
+        .unwrap_or(None);
+    let signature = owner.source_text.as_deref().and_then(|source| {
+        if owner.params.is_empty() {
+            let shapes = parameter_shapes(source)?;
+            Some((shapes.names, shapes.defaults, shapes.options))
+        } else {
+            let defaults = parameter_defaults(source, &owner.params)?;
+            Some((owner.params.clone(), defaults, Vec::new()))
+        }
+    });
+    let mut early_exit = false;
     let constants: Vec<(String, f64)> = term
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
         .filter(|word| is_constant_shaped_operand(word) && !owner.params.iter().any(|p| p == word))
@@ -16035,14 +16452,37 @@ pub(crate) fn ts_dropped_term_witness(
                     // A double sum absorbs an addend below 2^-52 of its
                     // magnitude (`6499 + 1e-13 === 6499`). A term of at least
                     // 1e-6 changes every sum below about 4.5e9.
-                    Some(value) if value.abs() >= 1e-6 => return DroppedTermWitness::NonZero,
+                    Some(value) if value.abs() >= 1e-6 => {
+                        let may_exit = match (&exits, &signature, owner.source_text.as_deref()) {
+                            (Some(exits), _, _) if exits.is_empty() => false,
+                            (Some(exits), Some((params, defaults, options)), Some(source)) => {
+                                call_may_exit_early(
+                                    &CallInputs {
+                                        owner_source: source,
+                                        params,
+                                        defaults,
+                                        options,
+                                        arguments: &arguments,
+                                    },
+                                    exits,
+                                )
+                            }
+                            _ => true,
+                        };
+                        if !may_exit {
+                            return DroppedTermWitness::NonZero;
+                        }
+                        early_exit = true;
+                    }
                     Some(_) => zero = true,
                     None => unknown = true,
                 }
             }
         }
     }
-    if zero && !unknown {
+    if early_exit {
+        DroppedTermWitness::EarlyExit
+    } else if zero && !unknown {
         DroppedTermWitness::Zero
     } else {
         DroppedTermWitness::Unknown
@@ -16099,6 +16539,35 @@ fn ts_changed_whole_return_expressions(
         }
     }
     Some((body(old_line_text)?, body(context.line_text)?))
+}
+
+/// #18872: `true` when the changed line is the whole expression the owner
+/// returns on every call and the added or dropped span sits where nothing
+/// folds the sum away (`ts_term_span_reaches_value`).
+fn ts_dropped_term_reaches_result(context: &TsPostLadderContext<'_>) -> bool {
+    let owner = context.owner;
+    let Some(old) = context.old_line_text else {
+        return false;
+    };
+    if context.line == owner.start_line
+        && owner.end_line == owner.start_line
+        && let (Some(old_expression), Some(new_expression)) = (
+            ts_one_line_returned_expression(old),
+            ts_one_line_returned_expression(context.line_text),
+        )
+    {
+        return ts_term_span_reaches_value(&old_expression, &new_expression);
+    }
+    let Some((old_expression, new_expression)) = ts_changed_whole_return_expressions(context, old)
+    else {
+        return false;
+    };
+    (changed_return_runs_unconditionally(context.line, owner, context.workspace_root)
+        || owner
+            .source_text
+            .as_deref()
+            .is_some_and(ts_owner_is_expression_bodied_arrow))
+        && ts_term_span_reaches_value(&old_expression, &new_expression)
 }
 
 /// #16969 / #17759: `true` when an observed owner call shows the dropped `&&` / `||`
@@ -17294,6 +17763,7 @@ struct Rule8LadderFacts<'a> {
     changed_field: Option<&'a TypeScriptChangedField>,
     changed_fields: &'a [TypeScriptChangedField],
     unchanged_shorthand: Option<&'a str>,
+    changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
     key_change: Option<&'a TypeScriptObjectKeyChange>,
 }
 
@@ -17325,6 +17795,7 @@ fn ts_rule8_mocked_changed_callee(
         changed_field,
         changed_fields,
         unchanged_shorthand,
+        changed_return,
         key_change,
     } = ladder;
     let mut files: Vec<&Path> = Vec::new();
@@ -17361,7 +17832,11 @@ fn ts_rule8_mocked_changed_callee(
             .all(|candidate| candidate.relation == TypeScriptRelationKind::ModuleEntryCall);
         let (strength, _) = strongest_family_matching_oracle(
             &probe_shape.family,
-            &owner.name,
+            OwnerImportScope {
+                owner,
+                alias_map,
+                workspace_root,
+            },
             &subset,
             error_facts,
             mock_facts,
@@ -17385,6 +17860,7 @@ fn ts_rule8_mocked_changed_callee(
                     changed_field,
                     changed_fields,
                     unchanged_shorthand,
+                    changed_return,
                     key_change,
                 },
             )
@@ -17427,6 +17903,20 @@ pub(crate) fn cross_module_fan_in_limit_missing(owner: &TypeScriptOwner) -> Stri
     format!(
         "More than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call `{}`, past the limit ripr follows, so reach through one of them was not checked.",
         owner.name
+    )
+}
+
+pub(crate) fn computed_module_load_missing(
+    owner: &TypeScriptOwner,
+    test_file: &Path,
+    line: usize,
+    module: &Path,
+) -> String {
+    format!(
+        "`{}` loads modules by a computed path (line {line}), and `{}`, which it may load, imports `{}`; whether that test reaches the change is not established either way.",
+        test_file.display().to_string().replace('\\', "/"),
+        module.display().to_string().replace('\\', "/"),
+        owner.class_name.as_deref().unwrap_or(&owner.name)
     )
 }
 
@@ -17668,7 +18158,7 @@ fn module_entry_reach_summary(
     called_entries.dedup();
     let called: Vec<String> = called_entries
         .iter()
-        .map(|entry| format!("`{}`", entry.name))
+        .map(|entry| format!("`{}`", entry.display_name()))
         .collect();
     let entries = if called.is_empty() {
         "an exported caller".to_string()

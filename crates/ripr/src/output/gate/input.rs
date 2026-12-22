@@ -157,10 +157,10 @@ pub(super) fn read_gap_ledger_impl(
             return Some(Vec::new());
         }
     };
-    // RIPR-PROP-0019 decision 5: a ledger disclosing a `limited_partial_scope`
-    // producer run is not a valid gate input — fail closed rather than gating
-    // on a partial denominator.
     if let Ok(value) = serde_json::from_str::<Value>(&text) {
+        // RIPR-PROP-0019 decision 5: a ledger disclosing a `limited_partial_scope`
+        // producer run is not a valid gate input — fail closed rather than gating
+        // on a partial denominator.
         // #5203: a ledger built from a findings-bounded run hides omitted
         // findings — fail closed rather than gating on a bounded denominator.
         // Checked before the older limited states so a bounded document names
@@ -198,6 +198,35 @@ pub(super) fn read_gap_ledger_impl(
             super::refusal_input_error(&value, path, "gap decision ledger input")
         {
             config_errors.push(format!("required {refusal_error}"));
+            return Some(Vec::new());
+        }
+        // #19575: `reports gap-ledger` writes a `blocked` ledger with no
+        // records when its source cannot be used, then exits 2. That empty
+        // ledger is not a reading of zero gaps, so it is never a gate input.
+        // A `no_records` ledger (a clean source with nothing to record) stays
+        // admissible.
+        if value.get("kind").and_then(Value::as_str) == Some("gap_decision_ledger")
+            && value.get("status").and_then(Value::as_str) == Some("blocked")
+        {
+            config_errors.push(format!(
+                "required gap decision ledger input {} is a `blocked` ledger: \
+                 `ripr reports gap-ledger` could not use its source, so it holds \
+                 no records and is never a gate input; rebuild it from a valid \
+                 source and rerun the gate",
+                display_path(path),
+            ));
+            return Some(Vec::new());
+        }
+        // #16512: schema authority precedes every record and coverage field.
+        // It runs after the typed refusals above, which only ever refuse, so
+        // a bounded or partial document (for example `ripr check --json`
+        // output, which stamps its own schema) keeps its named repair instead
+        // of a misleading "regenerate the ledger" message.
+        if let Err(error) = gap_decision_ledger::validate_stamped_gap_ledger_schema(&value) {
+            config_errors.push(format!(
+                "required gap decision ledger input {} is invalid: {error}",
+                display_path(path)
+            ));
             return Some(Vec::new());
         }
     }

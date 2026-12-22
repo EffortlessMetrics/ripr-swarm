@@ -1005,6 +1005,11 @@ impl Backend {
     }
 
     #[cfg(test)]
+    pub(super) fn set_analysis_config_for_test(&self, config: LspAnalysisConfig) {
+        self.set_analysis_config(config);
+    }
+
+    #[cfg(test)]
     pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
         self.last_requested_config
             .lock()
@@ -5452,6 +5457,9 @@ pub(super) fn deletion_only_scope_disclosure(
         requested_base,
         &deleted,
     )?;
+    if let Some(initial) = sentence.get_mut(..1) {
+        initial.make_ascii_uppercase();
+    }
     sentence.push_str(". ");
     sentence.push_str(EMPTY_SCOPE_LSP_DELETION_ROUTE);
     Some(sentence)
@@ -7520,14 +7528,23 @@ impl Backend {
             }
             let seam = snapshot.classified_seam_by_id(seam_id)?;
             let (causal_projection, causal_projection_warning) =
-                crate::app::causal_projection::CausalDeltaArtifact::load_optional(&snapshot.root);
+                crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+                    &snapshot.root,
+                    crate::app::causal_projection::CausalDeltaSubject::checkout_head(
+                        &snapshot.root,
+                    )
+                    .as_ref(),
+                );
             if let Some(warning) = causal_projection_warning {
                 // Client-visible warning, not hidden stderr (#1997): the
                 // bounded/redacted message goes to the standard log channel.
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        super::component_outcome::bounded_message(&warning),
+                        super::component_outcome::bounded_message_with_recovery(
+                            crate::app::causal_projection::CANONICAL_DELTA_RECOVERY,
+                            &warning,
+                        ),
                     )
                     .await;
             }
@@ -7536,6 +7553,9 @@ impl Backend {
                     std::slice::from_ref(seam),
                     None,
                     causal_projection.as_ref(),
+                    self.analysis_config()
+                        .as_ref()
+                        .map(|config| config.repo_config()),
                 );
             return serde_json::from_str(&packet).ok();
         }
@@ -7603,7 +7623,12 @@ impl Backend {
             return Some(self.stale_seam_evidence_response(args, reason));
         }
         let seam = snapshot.classified_seam_by_id(seam_id)?;
-        Some(evidence_context_packet(snapshot, seam))
+        let config = self.analysis_config();
+        Some(evidence_context_packet(
+            snapshot,
+            seam,
+            config.as_ref().map(|config| config.repo_config()),
+        ))
     }
 
     fn seam_command_stale_reason(
@@ -9038,14 +9063,27 @@ fn workspace_status_top_actionable_packet(snapshot: &AnalysisSnapshot) -> serde_
     let repair_kind = artifact
         .gap_state()
         .unwrap_or(crate::domain::EvidenceState::Actionable.as_str());
-    serde_json::json!({
+    let mut packet = serde_json::json!({
         "canonical_gap_id": canonical_gap_id,
         "file": file,
         "line": serde_json::Value::Null,
         "repair_kind": repair_kind,
         "verify_command": verify_command,
         "receipt_command": receipt_command,
-    })
+    });
+    // #18020: a nested project's verify command is relative to its
+    // `verify_cwd`; the top packet names it, like the gap diagnostic and
+    // copy action already do. Root-level artifacts omit the field and keep
+    // their previous packet byte-identically.
+    if let Some(cwd) = artifact.verify_cwd()
+        && let Some(object) = packet.as_object_mut()
+    {
+        object.insert(
+            "verify_cwd".to_string(),
+            serde_json::Value::String(cwd.to_string()),
+        );
+    }
+    packet
 }
 
 #[derive(Debug, PartialEq, Eq)]

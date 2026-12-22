@@ -385,7 +385,15 @@ test.sequential("serial", () => {
     assert_eq!(tests[0].local_name, "focused");
     assert_eq!(tests[1].local_name, "parallel");
     assert_eq!(tests[2].local_name, "serial");
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![1, 0, 0]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -492,7 +500,15 @@ describe.concurrent.each([[1], [2]])("parallel %i", () => {
     assert_eq!(tests[0].describe_names, vec!["amount %i".to_string()]);
     assert_eq!(tests[1].name, "parallel %i adds");
     assert_eq!(tests[1].describe_names, vec!["parallel %i".to_string()]);
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![0, 1]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -560,7 +576,15 @@ describe.sequential.concurrent("mixed suite flags", () => {
     assert_eq!(tests[1].local_name, "repeated concurrent");
     assert_eq!(tests[2].local_name, "mixed execution flags");
     assert_eq!(tests[3].name, "mixed suite flags nested active");
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![1, 0, 0, 0]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -685,7 +709,7 @@ test("chained mock registration", () => {
         tests[0]
             .mocks_in_file
             .iter()
-            .any(|mock| mock == "../src/pricing"),
+            .any(|mock| mock.specifier() == "../src/pricing"),
         "a registration chained after jest.mock(...) must be collected, got {:?}",
         tests[0].mocks_in_file
     );
@@ -733,7 +757,15 @@ suite("totals", function () {
             "totals focused normalizes",
         ]
     );
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![0, 0, 1]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 /// `node:test` / Vitest options objects sit between the title and the
@@ -2602,4 +2634,49 @@ fn an_unused_closure_in_a_deno_callback_is_masked_for_reach() {
     );
     assert_eq!(tests.len(), 1);
     assert!(tests[0].reach_body_text.is_none());
+}
+
+#[test]
+fn an_unindexed_vitest_registration_alias_in_a_wrapper_is_disclosed() {
+    let file = Path::new("test/wrapper.test.ts");
+    let source = r#"import { describe as suite, it as vIt } from 'vitest';
+const group = (name, define) => suite(name, () => {
+    const register = (label, body) => {
+        if (label === 'disabled') { vIt.skip(label, () => {}); return; }
+        vIt(label, () => body({ check: Boolean }));
+    };
+    define(register);
+});
+group('suite', it => { it('active', t => t.check(true)); });"#;
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    let gap = detect_partial_test_extraction(file, source, &tests);
+    assert_eq!(gap.as_ref().map(|gap| gap.sample_line), Some(5));
+    assert!(gap.is_some_and(|gap| gap.snippet.contains("vIt(label")));
+    for control in [
+        source.replace(
+            "it as vIt } from 'vitest'",
+            "} from 'vitest'; import { it as vIt } from './fake'",
+        ),
+        source.replace("vIt(label, () => body", "vIt.skip(label, () => body"),
+        source.replace(
+            "vIt(label, () => body",
+            "vIt(label, { skip: true }, () => body",
+        ),
+        source.replace(
+            "const register = (label, body)",
+            "const register = (label, body, vIt)",
+        ),
+        source.replace(
+            "vIt(label, () => body({ check: Boolean }));",
+            "vIt(() => label, false);",
+        ),
+        "import { it as vIt } from 'vitest'; vIt('indexed', () => {});".to_string(),
+    ] {
+        let tests = extract_tests(file, &control);
+        assert!(
+            detect_partial_test_extraction(file, &control, &tests).is_none(),
+            "{control}"
+        );
+    }
 }

@@ -4,10 +4,11 @@ use std::fs;
 use std::path::Path;
 
 mod python_repair_card_inventory;
-use python_repair_card_inventory::PYTHON_REPAIR_CARD_INVENTORY;
 use python_repair_card_inventory::RepairCardAlignment::{
-    self, Direct, DirectThroughModule, FamilySelection, NoStrongOracle, Orthogonal,
+    self, ChangedSinkToken, Direct, DirectThroughModule, FamilySelection, NoStrongOracle,
+    Orthogonal,
 };
+use python_repair_card_inventory::{REPAIR_CARDS_FILE, parse_repair_cards_file};
 
 fn corpus() -> String {
     include_str!("../../../../../fixtures/gap-decision-ledger/corpus.json").to_string()
@@ -35,46 +36,57 @@ fn python_boundary_gap_check_output() -> String {
 }
 
 /// Compares the observed Python repair cards per fixture and alignment
-/// category with the committed inventory (#18468), naming every fixture
-/// whose cards and row disagree.
+/// category with each fixture's own `repair_cards.toml` (#18468), naming
+/// every fixture whose cards and file disagree.
+///
+/// `files` holds one entry per fixture that has the file: its parsed rows,
+/// or why the file was refused. A fixture with cards and no file, and a file
+/// naming a category its fixture does not carry, are both drift.
 fn python_repair_card_inventory_drift(
-    rows: &[(&str, RepairCardAlignment, usize)],
-    expected: &BTreeMap<(String, RepairCardAlignment), usize>,
+    files: &BTreeMap<String, Result<BTreeMap<RepairCardAlignment, usize>, String>>,
     observed: &BTreeMap<(String, RepairCardAlignment), usize>,
 ) -> Result<(), String> {
     let mut problems = Vec::new();
-    for pair in rows.windows(2) {
-        if let [(left, left_category, _), (right, right_category, _)] = pair
-            && (left, left_category) >= (right, right_category)
-        {
+    for (fixture, file) in files {
+        if let Err(error) = file {
             problems.push(format!(
-                "inventory row `{right}` {right_category:?} is out of order or repeated after `{left}` {left_category:?}; keep rows sorted by fixture, then category"
+                "fixtures/{fixture}/{REPAIR_CARDS_FILE} is not a usable inventory: {error}"
             ));
         }
     }
     for ((fixture, category), count) in observed {
-        match expected.get(&(fixture.clone(), *category)) {
+        let table = format!("[[card]] alignment = \"{category:?}\" count = {count}");
+        match files.get(fixture) {
             None => problems.push(format!(
-                "fixture `{fixture}` carries {count} {category:?} repair card(s) but has no inventory row; add (\"{fixture}\", {category:?}, {count})"
+                "fixture `{fixture}` carries {count} {category:?} repair card(s) but has no fixtures/{fixture}/{REPAIR_CARDS_FILE}; add it with {table}"
             )),
-            Some(row) if row != count => problems.push(format!(
-                "fixture `{fixture}` carries {count} {category:?} repair card(s) but its inventory row says {row}"
-            )),
-            Some(_) => {}
+            // The refused file is already named above.
+            Some(Err(_)) => {}
+            Some(Ok(rows)) => match rows.get(category) {
+                None => problems.push(format!(
+                    "fixture `{fixture}` carries {count} {category:?} repair card(s) but its {REPAIR_CARDS_FILE} has no such table; add {table}"
+                )),
+                Some(row) if row != count => problems.push(format!(
+                    "fixture `{fixture}` carries {count} {category:?} repair card(s) but its {REPAIR_CARDS_FILE} says {row}"
+                )),
+                Some(_) => {}
+            },
         }
     }
-    for ((fixture, category), row) in expected {
-        if *row == 0 || !observed.contains_key(&(fixture.clone(), *category)) {
-            problems.push(format!(
-                "inventory row (\"{fixture}\", {category:?}, {row}) names no {category:?} repair card in that fixture; remove or correct it"
-            ));
+    for (fixture, file) in files {
+        for (category, row) in file.iter().flatten() {
+            if !observed.contains_key(&(fixture.clone(), *category)) {
+                problems.push(format!(
+                    "fixtures/{fixture}/{REPAIR_CARDS_FILE} pins {row} {category:?} repair card(s) but the fixture carries none; remove or correct the table"
+                ));
+            }
         }
     }
     if problems.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "Python repair-card inventory drift (crates/ripr/src/output/gap_decision_ledger/tests/python_repair_card_inventory.rs):\n{}",
+            "Python repair-card inventory drift (fixtures/python*/{REPAIR_CARDS_FILE}):\n{}",
             problems.join("\n")
         ))
     }
@@ -82,57 +94,104 @@ fn python_repair_card_inventory_drift(
 
 #[test]
 fn python_repair_card_inventory_drift_names_each_disagreeing_fixture() -> Result<(), String> {
-    let rows = [
+    let mut files: BTreeMap<String, Result<BTreeMap<RepairCardAlignment, usize>, String>> = [
         ("python_a", Direct, 1),
         ("python_b", Orthogonal, 2),
         ("python_c", NoStrongOracle, 1),
-    ];
-    let expected: BTreeMap<(String, RepairCardAlignment), usize> = rows
+    ]
+    .into_iter()
+    .map(|(fixture, category, count)| {
+        (fixture.to_string(), Ok(BTreeMap::from([(category, count)])))
+    })
+    .collect();
+    let mut observed: BTreeMap<(String, RepairCardAlignment), usize> = files
         .iter()
-        .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
+        .flat_map(|(fixture, rows)| {
+            rows.iter()
+                .flatten()
+                .map(|(category, count)| ((fixture.clone(), *category), *count))
+        })
         .collect();
-    let mut observed = expected.clone();
-    python_repair_card_inventory_drift(&rows, &expected, &observed)?;
+    python_repair_card_inventory_drift(&files, &observed)?;
 
-    // A new card without a row, a changed count, a category move and a
-    // stale row are each named for their own fixture.
+    // A new card without a file, a changed count, a category move, a stale
+    // table and a refused file are each named for their own fixture.
     observed.insert(("python_d".to_string(), FamilySelection), 1);
     observed.insert(("python_b".to_string(), Orthogonal), 3);
     observed.remove(&("python_c".to_string(), NoStrongOracle));
     observed.insert(("python_c".to_string(), DirectThroughModule), 1);
-    let error = python_repair_card_inventory_drift(&rows, &expected, &observed)
+    observed.insert(("python_e".to_string(), Direct), 1);
+    files.insert("python_e".to_string(), parse_repair_cards_file(""));
+    files.insert("python_f".to_string(), parse_repair_cards_file(""));
+    let error = python_repair_card_inventory_drift(&files, &observed)
         .err()
         .unwrap_or_default();
     assert!(
         error.contains(
-            "`python_d` carries 1 FamilySelection repair card(s) but has no inventory row"
-        )
+            "`python_d` carries 1 FamilySelection repair card(s) but has no fixtures/python_d/repair_cards.toml"
+        ),
+        "{error}"
     );
     assert!(
         error.contains(
-            "`python_b` carries 3 Orthogonal repair card(s) but its inventory row says 2"
-        )
+            "`python_b` carries 3 Orthogonal repair card(s) but its repair_cards.toml says 2"
+        ),
+        "{error}"
     );
-    assert!(error.contains(
-        "`python_c` carries 1 DirectThroughModule repair card(s) but has no inventory row"
-    ));
     assert!(
-        error.contains("(\"python_c\", NoStrongOracle, 1) names no NoStrongOracle repair card")
+        error.contains(
+            "`python_c` carries 1 DirectThroughModule repair card(s) but its repair_cards.toml has no such table"
+        ),
+        "{error}"
     );
-    assert!(!error.contains("`python_a`"));
+    assert!(
+        error.contains(
+            "fixtures/python_c/repair_cards.toml pins 1 NoStrongOracle repair card(s) but the fixture carries none"
+        ),
+        "{error}"
+    );
+    // An empty file is refused whether or not its fixture carries a card.
+    for fixture in ["python_e", "python_f"] {
+        assert!(
+            error.contains(&format!(
+                "fixtures/{fixture}/repair_cards.toml is not a usable inventory: lists no [[card]] table"
+            )),
+            "{error}"
+        );
+    }
+    assert!(!error.contains("python_a"), "{error}");
+    Ok(())
+}
 
-    // Unsorted and repeated rows are refused even when the counts agree.
-    let unsorted = [("python_b", Orthogonal, 2), ("python_a", Direct, 1)];
-    let repeated = [("python_a", Direct, 1), ("python_a", Direct, 1)];
-    for rows in [&unsorted[..], &repeated[..]] {
-        let expected: BTreeMap<(String, RepairCardAlignment), usize> = rows
-            .iter()
-            .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
-            .collect();
-        let error = python_repair_card_inventory_drift(rows, &expected, &expected)
-            .err()
-            .unwrap_or_default();
-        assert!(error.contains("out of order or repeated"), "{error}");
+#[test]
+fn python_repair_cards_file_refuses_rows_that_pin_nothing() -> Result<(), String> {
+    let rows = parse_repair_cards_file(
+        "[[card]]\nalignment = \"FamilySelection\"\ncount = 2\n\n[[card]]\nalignment = \"NoStrongOracle\"\ncount = 1\n",
+    )?;
+    assert_eq!(
+        rows,
+        BTreeMap::from([(FamilySelection, 2), (NoStrongOracle, 1)])
+    );
+    for (text, reason) in [
+        ("", "lists no [[card]] table"),
+        ("card = []\n", "lists no [[card]] table"),
+        ("[[card]]\nalignment = \"Direct\"\ncount = 0\n", "count = 0"),
+        (
+            "[[card]]\nalignment = \"Direct\"\ncount = 1\n[[card]]\nalignment = \"Direct\"\ncount = 1\n",
+            "listed twice",
+        ),
+        (
+            "[[card]]\nalignment = \"Sideways\"\ncount = 1\n",
+            "unknown variant",
+        ),
+        (
+            "[[card]]\nalignment = \"Direct\"\ncount = 1\nnote = \"x\"\n",
+            "unknown field",
+        ),
+        ("[[card]]\nalignment = \"Direct\"\n", "missing field"),
+    ] {
+        let error = parse_repair_cards_file(text).err().unwrap_or_default();
+        assert!(error.contains(reason), "{text:?}: {error}");
     }
     Ok(())
 }
@@ -1046,6 +1105,38 @@ fn fallback_gap_id_returns_unknown_for_blank_gap_id() {
         ..GapRecord::default()
     };
     assert_eq!(fallback_gap_id(&with_id), "gap:real");
+}
+
+#[test]
+fn preview_receipt_write_command_roots_nested_verify_and_keeps_root_level() {
+    let nested = GapRecord {
+        canonical_gap_id: "gap:python:price:1".to_string(),
+        language: "python".to_string(),
+        verification_commands: vec![
+            "python -m pytest tests/test_price.py::test_discount".to_string(),
+        ],
+        verify_cwd: Some("py".to_string()),
+        ..GapRecord::default()
+    };
+    let nested_command = preview_receipt_write_command(&nested);
+    assert!(
+        nested_command.contains(
+            "--verify-command '(cd -- py && python -m pytest tests/test_price.py::test_discount)'"
+        ),
+        "nested receipt must embed the rooted verify form, got: {nested_command}"
+    );
+
+    let root_level = GapRecord {
+        verify_cwd: None,
+        ..nested.clone()
+    };
+    let root_command = preview_receipt_write_command(&root_level);
+    assert!(
+        root_command
+            .contains("--verify-command 'python -m pytest tests/test_price.py::test_discount'")
+            && !root_command.contains("cd --"),
+        "root-level receipt must stay byte-identical, got: {root_command}"
+    );
 }
 
 // ── GapDecisionLedgerSourceKind::as_str ─────────────────────────────────
@@ -2019,11 +2110,23 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
         .ok_or_else(|| "workspace root missing".to_string())?
         .join("fixtures");
     let mut observed: BTreeMap<(String, RepairCardAlignment), usize> = BTreeMap::new();
+    let mut files = BTreeMap::new();
     for entry in fs::read_dir(&fixture_root).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("python") {
+            continue;
+        }
+        // Read the pin before looking for goldens, so a file left in a
+        // fixture without `expected/check.json` is reported as pinning
+        // cards the fixture does not carry.
+        let inventory = entry.path().join(REPAIR_CARDS_FILE);
+        if inventory.is_file() {
+            let text = fs::read_to_string(&inventory).map_err(|error| error.to_string())?;
+            files.insert(name.clone(), parse_repair_cards_file(&text));
+        }
         let check = entry.path().join("expected/check.json");
-        if !name.starts_with("python") || !check.is_file() {
+        if !check.is_file() {
             continue;
         }
         let text = fs::read_to_string(&check).map_err(|error| error.to_string())?;
@@ -2106,6 +2209,17 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                         return Err(format!("orthogonal fixture eligible: {name}"));
                     }
                 }
+                // #19864: the strong oracle observes the changed sink token
+                // but no call places the boundary input; the ledger has no
+                // delegatable route for this pair (fail-closed).
+                (Some("changed_sink_token"), Some("strong_oracle_observes_changed_sink_token")) => {
+                    *observed
+                        .entry((name.clone(), ChangedSinkToken))
+                        .or_default() += 1;
+                    if eligible {
+                        return Err(format!("changed-sink-token fixture eligible: {name}"));
+                    }
+                }
                 (Some("orthogonal"), Some("other_behavior_assertion_passed_over")) => {
                     *observed.entry((name.clone(), Orthogonal)).or_default() += 1;
                     if eligible {
@@ -2120,11 +2234,10 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             }
         }
     }
-    let expected: BTreeMap<(String, RepairCardAlignment), usize> = PYTHON_REPAIR_CARD_INVENTORY
-        .iter()
-        .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
-        .collect();
-    python_repair_card_inventory_drift(PYTHON_REPAIR_CARD_INVENTORY, &expected, &observed)
+    if observed.is_empty() {
+        return Err("no Python repair card was read from fixtures/python*".to_string());
+    }
+    python_repair_card_inventory_drift(&files, &observed)
 }
 
 #[test]
@@ -3343,7 +3456,7 @@ fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() ->
     // every rejection below is caused by its single mutation.
     assert_eq!(records_for(&embedded)?.len(), 1, "unmutated round-trip");
 
-    let record_mutations: [(&str, Mutation); 11] = [
+    let record_mutations: [(&str, Mutation); 12] = [
         ("seam_id", |record| {
             record.seam_id = Some("seam:smuggled".to_string());
         }),
@@ -3367,6 +3480,14 @@ fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() ->
         }),
         ("verify_cwd", |record| {
             record.verify_cwd = Some("nested".to_string());
+        }),
+        ("project_verify", |record| {
+            record.project_verify = serde_json::from_value(serde_json::json!({
+                "cwd": "nested",
+                "program": "python",
+                "args": ["-m", "pytest", "tests/test_x.py::test_x"],
+            }))
+            .ok();
         }),
         ("scope", |record| {
             record.scope = "repo".to_string();
@@ -5893,5 +6014,37 @@ fn rust_repo_exposure_carries_only_one_complete_drafted_boundary() -> Result<(),
             "{label}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn stamped_gap_ledger_schema_version_is_validated() -> Result<(), String> {
+    let future = serde_json::json!({
+        "schema_version": "0.2",
+        "kind": "gap_decision_ledger",
+        "records": [{"gap_id": "gap:future"}]
+    });
+    let error = parse_gap_records_json(&future.to_string())
+        .err()
+        .ok_or("a future ledger schema must be refused")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("0.2"), "{error}");
+    assert!(error.contains("0.1"), "{error}");
+
+    let missing = serde_json::json!({
+        "kind": "gap_decision_ledger",
+        "records": [{"gap_id": "gap:missing"}]
+    });
+    let error = parse_gap_records_json(&missing.to_string())
+        .err()
+        .ok_or("a ledger without its schema version must be refused")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+
+    // Bare records envelopes and fixture cases are legacy inputs to this
+    // parser, not stamped ledgers; they remain accepted.
+    let legacy = serde_json::json!({"records": [{"gap_id": "gap:legacy"}]});
+    let records = parse_gap_records_json(&legacy.to_string())
+        .map_err(|error| format!("legacy records envelope rejected: {error}"))?;
+    assert_eq!(records.len(), 1);
     Ok(())
 }

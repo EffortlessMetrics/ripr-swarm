@@ -1302,11 +1302,13 @@ fn off_boundary_strong_row_is_missing_input_and_a_weak_sibling_is_not() -> Resul
 /// #5564: only the row whose own omission proof holds carries the boundary as
 /// `miss_support`; a weak sibling carries none, and the finding-wide fact is
 /// not copied onto rows that did not establish it. An unresolved strong
-/// sibling instead withholds the fact entirely (#10990, next test).
+/// sibling instead withholds the fact entirely (#10990, next test). The weak
+/// sibling stays off the boundary here: a truthiness call on the boundary
+/// withholds the fact instead (#17344, next-but-one test).
 #[test]
 fn missing_input_support_belongs_to_the_row_that_proved_the_omission() -> Result<(), String> {
     let finding = reserve_case(
-        "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_on_boundary():\n    assert can_reserve(4, 4)\n",
+        "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_off_boundary():\n    assert can_reserve(4, 3)\n",
     )?;
     let support_of = |name: &str| {
         finding
@@ -1329,12 +1331,41 @@ fn missing_input_support_belongs_to_the_row_that_proved_the_omission() -> Result
     assert_eq!(owner.flow_sink, fact.flow_sink);
     // Discriminating negative: the weak sibling keeps its own miss and no
     // borrowed support.
-    assert_eq!(support_of("test_weak_on_boundary"), Some(None));
+    assert_eq!(support_of("test_weak_off_boundary"), Some(None));
     for row in &finding.related_tests {
         if row.miss != Some(RelatedTestMiss::MissingInput) {
             assert_eq!(row.miss_support, None, "{}", row.name);
         }
     }
+    Ok(())
+}
+
+/// #17344: a bare truthiness call on the changed boundary (`can_reserve(4, 4)`)
+/// would already notice the change, so the finding names no boundary fact and
+/// no row carries borrowed support; the finding stays weakly exposed.
+#[test]
+fn on_boundary_truthiness_call_withholds_the_boundary_fact_and_row_support() -> Result<(), String> {
+    let finding = reserve_case(
+        "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_on_boundary():\n    assert can_reserve(4, 4)\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .all(|fact| !fact.value.contains(" == ")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .all(|row| row.miss_support.is_none()),
+        "{:?}",
+        misses(&finding)
+    );
     Ok(())
 }
 
@@ -1796,8 +1827,10 @@ mod direct {
                 line_facts: Default::default(),
                 feeds_return: false,
                 literal_pair: None,
+                module_globals: &[],
                 result_selectors: None,
                 unreturned_field_store: false,
+                self_returned_fields: &[],
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -1979,7 +2012,9 @@ mod direct {
         let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
         for body in [
             "def test_unresolved(n):\n    assert can_reserve(n, 3) == True\n",
-            "def test_computed():\n    assert can_reserve(2 + 3, 3) == True\n",
+            // Closed integer arithmetic (`2 + 3`) is read since #17965; a
+            // floor division still is not.
+            "def test_computed():\n    assert can_reserve(10 // 2, 3) == True\n",
         ] {
             let case = case(
                 source,
@@ -2546,8 +2581,10 @@ mod direct {
                 line_facts: Default::default(),
                 feeds_return: false,
                 literal_pair: None,
+                module_globals: &[],
                 result_selectors: None,
                 unreturned_field_store: false,
+                self_returned_fields: &[],
                 boundary_fact: Some(&fact),
                 exact_discriminator_fact: None,
             },
@@ -2603,8 +2640,10 @@ mod direct {
                     line_facts: Default::default(),
                     feeds_return: false,
                     literal_pair: None,
+                    module_globals: &[],
                     result_selectors: None,
                     unreturned_field_store: false,
+                    self_returned_fields: &[],
                     focus: &focus,
                     boundary_fact: None,
                     exact_discriminator_fact: None,
@@ -2660,8 +2699,10 @@ mod direct {
                 line_facts: Default::default(),
                 feeds_return: false,
                 literal_pair: None,
+                module_globals: &[],
                 result_selectors: None,
                 unreturned_field_store: false,
+                self_returned_fields: &[],
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -2864,6 +2905,10 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         "max([qty], default=on_hand)",
         "\", \".join([\"a\"])",
         "pass",
+        // #19513: a display of constants holds no project object.
+        "{\"enabled\": False}.get(\"enabled\")",
+        "[1, 2].count(qty)",
+        "(1, (2, \"a\")).count(qty)",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
@@ -2897,6 +2942,14 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         "sorted([qty], key=lambda max: max(1))",
         "if (max := registry.retry):\n        max(qty)",
         "[max(qty) for max in [registry.retry]]",
+        // #19513: a display that is not all constants, one handed a
+        // callable, and a call inside the lambda or comprehension that
+        // binds the name keep withholding.
+        "{\"a\": registry}.get(\"a\")",
+        "[*registry.items].count(qty)",
+        "[3, 1].sort(key=registry.score)",
+        "pick = lambda max: max(qty)\n    pick(registry.retry)",
+        "{max(qty) for max in [registry.retry]}",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");

@@ -123,7 +123,7 @@ fn in_root_library(index: &RustIndex, function: &FunctionSummary) -> bool {
 /// the only mention of `callee` in `masked`, when that mention is a path
 /// qualified call (`a::b::callee(`). `None` for a bare, method, generic or
 /// repeated mention.
-fn sole_qualified_call(masked: &str, callee: &str) -> Option<(Vec<String>, usize)> {
+pub(super) fn sole_qualified_call(masked: &str, callee: &str) -> Option<(Vec<String>, usize)> {
     let is_word = |ch: char| ch.is_alphanumeric() || ch == '_' || !ch.is_ascii();
     let mut found = None;
     for (at, _) in masked.match_indices(callee) {

@@ -760,14 +760,17 @@ fn missing_primary_runtime_is_advisory_and_still_recommends_check() {
     // #17341 / #17615: a sandbox without python3 can run `ripr check`
     // (it never spawns python), so the analysis screen must not tell the
     // user that no check can run until python3 is installed.
+    // The host's primary Python command: `python` with a winget hint on
+    // Windows, `python3` elsewhere (#4378, #19665).
+    let (tool, hint) = python_runtime_for_os(std::env::consts::OS);
     let mut report = passing_report();
     report.add_runtime_probe(
         "python",
-        "python3",
+        tool,
         output::doctor::DoctorStatus::Fail,
-        "python3 not available",
+        &format!("{tool} not available"),
         false,
-        "install python3 (e.g. apt install python3)",
+        hint,
     );
     assert_eq!(report.status, output::doctor::DoctorStatus::Pass);
     let environment = empty_environment();
@@ -775,10 +778,10 @@ fn missing_primary_runtime_is_advisory_and_still_recommends_check() {
     assert_fits_one_screen(&lines);
     let text = lines.join("\n");
     assert!(
-        text.contains(
-            "~ python verify-route runtime: python3 not available — optional for `ripr check`; \
-             install python3 (e.g. apt install python3) to run the verify commands ripr prints"
-        ),
+        text.contains(&format!(
+            "~ python verify-route runtime: {tool} not available — optional for `ripr check`; \
+             {hint} to run the verify commands ripr prints"
+        )),
         "{text}"
     );
     assert!(!text.contains("! python"), "{text}");
@@ -2169,6 +2172,151 @@ fn first_check_note_without_tracked_artifacts_has_no_untrack_clause() -> Result<
     Ok(())
 }
 
+fn init_artifact_ignore_repo(root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let empty_excludes = root.join("empty-excludes");
+    std::fs::write(&empty_excludes, "").map_err(|error| error.to_string())?;
+    for args in [
+        ["init", "-q"].as_slice(),
+        [
+            "config",
+            "core.excludesFile",
+            empty_excludes.to_str().ok_or("non-utf8 excludes path")?,
+        ]
+        .as_slice(),
+        ["config", "user.email", "ripr@example.invalid"].as_slice(),
+        ["config", "user.name", "ripr tests"].as_slice(),
+    ] {
+        crate::git::run_git(root, args).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// #12100: relocated in-repository cache bases join the first-`check` ignore
+/// verdict; Cargo projects stay silent for the default tree before the first
+/// write while still warning on relocated bases; bases outside the repo stay
+/// out of scope.
+#[test]
+fn first_check_ignore_verdict_covers_relocated_cache_and_cargo_silence() -> Result<(), String> {
+    use output::doctor::DoctorArtifactIgnore;
+
+    let root = unique_command_test_dir("first-check-relocated-verdict");
+    init_artifact_ignore_repo(&root)?;
+    let relocated_roots = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
+    let DoctorArtifactIgnore::Unignored { warning } =
+        artifact_ignore_verdict(&root, &relocated_roots)
+    else {
+        return Err("expected a pre-emptive warning for relocated layers".to_string());
+    };
+    assert!(warning.contains("will write artifacts under"), "{warning}");
+    assert!(warning.contains(".ripr-cache"), "{warning}");
+    assert!(
+        !warning.contains("/target/ripr/"),
+        "default root must not be named in the pre-emptive warning: {warning}"
+    );
+    let advice_lines = warning
+        .split_once("Add these lines to .gitignore:\n")
+        .map(|(_, lines)| lines.to_string())
+        .or_else(|| {
+            warning
+                .split_once("Add this line to .gitignore: ")
+                .map(|(_, line)| line.to_string())
+        })
+        .ok_or("missing gitignore advice")?;
+    assert!(
+        !advice_lines.contains(", /"),
+        "comma-joined patterns are not pasteable: {advice_lines}"
+    );
+    assert!(
+        advice_lines.contains(".ripr-cache"),
+        "entries must name only relocated roots: {advice_lines}"
+    );
+    assert!(
+        !advice_lines.contains("/target/ripr/"),
+        "entries must not name the default root: {advice_lines}"
+    );
+
+    std::fs::write(root.join(".gitignore"), "/.ripr-cache/\n")
+        .map_err(|error| error.to_string())?;
+    assert_eq!(
+        artifact_ignore_verdict(&root, &relocated_roots),
+        DoctorArtifactIgnore::Ignored
+    );
+
+    let outside = std::env::temp_dir().join(format!(
+        "ripr-first-check-outside-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let outside_roots = analysis::ripr_artifact_roots(&root, &outside, None);
+    assert_eq!(outside_roots, vec![PathBuf::from("target").join("ripr")]);
+    assert_eq!(
+        artifact_ignore_verdict(&root, &outside_roots),
+        DoctorArtifactIgnore::NoArtifacts
+    );
+
+    let cargo_root = unique_command_test_dir("first-check-cargo-silent");
+    init_artifact_ignore_repo(&cargo_root)?;
+    std::fs::write(
+        cargo_root.join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"0.0.0\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let cargo_roots =
+        analysis::ripr_artifact_roots(&cargo_root, &cargo_root.join("target/ripr/cache"), None);
+    assert_eq!(
+        artifact_ignore_verdict(&cargo_root, &cargo_roots),
+        DoctorArtifactIgnore::NoArtifacts
+    );
+
+    let cargo_reloc = unique_command_test_dir("first-check-cargo-relocated");
+    init_artifact_ignore_repo(&cargo_reloc)?;
+    std::fs::write(
+        cargo_reloc.join("Cargo.toml"),
+        "[package]\nname = \"y\"\nversion = \"0.0.0\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let cargo_reloc_roots =
+        analysis::ripr_artifact_roots(&cargo_reloc, &cargo_reloc.join(".ripr-cache"), None);
+    let DoctorArtifactIgnore::Unignored { warning } =
+        artifact_ignore_verdict(&cargo_reloc, &cargo_reloc_roots)
+    else {
+        return Err("cargo project must still warn on relocated bases".to_string());
+    };
+    assert!(
+        warning.contains(".ripr-cache"),
+        "relocated entries must be named: {warning}"
+    );
+    assert!(
+        !warning.contains("/target/ripr/"),
+        "cargo first-run silence for default root: {warning}"
+    );
+
+    let both = unique_command_test_dir("first-check-covered-default");
+    init_artifact_ignore_repo(&both)?;
+    std::fs::write(both.join(".gitignore"), "/target/ripr/\n")
+        .map_err(|error| error.to_string())?;
+    let both_roots = analysis::ripr_artifact_roots(&both, &both.join(".ripr-cache"), None);
+    let DoctorArtifactIgnore::Unignored { warning } = artifact_ignore_verdict(&both, &both_roots)
+    else {
+        return Err("relocated roots must still warn when default is covered".to_string());
+    };
+    assert!(warning.contains(".ripr-cache"), "{warning}");
+    assert!(
+        !warning.contains("/target/ripr/"),
+        "covered default must not reappear in the note: {warning}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&cargo_root);
+    let _ = std::fs::remove_dir_all(&cargo_reloc);
+    let _ = std::fs::remove_dir_all(&both);
+    Ok(())
+}
+
 /// #12432 control matrix for the clause builder itself: only a positive
 /// `Tracked` probe adds the cure; `Untracked` and `NotChecked` keep the
 /// entry advice without claiming a fact the probe did not establish.
@@ -2182,7 +2330,7 @@ fn note_cure_clause_follows_the_tracking_verdict() -> Result<(), String> {
             Path::new("."),
         ),
         format!(
-            "{warning} These files are already tracked by git, so adding the line alone \
+            "{warning}\n\nThese files are already tracked by git, so adding the line alone \
                  will not remove them; untrack them with: git --literal-pathspecs rm \
                  --cached -r -- target"
         )
@@ -2253,8 +2401,7 @@ fn preemptive_artifact_ignore_needs_no_chore_for_the_self_ignoring_default_root(
         DoctorArtifactIgnore::Ignored
     );
     std::fs::remove_dir_all(root.join("target")).map_err(|error| error.to_string())?;
-    // A Cargo project keeps the historical first-run silence: Rust
-    // behavior is unchanged.
+    // A Cargo project keeps first-run silence for the default tree only.
     std::fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = \"x\"\nversion = \"0.0.0\"\n",
@@ -2264,21 +2411,79 @@ fn preemptive_artifact_ignore_needs_no_chore_for_the_self_ignoring_default_root(
         preemptive_artifact_ignore(&root, &default_artifact_roots(&root)),
         DoctorArtifactIgnore::NoArtifacts
     );
+    // Relocated bases still warn inside a Cargo project (#12100).
+    let cargo_relocated = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
+    match preemptive_artifact_ignore(&root, &cargo_relocated) {
+        DoctorArtifactIgnore::Unignored { warning } => {
+            assert!(warning.contains("will write artifacts under"), "{warning}");
+            assert!(warning.contains(".ripr-cache"), "{warning}");
+            assert!(!warning.contains("/target/ripr/"), "{warning}");
+            assert!(
+                warning.contains("Add these lines to .gitignore:"),
+                "multiple relocated layers need line-per-pattern advice: {warning}"
+            );
+        }
+        other => return Err(format!("expected Unignored, got {other:?}")),
+    }
     // A relocated in-repository base is not self-ignoring, so the
     // pre-emptive arm still warns for it, naming only that root.
     std::fs::remove_file(root.join("Cargo.toml")).map_err(|error| error.to_string())?;
     let relocated = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
-    match preemptive_artifact_ignore(&root, &relocated) {
-        DoctorArtifactIgnore::Unignored { warning } => {
-            assert!(warning.contains("will write artifacts under"), "{warning}");
-            assert!(warning.contains("/.ripr-cache/"), "{warning}");
-            assert!(!warning.contains("/target/ripr/"), "{warning}");
-        }
+    let warned = match preemptive_artifact_ignore(&root, &relocated) {
+        DoctorArtifactIgnore::Unignored { warning } => warning,
         other => return Err(format!("expected Unignored, got {other:?}")),
+    };
+    assert!(warned.contains("will write artifacts under"), "{warned}");
+    assert!(warned.contains("/.ripr-cache/"), "{warned}");
+    assert!(!warned.contains("/target/ripr/"), "{warned}");
+    assert!(
+        warned.contains("Add these lines to .gitignore:"),
+        "{warned}"
+    );
+    let paste = warned
+        .split_once("Add these lines to .gitignore:\n")
+        .ok_or("missing multi-line advice")?
+        .1;
+    assert!(
+        !paste.contains(", /"),
+        "comma-joined patterns are not pasteable: {paste}"
+    );
+    let lines: Vec<String> = paste
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    assert!(
+        lines.len() > 1,
+        "relocated cache layers must each get a line: {paste}"
+    );
+    let mut gitignore = String::new();
+    for line in &lines {
+        gitignore.push_str(line);
+        gitignore.push('\n');
+    }
+    std::fs::write(root.join(".gitignore"), gitignore).map_err(|error| error.to_string())?;
+    for line in &lines {
+        let relative = line.trim_start_matches('/').trim_end_matches('/');
+        let probe_path = root.join(relative).join(".gitkeep");
+        std::fs::create_dir_all(probe_path.parent().ok_or("missing parent")?)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(&probe_path, "").map_err(|error| error.to_string())?;
+        let probe = format!("{relative}/.gitkeep");
+        let check = crate::git::run_git_output_with_deadline(
+            &root,
+            &["check-ignore", "--no-index", "-q", "--", probe.as_str()],
+            Some(std::time::Duration::from_secs(5)),
+        )
+        .map_err(|error| error.to_string())?;
+        assert_eq!(
+            check.status.code(),
+            Some(0),
+            "advised line {line} must ignore {relative}: {check:?}"
+        );
     }
     // A covering entry silences it.
-    std::fs::write(root.join(".gitignore"), "/.ripr-cache/\n")
-        .map_err(|error| error.to_string())?;
+    // (already written from the pasteable advice above)
     assert_eq!(
         preemptive_artifact_ignore(&root, &relocated),
         DoctorArtifactIgnore::Ignored
@@ -3547,6 +3752,74 @@ fn perl_framework_ignores_the_order_test_files_are_listed() -> Result<(), String
     std::fs::create_dir_all(root.join("t")).map_err(|err| format!("mkdir: {err}"))?;
     std::fs::write(root.join("t/plain.t"), plain).map_err(|err| format!("write: {err}"))?;
     assert_eq!(detect_perl_framework(&root), "not detected");
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+/// Plant a FIFO at `path` and prove it is one, so a test cannot pass on a
+/// fixture that silently fell back to a regular file or nothing.
+#[cfg(unix)]
+fn plant_fifo(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("mkdir: {err}"))?;
+    }
+    nix::unistd::mkfifo(path, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|err| format!("mkfifo {} failed: {err}", path.display()))?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        other => Err(format!("{} is not a FIFO: {other:?}", path.display())),
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn perl_detect_perl_framework_skips_fifo_at_t_dot_t() -> Result<(), String> {
+    // #18897: a FIFO at `t/*.t` blocked `read_to_string` forever in doctor.
+    let more = "use Test::More;\nok(1);\ndone_testing;\n";
+    let root = unique_command_test_dir("perl-framework-fifo-t");
+    std::fs::create_dir_all(root.join("lib/Acme")).map_err(|err| format!("mkdir: {err}"))?;
+    std::fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|err| format!("write Calc.pm: {err}"))?;
+    std::fs::create_dir_all(root.join("t")).map_err(|err| format!("mkdir: {err}"))?;
+    plant_fifo(&root.join("t/x.t"))?;
+    std::fs::write(root.join("t/real.t"), more).map_err(|err| format!("write real.t: {err}"))?;
+    assert_eq!(detect_perl_framework(&root), "Test::More");
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn perl_detect_perl_frameworks_skips_fifo_in_t_and_t2() -> Result<(), String> {
+    // #18897: FIFOs at `t/*.t` and `t2/*.t` must not block framework detection.
+    let root = unique_command_test_dir("perl-frameworks-fifo");
+    std::fs::create_dir_all(root.join("lib/Acme")).map_err(|err| format!("mkdir: {err}"))?;
+    std::fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|err| format!("write Calc.pm: {err}"))?;
+    for dir in ["t", "t2"] {
+        std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("mkdir {dir}: {err}"))?;
+        plant_fifo(&root.join(dir).join("x.t"))?;
+    }
+    std::fs::write(
+        root.join("t/real.t"),
+        "use Test::More;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|err| format!("write t/real.t: {err}"))?;
+    std::fs::write(
+        root.join("t2/other.t"),
+        "use Test2::V0;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|err| format!("write t2/other.t: {err}"))?;
+    let frameworks = detect_perl_frameworks(&root);
+    assert!(
+        frameworks.contains(&"Test::More"),
+        "expected Test::More in {frameworks:?}"
+    );
+    assert!(
+        frameworks.contains(&"Test2::V0"),
+        "expected Test2::V0 in {frameworks:?}"
+    );
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     Ok(())
 }
