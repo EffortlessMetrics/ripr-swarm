@@ -92,6 +92,12 @@ fn float_literals_that_collapse_at_f32_do_not_discriminate() {
         change.pin_discriminates("normalized", "normalized(\"\", \"\")", "1.0")
             && !change.pin_discriminates("normalized", "normalized(\"\", \"\")", "1.00000001")
     }));
+    // A literal below `f32` range rounds to `-0.0` there, which equals `0.0`.
+    let tiny = ClosedChange::read(&owner("0.0"), "normalized", 2, "        return -1e-50;");
+    assert!(tiny.is_some(), "premise: both versions read as `&str`");
+    assert!(tiny.is_some_and(|change| {
+        !change.pin_discriminates("normalized", "normalized(\"\", \"\")", "0.0")
+    }));
 }
 
 #[test]
