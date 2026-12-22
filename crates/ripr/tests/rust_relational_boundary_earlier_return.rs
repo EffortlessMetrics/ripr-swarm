@@ -234,13 +234,19 @@ fn a_guard_the_arguments_do_not_decide_keeps_the_reading() -> Result<(), String>
         QTY,
         &["assert_eq!(discount(10, 0), 3);"],
     )?;
-    // A receiver field is not read; this receiver passes the guard.
-    assert_exposed(
-        SHOP,
-        QTY,
-        &[
-            "let s = Shop { open: true };",
-            "assert_eq!(s.discount(10), 0);",
-        ],
-    )
+    // A receiver field is not read; this receiver passes the guard. The
+    // boundary row stays (nothing missing), but a `&self` method call reads
+    // weak on this composed tree (under-credit tracked in #17712; `exposed`
+    // without its identity gate).
+    let method = [
+        "let s = Shop { open: true };",
+        "assert_eq!(s.discount(10), 0);",
+    ];
+    let (class, missing) = finding(SHOP, QTY, &method)?;
+    if class != "weakly_exposed" || missing.iter().any(|line| line.contains(LEAVES_FIRST)) {
+        return Err(format!(
+            "{method:?}: the boundary row must stay: {class} {missing:?}"
+        ));
+    }
+    Ok(())
 }

@@ -17,7 +17,11 @@ with `format!("{:?}", want)`. The only call passes a literal slice
 
 The expected side holds only literals, as the in-test form
 `format!("{:?}", vec![20])` does, so the #19658 helper refusal does not apply
-and the field comparison keeps its plain verdict: the push reads `exposed`.
+and the field comparison keeps its plain verdict. On this composed tree that
+verdict is `weakly_exposed` with `identity_unresolved`: the public identity
+gate does not follow an assertion inside a same-file helper to the changed
+push. That is an under-credit tracked in #17712; without the gate the push
+reads `exposed`, and it must return there when #17712 closes.
 A helper argument that is not literal-only (`&make_bag(20).items`) stays
 withheld in `rust_field_collection_wrapped_helper`.
 

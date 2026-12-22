@@ -12453,7 +12453,10 @@ where
             };
             saw_owner_call = true;
             let projected = call_arguments(text, &call.name).and_then(|arguments| {
-                projected_boundary_field_expression(arguments.get(position)?, &field)
+                let argument = arguments.get(position)?;
+                // #17961: a record literal writes the field's value in place.
+                projected_boundary_field_expression(argument, &field)
+                    .or_else(|| record_field_argument(owner, &parameter, &field, argument))
             });
             let Some(projected) = projected else {
                 all_values_readable = false;

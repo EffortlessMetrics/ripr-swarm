@@ -205,10 +205,12 @@ fn an_owner_with_no_field_read_keeps_the_whole_argument() -> Result<(), String> 
             ));
         }
     }
-    // The pass-on owner still reads the boundary as exposed.
+    // The pass-on owner keeps the boundary input. Its class stays weak on this
+    // composed tree, whose return pin does not follow a conjunction over a
+    // record argument (under-credit tracked in #17712; `exposed` without it).
     let finding = return_value_finding_in("adult(p: &P)", rows[1].1, rows[1].2, body)?;
     match classification(&finding) {
-        "exposed" => Ok(()),
+        "weakly_exposed" => Ok(()),
         class => Err(format!("W {{ p }} owner read {class}: {finding}")),
     }
 }

@@ -1457,10 +1457,6 @@ fn direct_dependency_import_through_a_module_alias_names_the_owner() -> Result<(
 
 #[test]
 fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), String> {
-    // #17614: the grouped import `::{wscore::sub::discount}` through the
-    // inline re-export reads partly noticed under the merged identity gate;
-    // restoring NOTICED is that issue's acceptance. The shadow rows must
-    // still read not noticed.
     for (path, export, nested_import, expected) in [
         ("wscore::sub::discount", "discount", None, NOT_NOTICED),
         ("wscore::sub::discount", "discount", Some(""), NOTICED),
@@ -1471,12 +1467,7 @@ fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), Strin
             NOT_NOTICED,
         ),
         ("::wscore::sub::discount", "discount", None, NOTICED),
-        (
-            "::{wscore::sub::discount}",
-            "discount",
-            None,
-            INLINE_REEXPORT,
-        ),
+        ("::{wscore::sub::discount}", "discount", None, NOTICED),
         ("wscore::{sub::discount}", "discount", None, NOT_NOTICED),
         (
             "::wscore::sub::discount",

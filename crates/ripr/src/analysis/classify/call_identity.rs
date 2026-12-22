@@ -4506,6 +4506,37 @@ fn call_sites(body: &str, name: &str, with_methods: bool) -> Vec<(Option<Vec<Str
         .collect()
 }
 
+/// Whether `operand` is one whole path call of `name` (`a::T::name(..)`) and
+/// every mention of `name` in the test `body` is a call spelled with that same
+/// path. A relation the test holds through its owner calls then speaks about
+/// this operand: no bare call, method call, other path or uncalled mention
+/// could have earned it instead. Refuses a turbofish and any qualifier the
+/// scan cannot read. Which item the path names is the caller's authority.
+pub(super) fn operand_is_the_only_spelled_path_call(operand: &str, body: &str, name: &str) -> bool {
+    let operand = operand.trim();
+    let masked = mask_comments_and_strings(operand);
+    let Some(open) = masked.find('(') else {
+        return false;
+    };
+    let is_path = masked[..open]
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ':' | '#'));
+    if !is_path
+        || super::owner_pin::matching_close(&masked, open, b'(', b')') != Some(masked.len() - 1)
+    {
+        return false;
+    }
+    let [Some(spelled)] = &call_qualifiers(&masked[..=open], name)[..] else {
+        return false;
+    };
+    if spelled.is_empty() || path_qualified_call_types(body, name).is_none() {
+        return false;
+    }
+    call_qualifiers(body, name)
+        .iter()
+        .all(|qualifier| qualifier.as_ref() == Some(spelled))
+}
+
 /// The type each call of `name` in `body` is path-qualified to (#19631):
 /// the last segment of `T::name(..)` / `a::T::name(..)`, one per call site.
 /// `None` when any site is a bare call, a method call (`x.name(..)`), or a

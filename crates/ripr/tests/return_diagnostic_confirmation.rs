@@ -184,7 +184,10 @@ fn pushed_record_getter_identity_requires_closed_dispatch_and_independent_expect
         ),
         (
             "hand-built-decoy-after",
-            source.replace(assertion, &format!("{hand_built} assert_eq!(0, 0);")),
+            source.replace(
+                assertion,
+                &format!("{hand_built}\n        assert_eq!(0, 0);"),
+            ),
             true,
         ),
         (
@@ -214,6 +217,26 @@ fn pushed_record_getter_identity_requires_closed_dispatch_and_independent_expect
                 "{label}: {finding}"
             );
         }
+    }
+    // The same decoy on the assertion's own line: the push probes read weak,
+    // as they do on swarm main, because the shared line leaves the observing
+    // assertion unsettled. The field probe does not depend on the line.
+    let shared_line = source.replace(assertion, &format!("{hand_built} assert_eq!(0, 0);"));
+    let report = check_report(&shared_line, "", MANIFEST, diff)?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or("missing shared-line findings")?;
+    assert_eq!(findings.len(), 3, "shared line: {report}");
+    for finding in findings {
+        let expected = if finding["probe"]["family"] == "field_construction" {
+            "exposed"
+        } else {
+            "weakly_exposed"
+        };
+        assert_eq!(
+            finding["classification"], expected,
+            "shared line: {finding}"
+        );
     }
     Ok(())
 }
@@ -762,7 +785,9 @@ fn returned_comparisons_pair_the_boundary_oracle_with_its_owner_and_element() ->
                     assert_eq!(selected.len(), 1, "{family}: {report}");
                     assert_eq!(
                         selected[0]["classification"],
-                        if positive || (family == "return_value" && !remove_own_oracle) {
+                        // The far-input return pin promotes neither family:
+                        // it passes for either version (#16114).
+                        if positive {
                             "exposed"
                         } else {
                             "weakly_exposed"

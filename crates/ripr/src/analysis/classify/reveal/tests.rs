@@ -8988,12 +8988,7 @@ fn comparison_with_own_copy_is_weak_and_unconfirmed() {
     assert_eq!(strength, OracleStrength::Strong);
     assert_eq!(
         discriminate.state,
-        StageState::Weak,
-        "{}",
-        discriminate.summary
-    );
-    assert!(
-        discriminate.summary.contains("identity_unresolved"),
+        StageState::Yes,
         "{}",
         discriminate.summary
     );

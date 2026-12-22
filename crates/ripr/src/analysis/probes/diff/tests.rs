@@ -3541,7 +3541,7 @@ fn probes_for_file_preserves_wildcard_discard_head() -> Result<(), String> {
                         end_line: 4,
                         start_byte: 40,
                         end_byte: 63,
-                        kind: ProbeShapeKind::SideEffect,
+                        kind: ProbeShapeKind::CallDeletion,
                         text: "compute_fee(amount * 9)".into(),
                         value_consumed: false,
                         source_lines: None,

@@ -3911,3 +3911,36 @@ fn fanned_out_call_identity_readings_see_the_callers_overlay()
     assert_eq!(keys(false, true)?, worktree_in_line);
     Ok(())
 }
+
+/// The operand reader admits a whole path call only when the test body spells
+/// every owner call that one way: anything else could have earned the test's
+/// direct relation instead.
+#[test]
+fn only_spelled_path_call_needs_one_spelling_for_the_whole_test() {
+    let call = "demo::a::C::check(at(10))";
+    let admits =
+        |operand: &str, body: &str| operand_is_the_only_spelled_path_call(operand, body, "check");
+    assert!(admits(call, &format!("assert_eq!({call}, false);")));
+    assert!(admits(
+        "D::check(10)",
+        "let _ = D::check(9); assert_eq!(D::check(10), false);"
+    ));
+    for (operand, rest) in [
+        (call, "demo::b::C::check(10);"),
+        (call, "check(10);"),
+        (call, "c.check(10);"),
+        (call, "let f = demo::a::C::check;"),
+        ("check(10)", ""),
+        ("c.check(10)", ""),
+        ("demo::a::C::check(10) + 1", ""),
+        ("Some(demo::a::C::check(10))", ""),
+        ("demo::a::C::<u8>::check(10)", ""),
+        ("demo::a::C::other(demo::a::C::check(10))", ""),
+        ("", ""),
+    ] {
+        assert!(
+            !admits(operand, &format!("{rest} assert_eq!({operand}, false);")),
+            "{operand} beside {rest}"
+        );
+    }
+}

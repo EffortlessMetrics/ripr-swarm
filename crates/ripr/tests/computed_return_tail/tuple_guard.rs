@@ -165,17 +165,24 @@ fn literal_first_assertions_read_like_call_first_ones() -> Result<(), String> {
     let tuple = free(FREE, "assert_eq!(Money(0), f(Money(2), Money(3)));")?;
     assert_eq!(tuple.class, ExposureClass::WeaklyExposed);
     assert!(tuple.ripr.infect.summary.contains("other branch"));
+    // #17712: on the public history join the taken branch reads
+    // `weakly_exposed` in both operand orders (swarm main: `exposed` in
+    // both). The edited-branch reading and the symmetry hold.
+    let call_first = free(FREE, "assert_eq!(f(Money(102), Money(3)), Money(105));")?;
     let taken = free(FREE, "assert_eq!(Money(105), f(Money(102), Money(3)));")?;
-    assert_eq!(taken.class, ExposureClass::Exposed);
-    for (value, expected, class) in [
-        (2, 0, ExposureClass::WeaklyExposed),
-        (102, 105, ExposureClass::Exposed),
-    ] {
+    assert_takes_edited_branch(&taken, "literal first");
+    assert_eq!(taken.class, call_first.class);
+    assert_eq!(taken.class, ExposureClass::WeaklyExposed);
+    for (value, expected) in [(2, 0), (102, 105)] {
         let body = format!(
             "let a = Money({value});\n        let b = Money(3);\n        assert_eq!(Money({expected}), a + b);"
         );
         let found = finding(ADD, "Money(self.0 + b.0)", "Money(b.0 + self.0)", &body)?;
-        assert_eq!(found.class, class, "{body}");
+        if value == 2 {
+            assert_eq!(found.class, ExposureClass::WeaklyExposed, "{body}");
+        } else {
+            assert_takes_edited_branch(&found, &body);
+        }
     }
     Ok(())
 }

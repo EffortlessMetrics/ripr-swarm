@@ -6358,6 +6358,28 @@ fn analyze_related_assertions(
                                         .is_some_and(|inner| operand_reads_owner_call(inner, owner))
                             })
                     });
+                // History-sync join: an associated owner called through a module
+                // path or a renamed import (`demo::a::C::check(..)`,
+                // `D::check(..)`). The operand reader above takes only the bare
+                // impl type. Main's direct relation settles what those paths
+                // name for the whole test, so it covers this operand exactly
+                // when the test spells every owner call the one way it does.
+                let path_owner_oracle = *reason == RelationReason::DirectOwnerCall
+                    && owner_impl_type.is_some()
+                    && !import_defeats_owner
+                    && !cross_package_defeats_owner
+                    && !match_context.owner_shadowed
+                    && match_context.owner_callee.is_some_and(|owner| {
+                        let only_path_call = |operand: &str| {
+                            super::call_identity::operand_is_the_only_spelled_path_call(
+                                operand, &test.body, owner,
+                            )
+                        };
+                        assertion_comparison_operands(&assertion.text).is_some_and(|operands| {
+                            operands.iter().any(|operand| only_path_call(operand))
+                        }) || crate::analysis::extract::assertion_observed_operand(&assertion.text)
+                            .is_some_and(|operand| only_path_call(&operand))
+                    });
                 // #14562 / #14726: a field probe's sink is the one field the
                 // change sets, so an oracle that reads the owner's record
                 // through another field does not observe that sink, and no
@@ -6395,7 +6417,8 @@ fn analyze_related_assertions(
                         }),
                     _ => true,
                 };
-                let identity = (direct_owner_oracle
+                let identity = path_owner_oracle
+                    || (direct_owner_oracle
                     && matches!(
                         reason,
                         RelationReason::DirectOwnerCall
@@ -6511,6 +6534,15 @@ fn analyze_related_assertions(
                     // passes and then compares), so an assertion it admits
                     // is bound to the owner's effect, not to a coincidence.
                     || (return_admission.self_copy_comparison_admitted)(test, assertion)
+                    // History-sync join: main's #18183 sign test folds the
+                    // one operand that holds the owner call on both versions
+                    // and finds the asserted boolean different, so it reads
+                    // the owner's own result under the same defeats as the
+                    // direct call route.
+                    || (sign_test_separates
+                        && !import_defeats_owner
+                        && !cross_package_defeats_owner
+                        && !match_context.owner_shadowed)
                     || (matches!(probe.family, ProbeFamily::Predicate)
                         && (return_admission.wrapper_return_pin)(test, assertion))
                     || implicit_observer == Some(true)

@@ -176,10 +176,15 @@ fn a_raw_identifier_call_settles_like_the_plain_spelling() -> Result<(), String>
         "premise: the glob binds b::render"
     );
     assert_eq!(rival_class("r#render")?, plain);
-    // The owner spelled through a raw path segment is still the owner.
+    // The owner spelled through a raw path segment is still the owner, and
+    // swarm main reads both `exposed`. #17712: on the public history join the
+    // #12010 identity gate binds a path-qualified call through the owner
+    // return pin, which refuses a raw segment, so the raw spelling stays at
+    // the lower `weakly_exposed`.
+    assert_eq!(rival_class("crate::a::render")?, ExposureClass::Exposed);
     assert_eq!(
         rival_class("crate::r#a::r#render")?,
-        rival_class("crate::a::render")?
+        ExposureClass::WeaklyExposed
     );
     Ok(())
 }

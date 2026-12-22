@@ -25279,7 +25279,7 @@ fn literal_value_pattern(pattern: &str) -> Option<String> {
 }
 
 /// The offset of the bracket closing the one at `opening`, in masked text.
-fn matching_close(masked: &str, opening: usize, open: u8, close: u8) -> Option<usize> {
+pub(super) fn matching_close(masked: &str, opening: usize, open: u8, close: u8) -> Option<usize> {
     let bytes = masked.as_bytes();
     if bytes.get(opening) != Some(&open) {
         return None;
