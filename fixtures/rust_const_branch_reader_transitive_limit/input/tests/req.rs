@@ -1,4 +1,4 @@
-use reqs::Req;
+use reqs::*;
 
 #[test]
 fn rejects_too_many_items() {

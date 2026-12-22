@@ -48,6 +48,7 @@ mod into_dispatch;
 mod invoked_closure;
 mod iterator_dispatch;
 mod member_qualifier;
+mod module_helper;
 mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
@@ -1095,6 +1096,14 @@ struct MethodEntryHop<'a> {
     identity: super::call_identity::OwnerCallIdentity,
 }
 
+/// #5334: a helper-chain hop whose caller is an inherent associated function
+/// without a receiver (`Version::parse(text)`): the public entry a test reaches
+/// as the spelled path `Type::name(..)`.
+struct AssocEntryHop<'a> {
+    caller: &'a FunctionSummary,
+    identity: super::call_identity::OwnerCallIdentity,
+}
+
 /// #18589: a helper-chain hop whose caller is a trait impl method taking
 /// `self` (heck's `impl ToKebabCase for str { fn to_kebab_case(&self) }`).
 struct TraitEntryHop<'a> {
@@ -1494,6 +1503,64 @@ fn find_related_tests_with_candidates<'a>(
                             index, caller,
                         )?,
                     })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // #5334: a chain whose entry is an inherent associated function without a
+    // receiver (`impl Version { pub fn parse(text) }`), called by a test as the
+    // spelled path `Version::parse(..)`. Every hop up through the entry is a
+    // direct call, the entry is the one inherent function of its name on its
+    // bare impl type, and no trait, trait impl or unplaced function shares the
+    // name. The test's type name is bound by the same lexical authority the
+    // receiver entry uses.
+    let assoc_entry_hops: Vec<AssocEntryHop<'_>> = helper_chain
+        .map(|chain| {
+            chain
+                .hops
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| {
+                    chain.hops[..=*at]
+                        .iter()
+                        .all(|hop| !hop.through_macro && !hop.module_qualified)
+                })
+                .map(|(_, hop)| &hop.caller)
+                .filter(|caller| {
+                    matches!(caller.item.container, FunctionContainer::Inherent { .. })
+                        && !caller.item.has_self_param
+                        && !caller.source_role.is_evidence_role()
+                        && !caller
+                            .attrs
+                            .iter()
+                            .chain(&caller.impl_attrs)
+                            .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
+                        && super::helper_transfer::inherent_entry_type_is_unambiguous(index, caller)
+                })
+                .filter_map(|caller| {
+                    Some(AssocEntryHop {
+                        caller,
+                        identity: super::call_identity::assoc_entry_type_identity(index, caller)?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // #5334: a chain hop that is a free helper of a sibling module file of an
+    // integration-test crate (`tests/util/mod.rs`), which the same-file
+    // helper credit never lends. Every hop up through it is a direct call.
+    let module_helper_hops: Vec<&FunctionSummary> = helper_chain
+        .map(|chain| {
+            chain
+                .hops
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| chain.hops[..=*at].iter().all(|hop| !hop.through_macro))
+                .map(|(_, hop)| &hop.caller)
+                .filter(|caller| {
+                    caller.item.container == FunctionContainer::Free
+                        && caller.source_role
+                            == crate::analysis::facts::FunctionSourceRole::Production
                 })
                 .collect()
         })
@@ -2106,6 +2173,26 @@ fn find_related_tests_with_candidates<'a>(
                             index,
                         ))
             });
+        // #5334: a spelled `Type::name(..)` call of an associated-function
+        // entry. In-package only, like the receiver routes; the call's own
+        // path must settle on the entry through the shared owner-call
+        // identity, and the test's type name must bind to the entry's type.
+        let calls_assoc_entry = !calls_helper_entry
+            && !calls_helper_method_entry
+            && !property_only_owner_call
+            && test_in_owner_package
+            && assoc_entry_hops
+                .iter()
+                .any(|entry| test_calls_assoc_entry(test, entry, index));
+        // #5334: a bare call of a helper that lives in a sibling module file of
+        // the test's own integration-test crate and is the one name the file's
+        // lone glob import brings in.
+        let calls_module_helper_entry = !calls_helper_entry
+            && !property_only_owner_call
+            && test_in_owner_package
+            && module_helper_hops
+                .iter()
+                .any(|helper| module_helper::test_calls_module_helper(test, helper, index));
         // #9638: a receiver call of a method hop's caller (`v.grow(8)` for
         // `fn grow(&mut self, ..) { self.try_grow(..) }`). It does not ride
         // the free-call bypasses of `calls_helper_entry`: a receiver call has
@@ -2162,6 +2249,8 @@ fn find_related_tests_with_candidates<'a>(
                 || calls_trait_method_entry
                 || dispatches_to_helper_fmt_entry
                 || calls_helper_method_entry
+                || calls_assoc_entry
+                || calls_module_helper_entry
                 || hands_owner_path_to_helper
                 || reaches_owner_through_blanket_impl);
 
@@ -7647,6 +7736,69 @@ fn helper_borne_method_entry(
     })
 }
 
+/// The self type of the one standard `impl FromStr for T` whose `from_str` is
+/// `owner` (#5334), by the `str::parse` dispatch's standard-impl authority.
+pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
+    owner: &'a FunctionSummary,
+    index: &RustIndex,
+) -> Option<&'a str> {
+    parse_dispatch::sole_std_impl_type(owner, index)
+}
+
+/// #5334: whether `test` calls the associated-function `entry` as the spelled
+/// path `Type::name(..)`. The call is read by the shared owner-call identity
+/// ([`super::call_identity::text_calls_only_owner`]: a method site, a bare
+/// call and a path naming another impl all refuse), the type name must bind
+/// to the entry's data type in the test's scope, and the test must not rebind
+/// the type. A private entry is unreachable from an integration test.
+fn test_calls_assoc_entry(
+    test: &TestSummary,
+    entry: &AssocEntryHop<'_>,
+    index: &RustIndex,
+) -> bool {
+    if super::call_identity::is_plain_integration_test(index, test)
+        && super::call_identity::owner_is_private_to_its_crate(index, entry.caller)
+    {
+        return false;
+    }
+    spelled_assoc_call_binds_entry_type(test, entry.caller, &entry.identity, index)
+}
+
+/// #5334: `test` (or a helper read as one) holds a call fact of `entry` whose
+/// spelled path `Type::name(..)` settles on the entry through the shared
+/// owner-call identity, with the type name bound to the entry's data type in
+/// the test's scope and not rebound by the test.
+pub(in crate::analysis::classify) fn spelled_assoc_call_binds_entry_type(
+    test: &TestSummary,
+    entry: &FunctionSummary,
+    identity: &super::call_identity::OwnerCallIdentity,
+    index: &RustIndex,
+) -> bool {
+    let Some(self_type) = impl_self_type_name(&entry.id.0) else {
+        return false;
+    };
+    // The qualifier is the one type segment: `std::path::PathBuf::new()`
+    // beside an import of a workspace `PathBuf` names another function.
+    let spelled = test.calls.iter().any(|call| {
+        call.name == entry.name
+            && (test.start_line..=test.end_line).contains(&call.line)
+            && super::helper_transfer::call_spells_type_path(&call.text, &entry.name, &self_type)
+            && super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
+    });
+    spelled
+        && identity.binds_assoc_entry_type(test, index, &entry.name)
+        && !impl_identity_is_shadowed(
+            test,
+            entry,
+            &self_type,
+            index
+                .files()
+                .get(&test.file)
+                .map(|facts| facts.data().source.as_ref()),
+            index,
+        )
+}
+
 /// #16976: every call line of the test that names `entry` has its receivers
 /// typed as the entry's impl type by [`super::helper_transfer::receivers_are_entry_type`],
 /// and at least one such line exists.
@@ -10680,6 +10832,10 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
     }
 }
 
+/// How far [`primitive_name_in_type_position`] looks back for a `//` on the
+/// name's line (#20012).
+const LINE_COMMENT_LOOKBACK: usize = 1024;
+
 /// Whether an unqualified primitive-type spelling (`f32`) whose preceding
 /// text ends at `before` (whitespace skipped) and which ends at `after`
 /// stands where only a type can: a return type (`-> f32`), a cast target
@@ -10722,11 +10878,20 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
     if next_at.is_some_and(|at| matches!(bytes.get(at..at + 2), Some(b"/*" | b"//"))) {
         return false;
     }
-    let head_line = head
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |newline| newline + 1);
-    if head[head_line..].windows(2).any(|pair| pair == b"//") {
+    // Look back over the name's own line for a `//`, at most
+    // `LINE_COMMENT_LOOKBACK` bytes: an unbounded scan made a one-line file
+    // quadratic in its length (#20012). A line longer than that keeps the
+    // naming, as a comment would.
+    let window_start = before
+        .min(bytes.len())
+        .saturating_sub(LINE_COMMENT_LOOKBACK);
+    let window = &head[window_start..];
+    let line_start = window.iter().rposition(|byte| *byte == b'\n');
+    if line_start.is_none() && window_start > 0 {
+        return false;
+    }
+    let line = &window[line_start.map_or(0, |newline| newline + 1)..];
+    if line.windows(2).any(|pair| pair == b"//") {
         return false;
     }
     // `f32::` reads as a path through the type only when a plain segment
