@@ -1699,7 +1699,14 @@ values defined in RIPR-SPEC-0026:
   not records of their own, and a decorator deleted together with its `def`
   belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
-  observed at the related-test call site)
+  observed at the related-test call site). A related test whose every mock
+  site is a single-line literal dotted target sharing no segment with the
+  owner's file's identifiers, callees, imports, re-exporting modules or
+  module stem is not this limit for that owner (#9098): the substitution
+  cannot stand in for the owner. Non-literal or concatenated targets,
+  `patch.dict`, `patch.multiple`, `monkeypatch.setitem`/`delattr`, a patch
+  decorator and an unread owner stay this limit; a patched name reached
+  only through another file's code remains a residual blind spot
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed
   owner only through an `assert_*(...)` helper body the adapter does not
   inspect; a same-file helper that is only `assert` statements, called with

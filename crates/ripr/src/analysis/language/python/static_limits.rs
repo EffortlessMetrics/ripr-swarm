@@ -24,6 +24,7 @@ use super::related_tests::{
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
+use super::unrelated_patch::unrelated_literal_patch;
 use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
@@ -365,6 +366,9 @@ pub(super) fn static_limit_for_focused_change(
                 old_line_text,
                 line_text,
             ) => {}
+            // A patch of a name the owner cannot reach substitutes
+            // nothing the test pins for this owner (#9098).
+            None if unrelated_literal_patch(candidate.test, owner, owner_source) => {}
             None => mocked = true,
         }
     }

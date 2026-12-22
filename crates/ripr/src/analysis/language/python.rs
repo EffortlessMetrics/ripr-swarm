@@ -499,6 +499,7 @@ mod module_callees;
 mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
+mod unrelated_patch;
 mod string_transform;
 mod term_activation;
 mod test_activation;
