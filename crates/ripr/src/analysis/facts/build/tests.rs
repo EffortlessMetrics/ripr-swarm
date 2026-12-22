@@ -85,11 +85,12 @@ fn macro_owned_crates_add_indexed_workspace_members_only() -> Result<(), Box<dyn
     // The root is a virtual manifest: no package names of its own.
     assert!(index.package_names.is_empty());
     let owned = index.macro_scope_crates();
-    for name in ["regex_syntax", "regex-syntax", "grep_cli", "grep_cli_lib"] {
+    for name in ["regex_syntax", "regex-syntax", "grep_cli_lib"] {
         assert!(owned.contains(name), "{name}: {owned:?}");
     }
-    // Not indexed, or excluded: its macros were not scanned.
-    for name in ["unindexed", "skip"] {
+    // Not indexed, or excluded: its macros were not scanned. A renamed
+    // library's package name is no crate name of it (#20017).
+    for name in ["unindexed", "skip", "grep_cli", "grep-cli"] {
         assert!(!owned.contains(name), "{name}: {owned:?}");
     }
     fs::remove_dir_all(&root)?;
