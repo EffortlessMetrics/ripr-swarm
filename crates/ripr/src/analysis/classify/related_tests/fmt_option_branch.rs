@@ -129,7 +129,7 @@ fn option_line_flags(body: &str) -> Vec<bool> {
         let has_code = !line.trim().is_empty();
         let inside = regions
             .iter()
-            .any(|(open, close)| start > *open && end <= *close);
+            .any(|(open, close)| start > *open && end < *close);
         flags.push(has_code && inside);
         start = end + 1;
     }
