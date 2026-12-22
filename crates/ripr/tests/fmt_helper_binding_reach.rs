@@ -439,6 +439,94 @@ fn a_root_that_exports_a_foreign_type_of_the_name_is_refused() -> Result<(), Str
     )
 }
 
+/// The pinned-output route never reads a helper-built receiver: the same
+/// assertion over a struct literal confirms the changed literal, over a helper
+/// value it only relates the test.
+#[test]
+fn a_helper_built_receiver_pins_no_display_string() -> Result<(), String> {
+    let classes = |body: &str| -> Result<(Vec<ExposureClass>, bool), String> {
+        let files = Files::with_test(body).edit(
+            "src/lib.rs",
+            "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
+            "        write!(formatter, \"v{}\", self.major)\n",
+        )?;
+        let repo = TempRepo::create(&files.0)?;
+        let line = files.0[1]
+            .1
+            .lines()
+            .position(|line| line.contains("write!(formatter"))
+            .map(|index| index + 1)
+            .ok_or("premise: the write line")?;
+        let diff = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -{line},1 +{line},1 @@
+-        write!(formatter, \"{{}}\", self.major)
++        write!(formatter, \"v{{}}\", self.major)
+"
+        );
+        std::fs::write(repo.root.join("diff.patch"), diff)
+            .map_err(|error| format!("write diff failed: {error}"))?;
+        let findings = TempRepo {
+            root: repo.root.clone(),
+            changed_line: line,
+        }
+        .findings()?;
+        let related = findings
+            .iter()
+            .flat_map(|finding| &finding.related_tests)
+            .any(|test| test.name == TEST_NAME);
+        Ok((
+            findings
+                .iter()
+                .map(|finding| finding.class.clone())
+                .collect(),
+            related,
+        ))
+    };
+    let (literal, related) = classes(
+        "use semver_mirror::Version;
+
+#[test]
+fn test_format() {
+    assert_eq!(Version { major: 1 }.to_string(), \"v1\");
+}
+",
+    )?;
+    assert!(related);
+    assert!(
+        literal.contains(&ExposureClass::Exposed),
+        "premise: a struct literal receiver pins the output: {literal:?}"
+    );
+    let (helper, related) = classes(
+        "#[test]
+fn test_format() {
+    assert_eq!(version(\"1\").to_string(), \"v1\");
+}
+",
+    )?;
+    assert!(related);
+    assert!(
+        !helper.contains(&ExposureClass::Exposed),
+        "a helper-built receiver pins nothing: {helper:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cfg_gated_type_declaration_is_refused() -> Result<(), String> {
+    assert_refused(
+        Files::bound(),
+        Files::bound().edit(
+            "src/lib.rs",
+            "pub struct Version {",
+            "#[cfg(unix)]\npub struct Version {",
+        ),
+    )
+}
+
 /// The type lives in a library module the root re-exports.
 #[test]
 fn a_reexported_module_type_is_the_owner_type() -> Result<(), String> {

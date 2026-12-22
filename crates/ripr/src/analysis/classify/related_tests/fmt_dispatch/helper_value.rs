@@ -19,25 +19,12 @@ use ra_ap_syntax::{
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// Built-in attributes that leave a helper's signature and result alone.
-const PLAIN_ATTRIBUTES: &[&str] = &[
-    "allow",
-    "deny",
-    "doc",
-    "expect",
-    "inline",
-    "must_use",
-    "track_caller",
-    "warn",
-];
-
 /// Facts about the helpers that hold for every test of one owner.
 #[derive(Debug)]
 pub(super) struct Candidates {
     /// Functions under a `tests/` directory whose declared return type spells
     /// the self type, by index position, with how they spell it.
     helpers: Vec<(usize, Spelling)>,
-    self_type: String,
     owner_file: PathBuf,
     /// The owner package's `src/lib.rs`, only when it names the self type.
     library_root: Option<PathBuf>,
@@ -79,7 +66,6 @@ impl Candidates {
             .flatten();
         Self {
             helpers,
-            self_type: self_type.to_string(),
             owner_file: owner.file.clone(),
             library_root,
         }
@@ -138,7 +124,6 @@ impl Candidates {
                 .import_names_are_plain(&self.owner_file, &names)
             && index.files().get(&test.file).is_some_and(|facts| {
                 !super::super::test_file_declares_item_named(&facts.source, krate)
-                    && !super::super::test_file_declares_item_named(&facts.source, &self.self_type)
             })
     }
 }
@@ -163,13 +148,8 @@ fn returned(index: &RustIndex, function: &FunctionSummary, self_type: &str) -> O
     let (Some(item), None) = (named.next(), named.next()) else {
         return None;
     };
-    let plain_attributes = item.attrs().all(|attr| {
-        attr.path().is_some_and(|path| {
-            PLAIN_ATTRIBUTES.contains(&path.syntax().text().to_string().as_str())
-        })
-    });
-    if !plain_attributes
-        || item.generic_param_list().is_some()
+    // Attributes are the module-helper reading's to judge.
+    if item.generic_param_list().is_some()
         || item.where_clause().is_some()
         || item.async_token().is_some()
         || item.const_token().is_some()
@@ -273,6 +253,14 @@ fn library_root_naming(index: &RustIndex, owner: &FunctionSummary, name: &str) -
     let declares = |source: &str| {
         crate::analysis::syntax::parse_clean_source_file(source).is_some_and(|parse| {
             parse.tree().items().any(|item| {
+                // A `cfg`-gated declaration may not be the type the root
+                // names in the test build.
+                if item
+                    .attrs()
+                    .any(|attr| attr.syntax().text().to_string().contains("cfg"))
+                {
+                    return false;
+                }
                 let declared = match item {
                     ast::Item::Struct(item) => item.name(),
                     ast::Item::Enum(item) => item.name(),

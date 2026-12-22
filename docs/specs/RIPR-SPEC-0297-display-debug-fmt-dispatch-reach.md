@@ -65,7 +65,9 @@ link is established from syntax:
    `Debug`), or `.to_string()` is called for `Display` when no indexed
    `to_string` belongs to an impl of the type.
 4. The placeholders account for every positional argument and every named
-   argument exactly; width/precision arguments (`$`, `*`) refuse.
+   argument exactly; width/precision arguments (`$`, `*`) refuse. A
+   character followed by an alignment marker is the fill, not an argument
+   (`{:*^20}`).
 5. The argument is built as the type by a struct literal, tuple struct, enum
    variant, the bare type name, or a `let` initialized that way or annotated
    with the type. Associated consts and factory functions are not typed,
@@ -88,6 +90,48 @@ link is established from syntax:
 
 Existing shadow checks for the owner's type and trait still apply. Derived
 `Debug` has no indexed `fmt` owner and is out of scope.
+
+### A value built by a test-side helper (#5334)
+
+`let version = version("1.2"); format!("{}", version)` types its value through
+a helper of the test crate (`tests/util/mod.rs`, `fn version(text: &str) ->
+Version`). An expression, or an unannotated `let` initializer, that is exactly
+one bare call `helper(..)` is the owner's self type only when all of these hold:
+
+- The call means that `fn` by the module-helper reading: a top-level, visible,
+  `cfg`-free free function of the one module file the integration-test root
+  mounts with `mod m;` and imports with its only glob `use crate::m::*;`,
+  called directly by the test, with no other function of the name in the
+  workspace. No pattern, closure, nested item or import of the test binds the
+  name anywhere a call of it is in scope; `let version = version(..)` binds
+  after its own call.
+- The helper takes no generic parameters or `where` clause, is not `async`,
+  `const`, `unsafe` or `extern`, and declares exactly `T` or `krate::T` as its
+  return type.
+- A bare `T` is bound by the one import of the name in the helper's file, a
+  top-level, attribute-free, unrenamed `use krate::T;`. The helper's file holds
+  no glob, no item named `T`, nothing that rebinds `krate`, no macro definition
+  or item-position macro call and no `extern crate`.
+- `krate` is the name the test imports the library of the owner's package by,
+  that manifest leaves it unambiguous (no `[lib] name` apart from the package
+  name, no dependency key equal to it), the test is in the owner's package, and
+  that package's `src/lib.rs` declares `T` at top level without `cfg`, or
+  re-exports it by one unrenamed `pub use` of the module that declares it.
+
+A `let` initialized by such a call keeps the binding typed when the only extra
+occurrence of its name is that callee (`let version = version("1.2");`). The
+other guards of this spec are unchanged.
+
+This route is reach only. The pinned-output route below never reads a
+helper-built receiver, so it adds no observation and no class.
+
+Named limits (each leaves the test unrelated): a helper declared in the test
+file itself; a helper returning a wrapper the test unwraps, or a call followed
+by anything (`?`, `.unwrap()`, a field or method); a path-qualified or
+turbofish call; a `use krate::module::T;` or renamed import; a type declared
+in an inline module, a custom `[lib] path` root, or a root with a glob
+`pub use` beside a module declaration; a test in another package than the
+owner; the production-caller hop (#18342).
 
 ### Pinned Display output (#9608)
 
@@ -297,6 +341,9 @@ relates in either package.
   inside its acceptable set).
 - `fixtures/rust-verdict-corpus` case `idiom-display-string-pin` (runtime
   truth `discriminated`, verdict `credited`).
+- `crates/ripr/tests/fmt_helper_binding_reach.rs`: public-API controls for the
+  helper-built value (let binding, `to_string()`, format argument), its
+  refusals and the absent display-string pin.
 
 ## Implementation Mapping
 
@@ -319,6 +366,9 @@ relates in either package.
   witness.
 - `crates/ripr/src/analysis/classify/reveal.rs`: a `fmt` owner skips the
   same-name import defeat.
+- `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/helper_value.rs`:
+  the declared return type and import identity of a test-side helper, over
+  `related_tests/module_helper.rs` for which `fn` a bare call means.
 
 ## Metrics
 
