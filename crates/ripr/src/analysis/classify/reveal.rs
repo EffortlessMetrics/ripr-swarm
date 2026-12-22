@@ -4766,17 +4766,21 @@ fn analyze_related_assertions(
     // The paired old line must itself be an exact construction of the SAME
     // enum with a DIFFERENT variant. Whether a test's input reaches the
     // changed line is decided per test (`removed_exit_entered`).
-    let removed_variant_exit = matches!(probe.family, ProbeFamily::ErrorPath)
-        .then(|| {
-            let qualifier = error_construction_qualifier.as_deref()?;
-            let variant = error_construction_variant.as_deref()?;
-            let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
-            let mut segments = removed.rsplit("::");
-            let removed_variant = segments.next()?;
-            (segments.next()? == qualifier && removed_variant != variant)
-                .then(|| (qualifier.to_string(), removed_variant.to_string()))
-        })
-        .flatten();
+    // #20036: the same line's `return_value` probe reads the same swap.
+    let removed_variant_exit = matches!(
+        probe.family,
+        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+    )
+    .then(|| {
+        let qualifier = error_construction_qualifier.as_deref()?;
+        let variant = error_construction_variant.as_deref()?;
+        let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
+        let mut segments = removed.rsplit("::");
+        let removed_variant = segments.next()?;
+        (segments.next()? == qualifier && removed_variant != variant)
+            .then(|| (qualifier.to_string(), removed_variant.to_string()))
+    })
+    .flatten();
     let removed_variant_exit_payload = removed_variant_exit
         .as_ref()
         .zip(probe.before.as_deref())
@@ -8262,7 +8266,15 @@ fn assertion_matches_probe_detail_with_literals(
         if matches!(family, ProbeFamily::ErrorPath) {
             return (variant_matches, variant_confirms);
         }
-        return (token_match || effect_literal_match, variant_confirms);
+        // #20036: a removed-variant pin at a swapped exit names no token of
+        // the new construction, so it matches the same line's `return_value`
+        // probe only through the selection the `error_path` probe reads.
+        let removed_exit_pin =
+            removed_variant_selected && matches!(family, ProbeFamily::ReturnValue);
+        return (
+            token_match || effect_literal_match || removed_exit_pin,
+            variant_confirms,
+        );
     }
     let family_match = oracle_matches_family(family, assertion);
     let matched = token_match

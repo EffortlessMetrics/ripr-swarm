@@ -110,6 +110,13 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown, which keeps every consumer closed.
     #[serde(default)]
     pub(in crate::analysis::language::python) dunder_entries: Vec<String>,
+    /// A workspace module in this owner's import closure replaces the
+    /// method under a run-time name or through a class alias, so a test
+    /// that constructs the class cannot observe the changed method
+    /// (`bool_oracle::method`, #19982). Filled after extraction; `false`
+    /// when unknown, which keeps the repair card.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) repair_blocked_by_runtime_rewrite: bool,
     /// For a method owner in a changed file: its method, its class export or
     /// a dunder is replaced by an attribute write, or may be by a dynamic
     /// writer, in its own module or a package `__init__.py` above it
