@@ -6007,13 +6007,13 @@ fn constructed_receiver_declaration(
 /// arguments, optionally awaited, parenthesized, non-null asserted or cast),
 /// or a conditional or logical expression with such an arm (`cond ? fake :
 /// new C()`, `x ?? new C()`), so the declared name can hold the `C` instance.
-/// A construction passed to another call (`store.add(new C())`) or a call
-/// chained on it (`new C().build()`) binds whatever that call returns, which
-/// is no evidence of the class (#18620). Arguments continued on a later line
-/// are still the construction: the statement split only sees this line's
-/// text. That same split still credits a call chained after a later-line
-/// close or after an object-literal argument (`new C({ a: 1 }).build()`), as
-/// before.
+/// A construction passed to another call (`store.add(new C())`) binds whatever
+/// that call returns, which is no evidence of the class (#18620). A call
+/// chained on the construction (`new C().with(3)`) runs a method of `C`, which
+/// often returns the instance, so the name stays a possible receiver; a
+/// property read off it (`new C().child`) does not. Arguments continued on a
+/// later line are still the construction: the statement split only sees this
+/// line's text.
 fn initializer_is_direct_construction(initializer: &str, constructor_name: &str) -> bool {
     top_level_alternatives(initializer)
         .into_iter()
@@ -6073,8 +6073,7 @@ fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool
                 .map_or((inner, ""), |close| (&inner[..close], &inner[close + 1..]));
             // A parenthesized conditional or logical expression holds
             // several arms (`(flag ? fake : new C())`); judge each of them.
-            // A call chained on the group (`(flag ? new C() : fake).build()`)
-            // binds what that call returns, whichever arm ran.
+            // The text after the group is judged like the text after `new C()`.
             if top_level_alternatives(group).len() > 1 {
                 return tail_keeps_constructed_value(tail)
                     && initializer_is_direct_construction(group, constructor_name);
@@ -6110,13 +6109,15 @@ fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool
 
 /// Whether the text after a construction, or after the group holding it,
 /// leaves that value as the initializer: closing parentheses, a non-null
-/// assertion, a cast, or the end of the declarator.
+/// assertion, a cast, the end of the declarator, or a chained method call,
+/// which may return the instance.
 fn tail_keeps_constructed_value(tail: &str) -> bool {
     let tail = tail.trim_start_matches(|ch: char| ch == ')' || ch == '!' || ch.is_whitespace());
     tail.is_empty()
         || tail.starts_with(',')
         || tail.starts_with("as ")
         || tail.starts_with("satisfies ")
+        || (tail.starts_with(['.', '?']) && tail.contains('('))
 }
 
 /// `true` when the body calls `method_name` directly on a freshly constructed

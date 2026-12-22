@@ -27,8 +27,7 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
     fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-const OWNER_NEW: &str =
-    "export class Owner {\n  onFirstSubscriber(): number {\n    return 18;\n  }\n}\n";
+const OWNER_NEW: &str = "export class Owner {\n  onFirstSubscriber(): number {\n    return 18;\n  }\n  ready(): this {\n    return this;\n  }\n}\n";
 
 impl Workspace {
     fn new(import: &str, receiver: &str) -> Result<Self, String> {
@@ -65,7 +64,7 @@ impl Workspace {
         write_file(
             root,
             "change.diff",
-            "diff --git a/src/owner.ts b/src/owner.ts\n--- a/src/owner.ts\n+++ b/src/owner.ts\n@@ -1,5 +1,5 @@\n export class Owner {\n   onFirstSubscriber(): number {\n-    return 17;\n+    return 18;\n   }\n }\n",
+            "diff --git a/src/owner.ts b/src/owner.ts\n--- a/src/owner.ts\n+++ b/src/owner.ts\n@@ -1,4 +1,4 @@\n export class Owner {\n   onFirstSubscriber(): number {\n-    return 17;\n+    return 18;\n   }\n",
         )?;
         Ok(workspace)
     }
@@ -134,6 +133,8 @@ fn a_direct_construction_still_exposes_the_owner() -> Result<(), String> {
         (NAMED, "new Owner()"),
         (NAMED, "new Owner(store.add(new Other()))"),
         (NAMESPACE, "new owners.Owner()"),
+        // A chained method that returns the instance.
+        (NAMED, "new Owner().ready()"),
     ] {
         let finding = Workspace::new(import, receiver)?.finding()?;
         assert_eq!(

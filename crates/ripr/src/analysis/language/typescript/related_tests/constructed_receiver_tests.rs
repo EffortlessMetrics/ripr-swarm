@@ -22,7 +22,11 @@ fn declarations_after_statement_boundaries_bind_receivers() {
         // #18620: only the construction itself binds the instance.
         ("const c = store.add(new Clamp(0, 10));", false),
         ("const c = wrap(new Clamp({ min: 0 }));", false),
-        ("const c = new Clamp(0, 10).build();", false),
+        // A chained method may return the instance; a property read does not.
+        ("const c = new Clamp(0, 10).with(3);", true),
+        ("const c = new Clamp(0, 10)?.with(3);", true),
+        ("const c = new Clamp(0, 10).child;", false),
+        ("const c = wrap(new Clamp(0, 10).with(3));", false),
         ("const c = wrap(new Clamp(0, 10)) || fallback;", false),
         (
             "const c = flag ? store.add(new Clamp(0, 10)) : other;",
@@ -35,14 +39,8 @@ fn declarations_after_statement_boundaries_bind_receivers() {
         ("const c = a?.b ? new Clamp(0, 10) : fake;", true),
         ("const c = (flag ? fake : new Clamp(0, 10));", true),
         ("const c = (cached ?? new Clamp(0, 10));", true),
-        ("const c = (flag ? fake : new Clamp(0, 10)).build();", false),
-        ("const c = (flag ? new Clamp(0, 10) : fake).build();", false),
-        ("const c = (new Clamp(0, 10) ?? fake).build();", false),
-        ("const c = (new Clamp(0, 10) || fake).build();", false),
-        (
-            "const c = ((flag ? new Clamp(0, 10) : fake)).build();",
-            false,
-        ),
+        ("const c = (flag ? new Clamp(0, 10) : fake).with(3);", true),
+        ("const c = (flag ? new Clamp(0, 10) : fake).child;", false),
         ("const c = (flag ? new Clamp(0, 10) : fake);", true),
         ("const c = (flag ? new Clamp(0, 10) : fake) as Clamp;", true),
         ("const c = (flag ? new Clamp(0, 10) : fake)!;", true),
