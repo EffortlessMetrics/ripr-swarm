@@ -12,7 +12,7 @@ Spec: RIPR-SPEC-0238
 
 ## Then
 
-The finding is `static_unknown` with `decorator_indirection`: a skip raised by a fixture the test runs under controls the test the way a skip mark does (rule 24, #17964).
+The finding is `static_unknown` with `test_activation_unresolved`: a skip raised by a fixture the test runs under controls the test the way a skip mark does (rule 24, #17964).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):

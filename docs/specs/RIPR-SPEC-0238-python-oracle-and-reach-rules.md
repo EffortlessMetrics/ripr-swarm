@@ -2406,7 +2406,7 @@ mutant calibrates the rule; ripr reports only the static shape.
     that body, before any `yield`, calls `pytest.skip(...)`,
     `self.skipTest(...)` or `pytest.importorskip(...)` of a module that is
     not always present. The finding is `static_unknown` with
-    `decorator_indirection`. A skip under an `if`, in a `try` or in a helper
+    `test_activation_unresolved`. A skip under an `if`, in a `try` or in a helper
     the setup code calls, a hook inherited from a base class, and a fixture
     the test does not run under control nothing.
 

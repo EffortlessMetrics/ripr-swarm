@@ -292,7 +292,7 @@ fn assert_setup_skip(files: &[(&str, &str)], case: &str) -> Result<(), String> {
     let finding = classify_price(files)?;
     assert_eq!(
         finding.static_limit_kind,
-        Some(StaticLimitKind::DecoratorIndirection),
+        Some(StaticLimitKind::TestActivationUnresolved),
         "{case}: {:?}",
         finding.evidence
     );
