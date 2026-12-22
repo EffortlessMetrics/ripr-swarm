@@ -347,12 +347,20 @@ pub(crate) fn python_static_limit_guidance(
         PYTHON_CASE_ID_LIMIT,
         PYTHON_PYTEST_COLLECTION_LIMIT,
         PYTHON_ENCLOSING_FACTORY_LIMIT,
-        PYTHON_MODEL_VALIDATOR_LIMIT,
-        PYTHON_REQUEST_GUARD_LIMIT,
-        PYTHON_REQUEST_EXEMPTION_LIMIT,
     ]
     .into_iter()
     .find(|(cause, _)| missing.iter().any(|line| line.starts_with(cause)))
+    .or_else(|| {
+        // A decorator's own cause follows the generic decorator sentence on
+        // the same line, so it is read anywhere in the line (#18099).
+        [
+            PYTHON_MODEL_VALIDATOR_LIMIT,
+            PYTHON_REQUEST_GUARD_LIMIT,
+            PYTHON_REQUEST_EXEMPTION_LIMIT,
+        ]
+        .into_iter()
+        .find(|(cause, _)| missing.iter().any(|line| line.contains(cause)))
+    })
 }
 
 /// Advice shared by the TypeScript classifier and its preview card.
