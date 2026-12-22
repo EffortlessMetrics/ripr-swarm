@@ -71,10 +71,17 @@ fn evidence_summary(missing: usize) -> TestEvidenceSummary {
 }
 
 fn authoritative_production(missing: usize) -> ProductionRiprAnalysisResult {
+    authoritative_production_with_status(ExposureClass::Exposed, missing)
+}
+
+fn authoritative_production_with_status(
+    native_status: ExposureClass,
+    missing: usize,
+) -> ProductionRiprAnalysisResult {
     ProductionRiprAnalysisResult {
         bindings: bindings(),
         disposition: ProductionRiprAnalysisDisposition::Authoritative {
-            native_status: ExposureClass::Exposed,
+            native_status,
             evidence: evidence_summary(missing),
             analyzed_subject_count: 1,
             truncated: false,
@@ -220,6 +227,62 @@ fn disclosed_production_partial_preserves_diagnostics() -> Result<(), String> {
     receipt
         .validate()
         .map_err(|error| format!("expected validated partial receipt, got {error}"))
+}
+
+#[test]
+fn native_exposure_status_maps_fail_closed_result_class() -> Result<(), String> {
+    for native_status in ExposureClass::ALL {
+        let status = native_status.clone();
+        let receipt = project(
+            request(),
+            authoritative_production_with_status(status.clone(), 0),
+        )
+        .map_err(|error| format!("projection failed for {status:?}: {error}"))?;
+        match status {
+            ExposureClass::Exposed => {
+                assert_eq!(receipt.result_class, RiprProviderResultClassV1::Completed);
+                assert_eq!(receipt.native_status, Some(ExposureClass::Exposed));
+                assert!(receipt.analysis_complete);
+            }
+            ExposureClass::WeaklyExposed
+            | ExposureClass::ReachableUnrevealed
+            | ExposureClass::NoStaticPath => {
+                assert_eq!(receipt.result_class, RiprProviderResultClassV1::Findings);
+                assert_eq!(receipt.native_status, Some(status.clone()));
+                assert!(receipt.analysis_complete);
+            }
+            ExposureClass::InfectionUnknown
+            | ExposureClass::PropagationUnknown
+            | ExposureClass::StaticUnknown => {
+                assert_eq!(receipt.result_class, RiprProviderResultClassV1::NotProven);
+                assert!(receipt.native_status.is_none());
+                assert!(!receipt.analysis_complete);
+                assert!(receipt.summary.is_none());
+                assert!(
+                    receipt.diagnostics.iter().any(|diag| {
+                        diag.code == "native_exposure_not_proven"
+                            && diag.message.contains(status.as_str())
+                    }),
+                    "expected diagnostic naming {status:?}, got {receipt:?}"
+                );
+            }
+        }
+        receipt
+            .validate()
+            .map_err(|error| format!("expected validated receipt for {status:?}, got {error}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn exposed_with_missing_discriminators_is_findings_not_completed() -> Result<(), String> {
+    let receipt = project(request(), authoritative_production(1))
+        .map_err(|error| format!("projection failed: {error}"))?;
+    assert_eq!(receipt.result_class, RiprProviderResultClassV1::Findings);
+    assert_eq!(receipt.native_status, Some(ExposureClass::Exposed));
+    receipt
+        .validate()
+        .map_err(|error| format!("expected validated receipt, got {error}"))
 }
 
 #[test]

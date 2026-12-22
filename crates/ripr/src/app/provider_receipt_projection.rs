@@ -186,11 +186,21 @@ pub fn project_production_ripr_analysis_receipt(
                     false,
                 ));
             }
-            let result_class = if evidence.missing_discriminator_count > 0 {
-                RiprProviderResultClassV1::Findings
-            } else {
-                RiprProviderResultClassV1::Completed
-            };
+            let (result_class, diagnostics) = map_authoritative_result_class(
+                &native_status,
+                evidence.missing_discriminator_count,
+            );
+            if result_class == RiprProviderResultClassV1::NotProven {
+                return finish(build_disclosed_receipt(
+                    request,
+                    provider_version,
+                    binary_digest,
+                    result_class,
+                    diagnostics,
+                    Vec::new(),
+                    false,
+                ));
+            }
             build_authoritative_receipt(
                 request,
                 provider_version,
@@ -218,6 +228,45 @@ pub fn project_production_ripr_analysis_receipt(
     };
 
     finish(receipt)
+}
+
+/// Map native exposure plus discriminator gaps into a provider result class.
+/// Unknown infection/propagation/static judgments must not surface as `Completed`.
+fn map_authoritative_result_class(
+    native_status: &ExposureClass,
+    missing_discriminator_count: usize,
+) -> (RiprProviderResultClassV1, Vec<RiprProviderDiagnosticV1>) {
+    use ExposureClass::{
+        Exposed, InfectionUnknown, NoStaticPath, PropagationUnknown, ReachableUnrevealed,
+        StaticUnknown, WeaklyExposed,
+    };
+    match *native_status {
+        Exposed if missing_discriminator_count > 0 => {
+            (RiprProviderResultClassV1::Findings, Vec::new())
+        }
+        Exposed => (RiprProviderResultClassV1::Completed, Vec::new()),
+        WeaklyExposed | ReachableUnrevealed | NoStaticPath => {
+            (RiprProviderResultClassV1::Findings, Vec::new())
+        }
+        InfectionUnknown | PropagationUnknown | StaticUnknown => {
+            let status_token = native_status.as_str();
+            (
+                RiprProviderResultClassV1::NotProven,
+                vec![RiprProviderDiagnosticV1 {
+                    code: "native_exposure_not_proven".into(),
+                    message: format!(
+                        "native exposure status `{status_token}` is not a completed provider finding"
+                    ),
+                    source_path: None,
+                    start_line: None,
+                    start_column: None,
+                    next_action: Some(
+                        "treat the receipt as incomplete evidence, not a clean result".into(),
+                    ),
+                }],
+            )
+        }
+    }
 }
 
 fn finish(
