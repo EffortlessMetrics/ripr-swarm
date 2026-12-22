@@ -24,6 +24,8 @@ Linked issues:
 - #6675 (a binary bitwise `|` tail is unconditional; closures and `||` stay refused)
 - #7969 (a pure `&&`/`||` chain pins on a call that evaluates every operand)
 - #6692 (a hand-written `Clone` field pinned by `assert_eq!(recv.clone(), recv)` through derived equality)
+- #19467 (step 1: an inert nested `fn` in the test body does not refuse the
+  binding gate)
 - #6957 (the owner's own enclosing module is not a shadow: nested
   production declarations keep their pin)
 - #6950 (an out-of-line parent module declaring the receiver shadows it:
@@ -660,7 +662,18 @@ wrong credits.
    be a literal. A blind comparison, a value computed from the pointer, any
    mutation, shadow, capture or forwarding of the pointer, and a deferred
    assertion supply no pointer pin. A `fn(..)` type is not a nested function
-   declaration; actual nested `fn` items retain the existing refusal. Async,
+   declaration; actual nested `fn` items retain the existing refusal, except
+   an inert one (#19467): a plain `fn name() ..` at the start of a statement,
+   with a body and no parameters, qualifier, generics, raw name or attribute
+   other than `#[cfg(..)]`, whose
+   name occurs nowhere else in the test (never called, passed or shadowed),
+   whose text does not mention the name being read, and whose body binds
+   nothing and invokes no macro (no `let`, `const`, `static`, `for`, `match`,
+   `use` or item keyword, no closure bar, no match arrow, no `!`). A test
+   body with an `impl` or `trait` block, or with any non-ASCII character
+   outside comments and literals, keeps the refusal for every nested
+   `fn`, since such functions run without being named. A test with an inert
+   nested `fn` reads as the same test without it. Async,
    associated, iterator and macro-generated owner credit is outside this rule.
    For a masked integer-cast tail, the selected pointer call must itself pass
    one unsigned literal that sets every nonzero mask bit the cast keeps. The
