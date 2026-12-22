@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 use crate::analysis::new_test_target::{
     NewTestKind, NewTestProposalProvenance, NewTestTargetProposal,

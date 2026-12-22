@@ -59,6 +59,7 @@ fn write_pilot_repo_exposure_json(
     context: Option<&crate::agent::artifact::RepoExposureArtifactContext>,
     byte_bound: Option<&output::repo_exposure::RepoExposureByteBound>,
     evidence_limitations: &[crate::analysis_outcome::AnalysisLimitation],
+    config: &RiprConfig,
 ) -> Result<(), String> {
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, classified);
     let python_guidance =
@@ -75,6 +76,7 @@ fn write_pilot_repo_exposure_json(
                 generated_skip,
                 byte_bound,
                 evidence_limitations,
+                Some(config),
             ),
         );
     };
@@ -151,7 +153,41 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let mut options = parse_pilot_options(args)?;
+    run_pilot(parse_pilot_options(args)?, PilotOutput::Packet)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PilotOutput {
+    Packet,
+    Snapshot,
+}
+
+/// A canonical comparison consumes the exposure snapshot only. Keep temporary
+/// packet paths and next commands out of the user's terminal.
+pub(super) fn write_canonical_snapshot(root: &Path, out: &Path) -> Result<(), String> {
+    let options = PilotOptions {
+        root: root.to_owned(),
+        root_explicit: true,
+        // The snapshot is repo-wide exposure at a pinned commit; no
+        // `--base` keeps pilot's default-branch detection (#17423).
+        base: None,
+        out_dir: out.to_owned(),
+        out_explicit: true,
+        mode: Mode::Ready,
+        explicit: CheckInputExplicit {
+            mode: true,
+            ..Default::default()
+        },
+        max_seams: 2000,
+        timeout_ms: 120_000,
+        timeout_explicit: true,
+        quiet: true,
+        format: PilotStdoutFormat::Human,
+    };
+    run_pilot(options, PilotOutput::Snapshot)
+}
+
+fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), String> {
     // #8767: same implicit root `ripr check` uses; `--root .` opts out. The
     // default packet directory follows the resolved root.
     super::check::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
@@ -287,6 +323,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                portable_workspace_identity: None,
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,
@@ -314,6 +351,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     let PilotAnalysisResult::Complete((report, current_change, rescope_check, stage_times)) =
         analysis_result
     else {
+        if output == PilotOutput::Snapshot {
+            return Err(format!(
+                "canonical snapshot analysis timed out after {spent_timeout_ms} ms"
+            ));
+        }
         // #7425: a timeout overwrites only the two summaries. Remove leftover
         // repo-exposure and seam-packet files from an earlier complete run so
         // the packet directory does not present them as this run's outputs.
@@ -324,6 +366,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             options.format,
             output::pilot::PilotSummaryContext {
                 root: &input.root,
+                config: Some(&config),
                 mode: &input.mode,
                 config_path: config.source_path(),
                 max_seams: options.max_seams,
@@ -374,6 +417,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // the inventory limit is the outer bound.
     let mut classified = report.classified;
     let corpus_key = report.corpus_key;
+    let portable_workspace_identity = report.portable_workspace_identity;
     let analyzed_production_files = report.analyzed_production_files;
     let diff_bound_corpus = report.diff_bound_corpus;
     let mut inventory_limit_info = report.limit_info;
@@ -517,7 +561,12 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // The cut keeps the current change first, then the pilot ranking (#12152),
     // so the ranked list is only built when a byte budget applies.
     let ranked_for_byte_bound = if repo_exposure_byte_budget.is_some() {
-        output::pilot::top_actionable_seams(&classified, usize::MAX, Some(&current_change))
+        output::pilot::top_actionable_seams(
+            &classified,
+            usize::MAX,
+            Some(&current_change),
+            Some(&config),
+        )
     } else {
         Vec::new()
     };
@@ -526,6 +575,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         repo_exposure_byte_budget,
         |entry| current_change.keeps_past_budget(entry),
         &ranked_for_byte_bound,
+        Some(&config),
     );
     // The summary's disclosure counts from the outermost population: when
     // both caps fired, the pilot budget's total is the already-capped
@@ -546,8 +596,13 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         (None, Some(inventory), _) => Some(RepoExposureLimit::Inventory(inventory)),
         _ => None,
     };
-    let (causal_projection, causal_projection_warning) =
-        crate::app::causal_projection::CausalDeltaArtifact::load_optional(&input.root);
+    let (causal_projection, causal_projection_warning) = match output {
+        PilotOutput::Packet => crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+            &input.root,
+            crate::app::causal_projection::CausalDeltaSubject::checkout_head(&input.root).as_ref(),
+        ),
+        PilotOutput::Snapshot => (None, None),
+    };
     if let Some(warning) = causal_projection_warning {
         eprintln!("{}", terminal_safe(format!("ripr pilot: {warning}")));
     }
@@ -576,6 +631,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     timings.record("language_scan", scan_started, None);
     let context = output::pilot::PilotSummaryContext {
         root: &input.root,
+        config: Some(&config),
         mode: &input.mode,
         config_path: config.source_path(),
         max_seams: options.max_seams,
@@ -610,7 +666,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 None,
                 &config,
             )?
-            .with_rust_inventory(corpus_key.as_ref(), &analyzed_production_files),
+            .with_rust_inventory(
+                corpus_key.as_ref(),
+                portable_workspace_identity.as_deref(),
+                &analyzed_production_files,
+            ),
         )
     };
     let write_started = Instant::now();
@@ -623,7 +683,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         snapshot_context.as_ref(),
         repo_exposure_byte_bound.as_ref(),
         &inventory_evidence_limitations,
+        &config,
     )?;
+    if output == PilotOutput::Snapshot {
+        return Ok(());
+    }
     write_pilot_file(
         &artifacts.repo_exposure_md,
         output::repo_exposure::render_repo_exposure_md_with_limit(
@@ -647,6 +711,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             &declined_rust_files,
             packet_bound,
             &inventory_evidence_limitations,
+            Some(&config),
         ),
     )?;
 

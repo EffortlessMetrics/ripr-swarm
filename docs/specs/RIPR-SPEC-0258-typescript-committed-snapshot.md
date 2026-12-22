@@ -300,6 +300,13 @@ existing rules and limits.
   `module` (`const { exports: cfg } = module`) is the exported config; any
   other use of `module` that could carry the export elsewhere (a rest copy,
   an alias of `module`, a call argument) withholds credit too.
+  CommonJS top-level `this` also names the initial exports object. An
+  arrow inherits that receiver. Ordinary functions, class methods and
+  initializers bind their own `this`. Computed class keys use the enclosing
+  receiver. A preset write or a call receiving the CommonJS receiver
+  follows the same rule as `exports` (#19018).
+  A direct `eval(...)` call in a Jest config withholds credit too: its
+  string runs with the config's receiver and bindings and is not read.
   A spread on the root config object
   (`...require("./jest.base")`, `...baseConfig`) and a root key built from a
   variable (`[name]: ...`) refuse too, since the unread base may carry a
@@ -308,6 +315,10 @@ existing rules and limits.
   (`transform: { ...preset }`) are not root keys and keep the credit. A
   regex literal, a `function` keyword, a block arrow body, or a string or
   comment the scan cannot close refuses, since the root could hide behind it.
+  A CommonJS Jest config containing only function declarations and empty
+  statements leaves the initial export untouched. After export checks it
+  needs no root scan. Any call, assignment or export at the top level keeps
+  the root scan, including a function exported as a config factory.
 - Export admission (#9940) reads default exports, local default re-exports,
   TypeScript `export =`, and CommonJS `module.exports` / `exports.default`
   assignments (including literal bracket keys). It accepts a plain
@@ -363,12 +374,13 @@ existing rules and limits.
   checks are `lstat`-based and a junction may not read as a symlink there.
 - Configs reached through environment variables or `.yarnrc` indirection are
   not seen.
-- Configs above the analysis root are read from the working tree, including
-  in a committed-history run.
+- Configs above the analysis root are read from the working tree. Within the
+  same Git worktree, a committed-history run withholds credit if such a config
+  differs from `HEAD`, including a deleted config.
 - Scripts that call a shell script or Makefile, and configs reached
   through them, are not seen.
-- A committed-history run does not compare configs above the analysis root
-  with `HEAD`.
+- A parent config across a separate repository boundary has no revision in
+  the analyzed repository’s `HEAD`.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).

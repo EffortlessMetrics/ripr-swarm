@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 #[test]
 fn perl_facts_cache_dir_resolves_under_the_analyzed_root() {
     let root = Path::new("checkout");
