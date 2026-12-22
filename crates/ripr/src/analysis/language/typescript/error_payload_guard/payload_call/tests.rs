@@ -336,6 +336,62 @@ fn an_opaque_member_or_bind_callback_is_unresolved_not_a_confirmed_miss() {
 }
 
 #[test]
+fn a_reference_whose_name_starts_with_function_is_unresolved() {
+    let reach = |observed: &str| {
+        payload_call_reach_owner(
+            &test_with_body(&format!(
+                "parse('a/b')\nassert.throws({observed}, {{ message: 'x' }})"
+            )),
+            Some(observed),
+            "parse",
+            &[],
+        )
+    };
+    for observed in [
+        "functions.run",
+        "functionUnderTest()",
+        "functionRunner.bind(x)",
+        "function$.run",
+        "async_functions.run",
+        "pending.catch(functions.handle)",
+    ] {
+        assert!(matches!(reach(observed), Unresolved), "{observed}");
+    }
+    for observed in [
+        "function () { other() }",
+        "function(){ other() }",
+        "function* () { other() }",
+        "function*() { other() }",
+        "function named() { other() }",
+        "async function () { other() }",
+        "async  function() { other() }",
+        "async\nfunction () { other() }",
+        "async () => other()",
+    ] {
+        assert!(matches!(reach(observed), ConfirmedMiss), "{observed}");
+    }
+}
+
+#[test]
+fn a_local_bound_to_an_unread_reference_is_unresolved() {
+    let reach = |initializer: &str| {
+        payload_call_reach_owner(
+            &test_with_body(&format!(
+                "parse('a/b')\nconst bad = {initializer}\nassert.throws(bad, {{ message: 'x' }})"
+            )),
+            Some("bad"),
+            "parse",
+            &[],
+        )
+    };
+    for initializer in ["helpers.run", "functions.run", "other.bind(null, 'x')"] {
+        assert!(matches!(reach(initializer), Unresolved), "{initializer}");
+    }
+    assert!(matches!(reach("() => other()"), ConfirmedMiss));
+    assert!(matches!(reach("function () { other() }"), ConfirmedMiss));
+}
+
+#[test]
 fn a_masked_comment_does_not_make_the_callback_reach_the_owner() {
     assert!(matches!(
         payload_call_reach_owner(

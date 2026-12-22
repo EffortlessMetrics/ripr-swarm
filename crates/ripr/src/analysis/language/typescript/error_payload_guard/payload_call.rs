@@ -83,8 +83,10 @@ pub(crate) fn payload_call_reach_owner(
                 let masked_initializer = ts_mask_literals_and_comments(initializer);
                 if names_owner(&masked_initializer) {
                     PayloadCallReach::Reaches
-                } else {
+                } else if inline_callback_expression_masked(&masked_initializer).is_some() {
                     PayloadCallReach::ConfirmedMiss
+                } else {
+                    PayloadCallReach::Unresolved
                 }
             }
             None => PayloadCallReach::Unresolved,
@@ -134,14 +136,18 @@ fn peel_promise_handler_callback(masked_observed: &str) -> Option<&str> {
 /// `true` when `masked_observed` is an inline arrow or `function` expression.
 fn inspected_inline_callback_body(masked_observed: &str) -> bool {
     let trimmed = masked_observed.trim();
-    if trimmed.starts_with("function")
-        || trimmed.starts_with("async function")
-        || trimmed.starts_with("async\nfunction")
-        || trimmed.starts_with("async\tfunction")
-    {
-        return true;
-    }
-    arrow_expression_separator(trimmed).is_some()
+    let after_async = trimmed
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(trimmed, str::trim_start);
+    starts_with_function_keyword(after_async) || arrow_expression_separator(trimmed).is_some()
+}
+
+/// Whether `text` begins with the `function` keyword, not an identifier that
+/// only starts with those letters (`functions.run`, `functionRunner.bind(x)`).
+fn starts_with_function_keyword(text: &str) -> bool {
+    text.strip_prefix("function")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || matches!(c, '(' | '*')))
 }
 
 /// Byte offset of the first `=>` at bracket depth zero in `masked_observed`.
