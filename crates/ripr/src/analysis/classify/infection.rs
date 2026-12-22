@@ -685,7 +685,18 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
         related_tests,
         activation,
         unresolved_boundary,
-        OwnerInputs::default(),
+        OwnerInputs {
+            integer_names_rebound: false,
+            owner: None,
+            literal_length_boundary: None,
+            slice_counter_boundary: None,
+            unary_tail: None,
+            literal_condition: None,
+            owner_file_source: None,
+            receiver_discriminants: None,
+            receiver_constructors: None,
+            index: &crate::analysis::RustIndex::default(),
+        },
         true,
         InputAssertionRebinding::default(),
     )
@@ -703,7 +714,7 @@ pub(in crate::analysis) struct InputAssertionRebinding {
 
 /// The changed owner and the literal byte-length read of its boundary, which
 /// travel together: both come from the owner's own source.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(in crate::analysis) struct OwnerInputs<'a> {
     pub(in crate::analysis) integer_names_rebound: bool,
     pub(in crate::analysis) owner: Option<&'a FunctionSummary>,
@@ -725,6 +736,11 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// enum, when the owner casts its receiver and they are established.
     pub(in crate::analysis) receiver_discriminants:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverDiscriminants>,
+    /// #18865: the constructors of the owner's tuple-struct self type, when
+    /// the owner reads a receiver field and they are established.
+    pub(in crate::analysis) receiver_constructors:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
 }
 
 /// #17347: the owner's indexed file, read lazily. The index read is traced
@@ -1007,6 +1023,8 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         literal_condition,
         owner_file_source,
         receiver_discriminants,
+        receiver_constructors,
+        index,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1139,6 +1157,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     related_tests,
                     owner_has_other_callers,
                     assertion_rebinding.possible,
+                    index,
                 )
             } else if activation
                 .missing_discriminators
@@ -1370,12 +1389,16 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         && !assertion_rebinding.after_module_resolution
                 })
                 .and_then(|(owner, before)| {
-                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver_discriminants(
+                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver(
                         owner,
                         before,
                         &probe.expression,
                         related_tests,
-                        receiver_discriminants,
+                        crate::analysis::test_grip_evidence::ReceiverReadings {
+                            discriminants: receiver_discriminants,
+                            constructors: receiver_constructors,
+                        },
+                        !integer_names_rebound,
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer
@@ -1388,6 +1411,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             related_tests,
                             || file.source(),
                             file.changed_lines,
+                            !integer_names_rebound,
                         )
                     })
                 })
@@ -1440,6 +1464,22 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     Confidence::Medium,
                     "Every related test calls the owner with a literal zero for one factor of the changed product, so the product is zero whatever the other factor is; no test input shows how the factors combine",
                 )
+            } else if let Some(call) = owner
+                .filter(|_| {
+                    matches!(probe.family, ProbeFamily::ReturnValue) && !owner_has_other_callers
+                })
+                .and_then(|owner| super::every_owner_call_casts_an_argument(owner, related_tests))
+            {
+                // #19523: a cast argument's value is not resolved, so no
+                // related call is shown to reach the change; a cast row that
+                // never reaches the boundary must not read as activation.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Every call the related tests make to the owner passes a cast argument ripr does not resolve (for example `{call}`), so activation/infection is unknown"
+                    ),
+                )
             } else if let Some((owner, change)) = owner
                 .zip(unary_tail)
                 .filter(|_| matches!(probe.family, ProbeFamily::ReturnValue))
@@ -1450,6 +1490,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     related_tests,
                     owner_has_other_callers,
                     assertion_rebinding.possible,
+                    index,
                 )
             } else if let Some((before, after, kind)) = probe.before.as_deref().and_then(|before| {
                 // A match-arm probe carries only the arm head (`_ =>`) even
@@ -1464,6 +1505,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     kind,
                     related_tests,
                     owner_has_other_callers,
+                    index,
                 )
             } else {
                 StageEvidence::new(
@@ -1489,6 +1531,7 @@ fn unary_tail_infection(
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
     assertion_macros_rebound: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{
         RangeChangeVisibility, every_owner_call_separates, owner_change_visibility,
@@ -1515,6 +1558,7 @@ fn unary_tail_infection(
         &change.baseline,
         related_tests,
         owner_has_other_callers,
+        Some(index),
     ) {
         RangeChangeVisibility::ExactInputSeparates(call) => StageEvidence::new(
             StageState::Yes,
@@ -1542,6 +1586,7 @@ fn unary_tail_infection(
             &change.baseline,
             related_tests,
             owner_has_other_callers,
+            Some(index),
         ) {
             Some(call) => StageEvidence::new(
                 StageState::Yes,
@@ -1574,6 +1619,7 @@ fn literal_condition_infection(
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
     assertion_macros_rebound: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{
         RangeChangeVisibility, every_owner_call_separates, owner_change_visibility,
@@ -1592,6 +1638,7 @@ fn literal_condition_infection(
         &change.baseline,
         related_tests,
         owner_has_other_callers,
+        Some(index),
     ) {
         RangeChangeVisibility::ExactInputSeparates(call) => StageEvidence::new(
             StageState::Yes,
@@ -1619,6 +1666,7 @@ fn literal_condition_infection(
             &change.baseline,
             related_tests,
             owner_has_other_callers,
+            Some(index),
         ) {
             Some(call) => StageEvidence::new(
                 StageState::Yes,
@@ -1656,10 +1704,18 @@ fn range_bound_infection(
     kind: RangeConsumer,
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{RangeChangeVisibility, range_change_visibility};
     match owner.map(|owner| {
-        range_change_visibility(owner, before, after, related_tests, owner_has_other_callers)
+        range_change_visibility(
+            owner,
+            before,
+            after,
+            related_tests,
+            owner_has_other_callers,
+            Some(index),
+        )
     }) {
         Some(RangeChangeVisibility::ExactInputSeparates(call)) => StageEvidence::new(
             StageState::Yes,

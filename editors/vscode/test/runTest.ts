@@ -9,6 +9,16 @@ import { fullTitle, PACKAGED_REPAIR_START, REQUIRED_TITLE_SEPARATOR, requiredJou
 import { finalizeHostRun, resetHostLogDir, resolveUserDataDir } from './hostDiagnostics';
 import { REPAIR_START_OBSERVATION, type RepairStartRun, validateRepairStartObservation } from './repairStartObservation';
 
+// #19781: VS Code 1.151 starts a chat session in a fresh profile at window
+// start. Its chat input model is created while the tests request code
+// actions, and the renderer cancelled an explicit code-action request in that
+// window. ripr uses no chat or language-model API, so the isolated test
+// profiles turn the AI features off and keep the chat side bar closed.
+export const QUIET_EDITOR_SETTINGS = {
+  'chat.disableAIFeatures': true,
+  'workbench.secondarySideBar.defaultVisibility': 'hidden',
+} as const;
+
 export function runGit(workspacePath: string, args: string[]): string {
   return execFileSync('git', args, {
     cwd: workspacePath,
@@ -342,6 +352,7 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
           'ripr.seamDiagnostics': true,
           'ripr.diagnosticProfile': repairStart ? 'full' : 'actionable',
           'security.workspace.trust.enabled': workspaceTrustMode !== 'trusted',
+          ...QUIET_EDITOR_SETTINGS,
         }, null, 2)}\n`
       );
     }
@@ -413,6 +424,7 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
           // explicitly instead of inheriting the actionable UI default.
           'ripr.diagnosticProfile': 'full',
           'security.workspace.trust.enabled': false,
+          ...QUIET_EDITOR_SETTINGS,
         }, null, 2)}\n`);
       process.env.RIPR_TEST_MULTIROOT = '1';
       process.env.RIPR_TEST_GREP = '^Real multi-root server acceptance';

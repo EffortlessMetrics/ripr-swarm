@@ -30,7 +30,8 @@ use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::test_grip_evidence::{
-    RangeChangeVisibility, owner_change_visibility, same_wrapped_literal_count,
+    RangeChangeVisibility, ReceiverConstructors, owner_change_visibility_at_receiver,
+    same_wrapped_literal_count,
 };
 use crate::domain::{Confidence, Probe, ProbeFamily, StageEvidence, StageState};
 use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasAttrs};
@@ -72,8 +73,16 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         baseline,
         ..
     } = sole_replaced_line(owner, changed, line)?;
+    let constructors = receiver_constructors(owner, index);
     let agreement = if matches!(
-        owner_change_visibility(owner, &baseline, tests, false),
+        owner_change_visibility_at_receiver(
+            owner,
+            &baseline,
+            tests,
+            false,
+            constructors.as_ref(),
+            Some(index),
+        ),
         RangeChangeVisibility::EveryAssertedInputAgrees(_)
     ) {
         OwnerBaseline::AgreeingInputs(baseline)
@@ -178,6 +187,20 @@ fn scope_keeps_count_prelude(node: &SyntaxNode) -> bool {
     })
 }
 
+/// #18865: the constructors of the owner's self type that the fold may read a
+/// receiver through, when the owner's own file establishes them.
+fn receiver_constructors(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<ReceiverConstructors> {
+    // The index read is left alone unless the owner reads a receiver field.
+    if !owner.body.as_str().contains("self.") {
+        return None;
+    }
+    let file = index.files().get(&owner.file)?;
+    ReceiverConstructors::beside_owner(&file.source, owner)
+}
+
 /// The weak infection that replaces a credited one when every related test
 /// asserts the owner where both versions agree, or when the changed count
 /// itself operates on an identical primitive range.
@@ -195,7 +218,14 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         OwnerBaseline::EquivalentRangeCount => return None,
         OwnerBaseline::AgreeingInputs(baseline) => {
             let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
-                owner_change_visibility(owner, baseline, tests, owner_has_other_callers)
+                owner_change_visibility_at_receiver(
+                    owner,
+                    baseline,
+                    tests,
+                    owner_has_other_callers,
+                    receiver_constructors(owner, index).as_ref(),
+                    Some(index),
+                )
             else {
                 return None;
             };

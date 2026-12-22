@@ -459,7 +459,9 @@ fn opaque_reach_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<Stri
         .filter(|rest| rest.starts_with('`') && rest.contains(", which may lead to `"));
     let candidate = if let Some(rest) = transitive {
         format!("ripr found {rest}")
-    } else if let Some(test) = entry.evidence.related_tests.first() {
+    } else if let Some(test) =
+        crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence)
+    {
         format!(
             "a related test is `{}` ({}:{}), but ripr cannot show that it runs this code",
             test.test_name,
@@ -652,11 +654,8 @@ fn reaching_test_guidance(
     // branch (#11466 follow-up). Only a direct owner call counts there, since
     // activation is exactly what a weaker relation fails to establish.
     if entry.class == SeamGripClass::ActivationUnknown {
-        let test = entry
-            .evidence
-            .related_tests
-            .iter()
-            .find(|test| test.relation_reason == RelationReason::DirectOwnerCall)?;
+        let test = crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence)
+            .filter(|test| test.relation_reason == RelationReason::DirectOwnerCall)?;
         let file = root
             .source
             .and_then(|root| test.file.strip_prefix(root).ok())
@@ -678,11 +677,7 @@ fn reaching_test_guidance(
     }
     // Same pick as `RepairStartRefusal::related_test` (a direct owner call
     // first), so one refusal never names two different tests.
-    let related = &entry.evidence.related_tests;
-    let test = related
-        .iter()
-        .find(|test| test.relation_reason == RelationReason::DirectOwnerCall)
-        .or_else(|| related.first())?;
+    let test = crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence)?;
     if !matches!(
         test.relation_reason,
         RelationReason::DirectOwnerCall
@@ -733,11 +728,10 @@ fn owner_call_absent_guidance(
     {
         return None;
     }
-    let related = &entry.evidence.related_tests;
     // Same pick as `RepairStartRefusal::related_test` (no direct owner call
-    // exists here, so that is the first related test), so one refusal never
-    // names two different tests.
-    let test = related.first()?;
+    // exists here, so that is the first followable related test), so one
+    // refusal never names two different tests.
+    let test = crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence)?;
     let file = root
         .source
         .and_then(|root| test.file.strip_prefix(root).ok())
@@ -2311,9 +2305,60 @@ pub(crate) fn no_test_route_refusal(
     let family = crate::analysis::probe_family_for_seam_kind(entry.seam.kind());
     let selector = super::test_stub::stub_selector_args(Some(root), &entry.seam, family);
     let stub = format!("ripr agent stub --root {root_arg} {selector}");
-    format!(
-        "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand in {place}, or run `{stub}` to preview a starter test; no repair attempt was started."
-    )
+    // #19156: a crate whose `tests/` file already calls the owner was told
+    // ripr found no test there. When a test calls the owner and the route
+    // readiness names a check ripr still needs, that check is why no edit
+    // target was selected: say it, and start from the calling test.
+    let needed = crate::analysis::repair_route::first_plain_missing_check(
+        &crate::analysis::repair_route::repair_packet_eligibility(entry)
+            .readiness
+            .missing_evidence,
+    );
+    // Only beside a test that calls the owner: with none, the layout reason
+    // above is the true first obstacle and stays.
+    let (why, place) = match needed.zip(calling_test_place(root, entry)) {
+        Some((needed, beside)) => (
+            format!("it cannot shape the test yet: it still needs {needed}"),
+            beside,
+        ),
+        None => (why, format!("in {place}")),
+    };
+    // The stub command is pre-filled unless the stub generator is known to
+    // refuse this seam's shape. Without the source the answer is unknown and
+    // the command stays, as before. So does it for a class the classified
+    // lookup does not call a gap: the printed `--at ... --kind` form reads
+    // the file's shape and does not ask the class.
+    let stub_refuses = source.is_some_and(|text| {
+        crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text)
+            .is_err_and(|refusal| {
+                refusal.reason() != crate::analysis::test_stub::TestStubRefusal::NotAGap.reason()
+            })
+    });
+    if stub_refuses {
+        format!(
+            "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand {place}; no repair attempt was started."
+        )
+    } else {
+        format!(
+            "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand {place}, or run `{stub}` to preview a starter test; no repair attempt was started."
+        )
+    }
+}
+
+/// Where to write the test by hand when a related test already calls the
+/// seam's owner: that test, by name and location (#19156). The same pick as
+/// [`reaching_test_guidance`], a direct owner call only, so the place named
+/// is one that runs this code.
+fn calling_test_place(root: &Path, entry: &crate::analysis::ClassifiedSeam) -> Option<String> {
+    let test = crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence)
+        .filter(|test| test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)?;
+    let file = test.file.strip_prefix(root).unwrap_or(&test.file);
+    Some(format!(
+        "beside `{}` ({}:{}), which already calls this code",
+        test.test_name,
+        crate::analysis::stable_path_text(file),
+        test.line
+    ))
 }
 
 /// Whether an edit-cage policy rejection means the packet names no editable
@@ -3481,12 +3526,7 @@ pub(crate) fn repair_start_refusal_for_entry(
                 (RefusalKind::Other, held_inline_reason(&file))
             })
         })?;
-    let related = entry
-        .evidence
-        .related_tests
-        .iter()
-        .find(|test| test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
-        .or_else(|| entry.evidence.related_tests.first());
+    let related = crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence);
     let related_test = related.map(|test| {
         let file = test.file.strip_prefix(root).unwrap_or(&test.file);
         format!(
@@ -3575,13 +3615,18 @@ pub(crate) fn repair_start_withheld_note(
 /// shared agent-packet validator accepts. This is the single admission both
 /// `ripr check` (the printed start line) and `ripr agent status` (the routed
 /// warning, #10001) consult; it forks no validator and fails closed.
-fn gap_bound_route(
+pub(crate) fn gap_bound_route(
     output: &super::CheckOutput,
     check_config: &crate::config::RiprConfig,
     finding: &crate::domain::Finding,
 ) -> Result<Option<crate::app::GapRepairRoute>, super::navigation::RepairRouteRefusal> {
     use super::navigation::RepairRouteRefusal::{AnalysisIncomplete, GapRouteUnavailable};
     let Some((base, record)) = gap_bound_record(output, check_config, finding) else {
+        if let Some(language) = patch_only_gap_bound_language(output, check_config, finding) {
+            return Err(super::navigation::RepairRouteRefusal::PatchNeedsBase {
+                language: language.to_string(),
+            });
+        }
         return Ok(None);
     };
     // #11136: the after phase refuses a before artifact whose analysis is
@@ -3689,16 +3734,45 @@ fn gap_bound_record<'a>(
         return None;
     }
     let base = output.base.as_deref()?;
-    let record = match non_rust_language(&finding.probe.location.file)? {
+    let record = startable_gap_bound_record(output, check_config, finding)?;
+    Some((base, record))
+}
+
+/// The startable gap-bound record for a TypeScript or Python finding,
+/// independent of whether the run analyzed a Git base.
+fn startable_gap_bound_record(
+    output: &super::CheckOutput,
+    check_config: &crate::config::RiprConfig,
+    finding: &crate::domain::Finding,
+) -> Option<crate::output::gap_decision_ledger::GapRecord> {
+    match non_rust_language(&finding.probe.location.file)? {
         "TypeScript" | "JavaScript" => {
-            super::gap_bound_repair::startable_typescript_gap_record(finding)?
+            super::gap_bound_repair::startable_typescript_gap_record(finding)
         }
         "Python" => {
-            super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)?
+            super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)
         }
-        _ => return None,
-    };
-    Some((base, record))
+        _ => None,
+    }
+}
+
+/// #17363: a patch-only run (`--diff` without `--base`) has no base to bind
+/// a gap-bound start to. When the finding would otherwise be startable, name
+/// that cause instead of the Rust-only seam inventory or an incomplete
+/// packet, so the recovery is the Git-selected check that prints the start.
+fn patch_only_gap_bound_language(
+    output: &super::CheckOutput,
+    check_config: &crate::config::RiprConfig,
+    finding: &crate::domain::Finding,
+) -> Option<&'static str> {
+    if output.base.is_some()
+        || output.analyzed_revisions.is_some()
+        || super::gap_bound_repair::finding_is_static_limited(finding)
+    {
+        return None;
+    }
+    startable_gap_bound_record(output, check_config, finding)?;
+    non_rust_language(&finding.probe.location.file)
 }
 
 /// Dirty paths the gap-bound start would refuse to begin from (#10698),
@@ -3896,6 +3970,10 @@ fn repair_route_lookup(
             // preview authority's own reason names the finding's static
             // limit; a named advisory blocker is a different cause (#17693).
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                missed_input: crate::output::typescript_preview_card::unactivated_typescript_input(
+                    finding,
+                )
+                .is_some(),
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: from_static_limit
@@ -3908,6 +3986,7 @@ fn repair_route_lookup(
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                missed_input: false,
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: false,
@@ -3925,6 +4004,7 @@ fn repair_route_lookup(
         && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
     {
         return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+            missed_input: false,
             language: crate::domain::LanguageId::Python.display_name().to_string(),
             reason: crate::output::human::plain_internal_wording(&reason),
             production_side_limit: false,
@@ -3944,6 +4024,7 @@ fn repair_route_lookup(
         {
             // An unplaced test input is a test-side limit, not production.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                missed_input: false,
                 language: language.to_string(),
                 reason,
                 production_side_limit: false,
@@ -4547,7 +4628,9 @@ pub(crate) fn no_seam_inventory_reason(language: &str, file: &str) -> String {
 /// The same terminal reason in the plain words the default `ripr check`
 /// screen uses (RIPR-SPEC-0122, glossary: seam to spot, discriminator to
 /// missing check). Only the human check triage renders this; repair, agent
-/// and JSON surfaces keep `no_seam_inventory_reason` (#11619).
+/// and JSON surfaces keep `no_seam_inventory_reason` (#11619). TypeScript and
+/// Python findings get their own gap-start wording on the check screen
+/// instead (#17401), since they can start from a gap.
 pub(crate) fn no_seam_inventory_reason_plain(language: &str, file: &str) -> String {
     render_no_seam_inventory_reason(language, file, true)
 }

@@ -1,0 +1,54 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/literal_row_short_circuit_operand/input
+
+Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 2 unclear. 2 found, 0 suppressed by your settings
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Safe next action: look at the reason below before adding a test
+  File: ./src/lib.rs:2
+  Static exposure: unknown (severity: note, confidence 0.66)
+  Gap ID (for scripts): gap:rust:src/lib.rs:over2:predicate_boundary:predicate:a==10_b>10
+  Changed behavior: a >= 10 && b > 10
+  Analyzer limit: ripr could not follow the changed value to something a test can check (a return value or side effect)
+  Related test: tests/gate.rs:4 the_other_operand_is_false
+  Next step: Trace the changed value to its output or effect, and inspect what the related test
+    actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or
+    tighten a test only if this finds a gap; compare old and new code with the project's configured
+    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+  Evidence: reach yes · infection yes · propagation unknown · observation yes · assertion not established
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: Related tests appear to reach over2: the_other_operand_is_false
+    - infection yes: Detected test input literal matching changed boundary: 10
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/literal_row_short_circuit_operand/input --diff <cwd>/fixtures/literal_row_short_circuit_operand/diff.patch --mode fast probe:src_lib.rs:predicate:612b8b3b
+  ripr context --root <cwd>/fixtures/literal_row_short_circuit_operand/input --diff <cwd>/fixtures/literal_row_short_circuit_operand/diff.patch --mode fast --at probe:src_lib.rs:predicate:612b8b3b
+  no repair start offered: this finding's changed line holds 2 spots (`a >= 10`, `b > 10`) and ripr will not pick one for you; follow the Next step above
+No test stub here: the spot a stub would target is not a reported gap; strengthen the assertion of the test that already reaches the changed line, then rerun `ripr check`
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Hidden:
+  1 lower-priority finding(s) omitted from default human output.
+    - ./src/lib.rs:2 (unknown: propagation unclear); kind: return_value; reason: No clear propagation path from changed behavior to an observable sink
+  Hidden classes:
+    unknown: propagation unclear = ripr could not follow the change through an opaque boundary
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json

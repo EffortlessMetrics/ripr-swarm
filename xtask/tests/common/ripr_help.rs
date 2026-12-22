@@ -123,10 +123,17 @@ const HELP_RETRY_BUDGET: Duration = Duration::from_mins(2);
 /// ~15 groups, ejecting the entry and every group behind it. A real hang still
 /// fails after both budgets. Every other outcome, including a non-zero exit,
 /// an observation error or a cleanup failure, returns at once.
+///
+/// When the retry answers, one recovery record goes into `record_dir` if that
+/// directory exists (#19761): Nextest hides a passing test's output, so
+/// without it a recovered stall looks like a first-attempt pass. CI uploads
+/// `target/nextest/ci/build-metrics/` with every shard ([`recovery_record_dir`]).
+/// A failed write is reported on stderr and never fails the proof.
 pub(super) fn capture_retrying_a_stall(
     mut make: impl FnMut() -> Result<Command, String>,
     budget: Duration,
     retry_budget: Duration,
+    record_dir: Option<&Path>,
 ) -> Result<Output, String> {
     let started = Instant::now();
     let first = match capture(make()?, budget, true) {
@@ -135,14 +142,66 @@ pub(super) fn capture_retrying_a_stall(
     };
     let first_elapsed = started.elapsed();
     let retried = Instant::now();
-    capture(make()?, retry_budget, true).map_err(|error| {
+    let output = capture(make()?, retry_budget, true).map_err(|error| {
         format!(
             "{error}; this was the one retry, after a first attempt that \
              stopped at {first_elapsed:.1?} ({first}); retry ran {:.1?}. \
              Time the command on an idle machine: a repeat there is a real hang",
             retried.elapsed()
         )
-    })
+    })?;
+    if let Some(dir) = record_dir.filter(|dir| dir.is_dir())
+        && let Err(error) =
+            write_recovery_record(dir, &first, first_elapsed, retried.elapsed(), &output)
+    {
+        eprintln!(
+            "help proof retry recovered, but its record could not be written under {}: {error}",
+            dir.display()
+        );
+    }
+    Ok(output)
+}
+
+/// Where CI keeps per-shard metrics it uploads even when every test passes.
+pub(super) fn recovery_record_dir() -> PathBuf {
+    workspace().join("target/nextest/ci/build-metrics")
+}
+
+/// One bounded JSON record of a stall the retry recovered from: both
+/// attempts' elapsed times, the first attempt's stall outcome and the retry's
+/// exit status.
+fn write_recovery_record(
+    dir: &Path,
+    first: &str,
+    first_elapsed: Duration,
+    retry_elapsed: Duration,
+    output: &Output,
+) -> Result<(), String> {
+    let value = serde_json::json!({
+        "route": "help_retry_recovered",
+        "test": std::env::var("NEXTEST_TEST_NAME").ok(),
+        "first_attempt_elapsed_seconds": first_elapsed.as_secs_f64(),
+        "first_attempt_outcome": first,
+        "retry_elapsed_seconds": retry_elapsed.as_secs_f64(),
+        "retry_exit_status": output.status.to_string(),
+        "scope": "one help-proof command; elapsed includes waiting; records are not runner-minutes"
+    });
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let path = dir.join(format!(
+        "guide-help-retry-{}-{nonce}.json",
+        std::process::id()
+    ));
+    let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    std::io::Write::write_all(&mut file, &bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The exact error `capture` returns for an attempt that never exited and
@@ -152,7 +211,69 @@ fn stall_error(budget: Duration) -> String {
 }
 
 pub fn run(command: Command) -> Result<Output, String> {
-    capture(command, Duration::from_mins(10), true)
+    capture(command, STEP_BUDGET, true)
+}
+
+/// Budget for one child step of a help proof.
+const STEP_BUDGET: Duration = Duration::from_mins(10);
+
+/// One total budget shared by the child steps of a multi-step help proof
+/// (#19806). Each step gets what is left of the total, capped at the usual
+/// per-step budget, so a stall fails as the test that owns it, with the
+/// step named and every step's elapsed time, before the job limit would
+/// cancel the shard around it.
+pub struct StepDeadline {
+    start: Instant,
+    total: Duration,
+    steps: Vec<(&'static str, Duration)>,
+}
+
+impl StepDeadline {
+    pub fn new(total: Duration) -> Self {
+        Self {
+            start: Instant::now(),
+            total,
+            steps: Vec::new(),
+        }
+    }
+
+    /// Runs `command` as `step` within the remaining total budget.
+    pub fn run(&mut self, step: &'static str, command: Command) -> Result<Output, String> {
+        let remaining = self.total.saturating_sub(self.start.elapsed());
+        if remaining.is_zero() {
+            return Err(format!(
+                "{step}: the {:?} total budget was spent before this step started ({})",
+                self.total,
+                self.timeline()
+            ));
+        }
+        let began = Instant::now();
+        let result = capture(command, remaining.min(STEP_BUDGET), true);
+        self.steps.push((step, began.elapsed()));
+        result.map_err(|error| format!("{step}: {error} ({})", self.timeline()))
+    }
+
+    /// A runner for helpers that take one, labelling each command `step`.
+    pub fn runner(
+        &mut self,
+        step: &'static str,
+    ) -> impl FnMut(Command) -> Result<Output, String> + '_ {
+        move |command| self.run(step, command)
+    }
+
+    fn timeline(&self) -> String {
+        let steps = self
+            .steps
+            .iter()
+            .map(|(step, elapsed)| format!("{step} {:.1}s", elapsed.as_secs_f64()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "steps so far: {steps}; {:.1}s of the {:?} total used",
+            self.start.elapsed().as_secs_f64(),
+            self.total
+        )
+    }
 }
 
 pub fn require_success(output: Output, label: &str) -> Result<Output, String> {
@@ -182,11 +303,19 @@ fn guide_candidate_target_dir(root: &Path) -> PathBuf {
 }
 
 pub fn candidate_binary() -> Result<PathBuf, String> {
+    candidate_binary_using(run)
+}
+
+/// [`candidate_binary`], running any build through `execute`. The first
+/// caller builds; later callers reuse that result.
+pub fn candidate_binary_using(
+    execute: impl FnMut(Command) -> Result<Output, String>,
+) -> Result<PathBuf, String> {
     static BINARY: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     BINARY
         .get_or_init(|| {
             let prepared = std::env::var_os("RIPR_GUIDE_CANDIDATE_BINARY");
-            build_candidate(&workspace(), prepared.as_deref(), run)
+            build_candidate(&workspace(), prepared.as_deref(), execute)
         })
         .clone()
 }
@@ -386,6 +515,18 @@ pub fn prepared_help_arguments(args: &[&str]) -> bool {
 }
 
 fn record_help_observation(root: &Path, route: &str, started: Instant, cargo: Option<&[u8]>) {
+    record_help_route(root, route, started, cargo, None);
+}
+
+/// [`record_help_observation`] with the custody script's own one-line reason,
+/// so the record CI uploads names the check that ran out of time.
+fn record_help_route(
+    root: &Path,
+    route: &str,
+    started: Instant,
+    cargo: Option<&[u8]>,
+    reason: Option<&str>,
+) {
     if std::env::var("RIPR_GUIDE_PREPARED_HELP").as_deref() != Ok("1") {
         return;
     }
@@ -406,6 +547,7 @@ fn record_help_observation(root: &Path, route: &str, started: Instant, cargo: Op
         "route": route, "elapsed_seconds": started.elapsed().as_secs_f64(),
         "test": std::env::var("NEXTEST_TEST_NAME").ok(),
         "cargo_records": cargo.map(|_| serde_json::json!({"fresh": fresh, "rebuilt": rebuilt})),
+        "reason": reason,
         "scope": "one process selection; elapsed includes waiting; records are not runner-minutes"
     });
     let path = root
@@ -419,6 +561,48 @@ fn record_help_observation(root: &Path, route: &str, started: Instant, cargo: Op
     {
         let _ = std::io::Write::write_all(&mut file, &bytes);
     }
+}
+
+/// What one `guide-help.py verify` run says about the prepared help binary.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Custody {
+    /// Current source and private product bytes were checked: use this copy.
+    Prepared(PathBuf),
+    /// No handoff was prepared in this job.
+    Unavailable,
+    /// The check ran out of time before it observed a mismatch or a match.
+    Unobserved(String),
+}
+
+/// `guide-help.py verify` exits with this when one of its checks ran out of
+/// time (`UNOBSERVED_EXIT` there).
+const CUSTODY_UNOBSERVED_EXIT: i32 = 3;
+
+/// Reads one custody run. Every help-test process repeats the whole check
+/// (every tracked file, six child commands and the private product bytes)
+/// beside the rest of its shard, and a loaded runner has held one git call
+/// past its 10 s limit (#19637). Running out of time is not evidence that
+/// source or product changed, so the caller keeps the normal Cargo route, as
+/// it does when no handoff exists; the prepared copy is never used
+/// unverified. Any other non-zero exit, a changed source included, still
+/// fails the proof.
+pub(super) fn custody_selection(output: Output) -> Result<Custody, String> {
+    if output.status.code() == Some(CUSTODY_UNOBSERVED_EXIT) {
+        let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if output.stdout.is_empty() && reason.starts_with("guide_help=verify_unobserved reason=") {
+            return Ok(Custody::Unobserved(reason));
+        }
+    }
+    let output = require_success(output, "prepared guide help custody")?;
+    let selected = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    let selected = selected.trim();
+    if selected.is_empty() {
+        return Ok(Custody::Unavailable);
+    }
+    if selected.lines().count() != 1 {
+        return Err("prepared guide help selected multiple paths".into());
+    }
+    Ok(Custody::Prepared(PathBuf::from(selected)))
 }
 
 fn prepared_help_binary() -> Result<Option<PathBuf>, String> {
@@ -437,21 +621,21 @@ fn prepared_help_binary() -> Result<Option<PathBuf>, String> {
                     .current_dir(&root);
                 Ok(command)
             };
-            let output = require_success(
-                capture_retrying_a_stall(custody, HELP_BUDGET, HELP_RETRY_BUDGET)?,
-                "prepared guide help custody",
+            let output = capture_retrying_a_stall(
+                custody,
+                HELP_BUDGET,
+                HELP_RETRY_BUDGET,
+                Some(&recovery_record_dir()),
             )?;
-            let selected = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
-            let selected = selected.trim();
-            if selected.is_empty() {
-                record_help_observation(&root, "prepared_unavailable", started, None);
-                return Ok(None);
-            }
-            if selected.lines().count() != 1 {
-                return Err("prepared guide help selected multiple paths".into());
-            }
-            record_help_observation(&root, "prepared_help", started, None);
-            Ok(Some(PathBuf::from(selected)))
+            let (route, selected, reason) = match custody_selection(output)? {
+                Custody::Prepared(binary) => ("prepared_help", Some(binary), None),
+                Custody::Unavailable => ("prepared_unavailable", None, None),
+                // Nextest hides a passing test's output, so the reason goes
+                // into the route record CI uploads with every shard.
+                Custody::Unobserved(reason) => ("prepared_unobserved", None, Some(reason)),
+            };
+            record_help_route(&root, route, started, None, reason.as_deref());
+            Ok(selected)
         })
         .clone()
 }
@@ -475,7 +659,12 @@ pub fn run_ripr(args: &[&str]) -> Result<Output, String> {
         command.args(args).current_dir(workspace());
         Ok(command)
     };
-    capture_retrying_a_stall(help, HELP_BUDGET, HELP_RETRY_BUDGET)
+    capture_retrying_a_stall(
+        help,
+        HELP_BUDGET,
+        HELP_RETRY_BUDGET,
+        Some(&recovery_record_dir()),
+    )
 }
 
 pub fn rendered_help(args: &[&str]) -> Result<String, String> {
@@ -483,7 +672,10 @@ pub fn rendered_help(args: &[&str]) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|error| error.to_string())
 }
 
-pub fn extracted_package(root: &Path) -> Result<PathBuf, String> {
+pub fn extracted_package(
+    root: &Path,
+    mut execute: impl FnMut(Command) -> Result<Output, String>,
+) -> Result<PathBuf, String> {
     static ARCHIVE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
     let bytes = ARCHIVE
         .get_or_init(|| {
@@ -508,7 +700,7 @@ pub fn extracted_package(root: &Path) -> Result<PathBuf, String> {
                     "--target-dir",
                 ])
                 .arg(&scratch.0);
-            require_success(run(command)?, "source package creation")?;
+            require_success(execute(command)?, "source package creation")?;
             let mut archives = std::fs::read_dir(scratch.0.join("package"))
                 .map_err(|error| error.to_string())?
                 .collect::<Result<Vec<_>, _>>()
@@ -569,7 +761,11 @@ pub fn extracted_package(root: &Path) -> Result<PathBuf, String> {
     Ok(package)
 }
 
-pub fn compile_portable(package: &Path, output: &Path) -> Result<Output, String> {
+pub fn compile_portable(
+    package: &Path,
+    output: &Path,
+    mut execute: impl FnMut(Command) -> Result<Output, String>,
+) -> Result<Output, String> {
     let mut command = Command::new("rustc");
     command
         .current_dir(package)
@@ -582,5 +778,5 @@ pub fn compile_portable(package: &Path, output: &Path) -> Result<Output, String>
         .arg(output)
         .env("CARGO_BIN_EXE_ripr", candidate_binary()?)
         .env("RUSTUP_AUTO_INSTALL", "0");
-    run(command)
+    execute(command)
 }

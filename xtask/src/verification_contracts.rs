@@ -104,6 +104,18 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // The plan-only receipt `cargo xtask readiness-rehearsal --sha <rev>
+        // --plan --json` prints. The 1.0 receipt shares the kind and the Rust
+        // model but has no published schema, so only the plan version is
+        // registered here.
+        "readiness-rehearsal-plan",
+        &[producer(
+            "xtask/src/readiness_snapshot/model.rs",
+            "pub(crate) const REHEARSAL_PLAN_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // The refusal envelope `ripr rerun --json` writes when it cannot
         // produce a targeted rerun report, keyed with that report's version
         // through its own mirrored constant.
@@ -430,6 +442,17 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         &[producer(
             "crates/ripr/src/output/repo_exposure.rs",
             "pub(crate) const REPO_EXPOSURE_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr reports gap-ledger` from records, a repo-exposure ledger or
+        // check output, the ledger `ripr first-pr` writes, and the blocked
+        // forms.
+        "gap-decision-ledger",
+        &[producer(
+            "crates/ripr/src/output/gap_decision_ledger.rs",
+            "const SCHEMA_VERSION: &str = \"",
             1,
         )],
     ),
@@ -1189,6 +1212,17 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["metrics.headline_eligible", "seams[].evidence_record"],
+    },
+    // `ripr reports gap-ledger` and the ledger `ripr first-pr` writes
+    // (#17458). The fixture is a real capture with a portable root; the
+    // producer-byte authority is `gap_decision_ledger_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/gap-decision-ledger.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/gap-decision-ledger.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["inputs.source_kind", "records[].projection_eligibility"],
     },
 ];
 

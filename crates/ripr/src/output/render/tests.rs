@@ -1909,3 +1909,52 @@ fn sample_finding(file: &str, line: usize) -> Finding {
         base_line: None,
     }
 }
+
+/// A FIFO or device link at `test-efficiency.json` must be refused without blocking.
+#[cfg(unix)]
+#[test]
+fn badge_plus_refuses_non_regular_test_efficiency_report_without_blocking() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let output = check_output_with_temp_report_workspace(Vec::new())?;
+    let report = output.root.join("target/ripr/reports/test-efficiency.json");
+    let Some(report_parent) = report.parent() else {
+        return Err(format!(
+            "test-efficiency report path {} has no parent",
+            report.display()
+        ));
+    };
+    std::fs::create_dir_all(report_parent).map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_file(&report);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&report)
+            .status()
+            .map_err(|err| format!("mkfifo: {err}"))?
+            .success()
+    );
+    let root = output.root.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut probe = check_output_with(Vec::new());
+        probe.root = root;
+        let result =
+            render_check_with_config(&probe, &OutputFormat::BadgePlusJson, &RiprConfig::default());
+        let _ = tx.send(result);
+    });
+    let rendered = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("badge-plus render blocked on fifo report: {err}"))?;
+    assert!(rendered.is_err(), "fifo report must be refused");
+    std::fs::remove_file(&report).map_err(|err| err.to_string())?;
+    write_test_efficiency_report(&output.root)?;
+    let rendered = render_check_with_config(
+        &output,
+        &OutputFormat::BadgePlusJson,
+        &RiprConfig::default(),
+    )?;
+    assert!(rendered.contains("\"kind\": \"ripr_plus\""), "{rendered}");
+    remove_temp_root(&output.root)?;
+    Ok(())
+}

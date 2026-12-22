@@ -27,14 +27,14 @@ import type {
   RiprSuggestedAssertionTarget,
   RiprTargetedTestBriefTarget,
   RiprAgentLoopCommandTarget,
-  RiprActionableGapQueueStatus,
-  RiprActionableGapQueueState,
   RiprLanguageClient,
   RiprSetupStatus,
   RiprStatusContext,
   RiprReceiptArtifactStatus
 } from './client';
+import type { RiprActionableGapQueueState, RiprActionableGapQueueStatus } from './gapQueue';
 import { blockedRepairStart, REPAIR_START_ACTION_NAME, type BlockedRepairStart } from './repairStart';
+import { repairUnavailableMessage } from './repairUnavailableMessage';
 
 export interface AgentHandoffHost {
   readonly runtime: RiprClientRuntime;
@@ -1068,7 +1068,13 @@ export class AgentHandoffController {
           return;
         }
       }
-      this.host.runtime.showInformationMessage('No current ripr repair gap is available near the active selection.');
+      this.host.runtime.showInformationMessage(repairUnavailableMessage(
+        vscode.languages.getDiagnostics(editor.document.uri),
+        editor.selection.active.line,
+        'start',
+        'No current ripr repair gap is available near the active selection.',
+        editor.document.isDirty
+      ));
       return;
     }
 

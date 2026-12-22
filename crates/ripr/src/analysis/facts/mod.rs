@@ -31,6 +31,7 @@ pub(crate) mod drop_in;
 mod harness_registry;
 mod includes;
 mod index;
+pub(crate) mod inert_attribute;
 mod invisible_owners;
 mod local_test_alias;
 mod macro_generated_owners;

@@ -521,6 +521,32 @@ fn test_build_availability_preserves_unknown_and_boolean_identity() {
 }
 
 #[test]
+fn module_gate_unestablished_cfg_reads_cfg_attr_expansions() {
+    for (text, expected) in [
+        ("#[cfg(feature = \"lang-python\")]", Some(true)),
+        (
+            "#[cfg_attr(all(), cfg(feature = \"lang-python\"))]",
+            Some(true),
+        ),
+        ("#[cfg_attr(not(any()), cfg(feature = \"x\"))]", Some(true)),
+        ("#[cfg_attr(all(), cfg(any()))]", None),
+        ("#[cfg(any())]", None),
+        ("#[cfg_attr(any(), cfg(feature = \"x\"))]", Some(false)),
+        ("#[cfg_attr(unix, cfg(feature = \"x\"))]", None),
+        ("#[cfg_attr(all(), inline)]", Some(false)),
+        ("#[cfg_attr(all(), doc = \"x\")]", Some(false)),
+        ("#[cfg(test)]", Some(false)),
+        ("#[warn(dead_code)]", None),
+    ] {
+        assert_eq!(
+            attribute_carries_unestablished_cfg_gate(text),
+            expected,
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn every_build_disable_needs_a_predicate_false_without_any_atom() {
     for (text, expected) in [
         ("#[cfg(any())]", true),

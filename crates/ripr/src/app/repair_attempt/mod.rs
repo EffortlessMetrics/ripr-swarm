@@ -4889,11 +4889,12 @@ fn missing_manifest_refusal(attempt_id: &RepairAttemptId, path: &Path) -> String
 /// First-commit advice only when Git establishes an unborn HEAD; a committed
 /// checkout whose HEAD ripr cannot use (for example a SHA-256 object ID) keeps
 /// the underlying diagnosis without being told to commit again (#16345 review).
+/// The unborn case is already diagnosed, so it states that in plain words and
+/// leaves out the failed `git rev-parse` invocation and Git's own `fatal:`
+/// text, which name nothing the user can act on.
 fn concrete_head_refusal(root: &Path, error: &str) -> String {
     match crate::analysis::probe_head_ref_state(root, None) {
-        crate::analysis::HeadRefState::Unborn => format!(
-            "repair attempt requires a concrete repository HEAD: {error}; commit the repository at least once, then rerun"
-        ),
+        crate::analysis::HeadRefState::Unborn => "a repair attempt needs a committed base, and this repository has no commits yet; commit once, then rerun".to_string(),
         _ => format!(
             "repair attempt requires a concrete repository HEAD: {error}; fix the Git problem it names, then rerun"
         ),
