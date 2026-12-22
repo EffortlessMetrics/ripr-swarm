@@ -256,6 +256,15 @@ fn initial_boolean_at_call(
     }
 
     let function = binding.syntax().ancestors().find_map(ast::Fn::cast)?;
+    // A nested function or a method of a local impl may never be called.
+    if function
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .any(|node| ast::Fn::can_cast(node.kind()))
+    {
+        return Some(false);
+    }
     let block = function.body()?.stmt_list()?;
     if binding.syntax().parent().as_ref() != Some(block.syntax())
         || call.syntax().text_range().start() < binding.syntax().text_range().end()
@@ -1768,9 +1777,14 @@ impl Reader<'_> {
         // Repo grading already relates this test to the owner. Losing the
         // initial value must therefore withhold credit, rather than return
         // Absent and leave the original oracle grade in place.
+        // Only the repo reading masks a mutable local below, so only it
+        // needs this proof; the diff reading keeps its own grade. Line
+        // numbers hold for the body's own parse, not the wrapped fallback.
         if initial.reaches()
             && mutable_binding
             && depth == 0
+            && self.test_index.is_some()
+            && parse_clean_source_file_memoized(&self.test.body).is_some()
             && let Some(assertion) = self.assertion
             && let Some(call) = super::builder_override::assertion_macro_at_line(
                 &parse.tree(),
