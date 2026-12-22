@@ -3240,9 +3240,24 @@ fn mounted_parent_by_search(
             }
         }
     }
-    let found = match matches.as_slice() {
+    // The same layout declared under more than one crate root (for
+    // example an inline `mod outer { mod tests; }` in both `lib.rs` and
+    // `main.rs`) names the same test file from each root. When every
+    // root's scope chain binds the same names, that chain is the parent
+    // whichever root compiled the test; when any scope in the chain
+    // differs (the immediate parent or an ancestor a `super` glob can
+    // climb to), no single parent is established and the layout must
+    // not credit a bare input as the variant (#20074).
+    let mut unique: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    for matched in matches {
+        if !unique.iter().any(|existing| existing.1 == matched.1) {
+            unique.push(matched);
+        }
+    }
+    let found = match unique.as_slice() {
         [single] => Some(single.clone()),
-        _ => None,
+        [] => None,
+        [first, ..] => Some((first.0.clone(), vec![ParentModule::ambiguous_layout()])),
     };
     cache.parents.insert(file.to_path_buf(), found.clone());
     let (parent_file, mut scopes) = found?;
