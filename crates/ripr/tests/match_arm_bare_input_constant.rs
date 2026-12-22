@@ -780,6 +780,17 @@ fn a_path_item_of_another_name_does_not_hide_the_inline_parent() -> Result<(), S
         "the first of two path attributes",
         &inline_parent_classes_mounted("use crate::consts::Beta;", 1, twice, "src/outer/tz.rs")?,
     )?;
+    // An attribute that only mentions `path` leaves the default layout.
+    let elsewhere: &[&str] = &["#[cfg_attr(windows, path = \"win.rs\")]", "mod tests;"];
+    assert_not_exposed(
+        "a path for another platform",
+        &inline_parent_classes_mounted(
+            "use crate::consts::Beta;",
+            1,
+            elsewhere,
+            "src/outer/tests.rs",
+        )?,
+    )?;
     assert_exposed(
         "space in the path",
         &inline_parent_classes_mounted(

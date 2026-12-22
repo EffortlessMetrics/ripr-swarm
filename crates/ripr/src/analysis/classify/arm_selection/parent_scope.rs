@@ -63,9 +63,13 @@ pub(super) struct MountedDeclaration {
     pub(super) inline_names: Vec<String>,
     /// The `#[path = "..."]` literal on the declaration, when present.
     pub(super) path_literal: Option<String>,
-    /// An attribute names `path` in a form that is not read (`cfg_attr`, an
-    /// escape in the string): where the file is mounted
-    /// from is then unknown, and the default layout is not assumed.
+    /// The `#[path]` of each enclosing inline module, in `inline_names`
+    /// order: rustc resolves the declaration from that directory instead of
+    /// one named after the module.
+    pub(super) inline_paths: Vec<Option<String>>,
+    /// A `#[path]` on the declaration or an enclosing inline module holds a
+    /// string that is not read (an escape): where the file is mounted from
+    /// is then unknown, and the default layout is not assumed.
     pub(super) path_unread: bool,
 }
 
@@ -79,6 +83,20 @@ enum PathAttribute {
 /// Reads `#[path = "..."]` from the attribute's tokens, so spacing and
 /// comments between them are free and a space inside the string is part of
 /// the file's name (#20074).
+/// The first `path` attribute on a module item, which is the one rustc reads:
+/// its literal, and whether it is there in a form that is not read.
+fn module_path(module: &ast::Module) -> (Option<String>, bool) {
+    use ast::HasAttrs;
+    for attr in module.attrs() {
+        match path_attribute(attr.syntax()) {
+            PathAttribute::Absent => continue,
+            PathAttribute::Literal(literal) => return (Some(literal), false),
+            PathAttribute::Unread => return (None, true),
+        }
+    }
+    (None, false)
+}
+
 fn path_attribute(attr: &SyntaxNode) -> PathAttribute {
     let tokens: Vec<String> = attr
         .descendants_with_tokens()
@@ -86,11 +104,11 @@ fn path_attribute(attr: &SyntaxNode) -> PathAttribute {
         .filter(|token| !token.kind().is_trivia())
         .map(|token| token.text().to_string())
         .collect();
-    if !tokens.iter().any(|token| plain(token) == "path") {
-        return PathAttribute::Absent;
-    }
+    // Only `#[path = <string>]` moves the file. Any other attribute, one
+    // that mentions `path` included (`cfg_attr(windows, path = "..")`,
+    // `cfg(not(path))`), leaves the declaration where the layout puts it.
     let [pound, open, name, equals, string, close] = tokens.as_slice() else {
-        return PathAttribute::Unread;
+        return PathAttribute::Absent;
     };
     if (
         pound.as_str(),
@@ -100,7 +118,7 @@ fn path_attribute(attr: &SyntaxNode) -> PathAttribute {
         close.as_str(),
     ) != ("#", "[", "path", "=", "]")
     {
-        return PathAttribute::Unread;
+        return PathAttribute::Absent;
     }
     let raw = string.strip_prefix('r').map(|rest| rest.trim_matches('#'));
     let quoted = raw.unwrap_or(string.as_str());
@@ -137,14 +155,24 @@ impl ParentModule {
             .strip_prefix("mod ")
             .and_then(|rest| rest.strip_suffix(';'))
             .map(|rest| plain(rest.trim()))?;
+        let found = Self::declaration_at(declarations, &name, line)?;
+        (!found.scopes.is_empty()).then(|| found.scopes.clone())
+    }
+
+    /// The `mod <name>;` item a provenance edge records: the one on its
+    /// line, or the only one of the name.
+    pub(super) fn declaration_at<'a>(
+        declarations: &'a [MountedDeclaration],
+        name: &str,
+        line: usize,
+    ) -> Option<&'a MountedDeclaration> {
         let mut candidates = declarations.iter().filter(|item| item.name == name);
         let first = candidates.next()?;
         let rest: Vec<&MountedDeclaration> = candidates.collect();
-        let found = std::iter::once(first)
+        std::iter::once(first)
             .chain(rest.iter().copied())
             .find(|item| line != 0 && item.line == line)
-            .or_else(|| rest.is_empty().then_some(first))?;
-        (!found.scopes.is_empty()).then(|| found.scopes.clone())
+            .or_else(|| rest.is_empty().then_some(first))
     }
 
     /// The root module of `source` and every out-of-line `mod name;` in it,
@@ -155,7 +183,6 @@ impl ParentModule {
     /// these and checking the file layout. `None` when the file does not
     /// parse cleanly.
     pub(super) fn file_declarations(source: &str) -> Option<(Self, Vec<MountedDeclaration>)> {
-        use ast::HasAttrs;
         let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
         let starts = line_starts(source);
         let line_of = |offset: usize| starts.partition_point(|start| *start <= offset);
@@ -183,6 +210,8 @@ impl ParentModule {
             let node = module.syntax().clone();
             let mut scopes = Vec::new();
             let mut inline_names = Vec::new();
+            let mut inline_paths = Vec::new();
+            let mut inline_unread = false;
             let mut current = node.parent();
             let mut valid = true;
             while let Some(scope) = current {
@@ -193,10 +222,13 @@ impl ParentModule {
                 if ast::ItemList::can_cast(scope.kind()) {
                     scopes.push(scope_module(&scope));
                     match scope.parent().and_then(|parent| {
-                        ast::Module::cast(parent).and_then(|m| m.name().map(|n| plain(n.text())))
+                        ast::Module::cast(parent)
+                            .and_then(|m| m.name().map(|n| (plain(n.text()), module_path(&m))))
                     }) {
-                        Some(enclosing) => {
+                        Some((enclosing, (path, unread))) => {
                             inline_names.push(enclosing);
+                            inline_paths.push(path);
+                            inline_unread |= unread;
                             current = scope.parent().and_then(|m| m.parent());
                         }
                         None => {
@@ -215,22 +247,15 @@ impl ParentModule {
             inline_names.reverse();
             // Only an attribute is read: a doc comment that mentions
             // `#[path = ".."]` moves nothing (#20074).
-            let mut path_literal = None;
-            let mut path_unread = false;
-            // rustc reads the first `path` attribute and ignores the rest.
-            for attr in module.attrs() {
-                match path_attribute(attr.syntax()) {
-                    PathAttribute::Absent => continue,
-                    PathAttribute::Literal(literal) => path_literal = Some(literal),
-                    PathAttribute::Unread => path_unread = true,
-                }
-                break;
-            }
+            inline_paths.reverse();
+            let (path_literal, own_unread) = module_path(&module);
+            let path_unread = own_unread || inline_unread;
             declarations.push(MountedDeclaration {
                 name,
                 line: line_of(usize::from(node.text_range().start())),
                 scopes,
                 inline_names,
+                inline_paths,
                 path_literal,
                 path_unread,
             });
