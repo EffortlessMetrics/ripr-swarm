@@ -346,8 +346,8 @@
           "oracle": "assert_eq!(\"1.2.3-rc1           \", format!(\"{:20}\", version));",
           "relation_reason": "helper_owner_call",
           "relation_confidence": "high",
-          "miss": "assertion_not_observing",
-          "why": "asserts, but not on the changed value"
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["propagation_evidence_unknown"],
@@ -388,17 +388,17 @@
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach pad: test_align"},
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"unknown","confidence":"low","summary":"Propagation unknown: the related tests reach `pad` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)"},
-        "observe": {"state":"yes","confidence":"medium","summary":"A related test formats a helper-built value; whether its assertion observes the changed behavior is not established"},
+        "observe": {"state":"unknown","confidence":"medium","summary":"A related test formats a helper-built value; whether its assertion observes the changed behavior is not established"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: the related test reaches this change only by formatting a helper-built value, which does not show which branches run, so its assertions cannot confirm the change (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"unknown","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach pad: test_align", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation unknown: the related tests reach `pad` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test formats a helper-built value; whether its assertion observes the changed behavior is not established", "discriminator weak: Discriminator unconfirmed: the related test reaches this change only by formatting a helper-built value, which does not show which branches run, so its assertions cannot confirm the change (observation_unverified)", "local flow reaches returned value: let Some(min_width) = formatter.width() else { (line 125)", "related test tests/test_version.rs:246 test_align uses weak whole object equality oracle: assert_eq!(\"1.2.3-rc1           \", format!(\"{:20}\", version));", "related test tests/test_version.rs:246 test_align uses weak whole object equality oracle: assert_eq!(\"*****1.2.3-rc1******\", format!(\"{:*^20}\", version));", "related test tests/test_version.rs:246 test_align uses weak whole object equality oracle: assert_eq!(\"           1.2.3-rc1\", format!(\"{:>20}\", version));", "source assertion argument value \"1.2.3-rc1           \" at line 248", "source assertion argument value \"{:20}\" at line 248", "source assertion argument value \"*****1.2.3-rc1******\" at line 249", "source assertion argument value \"{:*^20}\" at line 249", "source assertion argument value \"           1.2.3-rc1\" at line 250", "source assertion argument value \"{:>20}\" at line 250"],
+      "evidence_path": ["reach yes: Related tests appear to reach pad: test_align", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation unknown: the related tests reach `pad` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation unknown: A related test formats a helper-built value; whether its assertion observes the changed behavior is not established", "discriminator weak: Discriminator unconfirmed: the related test reaches this change only by formatting a helper-built value, which does not show which branches run, so its assertions cannot confirm the change (observation_unverified)", "local flow reaches returned value: let Some(min_width) = formatter.width() else { (line 125)", "related test tests/test_version.rs:246 test_align uses weak whole object equality oracle: assert_eq!(\"1.2.3-rc1           \", format!(\"{:20}\", version));", "related test tests/test_version.rs:246 test_align uses weak whole object equality oracle: assert_eq!(\"*****1.2.3-rc1******\", format!(\"{:*^20}\", version));", "related test tests/test_version.rs:246 test_align uses weak whole object equality oracle: assert_eq!(\"           1.2.3-rc1\", format!(\"{:>20}\", version));", "source assertion argument value \"1.2.3-rc1           \" at line 248", "source assertion argument value \"{:20}\" at line 248", "source assertion argument value \"*****1.2.3-rc1******\" at line 249", "source assertion argument value \"{:*^20}\" at line 249", "source assertion argument value \"           1.2.3-rc1\" at line 250", "source assertion argument value \"{:>20}\" at line 250"],
       "flow_sinks": [
         {"kind":"return_value","text":"let Some(min_width) = formatter.width() else {","line":125}
       ],
@@ -657,8 +657,8 @@
           "oracle": "assert_eq!(\"1.2.3-rc1           \", format!(\"{:20}\", version));",
           "relation_reason": "helper_owner_call",
           "relation_confidence": "high",
-          "miss": "assertion_not_observing",
-          "why": "asserts, but not on the changed value"
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["static_probe_unknown"],

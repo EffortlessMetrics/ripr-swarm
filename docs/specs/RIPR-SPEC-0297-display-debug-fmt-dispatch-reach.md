@@ -142,7 +142,8 @@ In that case the test is related as `helper_owner_call` and is reach evidence
 only. `fmt` may take a branch that never calls the changed function, and ripr
 does not read which, so none of its assertions confirms observation (no shared
 token or literal, effect observer, field or argument read, or pin) and none
-counts above a weak oracle for the change.
+counts above a weak oracle for the change. The observe stage reads `unknown`,
+and a row whose assertions matched nothing reads `observation_unconfirmed`.
 
 A change inside `fmt` itself is **not** related through a helper value and
 reads as if the helper were unknown. The typing shows that `fmt` runs, not
