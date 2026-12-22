@@ -47,6 +47,18 @@ pub(super) fn unrelated_literal_patch(
             return;
         };
         let Some(callee) = expr_full_name(call.func.as_ref()) else {
+            // An unnamed callee can still end in a mock verb: a call
+            // result's `.setattr(...)`, or a `.context()` that hands out
+            // a patcher. The `.start()` of a recognized patch call is
+            // that call's own machinery, not another site.
+            if let Expr::Attribute(attribute) = call.func.as_ref()
+                && is_mock_verb(attribute.attr.as_str())
+                && !matches!(attribute.value.as_ref(), Expr::Call(inner)
+                    if expr_full_name(inner.func.as_ref())
+                        .is_some_and(|name| mock_kind(&name).is_some()))
+            {
+                refused = true;
+            }
             return;
         };
         if is_refused_mock_form(&callee) {
@@ -54,6 +66,18 @@ pub(super) fn unrelated_literal_patch(
             return;
         }
         let Some(kind) = mock_kind(&callee) else {
+            // A call ending in a mock verb under a spelling this reading
+            // does not recognize (an aliased fixture's `mp.setattr`, a
+            // `MonkeyPatch` handed out by `.context()`) may substitute
+            // the owner through that site, so it keeps the limit rather
+            // than leaving the recognized sites to exempt the test.
+            if callee
+                .rsplit('.')
+                .next()
+                .is_some_and(|verb| is_mock_verb(verb))
+            {
+                refused = true;
+            }
             return;
         };
         match literal_target(kind, call) {
@@ -78,7 +102,22 @@ pub(super) fn unrelated_literal_patch(
 fn mentions_patch(decorator: &str) -> bool {
     ["patch", "patch.object", "patch.multiple"]
         .iter()
-        .any(|form| decorator == *form || decorator.ends_with(&format!(".{form}")))
+        .any(|form| {
+            decorator == *form
+                || decorator
+                    .strip_suffix(form)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
+}
+
+/// Call names that substitute behavior at runtime. A call ending in one
+/// under a spelling `mock_kind` does not recognize is a mock site this
+/// reading cannot judge, so it keeps the limit.
+fn is_mock_verb(name: &str) -> bool {
+    matches!(
+        name,
+        "setattr" | "setitem" | "delattr" | "patch" | "object" | "dict" | "multiple" | "context"
+    )
 }
 
 /// Mock forms whose target can never be read as one literal dotted name.
@@ -147,7 +186,7 @@ fn literal_target(kind: MockKind, call: &rustpython_parser::ast::ExprCall) -> Op
 /// One line, at least two identifier segments, no empty segment.
 fn valid_target(target: &str) -> bool {
     !target.contains(['\n', '\r', ' ', '\t'])
-        && target.split('.').filter(|s| !s.is_empty()).count() >= 2
+        && target.split('.').count() >= 2
         && target.split('.').all(is_identifier)
 }
 

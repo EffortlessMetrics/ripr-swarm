@@ -15,9 +15,7 @@ fn exempt(test_source: &str) -> Result<bool, String> {
         .find(|owner| owner.name == "tax_for")
         .ok_or_else(|| "owner extracts".to_string())?;
     let tests = extract_tests(Path::new("tests/test_subject.py"), test_source);
-    let test = tests
-        .first()
-        .ok_or_else(|| "test extracts".to_string())?;
+    let test = tests.first().ok_or_else(|| "test extracts".to_string())?;
     Ok(unrelated_literal_patch(test, owner, OWNER_SOURCE))
 }
 
@@ -63,6 +61,11 @@ fn a_patch_that_can_reach_the_owner_stays_limited() -> Result<(), String> {
         "monkeypatch.delattr(os, \"getcwd\")",
         // One related patch among unrelated ones still limits the test.
         "with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass\n    with patch(\"src.subject.rate_for\", return_value=1):\n        pass",
+        // A mock site under a spelling the reading does not recognize
+        // (an aliased fixture, a patcher from a call result) keeps the
+        // limit beside a recognized unrelated patch.
+        "with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass\n    mp.setattr(\"src.subject.tax_for\", lambda a, r: 1)",
+        "with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass\n    make_patcher().setattr(\"src.subject.tax_for\", lambda a, r: 1)",
     ] {
         assert!(!exempt(&with_patch(statement))?, "{statement}");
     }
@@ -80,9 +83,7 @@ fn an_unread_owner_stays_limited() -> Result<(), String> {
         Path::new("tests/test_subject.py"),
         &with_patch("with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass"),
     );
-    let test = tests
-        .first()
-        .ok_or_else(|| "test extracts".to_string())?;
+    let test = tests.first().ok_or_else(|| "test extracts".to_string())?;
     assert!(!unrelated_literal_patch(test, owner, ""));
     Ok(())
 }
