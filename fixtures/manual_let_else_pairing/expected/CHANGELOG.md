@@ -203,3 +203,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — manual_let_else_pairing (19)
+
+Reason:
+A helper-built formatted value now relates test_align to pad below Display::fmt (RIPR-SPEC-0297, #5334); the reading stays capped weak and no repair start is offered.
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
