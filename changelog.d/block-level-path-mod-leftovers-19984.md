@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Rust: a `#[path] mod` declared in a block inside an inline module is now placed where rustc loads it, so the tests of that file are no longer credited, and an item-level declaration that only spells the same literal no longer hides a block-level one (#19984). A file libtest runs through another loader, or as a `tests/<name>.rs` target of its own, keeps its credit when a block also names it (#19985).
