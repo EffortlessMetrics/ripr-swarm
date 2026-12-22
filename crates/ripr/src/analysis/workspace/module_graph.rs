@@ -894,8 +894,21 @@ impl EscapingReach {
             let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
             for edge in scan.edges {
                 match edge {
-                    RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::BlockPath(target) => {
+                    RustModuleTreeEdge::Path(target) => {
                         roots.push((lexical(&directory.join(target)), ChildAnchor::Directory));
+                    }
+                    RustModuleTreeEdge::BlockPath { inline, path } => {
+                        // This scan does not know how the file is loaded, so
+                        // a block inside an inline module seeds both places
+                        // its directory can be (#19984).
+                        let anchor = if inline.is_empty() {
+                            ChildAnchor::Directory
+                        } else {
+                            ChildAnchor::Included
+                        };
+                        for target in block_path_targets(file, &directory, anchor, &inline, &path) {
+                            roots.push((target, ChildAnchor::Directory));
+                        }
                     }
                     RustModuleTreeEdge::Include(target) => {
                         roots.push((lexical(&directory.join(target)), ChildAnchor::Included));
@@ -2175,9 +2188,24 @@ impl PackageWalk {
                         pending.extend(default_module_files(base, &inline, &name));
                     }
                 }
-                RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::BlockPath(target) => {
+                RustModuleTreeEdge::Path(target) => {
                     self.seen_load_edge = true;
                     pending.push((lexical(&directory.join(target)), ChildAnchor::Directory));
+                }
+                RustModuleTreeEdge::BlockPath { inline, path } => {
+                    self.seen_load_edge = true;
+                    // A block inside an inline module of an `include!`d
+                    // fragment reaches nothing here. The fragment need not
+                    // be an indexed Rust file, and then no declaration fact
+                    // marks the load as block-level; reaching the target
+                    // would read its tests as an ordinary module's, which
+                    // libtest never runs (#19984).
+                    if anchor == ChildAnchor::Included && !inline.is_empty() {
+                        continue;
+                    }
+                    for target in block_path_targets(&file, &directory, anchor, &inline, &path) {
+                        pending.push((target, ChildAnchor::Directory));
+                    }
                 }
                 RustModuleTreeEdge::Include(target) => {
                     self.seen_load_edge = true;
@@ -2393,6 +2421,31 @@ fn shared_plain_prefix_len(left: &[u8], right: &[u8]) -> usize {
         shared += 1;
     }
     shared
+}
+
+/// The files a block-level `#[path = "<path>"] mod` in `file` can load
+/// (#19984). Outside an inline module the path is read beside the file.
+/// Inside `mod a { mod b { .. } }` rustc reads it below the directory those
+/// modules own, `<module directory>/a/b/`, where the module directory is the
+/// one the file's default children live in. An `include!`d fragment has two
+/// possible module directories, so both targets are named.
+fn block_path_targets(
+    file: &Path,
+    directory: &Path,
+    anchor: ChildAnchor,
+    inline: &[String],
+    path: &Path,
+) -> Vec<PathBuf> {
+    if inline.is_empty() {
+        return vec![lexical(&directory.join(path))];
+    }
+    child_bases(file, directory, anchor)
+        .into_iter()
+        .map(|base| {
+            let base = inline.iter().fold(base, |base, segment| base.join(segment));
+            lexical(&base.join(path))
+        })
+        .collect()
 }
 
 /// The directories a file's default `mod name;` children resolve under.

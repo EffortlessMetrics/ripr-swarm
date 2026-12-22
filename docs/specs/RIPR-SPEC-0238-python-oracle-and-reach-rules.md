@@ -977,7 +977,12 @@ or on an instance bound to it. A class name that the test module binds again
 (`Stats = Other` after the import), or a module whose bindings cannot be
 enumerated (a star import, a `globals()` write), supplies no such binding for
 a local, `setUp` or fixture receiver. A same-named call can
-remain a related row without a runnable repair target (#11058).
+remain a related row without a runnable repair target (#11058). When every
+related test of a method owner is such a row, the next step does not ask to
+strengthen "the existing related test": it says ripr cannot tie the related test's call to
+the changed class (another receiver, or a test module whose bindings cannot be
+enumerated) and asks for a test
+that calls the owner's qualified name on its own class (#19943).
 
 For that repair target only, the receiver may also be a declared or derived
 binding: a local annotated once with the class (`t: Target = ...`), a module

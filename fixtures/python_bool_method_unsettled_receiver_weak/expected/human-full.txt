@@ -344,7 +344,7 @@ Weakness
   - missing discriminator return value == True: changed Python returned-value at line 3 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`
+  Python preview: ripr cannot tie the related test's call to the changed class; add a test that calls `Workspace.is_dir` on its own class with an exact return-value assertion for the missing check `return value == True`
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:workspace.py:python_preview:e67f4e61
