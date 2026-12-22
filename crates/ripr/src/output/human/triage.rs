@@ -158,23 +158,6 @@ pub(crate) fn multi_comparison_predicate(missing: &[String]) -> Option<MultiComp
     })
 }
 
-/// The generic reason a weak Python finding has no repair card when no more
-/// specific decline applies (#19532). A finding that prints a Missing check
-/// must not be told that none is named; the reason says the evidence is not
-/// enough to build a card, without naming one cause (the check can be a
-/// missing value, a skipped test, a stand-in or a heuristic link). Only a
-/// finding with no Missing check text keeps the "names no concrete missing
-/// check" line. Wording only; routing is decided
-/// elsewhere and stays closed either way. Shared with the gap decision ledger
-/// so the two surfaces cannot drift.
-pub(crate) fn python_no_card_generic_reason(missing: &[String]) -> &'static str {
-    if missing.iter().any(|line| !line.trim().is_empty()) {
-        "static evidence names the missing check but not enough to build a card from it"
-    } else {
-        "static evidence names no concrete missing check"
-    }
-}
-
 /// The operand static evidence cannot bind to a test input when a weakly
 /// exposed Python boundary finding declines its repair card: the Missing check
 /// names the equality (`amount == DISCOUNT_THRESHOLD`) but one side reads
