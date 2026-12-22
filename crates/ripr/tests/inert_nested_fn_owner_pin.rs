@@ -20,15 +20,17 @@ impl TempRepo {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+        // Owned before anything is written, so a failed step still cleans up.
+        let repo = Self { root };
+        std::fs::create_dir_all(repo.root.join("src")).map_err(|e| e.to_string())?;
         std::fs::write(
-            root.join("Cargo.toml"),
+            repo.root.join("Cargo.toml"),
             "[package]\nname = \"inert-nested-fn\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )
         .map_err(|e| e.to_string())?;
-        std::fs::write(root.join("src/lib.rs"), lib).map_err(|e| e.to_string())?;
-        std::fs::write(root.join("diff.patch"), patch).map_err(|e| e.to_string())?;
-        Ok(Self { root })
+        std::fs::write(repo.root.join("src/lib.rs"), lib).map_err(|e| e.to_string())?;
+        std::fs::write(repo.root.join("diff.patch"), patch).map_err(|e| e.to_string())?;
+        Ok(repo)
     }
 
     fn findings(&self) -> Result<Vec<Finding>, String> {
