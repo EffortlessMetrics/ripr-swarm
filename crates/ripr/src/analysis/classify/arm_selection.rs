@@ -3161,32 +3161,41 @@ fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
 /// provenance records no edge for such declarations, so the unique indexed
 /// declaration whose default (or `#[path]`) layout names `file` proves it.
 /// Ambiguous or missing layouts leave the reading as it was.
-/// Whether a `#[path]` loaded `file`, read from the declaration its
-/// provenance edge records. `None` when no edge or declaration says.
+/// Whether a `#[path]` loaded `file`: every declaration of the name its
+/// provenance edge records, in the declaring file, carries one. Twins that
+/// disagree (`#[cfg(unix)] mod f;` beside `#[cfg(windows)] #[path = ".."]
+/// mod f;`) leave the layout reading.
 fn loaded_by_path(
     index: &crate::analysis::rust_index::RustIndex,
     file: &std::path::Path,
     cache: &mut ParentCache,
-) -> Option<bool> {
-    let edge = index
-        .files()
-        .get(file)?
-        .role_provenance
-        .edges
-        .last()?
-        .clone();
-    let facts = index.files().get(&edge.parent)?;
-    let declarations = cache.declarations(&edge.parent, &facts.source);
-    let (_, declarations) = declarations.as_ref().as_ref()?;
-    let name = edge
-        .declaration
-        .trim()
-        .strip_prefix("mod ")?
-        .strip_suffix(';')?
-        .trim()
-        .replace("r#", "");
-    let declaration = ParentModule::declaration_at(declarations, &name, edge.line)?;
-    (!declaration.path_unread).then_some(declaration.path_literal.is_some())
+) -> bool {
+    let found = (|| {
+        let edge = index
+            .files()
+            .get(file)?
+            .role_provenance
+            .edges
+            .last()?
+            .clone();
+        let facts = index.files().get(&edge.parent)?;
+        let declarations = cache.declarations(&edge.parent, &facts.source);
+        let (_, declarations) = declarations.as_ref().as_ref()?;
+        let name = edge
+            .declaration
+            .trim()
+            .strip_prefix("mod ")?
+            .strip_suffix(';')?
+            .trim()
+            .replace("r#", "");
+        let mut twins = declarations
+            .iter()
+            .filter(|item| item.name == name)
+            .peekable();
+        twins.peek()?;
+        Some(twins.all(|item| item.path_literal.is_some() && !item.path_unread))
+    })();
+    found == Some(true)
 }
 
 fn mounted_parent_by_search(
@@ -3245,7 +3254,7 @@ fn mounted_parent_by_search(
         // except for a file its declaration shows a `#[path]` loaded. With
         // no declaration to read, the layout is taken at its word.
         let stem_directory = !matches!(candidate_stem, "lib" | "main" | "mod")
-            && loaded_by_path(index, candidate_path, cache) != Some(true);
+            && !loaded_by_path(index, candidate_path, cache);
         for declaration in declarations {
             let own_name = declaration.name == name;
             if !(own_name || declaration.path_literal.is_some())

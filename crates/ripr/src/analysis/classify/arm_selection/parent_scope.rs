@@ -161,7 +161,7 @@ impl ParentModule {
 
     /// The `mod <name>;` item a provenance edge records: the one on its
     /// line, or the only one of the name.
-    pub(super) fn declaration_at<'a>(
+    fn declaration_at<'a>(
         declarations: &'a [MountedDeclaration],
         name: &str,
         line: usize,
