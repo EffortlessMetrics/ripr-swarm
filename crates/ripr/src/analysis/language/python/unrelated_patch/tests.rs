@@ -8,15 +8,17 @@ use std::path::Path;
 
 const OWNER_SOURCE: &str = "def rate_for(region):\n    return 1\n\n\ndef tax_for(amount, region):\n    base = amount * 2\n    return base * rate_for(region)\n";
 
-fn exempt(test_source: &str) -> bool {
+fn exempt(test_source: &str) -> Result<bool, String> {
     let owners = extract_owners(Path::new("src/subject.py"), OWNER_SOURCE);
     let owner = owners
         .iter()
         .find(|owner| owner.name == "tax_for")
-        .expect("owner extracts");
+        .ok_or_else(|| "owner extracts".to_string())?;
     let tests = extract_tests(Path::new("tests/test_subject.py"), test_source);
-    let test = tests.first().expect("test extracts");
-    unrelated_literal_patch(test, owner, OWNER_SOURCE)
+    let test = tests
+        .first()
+        .ok_or_else(|| "test extracts".to_string())?;
+    Ok(unrelated_literal_patch(test, owner, OWNER_SOURCE))
 }
 
 fn with_patch(statement: &str) -> String {
@@ -26,7 +28,7 @@ fn with_patch(statement: &str) -> String {
 }
 
 #[test]
-fn a_literal_patch_of_an_unrelated_name_is_exempt() {
+fn a_literal_patch_of_an_unrelated_name_is_exempt() -> Result<(), String> {
     for statement in [
         "with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass",
         "with patch(\"os.getcwd\"):\n        pass",
@@ -36,12 +38,13 @@ fn a_literal_patch_of_an_unrelated_name_is_exempt() {
         "monkeypatch.setattr(os, \"getcwd\", lambda: \"/tmp\")",
         "with patch.object(os, \"getcwd\", return_value=\"/tmp\"):\n        pass",
     ] {
-        assert!(exempt(&with_patch(statement)), "{statement}");
+        assert!(exempt(&with_patch(statement))?, "{statement}");
     }
+    Ok(())
 }
 
 #[test]
-fn a_patch_that_can_reach_the_owner_stays_limited() {
+fn a_patch_that_can_reach_the_owner_stays_limited() -> Result<(), String> {
     for statement in [
         // The owner itself, its module, its callee and a name its file
         // mentions are all reachable from a patch.
@@ -61,21 +64,25 @@ fn a_patch_that_can_reach_the_owner_stays_limited() {
         // One related patch among unrelated ones still limits the test.
         "with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass\n    with patch(\"src.subject.rate_for\", return_value=1):\n        pass",
     ] {
-        assert!(!exempt(&with_patch(statement)), "{statement}");
+        assert!(!exempt(&with_patch(statement))?, "{statement}");
     }
+    Ok(())
 }
 
 #[test]
-fn an_unread_owner_and_a_patch_decorator_stay_limited() {
+fn an_unread_owner_stays_limited() -> Result<(), String> {
     let owners = extract_owners(Path::new("src/subject.py"), OWNER_SOURCE);
     let owner = owners
         .iter()
         .find(|owner| owner.name == "tax_for")
-        .expect("owner extracts");
+        .ok_or_else(|| "owner extracts".to_string())?;
     let tests = extract_tests(
         Path::new("tests/test_subject.py"),
         &with_patch("with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass"),
     );
-    let test = tests.first().expect("test extracts");
+    let test = tests
+        .first()
+        .ok_or_else(|| "test extracts".to_string())?;
     assert!(!unrelated_literal_patch(test, owner, ""));
+    Ok(())
 }
