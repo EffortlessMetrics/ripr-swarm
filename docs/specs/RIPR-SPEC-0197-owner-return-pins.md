@@ -3341,7 +3341,15 @@ The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
   with `!`, `&&`, `||` and parentheses, and `LIT` is an integer, a float
   `digits.digits`, `true`, `false` or a plain string literal, optionally signed.
   A float needs the `f64` return type, and two float spellings are one value
-  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`);
+  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`). Two
+  float literals count as different values for a pin only when they also
+  differ after rounding to `f32` (#20058): a file can give the spelled `f64`
+  the meaning `f32` (a `type f64 = f32;` alias, a macro-emitted alias, or a
+  `use .. as f64` import, in the owner's file or another file of the crate),
+  and no alias scan closes every such route, so a change such as `1.0` to
+  `1.00000001` that collapses at `f32` width keeps its earlier reading. This
+  same two-width rule applies to the integer-guard reading below, whose
+  float payloads share this pin rule;
 - the sequence of guards ends at the first statement that is not such a guard
   (a `let`, a macro, a loop, a call, an `else`, `.len() == 0`, `a == b`, a call
   inside the condition, a computed return); everything after is the tail, which
@@ -3387,7 +3395,8 @@ empty argument under `&&`, a negated guard that the input does not take, a
 guard changed in the same diff, a second early return the input takes first,
 `let` and macro statements before the guard, other parameter types, variable
 and const arguments, a user trait `is_empty`, a pinned literal neither version
-returns, equal float spellings, a non-exact assertion, an assertion inside a
+returns, equal float spellings, float literals that collapse at `f32` (with and
+without a spelled `type f64 = f32;` alias), a non-exact assertion, an assertion inside a
 branch or loop, `#[should_panic]`, `#[ignore]`, a test-local same-named
 function, two changed lines, a non-literal early return, a nested or `else`
 return, and the real strsim `sorensen_dice` shape). Fixtures
@@ -3545,6 +3554,51 @@ refused by code but have no control row. Controls, with the class each read
 before this reading, are in `crates/ripr/tests/early_return_tolerance_macro.rs`;
 fixture `rust_tolerance_macro_early_return_exposed` is the corpus case, and the
 `math_wide_delta_accepts_both` row pins a delta that accepts both versions.
+
+#### Rebuilt-parameter equality guards on the closed guard route (#19534 residual)
+
+strsim's `sorensen_dice` guards its early return on the equality of its two
+parameters after both are rebuilt by one whitespace-stripping `let`:
+
+```rust
+pub fn sorensen_dice(a: &str, b: &str) -> f64 {
+    let a: String = a.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    if a == b {
+        return 1.0;
+    }
+    // ...
+}
+```
+
+The `&str` reading above admits this one shape as a guard alongside the
+`is_empty()` guards. Before any guard, each parameter may be rebuilt by
+exactly that `let` (the bound name and the receiver the same parameter, at
+most one rebuild per parameter; the closure variable may have any one name,
+used in both places). A guard `if p == q { return LIT; }` with `p` and `q`
+distinct parameters that are both so rebuilt is then read from the pinned
+call's plain string-literal contents: each literal is rebuilt by dropping
+its `char::is_whitespace` characters (the same std predicate the owner
+spells), and the guard holds exactly when the rebuilt values are equal.
+Identical literals therefore always take the guard, and literals that
+differ only in whitespace (including `sorensen_dice("apple event",
+"apple    event")`, pinned at `1.0` by the real test) do too. The exact-pin
+and tolerance-macro decisions above then run unchanged over the two
+versions' returned literals. A call the guard does not take reaches the
+opaque tail and gives no evidence, so a distinct-literal pin never credits
+the changed early return, and a non-literal argument is not read.
+
+Every part fails closed: a statement before the rebuilds, any other `let`,
+a guard over an unrebuilt or self-compared parameter, and any other guard
+shape after the rebuilds keep the owner's earlier reading. The owner gate
+is the `&str` one plus a refusal when the owner's file binds `String` or
+`char` (declared, imported, or, for `char`, declared as a module), which
+could give the rebuild or `char::is_whitespace` another meaning. Recorded
+limit: a macro that expands to a `String`/`char` binding is not scanned
+for, the same residual the sibling guard readings record. Controls, with
+the classes they read before this reading, are in
+`crates/ripr/tests/early_return_param_eq_guard.rs` and the unit rows are in
+`crates/ripr/src/analysis/classify/owner_value/param_eq_tests.rs`.
 
 ### Manifest-rebound standard assertion roots (#10150)
 
@@ -4548,6 +4602,11 @@ assertions. This repair shares the existing callback without that larger migrati
     and a `let` bound to a `todo!()` or `unimplemented!()` placeholder that a
     later statement reads keeps the unfilled-placeholder reading
     (RIPR-SPEC-0231). Pins inside a plain block before its exit still run. A
+    free helper whose every path exits or calls itself again
+    (`if n == 0 { exit(0) } else { halt(n - 1) }`) ends the run too, while a
+    recursive helper with a path that returns or yields a value, an `impl`
+    function calling a free function of its own name, and a call of a
+    nested item that shadows the helper's name do not (#19988). A
     `?` or `return` inside a macro argument of a helper leaves it, so such a
     helper is no longer read as exiting, unless the outermost macro argument
     holds a closure-like token (`|`, `||`, `move`, `async`, `fn`, `static`)

@@ -118,6 +118,16 @@ const ONE_BRANCH_EXITS: &str = "    fn halt(x: u32) {\n        if x > 5 {\n     
 const MATCH_ARM_RETURNS: &str = "    fn halt(x: u32) {\n        match x {\n            0 => std::process::exit(0),\n            _ => return,\n        }\n    }\n";
 const CLOSURE_RETURN_BEFORE_EXIT: &str = "    fn halt() {\n        let g = |y: u32| {\n            if y > 5 {\n                return;\n            }\n        };\n        g(1);\n        std::process::exit(0)\n    }\n";
 const LOOP_EXIT_AFTER_INNER_BREAK: &str = "    fn halt() {\n        loop {\n            for i in 0..3 {\n                if i > 1 {\n                    break;\n                }\n            }\n            std::process::exit(0)\n        }\n    }\n";
+/// #19988: a helper whose every path exits or calls itself again; controls
+/// return on one path, yield a value on one path, call a quiet free function
+/// of the method's name from an `impl`, or call a nested item of their own
+/// name.
+const RECURSIVE_EXIT: &str = "    fn halt(n: u32) {\n        if n == 0 {\n            std::process::exit(0)\n        } else {\n            halt(n - 1)\n        }\n    }\n";
+const RECURSIVE_RETURN: &str = "    fn halt(n: u32) {\n        if n == 0 {\n            return;\n        }\n        halt(n - 1)\n    }\n";
+const RECURSIVE_VALUE: &str =
+    "    fn halt(n: u32) -> u32 {\n        if n == 0 { 1 } else { halt(n - 1) }\n    }\n";
+const IMPL_CALLS_FREE_NAMESAKE: &str = "    fn halt() {}\n    struct H;\n    impl H {\n        fn halt() {\n            halt()\n        }\n    }\n";
+const SHADOWED_RECURSION: &str = "    fn halt(n: u32) {\n        fn halt(_: u32) {}\n        if n == 0 {\n            std::process::exit(0)\n        } else {\n            halt(n)\n        }\n    }\n";
 
 fn result_shape(body: &str) -> (&'static str, &'static str) {
     if body.contains("?;") {
@@ -620,6 +630,11 @@ fn residual_refusals() -> Vec<Case> {
         ),
         after_halt("c: while true helper", WHILE_TRUE_EXIT, "halt();"),
         after_halt("c: labeled loop helper", LABELED_LOOP_EXIT, "halt();"),
+        after_halt(
+            "c: helper that exits or recurses",
+            RECURSIVE_EXIT,
+            "halt(3);",
+        ),
         case(
             "c: bound Err question mark between pins",
             &OVER,
@@ -870,6 +885,26 @@ fn residual_controls() -> Vec<Case> {
             "labeled loop that breaks before the exit",
             LABELED_BREAK_BEFORE_EXIT,
             "halt(10);",
+        ),
+        after_halt(
+            "recursive helper that returns",
+            RECURSIVE_RETURN,
+            "halt(3);",
+        ),
+        after_halt(
+            "recursive helper that yields a value",
+            RECURSIVE_VALUE,
+            "halt(3);",
+        ),
+        after_halt(
+            "impl function calling its free namesake",
+            IMPL_CALLS_FREE_NAMESAKE,
+            "H::halt();",
+        ),
+        after_halt(
+            "recursion shadowed by a nested item",
+            SHADOWED_RECURSION,
+            "halt(3);",
         ),
         after_halt(
             "question mark in a macro argument leaves the helper",
