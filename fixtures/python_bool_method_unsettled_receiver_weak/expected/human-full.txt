@@ -128,7 +128,7 @@ Weakness
   - missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator
 
 Next step
-  Python preview: ripr cannot rule out that `Packaged.is_dir` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion
+  Python preview: ripr cannot rule out that `Packaged.is_dir` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, holds the method's name as a string, hands the class to a call of something imported from the workspace, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:pkg_impl.py:python_preview:ff70816e
@@ -174,7 +174,7 @@ Weakness
   - missing discriminator return value == True: changed Python returned-value at line 8 lacks a concrete repair discriminator
 
 Next step
-  Python preview: ripr cannot rule out that `Reborn.is_dir` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion
+  Python preview: ripr cannot rule out that `Reborn.is_dir` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, holds the method's name as a string, hands the class to a call of something imported from the workspace, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:reborn.py:python_preview:3dfd7713
@@ -220,7 +220,7 @@ Weakness
   - missing discriminator return value == True: changed Python returned-value at line 3 lacks a concrete repair discriminator
 
 Next step
-  Python preview: ripr cannot rule out that `Swapped.is_dir` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion
+  Python preview: ripr cannot rule out that `Swapped.is_dir` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, holds the method's name as a string, hands the class to a call of something imported from the workspace, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:swapped.py:python_preview:b0d284c8

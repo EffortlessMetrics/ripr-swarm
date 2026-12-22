@@ -1008,8 +1008,11 @@ or an `__init__.py` of a directory above it:
   literal does not count;
 - hands the class to a call of something it imports from a workspace module
   (`hook.apply(Cls)`, `register(model=Cls)`, `hook.registry().add(Cls)`), at
-  any depth: the callee starts from the imported name, and an argument
-  mentions the class's name or an alias of it (`apply(Cls())` counts); or
+  any depth, an `except` clause's type and a `case` guard included: the
+  callee starts from the imported name, and an argument mentions the class's
+  name or an alias of it, alone or at the end of a dotted path (`apply(Cls())`
+  and `apply(shop.Cls)` count); after a star import of a workspace module
+  every callee counts; or
 - cannot be read as Python.
 
 A loop target of a comprehension counts as a write (`[0 for Cls.method in
@@ -1028,11 +1031,14 @@ from a workspace module refuses, and so does a workspace base class whose
 import cannot be followed to one file or whose module writes a special method
 or the base's name as an attribute. A write to an attribute named like an
 accepted decorator (`helper.register = ..`) refuses too. A base the module
-never binds is a builtin (`Exception`, `dict`) and is not a route. A base that is not a
+never binds is a builtin (`Exception`, `dict`) and is not a route (a star
+import, or a parameter of that name anywhere in the module, counts as a
+binding, so it refuses). A base that is not a
 name, an attribute of a name imported from outside the workspace or a
 subscript of either refuses. The method must be bound exactly once in the
 class namespace (function bodies are not entered, so a parameter or local of
-that name is fine; `@overload` stubs before the definition are not counted).
+that name is fine; `@overload` stubs before the definition, `async` ones
+too, are not counted).
 A test that builds the class may otherwise run a replacement instead of the
 changed code.
 
@@ -1041,7 +1047,8 @@ reach the method. Those files are the ones the import statements name, to any
 depth and inside function bodies too, with the `__init__.py` files above each
 (an absolute import is looked up from every directory above the importing
 file). Such a file refuses when it writes an attribute named like the method
-on any receiver, or when it spells one of the writer words above together
+or the class on any receiver (`shop.Cls = ..`), when it names the class and
+writes a special method (`shop.Cls.__new__ = ..`), or when it spells one of the writer words above together
 with the method's name, the class's name, the owner module's name or a way to
 reach every loaded class (`modules`, `gc`, `__subclasses__`). A writer word
 alone in such a file refuses nothing, and `modules` counts there only beside

@@ -25,3 +25,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_constructor_raise_shadowed_dataclass_no_credit (3)
+
+Reason:
+RIPR-SPEC-0238: the replaced-method next step names the string and workspace-call routes (#19942)
+
+Command:
+`cargo xtask goldens bless python_constructor_raise_shadowed_dataclass_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

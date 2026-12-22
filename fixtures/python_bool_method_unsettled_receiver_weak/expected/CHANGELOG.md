@@ -122,3 +122,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (11)
+
+Reason:
+RIPR-SPEC-0238: the replaced-method next step names the string and workspace-call routes (#19942)
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

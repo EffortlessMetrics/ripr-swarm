@@ -218,8 +218,9 @@ fn spells_method_as_text(source: &str, body: &[Stmt], method: &str) -> bool {
 /// `register(model=Cls)`): the callee may write any attribute of it. A
 /// callee from outside the workspace, or one this file defines, is not
 /// counted, and neither is a callee reached through another name
-/// (`run = apply; run(Cls)`). Any mention of the class inside an argument
-/// counts (`apply(Cls())`).
+/// (`run = apply; run(Cls)`); after a star import of a workspace module every
+/// callee counts. Any mention of the class inside an argument counts
+/// (`apply(Cls())`, `apply(shop.Cls)`).
 fn hands_class_to_workspace_call<'a>(
     file: &Path,
     body: &[Stmt],
@@ -261,6 +262,9 @@ fn hands_class_to_workspace_call<'a>(
     if imported.is_empty() {
         return false;
     }
+    // A star import of a workspace module can bind any callee name, so every
+    // call then counts.
+    let star = imported.iter().any(|name| name == "*");
     // The name a callee starts from, through attributes, subscripts and
     // calls (`hook` in `hook.get().register(..)`).
     fn callee_root(expr: &Expr) -> Option<&str> {
@@ -277,7 +281,7 @@ fn hands_class_to_workspace_call<'a>(
             return false;
         };
         if !callee_root(call.func.as_ref())
-            .is_some_and(|root| imported.iter().any(|name| name == root))
+            .is_some_and(|root| star || imported.iter().any(|name| name == root))
         {
             return false;
         }
@@ -288,10 +292,14 @@ fn hands_class_to_workspace_call<'a>(
             .chain(call.keywords.iter().map(|keyword| &keyword.value));
         for argument in arguments {
             walk_expr(argument, &mut |inner| {
-                found |= matches!(
-                    inner,
-                    Expr::Name(name) if names.iter().any(|class| class == name.id.as_str())
-                );
+                // `Cls` or a path that ends in it (`shop.Cls`).
+                found |= match inner {
+                    Expr::Name(name) => names.iter().any(|class| class == name.id.as_str()),
+                    Expr::Attribute(attribute) => {
+                        names.iter().any(|class| class == attribute.attr.as_str())
+                    }
+                    _ => false,
+                };
             });
         }
         found
@@ -303,6 +311,26 @@ fn hands_class_to_workspace_call<'a>(
         if let Expr::Lambda(lambda) = expr {
             walk_arguments(&lambda.args, &mut |inner| found |= hands(inner));
         }
+    });
+    // Nor does it enter an `except` clause's type or a `case` guard.
+    let mut outside_walk = |expr: &Expr| walk_expr(expr, &mut |inner| found |= hands(inner));
+    visit_statements(body, &mut |stmt| match stmt {
+        Stmt::Try(ast::StmtTry { handlers, .. })
+        | Stmt::TryStar(ast::StmtTryStar { handlers, .. }) => {
+            for ast::ExceptHandler::ExceptHandler(handler) in handlers {
+                if let Some(kind) = &handler.type_ {
+                    outside_walk(kind);
+                }
+            }
+        }
+        Stmt::Match(stmt) => {
+            for case in &stmt.cases {
+                if let Some(guard) = &case.guard {
+                    outside_walk(guard);
+                }
+            }
+        }
+        _ => {}
     });
     found
 }
@@ -330,7 +358,8 @@ const GENERIC_REACH_WORDS: [&str; 3] = ["__subclasses__", "gc", "modules"];
 
 /// Whether another workspace module that runs when the owner's module is
 /// imported can replace the owner's `method` (#19942): it writes an attribute
-/// named like the method on any receiver, or it spells a namespace-writer
+/// named like the method or the class on any receiver, or a special method
+/// while it names the class (`shop.Cls.__new__ = ..`), or it spells a namespace-writer
 /// word ([`NAMESPACE_WRITER_WORDS`]) together with the method, its class, the
 /// owner module's name or a generic reach word. Narrower than
 /// [`replaces_method`] on purpose: a writer word alone in an unrelated module
@@ -342,7 +371,13 @@ fn reaches_owner_from_elsewhere(
     class: &str,
     module_name: &str,
 ) -> bool {
-    if writes_attribute(body, &|attribute| attribute.attr.as_str() == method) {
+    let names_class = source_words(source).any(|word| word == class);
+    if writes_attribute(body, &|attribute| {
+        let name = attribute.attr.as_str();
+        name == method
+            || name == class
+            || (names_class && is_dunder(name) && !DESCRIPTIVE_DUNDERS.contains(&name))
+    }) {
         return true;
     }
     let mut mention = false;
@@ -559,28 +594,30 @@ fn imported_name<'a>(
 /// plain `def name`. Each is rebound by that definition, so it is no second
 /// binding of the method.
 fn overload_stubs(body: &[Stmt], name: &str) -> usize {
-    let is_stub = |function: &ast::StmtFunctionDef| {
-        function
-            .decorator_list
-            .iter()
-            .any(|decorator| match decorator {
-                Expr::Name(decorator) => decorator.id.as_str() == "overload",
-                Expr::Attribute(decorator) => decorator.attr.as_str() == "overload",
-                _ => false,
-            })
+    let is_stub = |decorators: &[Expr]| {
+        decorators.iter().any(|decorator| match decorator {
+            Expr::Name(decorator) => decorator.id.as_str() == "overload",
+            Expr::Attribute(decorator) => decorator.attr.as_str() == "overload",
+            _ => false,
+        })
     };
     let mut pending = 0;
     let mut stubs = 0;
     for stmt in body {
-        if let Stmt::FunctionDef(function) = stmt
-            && function.name.as_str() == name
-        {
-            if is_stub(function) {
-                pending += 1;
-            } else {
-                stubs += pending;
-                pending = 0;
+        let stub = match stmt {
+            Stmt::FunctionDef(function) if function.name.as_str() == name => {
+                is_stub(&function.decorator_list)
             }
+            Stmt::AsyncFunctionDef(function) if function.name.as_str() == name => {
+                is_stub(&function.decorator_list)
+            }
+            _ => continue,
+        };
+        if stub {
+            pending += 1;
+        } else {
+            stubs += pending;
+            pending = 0;
         }
     }
     stubs

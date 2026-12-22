@@ -3724,7 +3724,7 @@ fn classify_change_for_owner_inner<'a>(
             Some(OwnerKind::Method | OwnerKind::ClassMethod)
         ) {
         Some(format!(
-            "Python preview: ripr cannot rule out that `{}` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion.",
+            "Python preview: ripr cannot rule out that `{}` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, holds the method's name as a string, hands the class to a call of something imported from the workspace, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion.",
             owner.qualified_name
         ))
     } else {

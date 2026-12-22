@@ -81,6 +81,11 @@ fn a_plain_class_is_not_replaced() -> Result<(), String> {
     )?);
     let overloaded = "from typing import overload\n\n\nclass Shop:\n    @overload\n    def is_open(self) -> bool: ...\n    @overload\n    def is_open(self, day: int) -> bool: ...\n    def is_open(self, day=None) -> bool:\n        return True\n";
     assert!(!replaced(overloaded, &[], true)?);
+    assert!(!replaced(
+        &overloaded.replace("    def ", "    async def "),
+        &[],
+        true
+    )?);
     // Building the class, reading it and naming it in an annotation hand
     // it to nothing that can write it.
     for tail in [
@@ -228,6 +233,9 @@ fn another_workspace_module_can_replace_the_method() -> Result<(), String> {
         "import shop\n\nsetattr(shop.Shop, \"is_\" + \"open\", None)\n",
         "import sys\n\nfor loaded in sys.modules.values():\n    setattr(loaded, \"x\", 1)\n",
         "class Tag:\n    def __set_name__(self, owner, name):\n        owner.is_open = lambda self: False\n",
+        // The class's export, or a special method of the named class.
+        "import shop\n\nshop.Shop = object\n",
+        "import shop\n\nshop.Shop.__new__ = lambda cls: object()\n",
     ] {
         let files = [("pkg/patcher.py", patcher)];
         assert!(replaced(&importing, &files, true)?, "{patcher}");
@@ -250,6 +258,12 @@ fn another_workspace_module_can_replace_the_method() -> Result<(), String> {
         "class Bag:\n    def fill(self, rows):\n        for key, value in rows:\n            setattr(self, key, value)\n",
     )];
     assert!(!replaced(&importing, &unrelated, true)?);
+    // A special method written on a class of another name is not this one's.
+    let other = [(
+        "pkg/patcher.py",
+        "class Bag:\n    pass\n\n\nBag.__eq__ = lambda self, other: True\n",
+    )];
+    assert!(!replaced(&importing, &other, true)?);
     // Reached through the package initializer and a relative import, two
     // imports deep.
     let files = [
@@ -283,6 +297,17 @@ fn a_class_handed_to_a_workspace_call_is_replaced() -> Result<(), String> {
             "from .hook import apply\n\n\n",
             "\n\npick = lambda found=apply(Shop): found\n",
         ),
+        // In an `except` clause's type and in a `case` guard.
+        (
+            "from .hook import apply\n\n\n",
+            "\n\ntry:\n    pass\nexcept apply(Shop):\n    pass\n",
+        ),
+        (
+            "from .hook import apply\n\n\n",
+            "\n\nmatch 1:\n    case 1 if apply(Shop):\n        pass\n",
+        ),
+        // A star import of a workspace module can bind the callee.
+        ("from .hook import *\n\n\n", "\n\napply(Shop)\n"),
     ] {
         let source = format!("{head}{CLASS}{tail}");
         assert!(replaced(&source, &hook, true)?, "{head}{tail}");
@@ -296,6 +321,18 @@ fn a_class_handed_to_a_workspace_call_is_replaced() -> Result<(), String> {
         ),
     ];
     assert!(replaced(CLASS, &init, true)?);
+    // The class at the end of a dotted path, and a star-imported callee.
+    for init in [
+        "from . import hook, shop\n\nhook.apply(shop.Shop)\n",
+        "from . import shop as stock\nfrom .hook import apply\n\napply(stock.Shop)\n",
+        "from .shop import Shop\nfrom .hook import *\n\napply(Shop)\n",
+    ] {
+        let files = [
+            ("pkg/hook.py", "def apply(cls):\n    return cls\n"),
+            ("pkg/__init__.py", init),
+        ];
+        assert!(replaced(CLASS, &files, true)?, "{init}");
+    }
     // A callee from outside the workspace or of this module, and a workspace
     // call that is not handed the class, replace nothing.
     for (head, tail) in [
