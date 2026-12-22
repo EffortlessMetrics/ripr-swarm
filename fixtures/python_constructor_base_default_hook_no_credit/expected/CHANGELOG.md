@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_constructor_base_default_hook_no_credit (2)
+
+Reason:
+RIPR-SPEC-0238: no repair card when a base class of the module hooks construction (#19942)
+
+Command:
+`cargo xtask goldens bless python_constructor_base_default_hook_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

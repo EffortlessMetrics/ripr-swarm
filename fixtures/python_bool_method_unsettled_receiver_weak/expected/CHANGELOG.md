@@ -66,7 +66,67 @@ Updated:
 ## Pending — python_bool_method_unsettled_receiver_weak (6)
 
 Reason:
-RIPR-SPEC-0238: neutral next-step wording when the related call cannot be tied to the class (#19943)
+RIPR-SPEC-0238: no repair card for a method whose class is rewritten in its own module or package (#19942)
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (7)
+
+Reason:
+RIPR-SPEC-0238: no repair card for a method replaced where its module or package is imported (#19942)
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (8)
+
+Reason:
+RIPR-SPEC-0238: no repair card for a method replaced where its module or package is imported (#19942)
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (9)
+
+Reason:
+RIPR-SPEC-0238: no repair card for a method replaced where its module or package is imported (#19942)
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (10)
+
+Reason:
+RIPR-SPEC-0238: no repair card for a method replaced where its module or package is imported (#19942)
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (11)
+
+Reason:
+RIPR-SPEC-0238: the replaced-method next step names the string and workspace-call routes (#19942)
 
 Command:
 `cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`

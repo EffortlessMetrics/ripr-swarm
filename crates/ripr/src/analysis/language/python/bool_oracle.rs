@@ -49,8 +49,12 @@
 
 mod method;
 mod patch_scope;
+#[cfg(test)]
+mod replaced_owner_tests;
 
-pub(super) use method::{mark_repair_blocked_by_runtime_rewrite, settle_method_receivers};
+pub(super) use method::{
+    mark_repair_blocked_by_runtime_rewrite, mark_replaced_method_owners, settle_method_receivers,
+};
 
 use super::import_source_module_matches_owner;
 use super::parametrize::PythonParametrizeCases;

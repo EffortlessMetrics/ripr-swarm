@@ -984,6 +984,94 @@ the changed class (another receiver, or a test module whose bindings cannot be
 enumerated) and asks for a test
 that calls the owner's qualified name on its own class (#19943).
 
+A method owner in a changed file gets no repair target at all when its method
+or class may be replaced where it is imported. That holds when its own module,
+or an `__init__.py` of a directory above it:
+
+- writes an attribute named like the method, the class or any special method,
+  on any receiver (`Cls.method = ..`, `self.method = ..`, `del Cls.method`,
+  `mod.Cls = ..`, `Cls.__new__ = ..`, `Meta.__call__ = ..`); a descriptive
+  dunder (`__name__`, `__doc__`, `__qualname__`, `__module__`,
+  `__annotations__`, `__signature__`, `__wrapped__`) does not count;
+- spells, as a whole word anywhere in the file, a writer of a namespace under
+  a run-time name or a way to reach one (`setattr`, `__setattr__`, `delattr`,
+  `__delattr__`, `__class__`, `__dict__`, `globals`, `locals`, `vars`, `exec`,
+  `eval`, `modules`, `builtins`, `__builtins__`, `currentframe`, `f_globals`,
+  `f_locals`, `mock`, `monkeypatch`, `import_module`, `__import__`, `runpy`,
+  `exec_module`), or a walrus (`:=`); `eval` and `exec` written as an
+  attribute (`model.eval()`) do not count, and `patch` is not a writer word
+  (a mock patcher is imported through `mock`); a word in
+  a comment or string counts; or
+- holds a string literal equal to the method's name (`apply(Cls, "method")`,
+  `TABLE = {"method": ..}`): the name between two matching quotes anywhere in
+  the text (a comment counts), or adjacent literals that join to it; a bytes
+  literal does not count;
+- hands the class to a call of something it imports from a workspace module
+  (`hook.apply(Cls)`, `register(model=Cls)`, `hook.registry().add(Cls)`), at
+  any depth, a parameter annotation or default, an `except` clause's type
+  and a `case` guard included: the
+  callee starts from the imported name, and an argument mentions the class's
+  name or an alias of it, alone or at the end of a dotted path (`apply(Cls())`
+  and `apply(shop.Cls)` count); after a star import of a workspace module
+  every callee counts; or
+- cannot be read as Python.
+
+A loop target of a comprehension counts as a write (`[0 for Cls.method in
+rows]`).
+
+It also holds when workspace code builds the class. The class, and each base
+class a workspace module defines (followed through imports and re-exports;
+eight class levels are read, and a deeper chain refuses), must be bound
+exactly once (a star import in the module counts as a second binding of
+every name, so it refuses) and defined at module level, in a class body or under an `if` or
+`try` of either; take no class keyword (`metaclass=`); define none of
+`__new__`, `__getattribute__` and `__init_subclass__`; and carry only
+decorators that are a name, an attribute of a name or a call of either, where
+the name is bound once in the module, by a top-level import of a module
+outside the workspace (`@dataclass`, `@attr.s(..)`). A decorator imported
+from a workspace module refuses, and so does a workspace base class whose
+import cannot be followed to one file or whose module writes a special method
+or the base's name as an attribute. A write to an attribute named like an
+accepted decorator (`helper.register = ..`) refuses too. A base the module
+never binds is a builtin (`Exception`, `dict`) and is not a route (a star
+import, or a parameter of that name anywhere in the module, counts as a
+binding, so it refuses). A base that is not a
+name, an attribute of a name imported from outside the workspace or a
+subscript of either refuses. The method must be bound exactly once in the
+class namespace (function bodies are not entered, so a parameter or local of
+that name is fine; `@overload` stubs before the definition, `async` ones
+too, are not counted).
+A test that builds the class may otherwise run a replacement instead of the
+changed code.
+
+It holds as well when another workspace file that runs on that import can
+reach the method. Those files are the ones the import statements name, to any
+depth and inside function bodies too, with the `__init__.py` files above each
+(an absolute import is looked up from every directory above the importing
+file). Such a file refuses when it writes an attribute named like the method
+or the class on any receiver (`shop.Cls = ..`), when it names the class and
+writes any special method that is not a descriptive dunder, on any receiver
+(`shop.Cls.__new__ = ..`), or when it spells one of the writer words above
+together with the method's name, the class's name, the owner module's name or a way to
+reach every loaded class (`modules`, `gc`, `__subclasses__`). A writer word
+alone in such a file refuses nothing, and `modules` counts there only beside
+a different writer word.
+
+A write that only passes through the class (`Cls.label = ..`) leaves the
+method in place and keeps the target. The reader goes by what these files
+spell. Not read: what a callee does with a class or a name it is handed or
+finds at run time, whether the callee is workspace code or not (a helper that
+walks frames or takes the method's name from a table, an imported module whose
+import-time code or special methods do the same; #19982), what a decorator or
+a base class from outside the workspace does, a workspace callee reached
+through another name (`run = apply; run(Cls)`), what `__init__` hands the new
+instance to, a file that only a test, a
+`conftest.py` or an entry point imports, a workspace file no import statement
+names (a submodule loaded through `__all__`, `runpy`) or that does not parse,
+and a method defined under an `if` in its class body (it is not extracted as a method owner). The finding stays `weakly_exposed`, and its next
+step says the replacement cannot be ruled out instead of naming a test to
+strengthen (#19942).
+
 For that repair target only, the receiver may also be a declared or derived
 binding: a local annotated once with the class (`t: Target = ...`), a module
 global bound once to a construction of it (`SUBJECT = Target()`), an instance

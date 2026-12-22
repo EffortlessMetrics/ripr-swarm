@@ -2059,6 +2059,11 @@ impl PythonAdapter {
         bool_oracle::credit_bare_bool_asserts(&mut all_tests, &all_owners, |file| {
             workspace_read.sources.get(file).map(String::as_str)
         });
+        bool_oracle::mark_replaced_method_owners(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            |file| workspace_read.sources.get(file).map(String::as_str),
+        );
         known_equality_helpers::credit_known_equality_helpers(&mut all_tests, |file| {
             workspace_read.sources.get(file).map(String::as_str)
         });

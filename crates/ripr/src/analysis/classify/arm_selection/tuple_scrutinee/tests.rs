@@ -30,6 +30,57 @@ fn a_tuple_scrutinee_names_only_distinct_plain_parameters() {
 }
 
 #[test]
+fn a_tuple_scrutinee_may_deref_or_borrow_one_component() {
+    let forms = |scrutinee: &str| {
+        scrutinee_parameters(scrutinee).map(|components| {
+            components
+                .iter()
+                .map(|component| (component.name.to_string(), component.reference))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        forms("(*k, n)"),
+        Some(vec![
+            ("k".to_string(), Some(ReferenceForm::Deref)),
+            ("n".to_string(), None),
+        ])
+    );
+    assert_eq!(
+        forms("(n, &k)"),
+        Some(vec![
+            ("n".to_string(), None),
+            ("k".to_string(), Some(ReferenceForm::Borrow)),
+        ])
+    );
+    // A second reference component, a projection behind a reference, a
+    // doubled operator, `mut`, `self` and a reused name are not read.
+    assert_eq!(forms("(*k, *m)"), None);
+    assert_eq!(forms("(&k, *m)"), None);
+    assert_eq!(forms("(*k.1, n)"), None);
+    assert_eq!(forms("(**k, n)"), None);
+    assert_eq!(forms("(&&k, n)"), None);
+    assert_eq!(forms("(&mut k, n)"), None);
+    assert_eq!(forms("(*self, n)"), None);
+    assert_eq!(forms("(*k, k)"), None);
+    // A deref component reads only an argument that is exactly `&<expr>`.
+    assert_eq!(
+        call_tuple_input(
+            &["&Beta", "0"],
+            &[(0, None, Some(ReferenceForm::Deref)), (1, None, None)],
+        ),
+        Some("(Beta, 0)".to_string())
+    );
+    assert_eq!(
+        call_tuple_input(
+            &["Beta", "0"],
+            &[(0, None, Some(ReferenceForm::Deref)), (1, None, None)],
+        ),
+        None
+    );
+}
+
+#[test]
 fn a_tuple_scrutinee_may_project_positional_fields() {
     assert_eq!(
         names("(a.1, b.1)"),
@@ -58,20 +109,26 @@ fn a_projected_component_reads_the_tuple_literal_entry() {
     assert_eq!(
         call_tuple_input(
             &["(3, None)", "(0, Some(0))"],
-            &[(0, Some(1)), (1, Some(1))]
+            &[(0, Some(1), None), (1, Some(1), None)]
         ),
         Some("(None, Some(0))".to_string())
     );
     // A non-literal argument keeps its projection, which reads as unreadable.
     assert_eq!(
-        call_tuple_input(&["a", "(0, Some(0))"], &[(0, Some(1)), (1, Some(1))]),
+        call_tuple_input(
+            &["a", "(0, Some(0))"],
+            &[(0, Some(1), None), (1, Some(1), None)]
+        ),
         Some("(a.1, Some(0))".to_string())
     );
     assert_eq!(
-        call_tuple_input(&["(3, None)"], &[(0, Some(5)), (0, None)]),
+        call_tuple_input(&["(3, None)"], &[(0, Some(5), None), (0, None, None)]),
         Some("((3, None).5, (3, None))".to_string())
     );
-    assert_eq!(call_tuple_input(&["x"], &[(1, None), (0, None)]), None);
+    assert_eq!(
+        call_tuple_input(&["x"], &[(1, None, None), (0, None, None)]),
+        None
+    );
 }
 
 #[test]
