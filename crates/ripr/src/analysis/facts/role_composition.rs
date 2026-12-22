@@ -113,6 +113,17 @@ pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: 
     let mut execution_parents = BTreeMap::new();
     let module_edges = resolved_module_edges(index, workspace_root, &mut execution_parents);
     index.execution_module_parents = Some(execution_parents);
+    // #20044 row 3: keep each unindexed fragment's text on the index. Its
+    // namings are its includer's, so the unseen-reach scan can tell that a
+    // function the fragment calls (through a nested block-level `#[path]`)
+    // may be reached, exactly as if the fragment were written in the
+    // includer.
+    index.unindexed_fragment_sources = unindexed_include_fragments(index)
+        .into_iter()
+        .filter_map(|(_, _, fragment)| {
+            read_fragment(workspace_root, &fragment).map(|source| (fragment, source))
+        })
+        .collect();
     // Phase 1 (immutable): resolve every file's context and provenance.
     // The resolver borrows `include_parents`, so all mutations wait for it
     // to go out of scope.
@@ -1462,10 +1473,21 @@ fn resolved_module_edges(
                     .get(&includer)
                     .cloned()
                     .unwrap_or_else(|| BTreeSet::from([own_directory()]));
-                directories
+                let mut targets: Vec<PathBuf> = directories
                     .iter()
                     .filter_map(|directory| nested_block_target(directory, &declaration))
-                    .collect()
+                    .collect();
+                // The module walk also reads the block below the fragment's
+                // own directory (its `Included` anchor holds both bases):
+                // rustc tracks the fragment's location for a `#[path]` its
+                // text spells, so a target only that base names is loaded
+                // the same way and needs the same block-level edge.
+                if let Some(target) = nested_block_target(&directory_of(&fragment), &declaration)
+                    && !targets.contains(&target)
+                {
+                    targets.push(target);
+                }
+                targets
             };
             for child in targets {
                 if !index.files.contains_key(&child) {

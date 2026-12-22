@@ -209,7 +209,12 @@ pub(in crate::analysis) fn owner_may_be_reached_unseen(
                 .files()
                 .values()
                 .map(|file| count_namings_for_owner(&file.source, owner))
-                .sum(),
+                .sum::<usize>()
+                + index
+                    .unindexed_fragment_sources
+                    .values()
+                    .map(|source| count_namings_for_owner(source, owner))
+                    .sum::<usize>(),
         )
         || index
             .files()
@@ -369,6 +374,12 @@ impl UnseenReachNames {
             .files()
             .values()
             .map(|file| file.data().source.as_ref())
+            .chain(
+                index
+                    .unindexed_fragment_sources
+                    .values()
+                    .map(String::as_str),
+            )
             .collect();
         // The producer answers external docs from its own clean parse
         // (#13754), so only a file without that answer (lexical fallback,
