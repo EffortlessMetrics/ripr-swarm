@@ -2395,7 +2395,9 @@ fn collect_callback_call_writes(
             textual(span, &mut writes);
         }
         for inner in body {
-            collect_hook_assignment(inner, source, &mut writes, &mut Vec::new());
+            // Every write leaves here as ambiguous, so a testing-module class
+            // read from the callback could not be used.
+            collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
         }
         out.extend(
             writes
