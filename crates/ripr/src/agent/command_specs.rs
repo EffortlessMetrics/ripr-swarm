@@ -877,13 +877,9 @@ pub(crate) fn agent_command_spec_from_display(
     }
 }
 
-fn producer_fallback_command_id() -> CommandId {
-    CommandId::parse("ripr:producer-wire-invalid")
-        .unwrap_or_else(|_| CommandId::from_stored(String::from("ripr:invalid")))
-}
-
 fn command_spec_id(value: &str) -> CommandId {
-    CommandId::parse(value).unwrap_or_else(|_| producer_fallback_command_id())
+    CommandId::parse(value)
+        .unwrap_or_else(|_| CommandId::from_stored(format!("ripr:producer:wire-rejected:{value}")))
 }
 
 fn command_spec(

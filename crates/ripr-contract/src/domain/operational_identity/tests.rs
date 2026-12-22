@@ -117,6 +117,8 @@ fn repair_attempt_wire_helper_agrees_with_receipt_parser() -> Result<(), String>
     assert!(repair_attempt_wire_is_valid(wire));
     ReceiptId::parse(wire).map_err(|error| error.to_string())?;
     assert!(!repair_attempt_wire_is_valid("repair-attempt-tooshort"));
+    assert!(!repair_attempt_wire_is_valid(&format!("{wire} ")));
+    assert!(!repair_attempt_wire_is_valid(&format!("{wire}\n")));
     Ok(())
 }
 

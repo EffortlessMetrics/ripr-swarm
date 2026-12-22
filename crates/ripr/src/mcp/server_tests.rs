@@ -30,19 +30,22 @@ async fn delayed_durable_read_leaves_the_async_executor_and_status_available() -
     let reader_server = server.clone();
     let worker = tokio::spawn(async move {
         reader_server
-            .repair_read_document_with("repair-attempt:delayed", false, move || {
-                let _ = started_tx.send(());
-                release_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .map_err(|error| {
-                        workspace::AttemptFailure::new(
-                            workspace::CODE_ANALYSIS_FAILED,
-                            format!("delayed reader was not released: {error}"),
-                            "test reader release",
-                        )
-                    })?;
-                Ok(serde_json::json!({ "read": "completed" }))
-            })
+            .repair_read_document_with(
+                repair::OwnedRepairDurableRead::Attempt("repair-attempt:delayed".to_string()),
+                move || {
+                    let _ = started_tx.send(());
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(2))
+                        .map_err(|error| {
+                            workspace::AttemptFailure::new(
+                                workspace::CODE_ANALYSIS_FAILED,
+                                format!("delayed reader was not released: {error}"),
+                                "test reader release",
+                            )
+                        })?;
+                    Ok(serde_json::json!({ "read": "completed" }))
+                },
+            )
             .await
     });
     let started = tokio::time::timeout(std::time::Duration::from_secs(1), started_rx).await;

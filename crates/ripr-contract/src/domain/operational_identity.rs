@@ -191,7 +191,7 @@ impl fmt::Display for ReceiptId {
 /// `RepairAttemptId` wire validation shared with `app::repair_attempt` so both
 /// authorities agree on the attempt-bound spelling (#2927 / #4808).
 pub fn repair_attempt_wire_is_valid(value: &str) -> bool {
-    is_repair_attempt_wire(value.trim())
+    is_repair_attempt_wire(value)
 }
 
 #[cfg(test)]

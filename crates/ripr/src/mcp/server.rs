@@ -652,8 +652,14 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["attempt_id"])?;
-        let attempt_id = required_string_argument(&arguments, "attempt_id")?;
-        match self.repair_read_document(&attempt_id, false).await {
+        let attempt_id = crate::app::repair_attempt::RepairAttemptId::parse(
+            required_string_argument(&arguments, "attempt_id")?,
+        )
+        .map_err(|error| ErrorData::invalid_params(format!("attempt_id: {error}"), None))?;
+        match self
+            .repair_read_document(repair::RepairDurableReadId::Attempt(attempt_id.as_str()))
+            .await
+        {
             Ok(document) => self.bounded_tool_result(
                 document,
                 repair::REPAIR_ATTEMPT_SCHEMA_VERSION,
@@ -674,7 +680,10 @@ impl McpServer {
         let receipt_id = required_string_argument(&arguments, "receipt_id")?;
         let receipt_id = crate::domain::ReceiptId::parse(&receipt_id)
             .map_err(|error| ErrorData::invalid_params(format!("receipt_id: {error}"), None))?;
-        match self.repair_read_document(receipt_id.as_str(), true).await {
+        match self
+            .repair_read_document(repair::RepairDurableReadId::Receipt(&receipt_id))
+            .await
+        {
             Ok(document) => self.bounded_tool_result(
                 document,
                 repair::RECEIPT_STATUS_SCHEMA_VERSION,
@@ -694,17 +703,16 @@ impl McpServer {
     /// flush; a queued refresh cannot enter while this read is outstanding.
     async fn repair_read_document(
         &self,
-        id: &str,
-        receipt: bool,
+        target: repair::RepairDurableReadId<'_>,
     ) -> Result<Value, workspace::AttemptFailure> {
         let root = self.analysis_root.clone();
         let root_identity = self.root_identity.clone();
-        let durable_id = id.to_string();
-        self.repair_read_document_with(id, receipt, move || {
+        let owned = repair::OwnedRepairDurableRead::from_read_id(target);
+        let worker_owned = owned.clone();
+        self.repair_read_document_with(owned, move || {
             repair_document_from_session(
                 &workspace::WorkspaceSession::default(),
-                &durable_id,
-                receipt,
+                worker_owned.as_read_id(),
                 root.as_deref(),
                 root_identity.as_deref(),
             )
@@ -714,21 +722,20 @@ impl McpServer {
 
     async fn repair_read_document_with(
         &self,
-        id: &str,
-        receipt: bool,
+        owned: repair::OwnedRepairDurableRead,
         durable_read: impl FnOnce() -> Result<Value, workspace::AttemptFailure> + Send + 'static,
     ) -> Result<Value, workspace::AttemptFailure> {
+        let key = owned.storage_key();
         {
             let session = self.session.lock().await;
             if session.in_flight
-                || session.repairs.contains_key(id)
-                || session.superseded_attempts.contains_key(id)
+                || session.repairs.contains_key(key)
+                || session.superseded_attempts.contains_key(key)
                 || self.analysis_root.is_none()
             {
                 return repair_document_from_session(
                     &session,
-                    id,
-                    receipt,
+                    owned.as_read_id(),
                     self.analysis_root.as_deref(),
                     self.root_identity.as_deref(),
                 );
@@ -1611,15 +1618,17 @@ fn typed<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, ErrorData> 
 
 fn repair_document_from_session(
     session: &workspace::WorkspaceSession,
-    id: &str,
-    receipt: bool,
+    target: repair::RepairDurableReadId<'_>,
     root: Option<&std::path::Path>,
     root_identity: Option<&str>,
 ) -> Result<Value, workspace::AttemptFailure> {
-    if receipt {
-        session.receipt_status_document(id, root, root_identity)
-    } else {
-        session.repair_attempt_document(id, root, root_identity)
+    match target {
+        repair::RepairDurableReadId::Receipt(receipt_id) => {
+            session.receipt_status_document(receipt_id, root, root_identity)
+        }
+        repair::RepairDurableReadId::Attempt(attempt_id) => {
+            session.repair_attempt_document(attempt_id, root, root_identity)
+        }
     }
 }
 
@@ -1868,7 +1877,10 @@ impl ServerHandler for McpServer {
                 .await;
         }
         if let Some(attempt_id) = repair::repair_attempt_resource_id(&request.uri) {
-            return match self.repair_read_document(attempt_id, false).await {
+            return match self
+                .repair_read_document(repair::RepairDurableReadId::Attempt(attempt_id))
+                .await
+            {
                 Ok(document) => self.resource_result(
                     document,
                     &request.uri,
@@ -1879,7 +1891,10 @@ impl ServerHandler for McpServer {
             };
         }
         if let Some(receipt_id) = repair::receipt_resource_id(&request.uri) {
-            return match self.repair_read_document(receipt_id, true).await {
+            return match self
+                .repair_read_document(repair::RepairDurableReadId::Receipt(&receipt_id))
+                .await
+            {
                 Ok(document) => self.resource_result(
                     document,
                     &request.uri,

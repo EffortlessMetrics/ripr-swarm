@@ -21,6 +21,16 @@ fn repair_attempt_id_rejects_command_and_snapshot_wires() {
             "{foreign:?} must not parse as RepairAttemptId"
         );
     }
+    let valid = "repair-attempt-0123456789abcdef01234567";
+    assert!(RepairAttemptId::parse(valid.to_string()).is_ok());
+    for suffix in [" ", "\n"] {
+        let padded = format!("{valid}{suffix}");
+        let label = padded.clone();
+        assert!(
+            RepairAttemptId::parse(padded).is_err(),
+            "{label:?} must not parse as RepairAttemptId"
+        );
+    }
 }
 
 #[test]
