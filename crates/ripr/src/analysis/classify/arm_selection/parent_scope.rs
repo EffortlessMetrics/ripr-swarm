@@ -47,6 +47,10 @@ pub(super) struct ParentModule {
     consts: Vec<String>,
     /// The names of the modules it declares (`mod std;` rebinds `std`).
     modules: Vec<String>,
+    /// The module both defines a `macro_rules!` item and invokes a macro at
+    /// module level, so the invocation may generate a `const`/`static` or
+    /// `use` binding that the items above do not show (#20056).
+    invokes_defined_macro: bool,
 }
 
 /// One out-of-line module declaration and the scopes that contain it.
@@ -211,6 +215,8 @@ impl ParentModule {
 
     fn of_scope(scope: &SyntaxNode) -> Self {
         let mut module = Self::default();
+        let mut defines_macro_rules = false;
+        let mut invokes_macro = false;
         for child in scope.children() {
             if let Some(item) = ast::Use::cast(child.clone()) {
                 module.uses.extend(
@@ -229,12 +235,17 @@ impl ParentModule {
                 module
                     .consts
                     .extend(item.name().map(|name| plain(name.text())));
+            } else if ast::MacroRules::can_cast(child.kind()) {
+                defines_macro_rules = true;
+            } else if ast::MacroCall::can_cast(child.kind()) {
+                invokes_macro = true;
             } else if let Some(item) = ast::Module::cast(child) {
                 module
                     .modules
                     .extend(item.name().map(|name| plain(name.text())));
             }
         }
+        module.invokes_defined_macro = defines_macro_rules && invokes_macro;
         module
     }
 }
@@ -393,6 +404,13 @@ impl TestFileScopes {
 /// name that does not come from the enum, or a module glob when no import of
 /// the module brings the name in as the enum's variant.
 fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
+    // A `macro_rules!` the module defines and invokes at module level may
+    // expand to a `const`/`static` or `use` of the input's name, which the
+    // direct items do not show, so the name is not read as the variant
+    // (#20056). A macro that is only defined expands nothing here.
+    if module.invokes_defined_macro {
+        return true;
+    }
     let uses = module.uses.as_slice();
     // `mod std;`, `use other as alloc;` or `use other::core;` in the module
     // makes a bare `std::*` name the workspace's own module.
