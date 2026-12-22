@@ -52,6 +52,17 @@ pub(crate) fn guard_decided_condition(
     let (variable, old_condition) = old_ternary.condition.clone();
     let facts = earlier_guard_facts(&lines, changed, &variable)?;
     let decided = old_condition.decided_value(&facts)?;
+    // The new condition must be decided identically past the guard: a
+    // flipped or reachable replacement can take the other arm on inputs
+    // that reach the line, so an exact oracle may discriminate it.
+    let (new_variable, new_condition) = &new_ternary.condition;
+    let new_is_literal = matches!(new_condition, Condition::Literal(_));
+    if !new_is_literal && new_variable != &variable {
+        return None;
+    }
+    if new_condition.decided_value(&facts)? != decided {
+        return None;
+    }
     // The live arm must be byte-identical: an edit there is a real change.
     let (old_live, new_live) = if decided {
         (&old_ternary.then_arm, &new_ternary.then_arm)

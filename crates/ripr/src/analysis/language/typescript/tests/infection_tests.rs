@@ -571,11 +571,6 @@ fn a_condition_an_earlier_guard_decides_reads_not_exposed() -> Result<(), String
             "hash === \"\" ? \"\" : \"#\" + hash",
             "false ? \"\" : \"#\" + hash",
         ),
-        (
-            "guard-decided-condition-literal",
-            "hash === \"\" ? \"\" : \"#\" + hash",
-            "hash === \"Stryker was here!\" ? \"\" : \"#\" + hash",
-        ),
     ] {
         let finding = guard_decided_change(label, guard, old, new, test)?;
         assert_ne!(
@@ -628,6 +623,52 @@ fn a_condition_an_earlier_guard_decides_reads_not_exposed() -> Result<(), String
         ExposureClass::Exposed,
         "live: {:?}",
         live.evidence
+    );
+    // Regression (#20073 review): a flipped condition takes the other arm
+    // past the guard, so it must not read guard-decided infection_unknown.
+    let flipped = guard_decided_change(
+        "guard-flipped-condition",
+        guard,
+        "hash === \"\" ? \"\" : \"#\" + hash",
+        "hash !== \"\" ? \"\" : \"#\" + hash",
+        test,
+    )?;
+    assert_eq!(
+        flipped.class,
+        ExposureClass::WeaklyExposed,
+        "flipped: {:?}",
+        flipped.evidence
+    );
+    assert!(
+        !has_evidence(
+            &flipped,
+            "typescript_infection: unknown (guard_decided_condition)"
+        ),
+        "flipped: {:?}",
+        flipped.evidence
+    );
+    // Regression: a reachable literal replacement is not decided past the
+    // guard; it must not read guard-decided infection_unknown.
+    let reachable = guard_decided_change(
+        "guard-reachable-literal",
+        guard,
+        "hash === \"\" ? \"\" : \"#\" + hash",
+        "hash === \"Stryker was here!\" ? \"\" : \"#\" + hash",
+        test,
+    )?;
+    assert_eq!(
+        reachable.class,
+        ExposureClass::WeaklyExposed,
+        "reachable: {:?}",
+        reachable.evidence
+    );
+    assert!(
+        !has_evidence(
+            &reachable,
+            "typescript_infection: unknown (guard_decided_condition)"
+        ),
+        "reachable: {:?}",
+        reachable.evidence
     );
     Ok(())
 }

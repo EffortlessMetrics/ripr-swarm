@@ -66,6 +66,69 @@ fn declines_after_a_reassignment_and_without_an_early_exit() {
     );
 }
 
+fn source_with(new_line: &str) -> String {
+    format!(
+        "export function label(hash?: string): string {{\n  if (!hash || hash === \"#\") {{\n    return \"none\";\n  }}\n  return {new_line};\n}}\n"
+    )
+}
+
+#[test]
+fn declines_a_flipped_condition_that_takes_the_live_arm() {
+    // Old `hash === ""` is always false past the guard, so `"#"+hash` runs.
+    // New `hash !== ""` is always true past the guard, so `""` runs: an
+    // input like "abc" discriminates ("#abc" vs "").
+    let new = "hash !== \"\" ? \"\" : \"#\" + hash";
+    assert!(
+        guard_decided_condition(
+            &source_with(new),
+            1,
+            5,
+            "  return hash === \"\" ? \"\" : \"#\" + hash;",
+            &format!("  return {new};"),
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn declines_a_reachable_literal_condition_replacement() {
+    // `hash === "Stryker was here!"` is not decided past the guard; an
+    // input equal to that literal takes the then arm.
+    let new = "hash === \"Stryker was here!\" ? \"\" : \"#\" + hash";
+    assert!(
+        guard_decided_condition(
+            &source_with(new),
+            1,
+            5,
+            "  return hash === \"\" ? \"\" : \"#\" + hash;",
+            &format!("  return {new};"),
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn keeps_a_same_decided_condition_replacement() {
+    // `hash === "#"` is also always false past the guard, and `false`
+    // likewise, so the dead-arm edit remains undecidable past the guard.
+    for new in [
+        "hash === \"#\" ? \"Stryker was here!\" : \"#\" + hash",
+        "false ? \"Stryker was here!\" : \"#\" + hash",
+    ] {
+        assert!(
+            guard_decided_condition(
+                &source_with(new),
+                1,
+                5,
+                "  return hash === \"\" ? \"\" : \"#\" + hash;",
+                &format!("  return {new};"),
+            )
+            .is_some(),
+            "{new}"
+        );
+    }
+}
+
 #[test]
 fn declines_a_live_arm_edit() {
     assert!(
