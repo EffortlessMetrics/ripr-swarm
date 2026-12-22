@@ -5,6 +5,7 @@ use crate::analysis::seams::{
 };
 use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::{Confidence, StageEvidence, StageState};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[test]
@@ -210,6 +211,7 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     let scans = RepoModuleTreeScanCache::at(root);
     let counts = RepoSeamCountCache::at(root);
     let scoped = RepoScopedInventoryCache::at(root);
+    let macro_sites = RepoMacroSiteScanCache::at(root).entry_dir().0;
     let mut produced: Vec<&std::path::Path> = vec![
         &full.dir,
         &full.sharded_dir,
@@ -222,7 +224,7 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     produced.push(ts_facts.dir_path());
     #[cfg(feature = "lang-python")]
     produced.push(py_facts.dir_path());
-    produced.extend([&scans.dir, &counts.dir, &scoped.dir].map(PathBuf::as_path));
+    produced.extend([&scans.dir, &macro_sites, &counts.dir, &scoped.dir].map(PathBuf::as_path));
     let actual: BTreeSet<_> = produced
         .into_iter()
         .map(|path| {
@@ -418,7 +420,10 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.68 -> 1.69: item macros naming `serde_json` (#16388).
     // 1.69 -> 1.70: property macro binding-only identifiers (#10864).
     // 1.70 -> 1.71: expect-test fallback assertions require their receiver (#7878).
-    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.71");
+    // 1.71 -> 1.72: `Err(..)` payload error-path shape for any type name (#18664).
+    // 1.72 -> 1.73: method `.expect` in macro args not an `expect!` binding (#7901).
+    // 1.73 -> 1.74: block-level `#[path] mod` declarations (#19984).
+    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.74");
     // 1.4 -> 1.5: metadata-sourced harness validation (#3634) flips
     // verdicts for workspaces the manifest emulation approximated.
     // 1.5 -> 1.6: the #3636 reachability authority excludes
@@ -678,7 +683,8 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.240 -> 1.241: a seam takes only the arm its column sits in (#16945).
     // 1.241 -> 1.243: a selected enum-variant arm starts a repair (#11111).
     // 1.243 -> 1.248: a tuple-element return is evaluated (#17430).
-    assert_eq!(CACHE_SCHEMA_VERSION, "1.248");
+    // 1.248 -> 1.253: an inline-module import names a wrapper's limit (#12886).
+    assert_eq!(CACHE_SCHEMA_VERSION, "1.254");
     // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
     // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
     // #3731 semantic transition as the outer classified-seam cache,
@@ -890,8 +896,9 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 0.242 -> 0.243: same seam-column arm reading as full 1.241 (#16945).
     // 0.243 -> 0.245: same variant-arm repair start as full 1.243 (#11111).
     // 0.245 -> 0.250: same tuple-element return evaluation as full 1.248 (#17430).
-    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.250");
-    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.250");
+    // 0.250 -> 0.255: same inline-module wrapper import as full 1.253 (#12886).
+    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.256");
+    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.256");
     // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
 }
 
@@ -937,20 +944,25 @@ fn file_fact_store_compacts_bytes_without_changing_legacy_admission() -> Result<
     use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
     let scratch = integrity_scratch("compact-file-facts")?;
     let cache = RepoFileFactCache::at_dir(scratch.0.clone());
+    // Production and tests: the fixture needs both functions and tests. The
+    // test file's leading lib-test area gate (#17707) is an inner attribute,
+    // which is not valid after the production items, so it is left out.
+    let macros = format!(
+        "{}{}",
+        include_str!("../classify/macro_item_names.rs"),
+        include_str!("../classify/macro_item_names/tests.rs")
+            .lines()
+            .filter(|line| !line.starts_with("#![cfg(not(ripr_lib_test_skip"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
     let samples = [
         ("src/empty.rs", ""),
         (
             "src/unicode.rs",
             "pub fn café() -> &'static str { \"line\\n\\\"quoted\\\"\" }\n#[test] fn check() { assert_eq!(café(), \"line\\n\\\"quoted\\\"\"); }\n",
         ),
-        (
-            "src/macros.rs",
-            // Production and tests: the fixture needs both functions and tests.
-            concat!(
-                include_str!("../classify/macro_item_names.rs"),
-                include_str!("../classify/macro_item_names/tests.rs")
-            ),
-        ),
+        ("src/macros.rs", macros.as_str()),
     ];
     let mut stored_bytes = 0;
     let mut legacy_bytes = 0;
@@ -1796,6 +1808,7 @@ pub(super) fn sample_classified() -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -3845,10 +3858,10 @@ fn package_led_javascript_root_changes_cache_identity() -> Result<(), String> {
     std::fs::write(&manifest, "{}").map_err(|err| format!("write package.json: {err}"))?;
     assert_eq!(identity(), cargo_only);
 
-    // #11419: each package-led source directory (`src/`, `test/`,
-    // `tests/`) participates in the identity, mirroring the detector's
+    // #11419/#17738: each package-led source directory (`src/`, `lib/`, `test/`,
+    // `tests/`, `__tests__/`) participates in the identity, mirroring the detector's
     // own per-directory coverage — not just the root source.
-    for dir in ["src", "test", "tests"] {
+    for dir in ["src", "lib", "test", "tests", "__tests__"] {
         let source = root.join(dir).join("present.js");
         std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("create {dir}: {err}"))?;
         std::fs::write(&source, "x").map_err(|err| format!("write {dir}: {err}"))?;

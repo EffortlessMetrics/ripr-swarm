@@ -1,0 +1,9 @@
+# RIPR-SPEC-0028: a helper reached through a decorated same-file caller (#19076).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_decorated_caller_then_no_helper_relation_is_made",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_forwarding_decorator_on_the_caller_then_the_helper_is_followed",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_decorator_that_replaces_or_rewrites_the_call_then_the_helper_is_not_followed",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_helper_reached_only_through_an_opaque_decorated_caller_then_the_limit_is_named",
+]

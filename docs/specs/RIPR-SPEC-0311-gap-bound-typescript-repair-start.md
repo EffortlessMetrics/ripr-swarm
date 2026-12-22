@@ -57,7 +57,10 @@ existed with no way to begin the attempt.
    check against `B`, looks the gap up, and runs the same shared validator.
    An unknown gap or a gap whose packet is not ready is refused ("the repair
    packet is not ready" or "names no current TypeScript gap") with no attempt
-   and no workflow artifacts. The printed start line replays only `--base`
+   and no workflow artifacts. The not-ready refusal is a typed not-started
+   refusal (#19533): exit `3`, the stderr line `refusal code=seam_not_repair_eligible
+   disposition=not_started`, and under `--json` one `cli_refusal` document on
+   stdout; an unknown gap keeps exit `2`. The printed start line replays only `--base`
    and `--root`; a static-limited finding is refused here too, as `ripr check`
    would not offer it.
 3. Flags are exclusive: `--gap-id` excludes `--seam-id` and belongs to
@@ -181,17 +184,21 @@ existed with no way to begin the attempt.
     TypeScript/Python root, `ripr repair` and `ripr continue` say in short
     lines that the `ripr repair` seam flow is Rust only, that a preview gap
     starts with the `ripr agent repair --gap-id ...` command `ripr check`
-    prints when one is ready, and otherwise how to add the test by hand. The
+    prints when one is ready. For Python, the fallback points back to the
+    finding's safe next action. A known missing check can be added by hand.
+    When a computed or unbound operand cannot be placed, inspect the existing
+    test inputs and run the named test. These explanations follow the
+    readiness decision and cannot open a route (#10985). The
     root is spelled relative to the working directory (`.` for the directory
     itself, a relative child path, the absolute path when outside). When the
     shared validator has already refused a Python gap whose record is the
     no-repair-card decline and whose Missing check names a predicate holding
-    several relational comparisons, the refusal appends that reason and one
-    by-hand row per counted boundary (`x == N`). Rows are named only when every
-    term is a plain relational `name OP literal` (or chain) and their number
-    equals the producer's count; otherwise the shape alone is printed. This is
-    wording only: no start command is built and readiness stays the shared
-    validator's.
+    several relational comparisons, the refusal appends that reason. Since
+    #14345 the producer records such a predicate as an unplaced boundary input,
+    so the by-hand step is the conditional inspect-and-run step above rather
+    than one row per counted boundary: a row per boundary also named the
+    unchanged comparison. This is wording only: no start command is built and
+    readiness stays the shared validator's.
 12. Preview Route On Seam Inspection Surfaces (#13791): when the selected
     scope's changed code is TypeScript or Python preview only (every changed
     file the shared language router routes is an enabled TypeScript or Python
@@ -350,6 +357,11 @@ existed with no way to begin the attempt.
   and `crates/ripr/tests/cli_smoke/agent_seam_preview_route.rs`
   (`python_disabled_flat_layout_brief_names_the_enable_step`), listed in
   `.ripr/traceability.d/13571-agent-brief-disabled-python.toml`.
+- #19533 (item 2): `crates/ripr/tests/task_first_facade.rs`
+  (`agent_repair_gap_not_ready_is_a_typed_refusal_under_json`) and the unit
+  test `a_bare_not_repairable_reason_reads_in_plain_words` in
+  `app/gap_bound_repair.rs`, listed in
+  `.ripr/traceability.d/19533-agent-repair-gap-not-ready.toml`.
 - #13790 (item 11): `crates/ripr/tests/task_first_facade.rs`
   (`repair_with_changed_non_rust_code_says_rust_only`,
   `agent_repair_refusal_names_a_multi_comparison_predicate`,

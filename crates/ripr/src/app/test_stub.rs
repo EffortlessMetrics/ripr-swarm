@@ -222,6 +222,19 @@ pub(crate) fn resolve_test_stub(
             let mut resolution =
                 resolve_at_location(root, config, file, *line, kind.as_deref(), &mut seam_index)?;
             resolution = reuse_classified_at_entry(root, config, file, kind.as_deref(), resolution);
+            // #14377: the same capped before phase reads an `--at` stub's
+            // seam, so its repair start is kept only when the seam is inside
+            // the workspace seam cap. A seam the uncapped walk cannot place,
+            // or a walk that fails, establishes no route either; the stub
+            // itself stands (RIPR-SPEC-0287).
+            if resolution.next_repair.is_some()
+                && !analysis::locate_seam_file_at_with_config(root, config, &resolution.seam_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|location| location.within_inventory_limit)
+            {
+                resolution.next_repair = None;
+            }
             Ok(resolution)
         }
     }
@@ -1312,31 +1325,130 @@ fn stub_routes_for_subjects(
     routes
 }
 
-/// Whether the finding's expression is still on disk in the function the
-/// resolver will search (the finding line alone outside a function). A
-/// `--diff` patch (a file or stdin) can disagree with the checkout, and a
-/// removed-only finding names text the disk no longer holds; the resolver
-/// reads the disk, so either would route to a seam the finding never named.
-/// The function, not the exact line, is the scope because hunk headers can
-/// be off by a line while the text is the same; whitespace is ignored so a
-/// multi-line expression still matches.
+/// Whether the finding's expression is still written on disk where the
+/// resolver will look. A `--diff` patch (a file or stdin) can disagree with
+/// the checkout, and a removed-only finding names text the disk no longer
+/// holds; the resolver reads the disk, so either would route to a seam the
+/// finding never named.
+///
+/// After whitespace normalization at token boundaries, the expression must
+/// equal one syntax node at the finding's line or a neighbor (hunk headers
+/// can be one line off), or open one of those lines (a finding expression is
+/// often a line fragment such as `None =>` or `if x > 3 {`). Never a
+/// substring of the owner function: `n > cap` is not `n > capacity`, `a > 10`
+/// neither is a node of nor opens `b - a > 10`, and the same text on a
+/// distant line of the function does not vouch for this one (#17996,
+/// #6689 item 8).
 fn finding_text_is_on_disk(root: &Path, file: &str, line: usize, expression: &str) -> bool {
-    let squash = |text: &str| text.split_whitespace().collect::<String>();
-    let wanted = squash(expression);
+    let wanted = normalize_tokens(expression);
     if wanted.is_empty() || line == 0 {
         return false;
     }
     let Ok(source) = std::fs::read_to_string(root.join(file)) else {
         return false;
     };
-    let (start, end) = owner_fn_line_span(&source, line).unwrap_or((line, line));
-    let scope = source
-        .lines()
-        .skip(start.saturating_sub(1))
-        .take(end.saturating_sub(start) + 1)
-        .collect::<Vec<_>>()
-        .join(" ");
-    squash(&scope).contains(&wanted)
+    // An expression read off a list element or statement keeps its trailing
+    // `,` or `;`, which an expression node does not.
+    let bare = wanted.trim_end_matches([',', ';']);
+    if analysis::syntax_node_texts_near_line(&source, line).is_some_and(|nodes| {
+        nodes.iter().any(|node| {
+            let node = normalize_tokens(node);
+            node == wanted || node == bare
+        })
+    }) {
+        return true;
+    }
+    let lines = source.lines().collect::<Vec<_>>();
+    let span = expression.lines().count().max(1);
+    [line.saturating_sub(1).max(1), line, line + 1]
+        .into_iter()
+        .filter_map(|start| lines.get(start - 1..start - 1 + span))
+        .any(|window| opens_with_tokens(&normalize_tokens(&window.join(" ")), &wanted))
+}
+
+/// Whether normalized `text` starts with normalized `wanted` and the match
+/// ends where the expression ends. A fragment that itself ends in an opener
+/// or separator (`if x > 3 {`, `None =>`, `f(`) may be followed by anything;
+/// otherwise the rest of the line must be empty or start with a closer,
+/// separator, `=>` or a comment. So `n > cap` does not open `n > capacity`,
+/// `n >` does not open `n >= cap`, and `a > 10` opens neither `a > 10 + b`,
+/// `a > 10.5` nor `a > 10.max(b)` (#17996).
+fn opens_with_tokens(text: &str, wanted: &str) -> bool {
+    let Some(rest) = text.strip_prefix(wanted) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let fragment_is_open = ["{", "=>", ",", ";", "(", "["]
+        .iter()
+        .any(|end| wanted.ends_with(end))
+        || wanted
+            .strip_suffix("else")
+            .is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+    if fragment_is_open {
+        return !(wanted.ends_with("else")
+            && rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+    }
+    [";", ",", ")", "]", "}", "{", "=>", "//", "/*"]
+        .iter()
+        .any(|end| rest.starts_with(end))
+}
+
+/// `text` with each whitespace run dropped, except where it separates two
+/// identifier characters (`let x`, `a as u8`), where it stays one space so
+/// `a b` and `ab` differ. String, raw-string and character literals are
+/// copied byte for byte, so `x == "a  b"` and `x == "a b"` stay different
+/// (#17996).
+fn normalize_tokens(text: &str) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut out = String::new();
+    let mut pending_space = false;
+    let mut index = 0;
+    while let Some(&c) = chars.get(index) {
+        if c.is_whitespace() {
+            pending_space = true;
+            index += 1;
+            continue;
+        }
+        if pending_space && is_word(c) && out.chars().next_back().is_some_and(is_word) {
+            out.push(' ');
+        }
+        pending_space = false;
+        let literal_end = raw_string_end(&chars, index)
+            .or_else(|| string_literal_end(&chars, index))
+            .or_else(|| char_literal_end(&chars, index));
+        match literal_end {
+            Some(end) => {
+                out.extend(chars.get(index..end).unwrap_or_default());
+                index = end;
+            }
+            None => {
+                out.push(c);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The exclusive end of an ordinary string literal (`"…"`, `b"…"`) whose
+/// opening `"` is at `at`, running to the end of the text when it never
+/// closes.
+fn string_literal_end(chars: &[char], at: usize) -> Option<usize> {
+    if chars.get(at) != Some(&'"') {
+        return None;
+    }
+    let mut index = at + 1;
+    while let Some(&c) = chars.get(index) {
+        match c {
+            '\\' => index += 2,
+            '"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    Some(chars.len())
 }
 
 /// Byte offset of the start of a 1-based `line` in `source`.
@@ -1472,7 +1584,10 @@ fn resolve_at(
     let Some(first) = in_file.first() else {
         // Name the parse failure: a file ripr cannot parse has no seams,
         // which is a static limit, not evidence that nothing changed.
-        let unparsed = std::fs::read_to_string(root.join(file))
+        // Read the path the lookup scoped to: the raw `--at` text can differ
+        // from it (`src\lib.rs`, `./src/lib.rs`, a `%`-encoded name).
+        let read_path = scoped_file(root, file).unwrap_or_else(|| PathBuf::from(file));
+        let unparsed = std::fs::read_to_string(root.join(read_path))
             .is_ok_and(|source| !analysis::rust_source_parses_cleanly(&source));
         let why = if unparsed {
             "; the file did not parse cleanly as current-edition Rust, so ripr has no seams for it"
@@ -1505,7 +1620,22 @@ fn resolve_at(
     if return_value_exact_line {
         candidates.retain(|candidate| candidate.seam().display_line() == line);
     }
-    candidates.sort_by_key(|candidate| candidate.seam().display_line().abs_diff(line));
+    // A seam's `display_line` is where its expression starts, while `--at`
+    // names the changed line. A predicate written across two lines starts on
+    // the first one, so the seam that *contains* the named line is the one
+    // the finding means, and a seam that merely starts there is not (#18472).
+    let contains_named_line = |candidate: &AtCandidate<'_>| {
+        candidate
+            .seam()
+            .span()
+            .is_some_and(|span| span.start_line < line && line <= span.end_line)
+    };
+    candidates.sort_by_key(|candidate| {
+        (
+            !contains_named_line(candidate),
+            candidate.seam().display_line().abs_diff(line),
+        )
+    });
     // A single-file parse lists every seam, not only the reported gaps, so
     // two disjoint seams of one kind that rank equally (`a > 10 && b > 20`)
     // cannot be told apart by `--at` and `--kind`. Picking the first could
@@ -1517,6 +1647,7 @@ fn resolve_at(
         let rank = |candidate: &AtCandidate<'_>| {
             (
                 candidate.seam().kind(),
+                !contains_named_line(candidate),
                 candidate.seam().display_line().abs_diff(line),
             )
         };
@@ -1526,6 +1657,25 @@ fn resolve_at(
                     .filter(|candidate| rank(candidate) == rank(lead)),
             )
             .map(|candidate| candidate.seam())
+            .collect::<Vec<_>>();
+        // A one-line compound condition also has a seam for the whole
+        // condition, starting where its first operand starts (#16996). It
+        // encloses that operand's seam, so it is not another disjoint choice:
+        // the line still holds one seam per operand, and naming the whole
+        // condition would let a choice skip the operand the change touched.
+        // Drop only such same-origin enclosing seams; a nested seam that
+        // starts elsewhere keeps its existing treatment.
+        let tied = tied
+            .iter()
+            .copied()
+            .filter(|outer| {
+                !tied.iter().any(|inner| {
+                    inner.id() != outer.id()
+                        && inner.byte_offset() == outer.byte_offset()
+                        && inner.expression().len() < outer.expression().len()
+                        && seam_spans_nest(outer, inner)
+                })
+            })
             .collect::<Vec<_>>();
         let disjoint = tied.iter().enumerate().any(|(index, a)| {
             tied[index + 1..]
@@ -1564,7 +1714,14 @@ fn resolve_at(
                 resolution.owner
             ));
         }
-        if resolution.outcome.is_ok() {
+        // An exact predicate selector has enough evidence to explain why its
+        // input cannot distinguish the operators. A different line's stub
+        // would discard that answer and write a test for a different predicate.
+        if resolution.outcome.is_ok()
+            || (kind.is_some()
+                && seam_line == line
+                && matches!(resolution.outcome, Err(TestStubRefusal::SameBoundaryOutput)))
+        {
             return Ok(resolution);
         }
         first_refusal.get_or_insert(resolution);
@@ -1836,15 +1993,27 @@ pub(crate) fn write_test_stub(
     stub: &RustTestStub,
 ) -> Result<PathBuf, String> {
     let relative = stub.placement.file();
-    let path = root.join(relative);
     // A committed `tests -> /elsewhere` link must not redirect the write or
-    // the directory creation below (#11477 item 4); checked before either.
-    crate::atomic_file::ensure_path_within_root(root, &path, "test stub")?;
+    // the directory creation (#11477 item 4), and neither may a directory
+    // swapped for a link after that check (#6688): the parent is opened once
+    // inside the root and every later step goes through that handle.
+    let create_parents = matches!(stub.placement, TestStubPlacement::NewIntegrationFile { .. });
+    let target =
+        crate::atomic_file::ContainedFile::open(root, relative, create_parents, "test stub")?;
+    let read_current = || {
+        target.read_to_string().map_err(|error| {
+            format!(
+                "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
+                target.display()
+            )
+        })
+    };
+    let failed_write =
+        |error: std::io::Error| format!("failed to write test stub {}: {error}", target.display());
     match &stub.placement {
         TestStubPlacement::ExistingInlineModule { offset, .. }
         | TestStubPlacement::NewInlineModule { offset, .. } => {
-            let current = std::fs::read_to_string(&path)
-                .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
+            let current = read_current()?;
             if current != resolution.source {
                 return Err(format!(
                     "{} changed after the stub was computed; rerun `ripr agent stub`",
@@ -1859,11 +2028,10 @@ pub(crate) fn write_test_stub(
             })?;
             let text = match_line_endings(&stub.text, &current);
             let updated = format!("{head}{text}{tail}");
-            crate::atomic_file::write(&path, updated.as_bytes(), "test stub")?;
+            target.replace(updated.as_bytes()).map_err(failed_write)?;
         }
         TestStubPlacement::ExistingIntegrationFile { .. } => {
-            let current = std::fs::read_to_string(&path)
-                .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
+            let current = read_current()?;
             let separator = if current.ends_with('\n') || current.is_empty() {
                 ""
             } else if is_predominantly_crlf(&current) {
@@ -1873,24 +2041,17 @@ pub(crate) fn write_test_stub(
             };
             let text = match_line_endings(&stub.text, &current);
             let updated = format!("{current}{separator}{text}");
-            crate::atomic_file::write(&path, updated.as_bytes(), "test stub")?;
+            target.replace(updated.as_bytes()).map_err(failed_write)?;
         }
         TestStubPlacement::NewIntegrationFile { .. } => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
+            target
+                .create_new(stub.text.as_bytes())
+                .map_err(|error| {
                     format!(
-                        "failed to create {}: {error}; check permissions on that path, then rerun",
-                        parent.display()
+                        "failed to create {}: {error}; if the file now exists, rerun `ripr agent stub` to append to it",
+                        relative.display()
                     )
                 })?;
-            }
-            crate::atomic_file::create_new(&path, stub.text.as_bytes()).map_err(|error| {
-                let error = match error {
-                    crate::atomic_file::CreateNewError::Staging(error)
-                    | crate::atomic_file::CreateNewError::Link(error) => error,
-                };
-                format!("failed to create {}: {error}", relative.display())
-            })?;
         }
     }
     Ok(relative.to_path_buf())
