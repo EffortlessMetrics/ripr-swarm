@@ -108,8 +108,8 @@ fn explicit_false_leaves_aliased_test_unresolved() -> Result<(), String> {
         "[languages]\nenabled = [\"rust\", \"typescript\"]\n\n[typescript]\nresolve_tsconfig_paths = false\n",
     )?;
     let json = subject.json()?;
-    if !json.contains("\"classification\": \"no_static_path\"") {
-        return Err(format!("explicit false must stay unresolved: {json}"));
+    if !json.contains("\"classification\": \"static_unknown\"") {
+        return Err(format!("explicit false must cap at static_unknown: {json}"));
     }
     if !json.contains("typescript_path_alias_unresolved") {
         return Err(format!("unresolved alias must stay disclosed: {json}"));
@@ -127,11 +127,11 @@ fn expect_related(json: &str, label: &str) -> Result<(), String> {
 }
 
 fn expect_unresolved(json: &str, label: &str) -> Result<(), String> {
-    if !json.contains("\"classification\": \"no_static_path\"")
+    if !json.contains("\"classification\": \"static_unknown\"")
         || !json.contains("typescript_path_alias_unresolved")
     {
         return Err(format!(
-            "{label}: alias must stay unresolved and disclosed: {json}"
+            "{label}: alias must stay unresolved, disclosed, and static_unknown: {json}"
         ));
     }
     Ok(())
@@ -387,4 +387,37 @@ fn fallback_array_rereads_an_unindexed_first_target_on_a_warm_run() -> Result<()
     std::fs::remove_file(subject.0.join("generated/pricing.generated.ts"))
         .map_err(|e| e.to_string())?;
     expect_related(&subject.json()?, "first target gone again")
+}
+
+/// #18068: a nested `test/tsconfig.json` whose template climbs to a sibling
+/// directory (`../src/*`, the radashi layout) resolves as `tsc` resolves it,
+/// while a template that climbs above the workspace root stays unresolved.
+#[test]
+fn nested_config_template_with_parent_segment_relates_the_test() -> Result<(), String> {
+    let subject = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", "{}")?;
+    subject.write(
+        "test/tsconfig.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"../src/*\"]}}}",
+    )?;
+    let json = subject.json()?;
+    if !json.contains("\"classification\": \"exposed\"") || !json.contains("test/pricing.test.ts") {
+        return Err(format!(
+            "`../src/*` from test/ must relate the test: {json}"
+        ));
+    }
+
+    let escaping = Subject::create_with(TYPESCRIPT_ON, "tsconfig.json", "{}")?;
+    escaping.write(
+        "test/tsconfig.json",
+        "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"../../src/*\"]}}}",
+    )?;
+    let json = escaping.json()?;
+    if !json.contains("\"classification\": \"static_unknown\"")
+        || !json.contains("typescript_path_alias_unresolved")
+    {
+        return Err(format!(
+            "a template above the root must disclose the unresolved alias without claiming no test: {json}"
+        ));
+    }
+    Ok(())
 }

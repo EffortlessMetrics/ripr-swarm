@@ -1,0 +1,21 @@
+{
+  "id": "ts_collapsed_length_changed_literal_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/ts_collapsed_length_changed_literal",
+  "vector": "length_read_of_the_owner_call_keeps_credit_when_the_literal_change_moves_the_length",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

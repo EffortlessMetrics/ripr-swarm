@@ -16,6 +16,10 @@
 
 use super::*;
 
+mod payload_call;
+
+pub(crate) use payload_call::payload_call_may_reach_owner;
+
 /// One lexical token of a changed line, as far as rule 4 needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LineToken {
@@ -208,12 +212,86 @@ const PURE_MATH_METHODS: &[&str] = &[
     "abs", "ceil", "floor", "max", "min", "round", "sign", "sqrt", "trunc",
 ];
 
-/// [`calls_unknown_function`], optionally treating a pure `Math` method call
-/// (`Math.floor(a / b)`) as known: it throws no message of its own.
-fn calls_unknown_function_except(masked: &str, params: &[String], pure_math: bool) -> bool {
+/// Whether the invocation whose argument list opens at `open_paren` in
+/// `body_chars` may throw or reject with a message of its own
+/// (#18995). Optional [`pure_math`] treats pure `Math` methods as known
+/// non-message throwers.
+pub(super) fn masked_invocation_may_throw(
+    body: &str,
+    body_chars: &[char],
+    open_paren: usize,
+    params: &[String],
+    pure_math: bool,
+) -> bool {
     const KEYWORDS: [&str; 9] = [
         "if", "for", "while", "switch", "catch", "function", "return", "typeof", "await",
     ];
+    let mut end = open_paren;
+    while end > 0 && body_chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0
+        && (body_chars[start - 1].is_alphanumeric()
+            || matches!(body_chars[start - 1], '_' | '$' | '.'))
+    {
+        start -= 1;
+    }
+    let word: String = body_chars[start..end].iter().collect();
+    if word.is_empty() {
+        // `) (` or an arrow / grouping paren: a call on a value is unknown
+        // only when it follows `)` or `]`.
+        if matches!(body_chars.get(end.wrapping_sub(1)), Some(')' | ']')) {
+            return true;
+        }
+        // A generic call `fn<T>(...)`: `>` flush against the paren, not
+        // an arrow (`=>`, `->`), with a `<` before it.
+        if end == open_paren
+            && end >= 2
+            && body_chars[end - 1] == '>'
+            && !matches!(body_chars[end - 2], '=' | '-')
+            && body_chars[..end - 1].contains(&'<')
+        {
+            return true;
+        }
+        return false;
+    }
+    if pure_math
+        && word
+            .strip_prefix("Math.")
+            .is_some_and(|method| PURE_MATH_METHODS.contains(&method))
+    {
+        return false;
+    }
+    if word.contains('.') {
+        return true;
+    }
+    let before: String = body_chars[..start].iter().collect();
+    let before = before.trim_end();
+    if KEYWORDS.contains(&word.as_str()) {
+        return false;
+    }
+    // `new Error(..)` and other built-in constructions run no user code;
+    // `new Custom(..)` can throw from its constructor.
+    if before.ends_with("new") && NON_THROWING_BUILTINS.contains(&word.as_str()) {
+        return false;
+    }
+    if before.ends_with("new") && BUILTIN_ERROR_CLASSES.contains(&word.as_str()) {
+        return false;
+    }
+    // A parameter callback may throw its own error. It is exempt only
+    // inside a `try` block of a body that has a `catch`, where what it
+    // throws is caught and cannot be the owner's thrown value.
+    if params.contains(&word) && body.contains("catch") && inside_try_block(body_chars, open_paren)
+    {
+        return false;
+    }
+    true
+}
+
+/// [`calls_unknown_function`], optionally treating a pure `Math` method call
+/// (`Math.floor(a / b)`) as known: it throws no message of its own.
+fn calls_unknown_function_except(masked: &str, params: &[String], pure_math: bool) -> bool {
     // The signature is not a call; scan from the body's first `{`.
     let body = masked.find('{').map_or(masked, |at| &masked[at..]);
     let chars: Vec<char> = body.chars().collect();
@@ -221,65 +299,9 @@ fn calls_unknown_function_except(masked: &str, params: &[String], pure_math: boo
         if *ch != '(' {
             continue;
         }
-        let mut end = at;
-        while end > 0 && chars[end - 1].is_whitespace() {
-            end -= 1;
-        }
-        let mut start = end;
-        while start > 0
-            && (chars[start - 1].is_alphanumeric() || matches!(chars[start - 1], '_' | '$' | '.'))
-        {
-            start -= 1;
-        }
-        let word: String = chars[start..end].iter().collect();
-        if word.is_empty() {
-            // `) (` or an arrow / grouping paren: a call on a value is unknown
-            // only when it follows `)` or `]`.
-            if matches!(chars.get(end.wrapping_sub(1)), Some(')' | ']')) {
-                return true;
-            }
-            // A generic call `fn<T>(...)`: `>` flush against the paren, not
-            // an arrow (`=>`, `->`), with a `<` before it.
-            if end == at
-                && end >= 2
-                && chars[end - 1] == '>'
-                && !matches!(chars[end - 2], '=' | '-')
-                && chars[..end - 1].contains(&'<')
-            {
-                return true;
-            }
-            continue;
-        }
-        if pure_math
-            && word
-                .strip_prefix("Math.")
-                .is_some_and(|method| PURE_MATH_METHODS.contains(&method))
-        {
-            continue;
-        }
-        if word.contains('.') {
+        if masked_invocation_may_throw(body, &chars, at, params, pure_math) {
             return true;
         }
-        let before: String = chars[..start].iter().collect();
-        let before = before.trim_end();
-        if KEYWORDS.contains(&word.as_str()) {
-            continue;
-        }
-        // `new Error(..)` and other built-in constructions run no user code;
-        // `new Custom(..)` can throw from its constructor.
-        if before.ends_with("new") && NON_THROWING_BUILTINS.contains(&word.as_str()) {
-            continue;
-        }
-        if before.ends_with("new") && BUILTIN_ERROR_CLASSES.contains(&word.as_str()) {
-            continue;
-        }
-        // A parameter callback may throw its own error. It is exempt only
-        // inside a `try` block of a body that has a `catch`, where what it
-        // throws is caught and cannot be the owner's thrown value.
-        if params.contains(&word) && body.contains("catch") && inside_try_block(&chars, at) {
-            continue;
-        }
-        return true;
     }
     false
 }
@@ -359,6 +381,32 @@ fn builtin_class(throw: &[LineToken]) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether two `throw ...` runs construct different built-in error classes
+/// and are otherwise token for token the same. A built-in error's message
+/// is its first argument as a string, so equal arguments give equal
+/// messages; a user class may build its own message and is not read.
+fn builtin_class_alone_differs(old: &[LineToken], new: &[LineToken]) -> bool {
+    let (Some(old_class), Some(new_class)) = (builtin_class(old), builtin_class(new)) else {
+        return false;
+    };
+    if old_class == new_class || old.len() != new.len() {
+        return false;
+    }
+    let mut class_seen = false;
+    for (before, after) in old.iter().zip(new) {
+        if before == after {
+            continue;
+        }
+        let is_class_pair = matches!((before, after), (LineToken::Other(a), LineToken::Other(b))
+            if *a == old_class && *b == new_class);
+        if class_seen || !is_class_pair {
+            return false;
+        }
+        class_seen = true;
+    }
+    class_seen
 }
 
 /// Whether a `throw ...` token run rethrows one plain local (`throw err;`).
@@ -464,6 +512,11 @@ pub(crate) struct ErrorChangeFacts {
     pub(crate) old_builtin_class: Option<String>,
     /// The new side's [`Self::old_builtin_class`].
     pub(crate) new_builtin_class: Option<String>,
+    /// The two sides construct different built-in error classes and every
+    /// other token of the line is the same (`new RangeError("bad")` to
+    /// `new TypeError("bad")`), so both versions carry the same message for
+    /// the same call and only the class tells them apart (#17989).
+    pub(crate) builtin_class_only: bool,
     /// The old message as text around interpolation holes, kept only when a
     /// hole exists and both sides interpolate the same expressions, so the
     /// same call fills both versions alike.
@@ -478,6 +531,13 @@ pub(crate) struct ErrorChangeFacts {
     /// The old line calls something that may throw its own error: any call
     /// but a pure `Math` method or a built-in construction (#13827).
     old_line_calls_unknown: bool,
+    /// The owner's other `throw` statements and `reject` calls, read from the
+    /// owner source after the change; `None` when the owner is unread
+    /// (#18868).
+    other_throw_sites: Option<Vec<String>>,
+    /// Both sides throw and the text before the throw site is the same, so
+    /// the change lies inside the thrown expression (#17576).
+    throw_prefix_unchanged: bool,
 }
 
 impl ErrorChangeFacts {
@@ -563,8 +623,17 @@ impl ErrorChangeFacts {
             }
             _ => false,
         };
+        let builtin_class_only = !old_ambiguous
+            && !new_ambiguous
+            && match (old_split, new_split) {
+                (Some((old_prefix, old_throw)), Some((new_prefix, new_throw))) => {
+                    old_prefix == new_prefix && builtin_class_alone_differs(old_throw, new_throw)
+                }
+                _ => false,
+            };
         Self {
             message_only,
+            builtin_class_only,
             old_message,
             new_message,
             primitive_throw_flips,
@@ -584,10 +653,15 @@ impl ErrorChangeFacts {
             new_shape,
             old_line_read: old_line.is_some(),
             sole_throw_site_allowing_pure_math: false,
+            throw_prefix_unchanged: matches!(
+                (old_split, new_split),
+                (Some((old_prefix, _)), Some((new_prefix, _))) if old_prefix == new_prefix
+            ),
             old_line_calls_unknown: old_line.is_some_and(|line| {
                 let masked = ts_mask_literals_and_comments(line);
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
+            other_throw_sites: None,
         }
     }
 
@@ -655,6 +729,29 @@ impl ErrorChangeFacts {
         }
     }
 
+    /// On a class-only change, whether an anchored regex source spells the
+    /// old or the new class name right after its `^`. `String(err)` starts
+    /// with the class name, so such a regex matches one version at most. A
+    /// source with a `|` anywhere is refused: another branch may match the
+    /// other class.
+    fn regex_names_changed_class(&self, regex: &str) -> bool {
+        let Some(rest) = regex.trim().strip_prefix("/^") else {
+            return false;
+        };
+        // An alternation can match the other class through a later branch
+        // (`/^TypeError:|^RangeError:/`), so the leading name proves nothing.
+        if rest.contains('|') {
+            return false;
+        }
+        [&self.old_builtin_class, &self.new_builtin_class]
+            .into_iter()
+            .flatten()
+            .any(|class| {
+                rest.strip_prefix(class.as_str())
+                    .is_some_and(|tail| tail.starts_with(':'))
+            })
+    }
+
     /// Record whether the changed line is the owner's only throw site, read
     /// from the owner's source after the change. `reject` and `new Promise` are
     /// refused too: any other way to reject could produce the pinned error.
@@ -663,6 +760,8 @@ impl ErrorChangeFacts {
         owner_source: Option<&str>,
         owner_params: &[String],
         changed_line: &str,
+        changed_file_line: Option<usize>,
+        owner_source_start_line: Option<usize>,
     ) -> Self {
         let mut pure_math_sole = false;
         self.sole_throw_site = owner_source.is_some_and(|source| {
@@ -705,7 +804,28 @@ impl ErrorChangeFacts {
             one_throw && !calls_unknown_function(&masked, owner_params)
         });
         self.sole_throw_site_allowing_pure_math = pure_math_sole;
+        self.other_throw_sites = owner_source.and_then(|source| {
+            other_throw_sites::other_throw_sites(
+                source,
+                owner_params,
+                changed_line,
+                changed_file_line,
+                owner_source_start_line,
+            )
+        });
         self
+    }
+
+    /// Whether another throw or reject site of the owner may throw
+    /// `message` (#18868): a test that pins it can then pass on both
+    /// versions by reaching that site instead of the changed one. An unread
+    /// owner may.
+    fn another_site_may_throw(&self, message: &str) -> bool {
+        self.other_throw_sites.as_ref().is_none_or(|sites| {
+            sites
+                .iter()
+                .any(|site| other_throw_sites::site_may_carry(site, message))
+        })
     }
 
     /// On a message-only change, whether a payload that `matches` a message
@@ -1044,7 +1164,7 @@ fn has_top_level_comma(tokens: &[LineToken]) -> bool {
 }
 
 /// Built-in error classes whose `name` is their class name.
-const BUILTIN_ERROR_CLASSES: &[&str] = &[
+pub(super) const BUILTIN_ERROR_CLASSES: &[&str] = &[
     "Error",
     "TypeError",
     "RangeError",
@@ -1108,6 +1228,11 @@ pub(crate) fn error_payload_credits(
             !facts.message_only
         }
         Kind::ThrowsLiteral | Kind::RejectsThrowLiteral | Kind::ChaiThrowLiteral => {
+            // A string is matched against the message alone, which a
+            // class-only change leaves the same on both versions (#17989).
+            if facts.builtin_class_only {
+                return false;
+            }
             if !facts.message_only {
                 return true;
             }
@@ -1134,18 +1259,19 @@ pub(crate) fn error_payload_credits(
             }
             facts.separates(|message| message.contains(&expected))
         }
-        Kind::ThrowsObject | Kind::RejectsThrowObject | Kind::RejectsMatchObject => true,
+        // Jest compares an object payload of `toThrow` by `message` alone,
+        // which a class-only change leaves the same on both versions (#17989).
+        Kind::ThrowsObject | Kind::RejectsThrowObject => !facts.builtin_class_only,
+        // `toMatchObject` reads `name` off the rejected error, so only an
+        // object that names it tells a class-only change apart (#17989).
+        Kind::RejectsMatchObject => {
+            !facts.builtin_class_only || object_has_top_level_key(&payload.expected, "name")
+        }
         Kind::AssertThrowsObject
         | Kind::AssertRejectsObject
         | Kind::AvaThrowsObject
         | Kind::AvaThrowsAsyncObject => {
-            if !facts.message_only {
-                return true;
-            }
-            let Some(message) = object_message_value(&payload.expected) else {
-                return false;
-            };
-            facts.separates(|candidate| candidate == message)
+            exact_message::exact_message_payload_credits(&payload.expected, facts)
         }
         Kind::AssertThrowsContainsRegex | Kind::AssertRejectsContainsRegex => {
             let Some(literal) = plain_unanchored_regex_text(&payload.expected) else {
@@ -1173,6 +1299,11 @@ pub(crate) fn error_payload_credits(
                     .is_some_and(|candidate| !candidate.contains(&literal))
         }
         Kind::ThrowsRegex | Kind::RejectsThrowRegex => {
+            // Jest and Vitest test the regex against `error.message`, which
+            // a class-only change leaves the same on both versions (#17989).
+            if facts.builtin_class_only {
+                return false;
+            }
             if !facts.message_only {
                 return true;
             }
@@ -1183,6 +1314,16 @@ pub(crate) fn error_payload_credits(
             facts.separates(|candidate| candidate == literal) || facts.separates_shape(&literal)
         }
         Kind::AssertThrowsRegex | Kind::AssertRejectsRegex => {
+            // `String(err)` carries the class name, so a regex can still
+            // tell a class-only change apart. A plain anchored one is
+            // compared; a wider one credits only when it spells one of the
+            // two class names (#17989).
+            if facts.builtin_class_only {
+                return match plain_anchored_regex_text(&payload.expected) {
+                    Some(literal) => facts.separates_string_form(|candidate| candidate == literal),
+                    None => facts.regex_names_changed_class(&payload.expected),
+                };
+            }
             if !facts.message_only {
                 return true;
             }
@@ -1202,6 +1343,32 @@ fn string_literal_value(text: &str) -> Option<String> {
         [LineToken::Literal(value)] => Some(value.clone()),
         _ => None,
     }
+}
+
+/// Whether an object literal's source has `key` as a top-level property.
+/// `false` for text ripr cannot tokenize.
+fn object_has_top_level_key(text: &str, key: &str) -> bool {
+    let Some(tokens) = tokenize(text) else {
+        return false;
+    };
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            LineToken::Other(open) if open == "{" || open == "[" || open == "(" => depth += 1,
+            LineToken::Other(close) if close == "}" || close == "]" || close == ")" => {
+                depth = depth.saturating_sub(1);
+            }
+            LineToken::Other(name) | LineToken::Literal(name)
+                if depth == 1
+                    && name == key
+                    && matches!(tokens.get(index + 1), Some(LineToken::Other(colon)) if colon == ":") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The string value of the `message` property of an all-literal object.
@@ -1277,6 +1444,9 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
     }
     Some(literal)
 }
+
+mod exact_message;
+mod other_throw_sites;
 
 #[cfg(test)]
 mod tests;

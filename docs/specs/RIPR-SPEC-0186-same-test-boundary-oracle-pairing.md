@@ -23,6 +23,10 @@ Linked issues:
 - #7042 item 4 (newline-split reassignment still voids)
 - #7042 items 1–3 (assertion-position liveness, whole-body comment mask,
   nested-block scope for voiding)
+- #19638 (a same-named rival's call supplies no boundary input of an
+  associated owner)
+- #19647 (a method call on another type supplies no boundary input of a
+  method owner)
 
 Linked PRs:
 
@@ -84,6 +88,29 @@ constant or helper hop stays paired. A same-test mix that calls the boundary
 without asserting and asserts a far call (`let _ = gate(10); assert_eq!(gate(100),
 true)`) does not pair.
 
+A `return_value` probe whose changed expression is one bare returned
+comparison (`x >= 10` replacing `x > 10` as the tail of a `-> bool` owner) is
+that comparison's predicate and pairs the same way (#16114). An owner-return
+pin (RIPR-SPEC-0197) is an admitted same-test oracle, not an exemption from
+pairing: `assert_eq!(gate(100), true)` in one test and bare `gate(10)` and
+`gate(9)` calls in another leave both `>` and `>=` passing, so the
+`return_value` finding reads `weakly_exposed` with `same_test_pairing_missing`,
+like the `predicate` finding beside it. The same holds when the boundary
+input is asserted only on a sibling module's same-named owner. A test that
+asserts both sides of the edge (`gate(10) == true`, `gate(9) == false`) keeps
+`exposed`. A threshold move to a different literal (`x > 100` to `x > 102`)
+also pairs through an admitted oracle whose own owner call passes a literal
+that separates the old and new comparison (`assert!(!thr(101))`), since no
+`==` boundary exists there; the literal and the asserted call are one text.
+A test that names the owner exactly once, as `let got = gate(10);`, pairs
+through that call when every later read of `got` sits on the lines of one
+admitted owner pin (`assert_eq!(got, true)`, or a check helper's call
+`check(got, true)?` whose helper never names the owner) and the binding is
+never reassigned or lent `&mut`: the pin can observe only that call. Only a
+`!=` counts as a comparison operator, so a macro tail such as
+`write!(f, "{:{<3}F", self.0)` keeps its return-value reading.
+Compound (`&&`/`||`) returns keep the RIPR-SPEC-0197 short-circuit reading.
+
 Pairing also retains the individual call's definition identity. A test that
 discards `a::gate(10)`, asserts `a::gate(11)` and asserts `b::gate(10)` does
 not establish a discriminator for `a::gate`. The same restriction applies
@@ -110,6 +137,35 @@ Projected block tails do not borrow coarse line-level activation; unresolved
 arguments stay unconfirmed. Labelled, deferred, early-exit or locally rebound
 bare-call block forms remain outside this bounded proof. Inherent-owner binding
 analysis retains its separate existing authority; this rule adds no receiver proof.
+
+For an owner declared in an `impl` or `trait` block, activation reads a call of
+the owner's name as an owner input only when every spelling of that name on
+the call's line settles on the owner: a method call, or a type path whose last
+segment is the owner's self type (anchored to the owner's module when another
+type of that name has a same-named method) (#19638). A bare `check(10)` of the
+test file's own `fn check`, `L::check(10)` on a test-file type, and a line that
+also holds such a call (`C::check(50) && !check(10)`) supply no boundary input,
+whether they sit in the test that runs the owner, another test or another test
+file. A test with no such call reads as before. A type path the reader cannot
+settle also supplies none, so it can only withhold: a renaming import of the
+type, `<C as Tr>::check`, `Tr::check`, a leading `::demo::C::check`, a generic
+`C::<u8>::check`, and `C::check(10)` for a trait-declared default owner. The reader does not
+resolve imports, so a same-named type with a same-named method declared in a
+test file also withholds a bare `C::check(10)` beside `use demo::C;`, while
+the spelled `demo::C::check(10)` settles. Deferring that case to the
+test-file type reader (#19619) was tried and dropped: outside that reader's
+closed form (a `Result` test, a block-local `use`, a `cfg` module, a trait
+impl, a helper call) the bare call runs the test-file type, so the deferral
+read those `exposed`. #19619's own rows therefore check that its stand-downs
+keep the test related (`exposed` or `weakly_exposed`). This
+rule adds no receiver proof beyond the owner's own declaration: a method call
+never settles on an owner without a `self` parameter. A method call whose
+every spelling of the name names its receiver as another indexed type with its
+own `self` method of that name (`L.check(10)` beside a test-file `impl L` or
+`impl Tr for L`, or `demo::E.check(10)` for a second library impl) runs that
+type's method and supplies no boundary input (#19647); a receiver the line does
+not name (a binding, a call result) still settles by syntax. Free-function owners keep
+their own bare and module-path identity rules above.
 
 An owner-call argument is a boundary input only when it is the literal itself
 (including a type suffix such as `10u32`), a named local bound to that literal,
@@ -188,9 +244,22 @@ the parser cannot see a rebinding there.
 Cells of one row stay together: a call with two table-bound arguments is one
 input row per table row, so `[(100, 99, ..), (99, 100, ..)]` never feeds
 `amount == threshold`. A literal or `let`-bound argument holds for every row
-and joins each one. An rstest `#[case]` column still contributes only its
-first value to the call's input row: it drops the cases it cannot read, so its
-slots do not line up with another column's.
+and joins each one. Columns of one rstest `#[case(..)]` row stay correlated:
+a call reads each readable case row once, and a case row with an unreadable
+cell is dropped whole rather than zipped with another row's cells (#7127). A
+case row and a constant-row table inside the test are independent dimensions,
+because each case runs every table row, so the call contributes their product.
+That product is bounded at 4096 rows for each argument row of a call
+(`CASE_TABLE_ROW_BUDGET`, #18002). Past the budget the call contributes no
+input rows, never a truncated or invented subset. Because the dropped rows may
+hold the boundary input, the remaining calls' rows cannot name a missing
+boundary test: when any related call to the owner (or to its helper chain's
+entry) passes the budget, the boundary is unresolved, reads
+`infection_unknown`, and its infection reason names the exhausted budget.
+Rows that were read still count: when another call's read row sits on the
+boundary, that observed equality credits the boundary first. A non-predicate
+finding reached only through a helper chain whose entry call passes the
+budget reads infection unknown for the same reason.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`
@@ -240,6 +309,23 @@ The same owner-name defeats as an inline oracle apply. Anything else keeps
 
 Other helper-call transfer, proximity-only oracle credit, and bare-name method
 relation are out of scope.
+
+A per-byte slice-counter boundary (a loop counter that grows once per element
+of a literal slice argument, #5346) pairs each literal call row only through
+that call's own `assert_eq!` (#14372). The expected operand must not mention
+the owner, and a mentioned `Ok` or `Err` must be the prelude's (neither the
+test's file nor the owner's file declares, imports, renames to or
+glob-imports another). A row whose counter reaches the predicate must expect
+exactly the value the guard returns; any other row must expect neither that
+value nor an `Err(..)`. A row that fails earlier, for example on a bad
+element behind `?`, never reaches the boundary, so both versions return the
+same value for it. The expected value names only constants (capitalised
+types and variants, paths such as `u64::MAX`, literals), never a local, a
+call or a free `SCREAMING` constant. The flipping pair of adjacent lengths
+must also share elements: the longer row starts with the shorter row's
+elements, so it runs the same iterations and reaches the boundary on the
+next one. A row read any other way is dropped, which can only withhold the
+boundary credit.
 
 ## Required Evidence
 
@@ -320,11 +406,16 @@ relation are out of scope.
 ## Test Mapping
 
 - `crates/ripr/tests/owner_pin_execution/boundary_call_identity.rs`
+- `crates/ripr/tests/rival_name_boundary_input.rs` (#19638)
+- `crates/ripr/tests/trait_owner_rival_receiver.rs` (#19647)
 - `fixtures/boundary_pairing_sibling_owner`
 - `fixtures/boundary_pairing_sibling_element`
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`
 - `crates/ripr/src/analysis/classify/owner_pin/tests/helper_pins.rs::the_loan_maps_only_plain_parameters_and_lone_eager_calls`
-- `fixtures/split_test_boundary_oracle`
+- `fixtures/split_test_boundary_oracle` (the `return_value` probe too, #16114)
+- `fixtures/returned_comparison_same_test_boundary_pin`
+- `crates/ripr/tests/returned_comparison_boundary.rs`
+- `crates/ripr/tests/check_helper_argument_pins.rs`
 - `fixtures/predicate_boundary_oracle_refused`
 - `fixtures/predicate_boundary_oracle_admitted`
 - `fixtures/predicate_pairing_reassigned_binding`
@@ -345,6 +436,10 @@ relation are out of scope.
 
 - `crates/ripr/src/analysis/classify/call_identity.rs`: shared definition
   identity used by direct and let-bound boundary-call pairing.
+- `crates/ripr/src/analysis/classify/activation.rs`:
+  `settled_owner_call_views`, the per-call owner identity activation reads
+  for `impl` and `trait` owners (#19638), with the rival-receiver check
+  `related_tests::method_calls_name_a_rival_receiver` (#19647).
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`: pairing authority,
   including `loan_pairs_boundary_call` for borrowed check-helper assertions.
 - `crates/ripr/src/analysis/classify/helper_transfer.rs`: the hop forwarding

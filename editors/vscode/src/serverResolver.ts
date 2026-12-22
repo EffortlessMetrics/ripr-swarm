@@ -20,7 +20,8 @@ import {
   probeStandardLspCompatibility,
   probeWrapperReportedExitCode,
   spawnProbeProcess,
-  terminateProbeProcessTree
+  terminateProbeProcessTree,
+  windowsShellArguments
 } from './lspCompatibility';
 
 // The Windows probe timed out at 10s on a cold runner and failed activation in
@@ -201,9 +202,81 @@ export interface ServerResolverRuntime {
     installationState?: ResolvedServer['installationState'],
     serverArgs?: readonly string[]
   ) => Promise<ResolvedServer | ResolveFailure>;
+  /**
+   * Resolve the bare `ripr` command to the file that will run. On Windows
+   * this is an absolute path, so the launch with `cwd: workspaceRoot` cannot
+   * pick a workspace `ripr.bat`/`ripr.exe` ahead of PATH (#17823); undefined
+   * means no PATH directory holds one. Runtimes that leave it out probe the
+   * bare command, which only test stubs do.
+   */
+  readonly resolvePathCommand?: (command: string) => string | undefined;
 }
 
-const defaultResolverRuntime: ServerResolverRuntime = { probeCandidate };
+const defaultResolverRuntime: ServerResolverRuntime = {
+  probeCandidate,
+  resolvePathCommand: (command) =>
+    process.platform === 'win32'
+      ? resolveWindowsPathExecutable(command, process.env.PATH, process.env.PATHEXT, isRegularFile)
+      : command
+};
+
+// The launchable extensions cmd.exe and CreateProcess honor for a server
+// shim. PATHEXT entries outside this set (.vbs, .js, .ps1 ...) would run
+// through another host, so they are never selected (#17823).
+const WINDOWS_LAUNCHABLE_EXTENSIONS = ['.com', '.exe', '.bat', '.cmd'];
+const WINDOWS_DEFAULT_PATHEXT = '.COM;.EXE;.BAT;.CMD';
+
+/**
+ * Resolve a bare command name the way cmd.exe would search PATH, minus the
+ * current-directory step: each absolute PATH directory in order, each
+ * launchable PATHEXT extension in PATHEXT order. Empty, `.` and relative
+ * entries are skipped because they resolve against the launch cwd, which is
+ * the workspace root (#17823). Returns undefined when nothing matches.
+ */
+export function resolveWindowsPathExecutable(
+  command: string,
+  pathValue: string | undefined,
+  pathExt: string | undefined,
+  isFile: (candidate: string) => boolean
+): string | undefined {
+  const pathExtValue = pathExt && pathExt.trim().length > 0 ? pathExt : WINDOWS_DEFAULT_PATHEXT;
+  const extensions = pathExtValue
+    .split(';')
+    .map((extension) => extension.trim().toLowerCase())
+    .filter((extension, index, all) => WINDOWS_LAUNCHABLE_EXTENSIONS.includes(extension) && all.indexOf(extension) === index);
+  const ownExtension = path.win32.extname(command).toLowerCase();
+  const names = WINDOWS_LAUNCHABLE_EXTENSIONS.includes(ownExtension)
+    ? [command]
+    : extensions.map((extension) => `${command}${extension}`);
+  for (const rawEntry of (pathValue ?? '').split(';')) {
+    const entry = rawEntry.trim().replace(/^"(.*)"$/, '$1');
+    if (!isAbsoluteWindowsDirectory(entry)) {
+      continue;
+    }
+    for (const name of names) {
+      const candidate = path.win32.join(entry, name);
+      if (isFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
+// A drive-qualified (drive letter, colon, separator) or UNC (`\\host\share`)
+// directory. A root-relative `\bin` or drive-relative `C:bin` depends on the current drive
+// or directory, so it does not count as absolute here.
+function isAbsoluteWindowsDirectory(entry: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(entry) || /^[\\/]{2}[^\\/]/.test(entry);
+}
+
+function isRegularFile(candidate: string): boolean {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
 
 export async function resolveServer(
   context: vscode.ExtensionContext,
@@ -217,12 +290,25 @@ export async function resolveServer(
     if (relativeFailure) {
       return relativeFailure;
     }
+    // A bare configured command (`ripr`, `ripr.cmd`) on Windows resolves
+    // through PATH like the PATH fallback, so the probe, the launch and the
+    // repair/status actions all run one absolute file, and the actions can see
+    // that it is a .cmd/.bat shim (#17823).
+    const configuredCommand = configuredWindowsBareCommand(configuredPath, runtime);
+    if (configuredCommand === undefined) {
+      return {
+        message: `configured ripr.server.path ${configuredPath} was not found on PATH.`,
+        detail: `No ${configuredPath} (.com, .exe, .bat or .cmd) is in an absolute PATH directory.`,
+        kind: 'missing_binary',
+        remedy: CONFIGURED_PATH_REMEDY
+      };
+    }
     // On Windows, explicit paths may point to .cmd/.bat shims (e.g. npm global
     // or Scoop wrappers), which require cmd.exe shell resolution (#14647).
     // Direct .exe paths do not need a shell and retain native spawn errors.
-    const probeWithShell = process.platform === 'win32' && !/\.exe$/i.test(configuredPath);
+    const probeWithShell = process.platform === 'win32' && !/\.(exe|com)$/i.test(configuredCommand);
     const configuredResult = await runtime.probeCandidate(
-      configuredPath,
+      configuredCommand,
       'configured',
       `configured ripr.server.path ${configuredPath}`,
       probeWithShell,
@@ -390,16 +476,40 @@ function withStaleVersionWarning(
   return { ...resolved, versionWarning };
 }
 
+export function configuredWindowsBareCommand(
+  configuredPath: string,
+  runtime: ServerResolverRuntime,
+  platform: NodeJS.Platform = process.platform
+): string | undefined {
+  if (platform !== 'win32' || /[\\/:]/.test(configuredPath) || !runtime.resolvePathCommand) {
+    return configuredPath;
+  }
+  return runtime.resolvePathCommand(configuredPath);
+}
+
 async function probePathServer(
   runtime: ServerResolverRuntime,
   serverArgs?: readonly string[]
 ): Promise<ResolvedServer | ResolveFailure> {
-  // On Windows, spawning with shell: false does no PATHEXT resolution, so
-  // ripr.bat/ripr.cmd shims (Scoop, Chocolatey, manual PATH) fail to start
-  // even though `ripr` works in a terminal (#2079). The command is the
-  // constant string 'ripr --version' — no user input reaches the shell.
-  const probeWithShell = process.platform === 'win32';
-  const pathResult = await runtime.probeCandidate('ripr', 'path', 'ripr on PATH', probeWithShell, 'unmanaged', serverArgs);
+  // The probe and the launch must run the same file. The launch uses
+  // `cwd: workspaceRoot`, and on Windows both cmd.exe and a shell-less spawn
+  // look in that directory before PATH, so a bare `ripr` there could start a
+  // workspace `ripr.bat` the probe never checked (#17823). Probe and launch
+  // the resolved absolute path instead.
+  const command = runtime.resolvePathCommand ? runtime.resolvePathCommand('ripr') : 'ripr';
+  if (command === undefined) {
+    return {
+      message: 'ripr on PATH was not found.',
+      detail: 'No ripr.com, ripr.exe, ripr.bat or ripr.cmd is in an absolute PATH directory.',
+      kind: 'missing_binary'
+    };
+  }
+  // A shell-less spawn runs no .bat/.cmd shim (Scoop, Chocolatey, npm), so
+  // those keep shell semantics (#2079); an .exe/.com starts directly. The
+  // shell never sees user input: the command is a resolved path quoted by
+  // serverLaunchCommand.
+  const probeWithShell = process.platform === 'win32' && !/\.(exe|com)$/i.test(command);
+  const pathResult = await runtime.probeCandidate(command, 'path', 'ripr on PATH', probeWithShell, 'unmanaged', serverArgs);
   return isResolved(pathResult) && probeWithShell ? { ...pathResult, needsShell: true } : pathResult;
 }
 
@@ -412,6 +522,44 @@ export function serverLaunchCommand(command: string, needsShell?: boolean): stri
     && !/^".*"$/.test(command)
     && (/\s/.test(command) || hasUnsafeShellMetacharacter(command, true) || /[<>]/.test(command));
   return needsQuoting ? `"${command}"` : command;
+}
+
+/**
+ * A Windows `.bat`/`.cmd` server shim (Scoop, Chocolatey, npm) cannot run
+ * without cmd.exe: Node refuses to spawn one shell-less. cmd.exe expands
+ * `%VAR%` and, with delayed expansion, `!VAR!` even inside double quotes, and
+ * the shim re-parses its arguments when it forwards them, so an argument
+ * holding `%`, `!`, `"`, `^` or a line break cannot pass through intact. Such
+ * a call is refused with the setting that avoids the shim instead of letting
+ * cmd.exe rewrite it.
+ */
+export function windowsBatchShimCommandLine(
+  command: string,
+  args: readonly string[]
+): { readonly commandLine: string } | { readonly refusal: string } {
+  // The shim path is read by cmd.exe too, so it gets the same check.
+  const rewritten = (value: string) => /[%!"^\r\n\0]/.test(value);
+  if (rewritten(command)) {
+    return {
+      refusal:
+        `ripr at ${JSON.stringify(command)} is a batch-file shim whose path cmd.exe would rewrite. ` +
+        'Set ripr.server.path to the ripr.exe the shim starts.'
+    };
+  }
+  const unsafe = args.find(rewritten);
+  if (unsafe !== undefined) {
+    return {
+      refusal:
+        `ripr at ${command} is a batch-file shim, and cmd.exe would rewrite the argument ${JSON.stringify(unsafe)}. ` +
+        'Set ripr.server.path to the ripr.exe the shim starts.'
+    };
+  }
+  return { commandLine: [serverLaunchCommand(command, true), ...windowsShellArguments(args)].join(' ') };
+}
+
+/** True for a server command that only runs through cmd.exe on Windows. */
+export function isWindowsBatchShim(command: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && /\.(bat|cmd)$/i.test(command);
 }
 
 /**
@@ -467,8 +615,9 @@ export function resolutionFailureRecovery(
  * Map a managed-download error string onto a resolution-failure kind.
  * A request that never got an HTTP answer is `network`. Unknown download
  * errors stay `download` (no install command) rather than `missing_binary`.
- * A missing prebuilt target is the one download-adjacent case where
- * `cargo install ripr` is the documented recovery.
+ * A missing prebuilt target, or a version whose release publishes no server
+ * manifest, are the download-adjacent cases where `cargo install ripr` is
+ * the documented recovery.
  */
 export function classifyDownloadFailureKind(message: string): ResolveFailureKind {
   if (/checksum mismatch/i.test(message) || /admitted manifest SHA-256/i.test(message)) {
@@ -481,6 +630,14 @@ export function classifyDownloadFailureKind(message: string): ResolveFailureKind
   // problem, not a malformed manifest.
   if (NETWORK_FAILURE_PATTERN.test(message)) {
     return 'network';
+  }
+  // The release host answered that this version publishes no server manifest
+  // at all (authoritative 404, no admitted RC fallback): no prebuilt server
+  // exists to download, for example before a release's assets are uploaded.
+  // That is a missing binary, and installing ripr is the recovery (#17414).
+  // A manifest that exists but is malformed stays `manifest`.
+  if (/Stable server manifest is absent/i.test(message)) {
+    return 'missing_binary';
   }
   if (/manifest/i.test(message)) {
     return 'manifest';
