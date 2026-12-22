@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"raise ValueError(f\"end must be -1 or a nonnegative index, got {end}\")","line":11}
       ],
-      "evidence": ["owner: clip", "owner_kind: function", "missing_discriminator: message \"end must be -1 or a nonnegative index, got {...}\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_clip.py", "suggested_test_name: test_clip_keeps_a_prefix", "suggested_test_node_id: tests/test_clip.py::test_clip_keeps_a_prefix", "suggested_verify_command: python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_clip_keeps_a_prefix)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix (test_clip_keeps_a_prefix)", "related_test_relation: syntactic_call (test_clip_keeps_a_prefix)", "test_oracle_shape: no_error_path_relevant_assertion (test_clip_keeps_a_prefix)", "test_framework: pytest (test_clip_rejects_an_end_past_the_region)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_rejects_an_end_past_the_region (test_clip_rejects_an_end_past_the_region)", "related_test_relation: syntactic_call (test_clip_rejects_an_end_past_the_region)", "test_oracle: exact_error_variant strong (test_clip_rejects_an_end_past_the_region)", "test_oracle_shape: exception_assertion (test_clip_rejects_an_end_past_the_region)", "test_framework: pytest (test_clip_rejects_cursor_left)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_rejects_cursor_left (test_clip_rejects_cursor_left)", "related_test_relation: syntactic_call (test_clip_rejects_cursor_left)", "test_oracle: exact_error_variant strong (test_clip_rejects_cursor_left)", "test_oracle_shape: exception_assertion (test_clip_rejects_cursor_left)"],
+      "evidence": ["owner: clip", "owner_kind: function", "missing_discriminator: message \"end must be -1 or a nonnegative index, got {...}\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_clip.py", "suggested_test_name: test_clip_rejects_cursor_left", "suggested_test_node_id: tests/test_clip.py::test_clip_rejects_cursor_left", "suggested_verify_command: python -m pytest tests/test_clip.py::test_clip_rejects_cursor_left", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_clip_keeps_a_prefix)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix (test_clip_keeps_a_prefix)", "related_test_relation: syntactic_call (test_clip_keeps_a_prefix)", "test_oracle_shape: no_error_path_relevant_assertion (test_clip_keeps_a_prefix)", "test_framework: pytest (test_clip_rejects_an_end_past_the_region)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_rejects_an_end_past_the_region (test_clip_rejects_an_end_past_the_region)", "related_test_relation: syntactic_call (test_clip_rejects_an_end_past_the_region)", "test_oracle: exact_error_variant strong (test_clip_rejects_an_end_past_the_region)", "test_oracle_shape: exception_assertion (test_clip_rejects_an_end_past_the_region)", "test_framework: pytest (test_clip_rejects_cursor_left)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_rejects_cursor_left (test_clip_rejects_cursor_left)", "related_test_relation: syntactic_call (test_clip_rejects_cursor_left)", "test_oracle: exact_error_variant strong (test_clip_rejects_cursor_left)", "test_oracle_shape: exception_assertion (test_clip_rejects_cursor_left)"],
       "missing": ["A strong Python oracle reaches `clip`, but no strong related error assertion pins this `ValueError` message: every literal message pattern (`Cursor left movement`) matches neither the old message \"end must be -1 or a non-negative index, got {...}\" nor the new message \"end must be -1 or a nonnegative index, got {...}\" outside their interpolated values, so it observes a different raise; other strong related error assertions expect only another exception class (`IndexError`), which never catches this `ValueError` raise. Add a `match=` pattern that the old message does not satisfy."],
       "assertion_texts": {
       },
@@ -117,9 +117,9 @@
       ],
       "repair_placement": {
         "suggested_test_file": "tests/test_clip.py",
-        "suggested_test_name": "test_clip_keeps_a_prefix",
-        "suggested_test_node_id": "tests/test_clip.py::test_clip_keeps_a_prefix",
-        "verify_command": "python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix",
+        "suggested_test_name": "test_clip_rejects_cursor_left",
+        "suggested_test_node_id": "tests/test_clip.py::test_clip_rejects_cursor_left",
+        "verify_command": "python -m pytest tests/test_clip.py::test_clip_rejects_cursor_left",
         "verify_command_confidence": "high"
        },
       "python_repair_card": {
@@ -132,17 +132,17 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "clip",
         "changed_behavior": "exception_path changed at src/clip.py:11: `raise ValueError(f\"end must be -1 or a nonnegative index, got {end}\")`",
-        "current_test_evidence": "tests/test_clip.py:6 test_clip_keeps_a_prefix currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_clip.py:10 test_clip_rejects_cursor_left currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match=\"Cursor left movement\")",
         "missing_discriminator": "message \"end must be -1 or a nonnegative index, got {...}\"",
         "recommended_test_shape": "Strengthen the existing pytest exception assertion for `message \"end must be -1 or a nonnegative index, got {...}\"`.",
         "suggested_assertion": "with pytest.raises(<expected exception>): ...",
         "suggested_location": {
           "test_file": "tests/test_clip.py",
-          "test_name": "test_clip_keeps_a_prefix",
-          "pytest_node_id": "tests/test_clip.py::test_clip_keeps_a_prefix"
+          "test_name": "test_clip_rejects_cursor_left",
+          "pytest_node_id": "tests/test_clip.py::test_clip_rejects_cursor_left"
          },
         "verify": {
-          "command": "python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix",
+          "command": "python -m pytest tests/test_clip.py::test_clip_rejects_cursor_left",
           "confidence": "high"
          },
         "receipt": {
