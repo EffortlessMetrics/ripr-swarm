@@ -4410,8 +4410,11 @@ assertions. This repair shares the existing callback without that larger migrati
     aliases or folded values (read to a bounded depth), through a
     prefix-negated literal (`* -0.0`, `% -1`) or through a same-file
     `const ZERO: u32 = 0;` multiplier; a helper whose exit sits inside a
-    tuple, array, struct literal, cast or non-short-circuit operand (not an
-    `[x; n]` repeat or the right side of `&&` / `||`), a helper that ends in
+    tuple, array, struct literal, cast, range or non-short-circuit operand
+    (not an `[x; n]` repeat or the right side of `&&` / `||`), a helper
+    whose exit sits in the part a construct evaluates first (the left side
+    of `&&` / `||`, an `if` / `while` condition, an `if let` value, a
+    `match` scrutinee or a `for` iterable; #19988), a helper that ends in
     `while true { exit }` or in a labeled `loop { exit }` (a `break` out of
     it is read first), `Some(1).map(f)` and `Ok(1).and_then(f)` for an
     exiting `f` (an iterator adaptor is lazy and is not read), an associated
@@ -4442,7 +4445,9 @@ assertions. This repair shares the existing callback without that larger migrati
     (`n::f()` next to an exiting `m::f`), an associated function that exits
     only on a branch, a function-pointer alias of a quiet helper, a labeled
     loop that breaks before its exit, `x && finish()` called with `false`, and
-    a lazy iterator adaptor.
+    a lazy iterator adaptor, an exit right of a `&&` whose left side is
+    false, and an exit in the body of a `for` over an empty slice or of a
+    `while` whose condition is false (#19988).
     Residual limits that remain, each a missed refusal rather than a
     downgrade: the return-value family still credits a boundary literal
     pinned in an assertion that only a branch, a `match` arm, a loop or a

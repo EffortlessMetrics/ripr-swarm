@@ -5787,12 +5787,38 @@ fn expression_may_leave(root: &SyntaxNode, upto: Option<&SyntaxNode>) -> bool {
 /// that reaches it: every construct between them evaluates its parts
 /// unconditionally (a statement list, `let` initializer, call, `?`, plain or
 /// `unsafe` block), and none is an `if`, `match`, loop, `&&` / `||`, closure,
-/// `async` block or nested function.
+/// `async` block or nested function, unless `node` sits in the part such a
+/// construct evaluates first (its condition, scrutinee, iterable or left
+/// operand).
 fn runs_whenever_entered(node: &SyntaxNode, body: &SyntaxNode) -> bool {
+    let mut child = node.clone();
     node.ancestors()
         .skip(1)
         .take_while(|up| up != body)
         .all(|up| {
+            let from = std::mem::replace(&mut child, up.clone());
+            // #19988: the operand a construct evaluates first runs whenever
+            // the construct does: the left side of `&&` / `||`, an `if` or
+            // `while` condition, a `match` scrutinee, a `for` iterable and
+            // the value of a `let` condition.
+            let is = |operand: Option<ast::Expr>| {
+                operand.is_some_and(|operand| *operand.syntax() == from)
+            };
+            if let Some(branch) = ast::IfExpr::cast(up.clone()) {
+                return is(branch.condition());
+            }
+            if let Some(repeat) = ast::WhileExpr::cast(up.clone()) {
+                return is(repeat.condition());
+            }
+            if let Some(arms) = ast::MatchExpr::cast(up.clone()) {
+                return is(arms.expr());
+            }
+            if let Some(each) = ast::ForExpr::cast(up.clone()) {
+                return is(each.iterable());
+            }
+            if let Some(condition) = ast::LetExpr::cast(up.clone()) {
+                return is(condition.expr());
+            }
             if let Some(binding) = ast::LetStmt::cast(up.clone()) {
                 return binding.let_else().is_none();
             }
@@ -5809,7 +5835,8 @@ fn runs_whenever_entered(node: &SyntaxNode, body: &SyntaxNode) -> bool {
             // evaluates `x` no times when `n` is zero, and `&&` / `||` skip
             // their right operand.
             if let Some(binary) = ast::BinExpr::cast(up.clone()) {
-                return !matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_)));
+                return !matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_)))
+                    || is(binary.lhs());
             }
             if let Some(array) = ast::ArrayExpr::cast(up.clone()) {
                 return array.semicolon_token().is_none();
@@ -5831,6 +5858,7 @@ fn runs_whenever_entered(node: &SyntaxNode, body: &SyntaxNode) -> bool {
                     | SyntaxKind::CAST_EXPR
                     | SyntaxKind::PREFIX_EXPR
                     | SyntaxKind::REF_EXPR
+                    | SyntaxKind::RANGE_EXPR
             )
         })
 }
