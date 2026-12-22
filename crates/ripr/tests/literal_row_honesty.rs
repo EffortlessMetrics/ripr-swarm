@@ -372,6 +372,19 @@ const STRUCT_EXIT: &str = "    struct P {\n        a: u32,\n    }\n    fn halt()
 const CAST_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _c = finish_u() as u64;\n    }\n";
 const BINARY_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _b = finish_u() + 1;\n    }\n";
 const SHORT_CIRCUIT_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt(x: bool) -> bool {\n        x && finish_b()\n    }\n";
+/// #19988: the operand a construct evaluates first always runs: the left
+/// side of `&&`, an `if` / `while` condition, an `if let` value, a `match`
+/// scrutinee and a `for` range.
+const LEFT_OPERAND_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt() -> bool {\n        finish_b() && false\n    }\n";
+const CONDITION_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt() {\n        if finish_b() {}\n    }\n";
+const WHILE_CONDITION_EXIT: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn halt() {\n        while finish_b() {}\n    }\n";
+const IF_LET_EXIT: &str = "    fn finish_o() -> Option<u32> {\n        std::process::exit(0)\n    }\n    fn halt() {\n        if let Some(_) = finish_o() {}\n    }\n";
+const SCRUTINEE_EXIT: &str = "    fn finish_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn halt() {\n        match finish_u() {\n            _ => {}\n        }\n    }\n";
+const RANGE_EXIT: &str = "    fn halt() {\n        for _ in 0..std::process::exit(0) {}\n    }\n";
+/// Controls: the exit sits in the part the construct may skip.
+const QUIET_LEFT_OPERAND: &str = "    fn finish_b() -> bool {\n        std::process::exit(0)\n    }\n    fn quiet() -> bool {\n        false\n    }\n    fn halt() -> bool {\n        quiet() && finish_b()\n    }\n";
+const FOR_BODY_EXIT: &str = "    fn halt(v: &[u32]) {\n        for _ in v {\n            std::process::exit(0)\n        }\n    }\n";
+const WHILE_BODY_EXIT: &str = "    fn halt(x: bool) {\n        while x {\n            std::process::exit(0)\n        }\n    }\n";
 /// A helper handed to `Some(..).map` runs; one handed to an iterator adaptor
 /// does not (the adaptor is lazy).
 const MAPPED_EXIT: &str = "    fn f(_: u32) -> u32 {\n        std::process::exit(0)\n    }\n";
@@ -543,6 +556,16 @@ fn residual_refusals() -> Vec<Case> {
         after_halt("c: exit inside a struct literal", STRUCT_EXIT, "halt();"),
         after_halt("c: exit inside a cast", CAST_EXIT, "halt();"),
         after_halt("c: exit inside a binary operand", BINARY_EXIT, "halt();"),
+        after_halt("c: exit on the left of &&", LEFT_OPERAND_EXIT, "halt();"),
+        after_halt("c: exit in an if condition", CONDITION_EXIT, "halt();"),
+        after_halt(
+            "c: exit in a while condition",
+            WHILE_CONDITION_EXIT,
+            "halt();",
+        ),
+        after_halt("c: exit in an if let value", IF_LET_EXIT, "halt();"),
+        after_halt("c: exit in a match scrutinee", SCRUTINEE_EXIT, "halt();"),
+        after_halt("c: exit in a for range", RANGE_EXIT, "halt();"),
         after_halt(
             "c: helper passed to Some map",
             MAPPED_EXIT,
@@ -765,6 +788,17 @@ fn residual_controls() -> Vec<Case> {
         after_halt(
             "short-circuit helper called on the quiet side",
             SHORT_CIRCUIT_EXIT,
+            "halt(false);",
+        ),
+        after_halt("exit right of a false &&", QUIET_LEFT_OPERAND, "halt();"),
+        after_halt(
+            "exit in the body of an empty for",
+            FOR_BODY_EXIT,
+            "halt(&[]);",
+        ),
+        after_halt(
+            "exit in the body of a false while",
+            WHILE_BODY_EXIT,
             "halt(false);",
         ),
         after_halt(

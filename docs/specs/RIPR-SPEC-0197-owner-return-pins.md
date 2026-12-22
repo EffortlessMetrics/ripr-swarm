@@ -4511,8 +4511,11 @@ assertions. This repair shares the existing callback without that larger migrati
     receiver (`.wrapping_mul(0)` and its siblings, `.pow(0)` and its
     siblings, `.clamp(5, 5)` with one literal spelled twice, `.min(0)` on an
     unsigned cast, `.checked_shl(8)` on a `u8`); a helper whose exit sits inside a
-    tuple, array, struct literal, cast or non-short-circuit operand (not an
-    `[x; n]` repeat or the right side of `&&` / `||`), a helper that ends in
+    tuple, array, struct literal, cast, range or non-short-circuit operand
+    (not an `[x; n]` repeat or the right side of `&&` / `||`), a helper
+    whose exit sits in the part a construct evaluates first (the left side
+    of `&&` / `||`, an `if` / `while` condition, an `if let` value, a
+    `match` scrutinee or a `for` iterable; #19988), a helper that ends in
     `while true { exit }` or in a labeled `loop { exit }` (a `break` out of
     it is read first), `Some(1).map(f)` and `Ok(1).and_then(f)` for an
     exiting `f` (an iterator adaptor is lazy and is not read), an associated
@@ -4546,7 +4549,9 @@ assertions. This repair shares the existing callback without that larger migrati
     only on a branch, a function-pointer alias of a quiet helper, a labeled
     loop that breaks before its exit, `x && finish()` called with `false`, and
     a lazy iterator adaptor, a nested module's quiet function called next to
-    an exiting sibling, and a renamed module's quiet function (#19988).
+    an exiting sibling, a renamed module's quiet function, an exit right of
+    a `&&` whose left side is false, and an exit in the body of a `for` over
+    an empty slice or of a `while` whose condition is false (#19988).
     Residual limits that remain, each a missed refusal rather than a
     downgrade: the return-value family still credits a boundary literal
     pinned in an assertion that only a branch, a `match` arm, a loop or a
