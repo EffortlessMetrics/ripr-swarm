@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::discovery::{CAP_RECOVERY_ROUTES, RepoWorkingSetCapSource};
 use super::*;
 use std::path::PathBuf;

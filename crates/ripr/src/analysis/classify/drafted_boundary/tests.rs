@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::drafted_boundary"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::rust_index::ReturnFact;

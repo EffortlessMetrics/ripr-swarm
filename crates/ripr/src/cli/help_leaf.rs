@@ -12,7 +12,7 @@
 //! surfaces cannot disagree about which flags the leaf owns.
 
 use crate::cli::help::{catalog_example, catalog_summary, help_text_for};
-use crate::cli::suggest::{option_section, usage_line_belongs_to_command};
+use crate::cli::suggest::{is_usage_continuation, option_section, usage_line_belongs_to_command};
 
 /// Families whose leaves get scoped help. `gate` also has per-subcommand
 /// option sections, but `gate check` documents most of its flags as "As for
@@ -47,7 +47,7 @@ pub(super) fn leaf_help(path: &str) -> Option<String> {
     help.push_str("\n\nUsage:\n");
     for line in usage {
         help.push_str("  ");
-        help.push_str(line);
+        help.push_str(&line);
         help.push('\n');
     }
     help.push('\n');
@@ -73,25 +73,43 @@ pub(super) fn leaf_help(path: &str) -> Option<String> {
     Some(help)
 }
 
-/// The family `Usage:` lines that start with `ripr <leaf path>`, trimmed. A
-/// family writes them either as a `Usage:` header followed by indented
-/// `ripr …` lines or as one `Usage: ripr …` line per leaf.
-fn usage_lines<'a>(body: &'a str, path: &str) -> Vec<&'a str> {
+/// The family `Usage:` lines that start with `ripr <leaf path>`, trimmed, with
+/// their wrapped continuation lines re-indented under the leaf page's
+/// two-space `Usage:` block. A family writes them either as a `Usage:` header
+/// followed by indented `ripr …` lines or as one `Usage: ripr …` line per
+/// leaf; a long form wraps onto indented lines that open with `[`, `(`, `<`,
+/// `|` or a flag (#17342).
+fn usage_lines(body: &str, path: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut in_usage_block = false;
+    // The column the owned form started at in the family body, so its
+    // continuation lines keep their alignment under the leaf's `  ripr`.
+    let mut owned_form_column: Option<usize> = None;
     for line in body.lines() {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("Usage:") {
             in_usage_block = true;
-            let rest = rest.trim();
-            if usage_line_belongs_to_command(rest, path) {
-                lines.push(rest);
+            let form = rest.trim();
+            owned_form_column = None;
+            if usage_line_belongs_to_command(form, path) {
+                owned_form_column = Some(line.len() - form.len());
+                lines.push(form.to_string());
             }
             continue;
         }
         if in_usage_block && trimmed.starts_with("ripr ") {
+            owned_form_column = None;
             if usage_line_belongs_to_command(trimmed, path) {
-                lines.push(trimmed);
+                owned_form_column = Some(line.len() - trimmed.len());
+                lines.push(trimmed.to_string());
+            }
+            continue;
+        }
+        if in_usage_block && is_usage_continuation(line) {
+            if let Some(column) = owned_form_column {
+                let indent = line.len() - trimmed.len();
+                let shifted = indent.saturating_sub(column);
+                lines.push(format!("{}{trimmed}", " ".repeat(shifted)));
             }
             continue;
         }

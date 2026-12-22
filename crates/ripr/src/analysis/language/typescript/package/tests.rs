@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 use std::fs;
 use std::path::PathBuf;
@@ -1283,12 +1284,74 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "xo && ava",
         "tsc; uvu tests",
         "cat list | xargs uvu",
+        "uvu tests 'a|b'&&echo done",
+        "uvu tests \"unfinished|pattern",
+        "uvu -t 'a|b' # trailing file would be commented out",
+        "sh -c 'uvu && report'",
+        "NODE_ENV=test sh -c 'node --test'",
+        "env NODE_ENV=test sh -c 'node --test'",
+        "NODE_ENV=test bash -o pipefail -c 'uvu tests'",
+        "bash -O extglob -c 'uvu tests'",
+        "sh -c 'node --test'&&echo done",
+        "uvu tests;",
+        "/usr/bin/env -S 'sh -c uvu'",
+        "CI=1 cross-env NODE_ENV=test pnpm run test:unit",
+        "/bin/bash -e -c 'uvu && report'",
+        // A wrapper runs the inline shell program; the file becomes `$0`.
+        "exec sh -c 'tap && echo done'",
+        "command sh -c 'tap && echo done'",
+        "nohup bash -c 'tap'",
+        "exec -a name tap",
+        // A line continuation joins `sh` and its `-c`.
+        "sh \\\n-c 'tap && echo done'",
+        "sh \\\r\n-c 'tap && echo done'",
+        // A background `&` and `&&` still separate commands.
+        "tap & echo done",
+        "tap 2>&1 && echo done",
+        "tap 2>&1 | tee out",
     ] {
         assert!(test_script_cannot_forward_file(script), "{script}");
     }
-    for script in ["uvu tests", "tap", "node --test", "c8 uvu tests", ""] {
+    for script in [
+        "uvu tests",
+        "tap",
+        "node --test",
+        "c8 uvu tests",
+        "",
+        "jest -t 'a|b'",
+        "CI=1 NODE_ENV='test mode' node runner.cjs -t 'a|b'",
+        "env NODE_ENV=test node runner.cjs",
+        r#"uvu -t "a;b&&c""#,
+        r"uvu -t a\|b",
+        // A redirection keeps one command; the appended file reaches it.
+        "tap 2>&1",
+        "tap 0<&0",
+        "uvu tests >out 2>&1",
+        "mocha &>out.log",
+        "exec tap",
+        "command tap --bail",
+        "uvu \\\ntests",
+    ] {
         assert!(!test_script_cannot_forward_file(script), "{script}");
     }
+}
+
+#[test]
+fn an_inline_shell_program_is_not_a_framework_signal() {
+    for script in [
+        "NODE_ENV=test sh -c 'node --test'",
+        "env CI=1 bash -ec 'jest'",
+        "bash -o pipefail -c 'node --test'",
+        "xo && sh -c 'node --test'",
+        "xo&&env CI=1 bash -c 'jest'",
+        "xo # node --test",
+        "env -S 'sh -c vitest'",
+    ] {
+        let pkg = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
+        assert_eq!(detect_framework(&pkg), None, "{script}");
+    }
+    let direct = r#"{"scripts":{"test":"env CI=1 node --test"}}"#;
+    assert_eq!(detect_framework(direct), Some(TsFramework::NodeTest));
 }
 
 #[test]
@@ -1303,6 +1366,10 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
         "group('pads', () => {",
         "run('pads', () => {",
         "run.it('pads', () => {",
+        // A multi-byte character before the callee is a delimiter, not a
+        // slice point inside it.
+        "\u{a0}test('pads', () => {",
+        "\u{3000}\u{a0}spec('pads', () => {",
     ] {
         assert!(node_test_registration_line(line, &bindings), "{line}");
     }
@@ -1310,6 +1377,7 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
         "mock('pads')",
         "suite('pads', () => {",
         "check('pads', () => {",
+        "\u{a0}check('pads', () => {",
         "no call",
     ] {
         assert!(!node_test_registration_line(line, &bindings), "{line}");
@@ -1630,4 +1698,48 @@ fn a_package_config_file_names_its_own_framework() {
     assert_eq!(discovery.own_config_framework, Some(TsFramework::Vitest));
     assert_eq!(discovery.own_manifest_framework, None);
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn monorepo_workspace_root_reads_nested_manifests_against_repo_root_overlay() -> Result<(), String>
+{
+    use std::sync::Arc;
+
+    let root = unique_test_dir("overlay-ws-root");
+    let _ = fs::create_dir_all(root.join("packages/a/tests"));
+    // Dirty worktree root manifest omits the monorepo marker.
+    let _ = fs::write(root.join("package.json"), r#"{"name":"ws","private":true}"#);
+    let _ = fs::write(root.join("package-lock.json"), "{}");
+    let leaf = r#"{"name":"a","devDependencies":{"vitest":"^3.0.0"}}"#;
+    let _ = fs::write(root.join("packages/a/package.json"), leaf);
+    let _ = fs::write(
+        root.join("packages/a/tests/x.test.ts"),
+        "test('x', () => {})\n",
+    );
+
+    let head_root = r#"{"name":"ws","private":true,"workspaces":["packages/*"]}"#;
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        vec![
+            ("package.json", Some(head_root.as_bytes())),
+            ("packages/a/package.json", Some(leaf.as_bytes())),
+        ],
+    );
+    let discovery =
+        crate::analysis::committed_source::with_overlay(Some(Arc::new(overlay)), || {
+            resolve_package_discovery(&root.join("packages/a/tests/x.test.ts"), &root)
+        });
+
+    assert_eq!(
+        discovery.workspace_root.as_deref(),
+        Some(std::path::Path::new(".")),
+        "workspace root must be the repo root from committed root package.json"
+    );
+    assert_ne!(
+        discovery.workspace_root.as_deref(),
+        Some(std::path::Path::new("packages/a")),
+        "must not treat the leaf package as the monorepo root from a mis-stripped overlay lookup"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
 }

@@ -1,0 +1,13 @@
+diff --git a/src/version.py b/src/version.py
+index bb9f85f..5382d81 100644
+--- a/src/version.py
++++ b/src/version.py
+@@ -5,7 +5,7 @@ class Version:
+     @staticmethod
+     def _increment_prerelease(token, prerelease):
+         if prerelease is None:
+-            return token + ".1"
++            return token + ".2"
+         return prerelease + ".1"
+ 
+     def bump_prerelease(self, token="rc"):

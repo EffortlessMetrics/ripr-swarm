@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"cacheable = response.status_code in (200,) and self.max_age","line":11}
       ],
-      "evidence": ["owner: View.patch_cache_headers", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_cache.py", "suggested_test_name: test_patch_cache_headers", "suggested_test_node_id: tests/test_cache.py::test_patch_cache_headers", "suggested_verify_command: python -m pytest tests/test_cache.py::test_patch_cache_headers", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_patch_cache_headers)", "test_verify_command: python -m pytest tests/test_cache.py::test_patch_cache_headers (test_patch_cache_headers)", "related_test_relation: syntactic_call (test_patch_cache_headers)", "test_oracle: exact_value strong (test_patch_cache_headers)", "test_oracle_shape: field_assertion (test_patch_cache_headers)"],
+      "evidence": ["owner: View.patch_cache_headers", "owner_kind: method", "test_framework: pytest (test_patch_cache_headers)", "test_verify_command: python -m pytest tests/test_cache.py::test_patch_cache_headers (test_patch_cache_headers)", "related_test_relation: syntactic_call (test_patch_cache_headers)", "test_oracle: exact_value strong (test_patch_cache_headers)", "test_oracle_shape: field_assertion (test_patch_cache_headers)"],
       "missing": ["A strong Python oracle reaches `patch_cache_headers`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -85,13 +85,6 @@
           "oracle": "assert response[\"Cache-Control\"] == \"public, max-age=30\""
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_cache.py",
-        "suggested_test_name": "test_patch_cache_headers",
-        "suggested_test_node_id": "tests/test_cache.py::test_patch_cache_headers",
-        "verify_command": "python -m pytest tests/test_cache.py::test_patch_cache_headers",
-        "verify_command_confidence": "high"
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
