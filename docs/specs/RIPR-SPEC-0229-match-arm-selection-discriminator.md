@@ -562,7 +562,8 @@ implies but does not spell out:
   scrutinee's variants (a variant of the enum the owner's file declares for
   it, or `Some`/`None` and `Ok`/`Err` for an `Option`/`Result` scrutinee)
   and no `const` or `static` of that name sits in the test's file or the
-  owner's file, which would shadow a glob-imported variant. Otherwise the
+  owner's file, which would shadow a glob-imported variant (a raw
+  `const r#Zero` counts as `Zero`, #20056). Otherwise the
   input is not provable, so with `const Zero: Option<u32> = Some(0);` in the
   test file `reason(Zero)` neither rules out the `Some(_)` arm nor selects a
   later one. When the scrutinee's variants are not known (another enum the
