@@ -187,7 +187,7 @@ fn a_raw_identifier_test_side_constant_is_not_read_as_the_variant() -> Result<()
         }
     }
     let control = kind_test(
-        "#[allow(dead_code, non_snake_case)]\nstruct Holder {\n    r#Beta: u32,\n}\n",
+        "#[allow(non_snake_case)]\nstruct Holder {\n    r#Beta: u32,\n}\n",
         "assert_eq!(pick(Beta), 7);",
     );
     let classes = changed_arm_classes(KIND_LIB, KIND_DIFF, 9, &control)?;
