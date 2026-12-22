@@ -8,7 +8,7 @@ use std::path::Path;
 /// diagnostic (#9851): plain `not found` — never a raw OS errno — plus the
 /// producer command, in the sibling `reports gap-ledger` vocabulary.
 fn read_gap_ledger(path: &Path) -> Result<String, String> {
-    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         let mut message = format!(
             "agent packet --gap-ledger {} is invalid: {}",
             output::outcome::display_path(path),
@@ -56,7 +56,10 @@ pub(crate) fn render_agent_packet_from_gap_ledger(
         },
     );
     let (causal_projection, causal_projection_warning) =
-        crate::app::causal_projection::CausalDeltaArtifact::load_optional(root);
+        crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+            root,
+            crate::app::causal_projection::CausalDeltaSubject::checkout_head(root).as_ref(),
+        );
     if let Some(warning) = causal_projection_warning {
         eprintln!(
             "{}",

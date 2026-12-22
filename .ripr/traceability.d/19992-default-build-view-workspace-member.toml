@@ -1,0 +1,6 @@
+# Workspace-member reading of the default-build view and the root-library-only entry route (#19992).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/tests/pub_api_method_entry_reach.rs::a_workspace_member_stays_outside_the_root_library_entry_route",
+]

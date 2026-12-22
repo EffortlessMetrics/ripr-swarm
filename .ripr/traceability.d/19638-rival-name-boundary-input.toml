@@ -1,0 +1,12 @@
+# A same-named rival's call supplies no boundary input of an associated owner (#19638).
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/rival_name_boundary_input.rs::a_boundary_input_to_a_same_named_test_file_function_is_not_owner_input",
+  "crates/ripr/tests/rival_name_boundary_input.rs::a_boundary_input_to_the_owner_itself_still_exposes",
+  "crates/ripr/tests/rival_name_boundary_input.rs::a_same_named_test_file_type_withholds_a_bare_type_path_input",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation.rs",
+  "crates/ripr/src/analysis/classify/call_identity.rs",
+]

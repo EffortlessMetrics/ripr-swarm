@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0097"
+tests = [
+  "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::an_inline_error_snapshot_distinguishes_a_later_range_error",
+  "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::a_broad_throw_or_unmatched_snapshot_does_not_distinguish_two_errors",
+]

@@ -924,7 +924,7 @@ fn is_inert_pytest_member(qualified: &str) -> bool {
 /// Built-ins that compute values and cannot fail a test by themselves.
 /// `exit`, `quit`, `eval`, `exec`, `compile`, `breakpoint` and `__import__`
 /// are deliberately absent.
-const INERT_BUILTINS: &[&str] = &[
+pub(in crate::analysis::language::python) const INERT_BUILTINS: &[&str] = &[
     "abs",
     "all",
     "any",
@@ -1968,16 +1968,293 @@ impl BodyScan<'_> {
     }
 }
 
-/// Whether code outside any test function can run at the owner implicitly in
-/// this module, from evidence RIPR can see (#5491 `missing_input`): an autouse
-/// fixture, any `pytestmark`, `pytest_plugins`, a runtest hook, any setup or
-/// teardown hook or class-body statement, a class with a base other than
-/// `object`/`unittest.TestCase`/none or with a decorator (it can inherit or
-/// install hooks), or a module-level effect. Decided by existence so the row
-/// pass fails closed without reading what that code calls. Autouse fixtures
-/// imported by name, import side effects, plugins from ini/addopts and
-/// `sitecustomize` stay invisible.
-pub(super) fn module_implicit_reach(
+/// Set the helper half of `implicit_reach` per test (#19567). A module that
+/// defines a function with an assertion-like name or an ordinary test-class
+/// method ([`module_helper_heuristics`]) reaches only a test that can run
+/// something the module defines: the file wires a helper up outside function
+/// bodies (`helpers_wired`), or the test can name a local definition
+/// ([`test_may_use_local_name`]). `source` and `statements` are one parse of
+/// the file as written; the tests may come from the helper-inlined rewrite of
+/// it, which keeps names and line numbers but no longer spells an inlined
+/// helper's name.
+pub(super) fn mark_helper_reach(
+    source: &str,
+    statements: &[Stmt],
+    tests: &mut [super::PythonTest],
+) {
+    if !module_helper_heuristics(statements)
+        || tests
+            .iter()
+            .all(|test| test.constant_rebinding.implicit_reach)
+    {
+        return;
+    }
+    let wired = module_helpers_wired(source, statements);
+    let local = module_local_names(statements);
+    let spans = function_spans(source, statements);
+    for test in tests {
+        if !test.constant_rebinding.implicit_reach {
+            test.constant_rebinding.implicit_reach =
+                wired || test_may_use_local_name(test, source, &spans, &local);
+        }
+    }
+}
+
+/// Every name this module binds outside import statements, at module scope,
+/// in a class body or in a compound statement of either: functions, classes,
+/// methods and assignment, loop and `with` targets. A test that spells none
+/// of them cannot call a helper defined here, directly or through an alias.
+/// Holds `*` when a binding cannot be enumerated (a `match` capture).
+fn module_local_names(statements: &[Stmt]) -> BTreeSet<String> {
+    fn targets(target: &Expr, names: &mut BTreeSet<String>) {
+        match target {
+            Expr::Name(name) => {
+                names.insert(name.id.to_string());
+            }
+            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| targets(elt, names)),
+            Expr::List(list) => list.elts.iter().for_each(|elt| targets(elt, names)),
+            Expr::Starred(starred) => targets(&starred.value, names),
+            _ => {}
+        }
+    }
+    fn walk(statements: &[Stmt], names: &mut BTreeSet<String>) {
+        for statement in statements {
+            match statement {
+                Stmt::FunctionDef(function) => {
+                    names.insert(function.name.to_string());
+                }
+                Stmt::AsyncFunctionDef(function) => {
+                    names.insert(function.name.to_string());
+                }
+                Stmt::ClassDef(class) => {
+                    names.insert(class.name.to_string());
+                    walk(&class.body, names);
+                }
+                Stmt::Assign(assign) => assign
+                    .targets
+                    .iter()
+                    .for_each(|target| targets(target, names)),
+                Stmt::AnnAssign(assign) => targets(&assign.target, names),
+                Stmt::AugAssign(assign) => targets(&assign.target, names),
+                Stmt::For(for_stmt) => {
+                    targets(&for_stmt.target, names);
+                    walk(&for_stmt.body, names);
+                    walk(&for_stmt.orelse, names);
+                }
+                Stmt::AsyncFor(for_stmt) => {
+                    targets(&for_stmt.target, names);
+                    walk(&for_stmt.body, names);
+                    walk(&for_stmt.orelse, names);
+                }
+                Stmt::While(while_stmt) => {
+                    walk(&while_stmt.body, names);
+                    walk(&while_stmt.orelse, names);
+                }
+                Stmt::If(if_stmt) => {
+                    walk(&if_stmt.body, names);
+                    walk(&if_stmt.orelse, names);
+                }
+                Stmt::With(with_stmt) => {
+                    for item in &with_stmt.items {
+                        if let Some(vars) = &item.optional_vars {
+                            targets(vars, names);
+                        }
+                    }
+                    walk(&with_stmt.body, names);
+                }
+                Stmt::AsyncWith(with_stmt) => {
+                    for item in &with_stmt.items {
+                        if let Some(vars) = &item.optional_vars {
+                            targets(vars, names);
+                        }
+                    }
+                    walk(&with_stmt.body, names);
+                }
+                Stmt::Try(try_stmt) => {
+                    walk(&try_stmt.body, names);
+                    for handler in &try_stmt.handlers {
+                        let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                        walk(&handler.body, names);
+                    }
+                    walk(&try_stmt.orelse, names);
+                    walk(&try_stmt.finalbody, names);
+                }
+                Stmt::TryStar(try_stmt) => {
+                    walk(&try_stmt.body, names);
+                    for handler in &try_stmt.handlers {
+                        let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                        walk(&handler.body, names);
+                    }
+                    walk(&try_stmt.orelse, names);
+                    walk(&try_stmt.finalbody, names);
+                }
+                Stmt::Match(match_stmt) => {
+                    // Capture patterns bind names this walk does not read.
+                    names.insert("*".to_string());
+                    for case in &match_stmt.cases {
+                        walk(&case.body, names);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut names = BTreeSet::new();
+    walk(statements, &mut names);
+    names
+}
+
+/// Names whose presence in a test means it can reach a definition without
+/// spelling it: a namespace or attribute lookup by string.
+pub(super) const DYNAMIC_LOOKUPS: &[&str] = &[
+    "__bases__",
+    "__code__",
+    "__dict__",
+    "__getattribute__",
+    "__globals__",
+    "__import__",
+    "__mro__",
+    "__subclasses__",
+    "_getframe",
+    "attrgetter",
+    "currentframe",
+    "dir",
+    "eval",
+    "exec",
+    "f_globals",
+    "f_locals",
+    "get_objects",
+    "get_referrers",
+    "getattr",
+    "getmembers",
+    "getmodule",
+    "globals",
+    "import_module",
+    "importorskip",
+    "locals",
+    "methodcaller",
+    "modules",
+    "reload",
+    "stack",
+    "vars",
+];
+
+/// Whether `test` can run something its own file defines: it carries a
+/// decorator other than `pytest.mark.parametrize`, takes a parameter (a
+/// fixture or a row value, either of which may be a local definition), or its
+/// source text from `def` on, strings included, spells a local name other
+/// than its own or a dynamic lookup. Fails closed: a spelled name counts
+/// whatever its role, and a test whose source text is not found, or holds a
+/// non-ASCII character (Python folds identifiers to NFKC, so `ｃheck` names
+/// `check`), counts as using one. The text is read from the file as written.
+fn test_may_use_local_name(
+    test: &super::PythonTest,
+    source: &str,
+    functions: &[FunctionSpan],
+    local: &BTreeSet<String>,
+) -> bool {
+    if local.contains("*")
+        || !test.fixtures.is_empty()
+        || test
+            .decorators
+            .iter()
+            .any(|decorator| decorator != "pytest.mark.parametrize")
+    {
+        return true;
+    }
+    let Some(text) = functions
+        .iter()
+        .find(|span| span.name == test.name && span.lines.contains(&test.line))
+        .and_then(|span| source.get(span.bytes.clone()))
+    else {
+        return true;
+    };
+    if !text.is_ascii() {
+        return true;
+    }
+    let is_word = |c: char| c == '_' || c.is_alphanumeric();
+    text.split(|c: char| !is_word(c))
+        .filter(|word| !word.is_empty() && *word != test.name)
+        .any(|word| {
+            local.contains(word) || DYNAMIC_LOOKUPS.contains(&word) || mangled_local(word, local)
+        })
+}
+
+/// Whether `word` is the spelling Python gives a class-private name of this
+/// module from outside its class (`_TestShop__probe` for `__probe`): a
+/// leading underscore, then some suffix that starts with two underscores and
+/// is a local name. The class part is not checked, so this only over-matches.
+fn mangled_local(word: &str, local: &BTreeSet<String>) -> bool {
+    // Every offset is tried: a class name may itself end in an underscore
+    // (`_TestShop___probe` for `__probe` of `TestShop_`).
+    word.starts_with('_')
+        && (1..word.len()).any(|at| {
+            word.get(at..)
+                .is_some_and(|tail| tail.starts_with("__") && local.contains(tail))
+        })
+}
+
+/// Where one function sits in its file: its byte range from `def` (or
+/// `async`) on, and the 1-based lines that range covers.
+struct FunctionSpan {
+    name: String,
+    bytes: std::ops::Range<usize>,
+    lines: std::ops::RangeInclusive<usize>,
+}
+
+/// Every function at module scope or in a class at any depth, in one pass.
+fn function_spans(source: &str, statements: &[Stmt]) -> Vec<FunctionSpan> {
+    fn walk(statements: &[Stmt], line_starts: &[usize], spans: &mut Vec<FunctionSpan>) {
+        for statement in statements {
+            let (name, range) = match statement {
+                Stmt::FunctionDef(function) => (&function.name, function.range),
+                Stmt::AsyncFunctionDef(function) => (&function.name, function.range),
+                Stmt::ClassDef(class) => {
+                    walk(&class.body, line_starts, spans);
+                    continue;
+                }
+                _ => continue,
+            };
+            let bytes = usize::from(range.start())..usize::from(range.end());
+            let line_of = |offset: usize| line_starts.partition_point(|start| *start <= offset);
+            spans.push(FunctionSpan {
+                name: name.to_string(),
+                lines: line_of(bytes.start)..=line_of(bytes.end),
+                bytes,
+            });
+        }
+    }
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let mut spans = Vec::new();
+    walk(statements, &line_starts, &mut spans);
+    spans
+}
+
+/// The two helper heuristics the broad `implicit_reach` fact adds to
+/// [`module_setup_reach`]: a function with an assertion-like name and an
+/// ordinary method of a test class. `implicit_reach` is whether code outside
+/// any test function can run at the owner implicitly in this module, from
+/// evidence RIPR can see (#5491 `missing_input`), decided by existence so the
+/// row pass fails closed without reading what that code calls; autouse
+/// fixtures imported by name, import side effects, plugins from ini/addopts
+/// and `sitecustomize` stay invisible.
+fn module_helper_heuristics(statements: &[Stmt]) -> bool {
+    defines_assertion_like_helper(statements) || has_non_test_class_method(statements)
+}
+
+/// The narrower half of the broad `implicit_reach` fact (#19567): code in this
+/// module that the runner executes around a test without the test body naming
+/// it. Everything `implicit_reach` counts except its two helper
+/// heuristics, a function with an assertion-like name and an ordinary method
+/// of a test class: those run only when a test calls them, so a rule that
+/// asks "can setup change this value before the test's own lines run" reads
+/// this fact, while a rule that reads the test body as every call into the
+/// owner keeps the broad one. A class method the runner itself may call stays
+/// counted: a dunder, or an override of a `unittest.TestCase` member on a
+/// class that has a base.
+pub(super) fn module_setup_reach(
     source: &str,
     statements: &[Stmt],
     imports: &[PythonImport],
@@ -1997,11 +2274,14 @@ pub(super) fn module_implicit_reach(
         || imports
             .iter()
             .any(|import| import.alias == "*" || import.imported == "*")
-        || defines_assertion_like_helper(statements)
-        || has_non_test_class_method(statements)
+        || has_runner_called_method(statements)
         || statements.iter().any(|statement| match statement {
             // A `pytest_*` function in a test module is a live hook, like conftest's.
-            Stmt::FunctionDef(function) => function.name.as_str().starts_with("pytest_"),
+            // `load_tests` is the unittest loader protocol, run before any
+            // test of the module (#19567 review).
+            Stmt::FunctionDef(function) => {
+                function.name.as_str().starts_with("pytest_") || function.name.as_str() == "load_tests"
+            }
             Stmt::AsyncFunctionDef(function) => function.name.as_str().starts_with("pytest_"),
             _ => false,
         })
@@ -2087,6 +2367,16 @@ fn is_flat_decorator(spelled: &str) -> bool {
         })
 }
 
+fn is_standalone_string_literal(statement: &Stmt) -> bool {
+    matches!(
+        statement,
+        Stmt::Expr(expr) if matches!(
+            expr.value.as_ref(),
+            Expr::Constant(node) if matches!(node.value, ast::Constant::Str(_))
+        )
+    )
+}
+
 fn header_effects(source: &str, statements: &[Stmt], names: &[String]) -> bool {
     use rustpython_parser::text_size::TextRange;
     let text = |range: TextRange| -> &str {
@@ -2140,6 +2430,7 @@ fn header_effects(source: &str, statements: &[Stmt], names: &[String]) -> bool {
     }
     statements.iter().any(|statement| match statement {
         Stmt::Import(_) | Stmt::ImportFrom(_) | Stmt::Pass(_) => false,
+        statement if is_standalone_string_literal(statement) => false,
         Stmt::FunctionDef(function) => {
             function.decorator_list.iter().any(bad_decorator)
                 || arguments_hold_call(&function.args, &has_call)
@@ -2211,6 +2502,249 @@ fn has_non_test_class_method(statements: &[Stmt]) -> bool {
         _ => false,
     })
 }
+
+/// A method the test runner or the object protocol may call without the test
+/// naming it: a dunder (`__getattr__`, `__eq__`, a module `__getattr__`), or,
+/// on a class with a base, a method that overrides a `unittest.TestCase`
+/// member (`run`, `id`, `_callTestMethod`, an `assert*` another assert method
+/// calls), or a `pytest_*` hook defined on a test class. Setup and teardown
+/// hooks are collected separately.
+fn has_runner_called_method(statements: &[Stmt]) -> bool {
+    let is_dunder = |name: &str| name.len() > 4 && name.starts_with("__") && name.ends_with("__");
+    // A `pytest_*` method on a test class is a hook pytest calls at
+    // collection (`pytest_generate_tests`), before any test runs.
+    let runner_called = |name: &str, has_base: bool| {
+        is_dunder(name)
+            || name.starts_with("pytest_")
+            || (has_base && UNITTEST_MEMBERS.contains(&name))
+    };
+    statements.iter().any(|statement| match statement {
+        Stmt::FunctionDef(function) => is_dunder(function.name.as_str()),
+        Stmt::AsyncFunctionDef(function) => is_dunder(function.name.as_str()),
+        Stmt::ClassDef(class) => {
+            let has_base = !class.bases.is_empty();
+            class.body.iter().any(|member| {
+                match member {
+                Stmt::FunctionDef(function) => runner_called(function.name.as_str(), has_base),
+                Stmt::AsyncFunctionDef(function) => runner_called(function.name.as_str(), has_base),
+                // `pytest_generate_tests = staticmethod(_gen)` or a lambda is
+                // the same hook.
+                Stmt::Assign(assign) => assign.targets.iter().any(|target| {
+                    matches!(target, Expr::Name(name) if name.id.as_str().starts_with("pytest_"))
+                }),
+                Stmt::AnnAssign(assign) => matches!(
+                    assign.target.as_ref(),
+                    Expr::Name(name) if name.id.as_str().starts_with("pytest_")
+                ),
+                Stmt::ClassDef(_) => has_runner_called_method(std::slice::from_ref(member)),
+                _ => false,
+            }
+            })
+        }
+        _ => false,
+    })
+}
+
+/// Names a test module binds outside its test functions to code a test can
+/// run (#19567 review): `def` and `class` names at module level and in class
+/// bodies (nested classes included), module- or class-level assignment
+/// targets whose value is not a plain literal (a constant or a container of
+/// constants), and `for` targets, read into
+/// compound blocks (`if`, `try`, `with`, loops, `match`) too. A `test*` function is a test,
+/// not a helper, and is left out. Sorted and unique.
+pub(super) fn module_helper_names(statements: &[Stmt]) -> Vec<String> {
+    // A constant, or a container whose elements are all constants
+    // (`CASES = [("gold", 10)]`), cannot hold a callable.
+    fn plain_literal(value: &Expr) -> bool {
+        match value {
+            Expr::Constant(_) => true,
+            Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
+            Expr::Tuple(tuple) => tuple.elts.iter().all(plain_literal),
+            Expr::List(list) => list.elts.iter().all(plain_literal),
+            Expr::Set(set) => set.elts.iter().all(plain_literal),
+            Expr::Dict(dict) => {
+                dict.keys
+                    .iter()
+                    .all(|key| key.as_ref().is_some_and(plain_literal))
+                    && dict.values.iter().all(plain_literal)
+            }
+            _ => false,
+        }
+    }
+    fn walk(statements: &[Stmt], out: &mut BTreeSet<String>) {
+        for statement in statements {
+            match statement {
+                Stmt::FunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::AsyncFunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::ClassDef(class) => {
+                    out.insert(class.name.to_string());
+                    walk(&class.body, out);
+                }
+                Stmt::Assign(assign) if !plain_literal(&assign.value) => {
+                    assign
+                        .targets
+                        .iter()
+                        .for_each(|target| target_names(target, out));
+                }
+                Stmt::AnnAssign(assign)
+                    if assign
+                        .value
+                        .as_deref()
+                        .is_some_and(|value| !plain_literal(value)) =>
+                {
+                    target_names(&assign.target, out);
+                }
+                // A loop variable can hold a helper (`for HOOK in [_wipe]`).
+                Stmt::For(for_stmt) => {
+                    target_names(&for_stmt.target, out);
+                    for block in nested_blocks(statement) {
+                        walk(block, out);
+                    }
+                }
+                Stmt::AsyncFor(for_stmt) => {
+                    target_names(&for_stmt.target, out);
+                    for block in nested_blocks(statement) {
+                        walk(block, out);
+                    }
+                }
+                // Names bound inside `if`, `try`, `with`, `while` and `match`
+                // blocks at module or class level are bound all the same.
+                Stmt::If(_)
+                | Stmt::Try(_)
+                | Stmt::TryStar(_)
+                | Stmt::With(_)
+                | Stmt::AsyncWith(_)
+                | Stmt::While(_)
+                | Stmt::Match(_) => {
+                    for block in nested_blocks(statement) {
+                        walk(block, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(statements, &mut out);
+    out.into_iter().collect()
+}
+
+/// Whether a function the test module defines outside its tests is named
+/// anywhere outside function bodies (#19567 review): bound to a hook name
+/// (`pytest_generate_tests = check_gen`), passed in a decorator
+/// (`ids=check_ids`, a parametrize row), kept in a module list or class
+/// attribute. Such a helper can run without a test body naming it. An
+/// unreadable file counts as wired.
+pub(super) fn module_helpers_wired(source: &str, statements: &[Stmt]) -> bool {
+    fn defs(statements: &[Stmt], out: &mut BTreeSet<String>) {
+        for statement in statements {
+            match statement {
+                Stmt::FunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::AsyncFunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) => {}
+                _ => {
+                    for block in nested_blocks(statement) {
+                        defs(block, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut helpers = BTreeSet::new();
+    defs(statements, &mut helpers);
+    if helpers.is_empty() {
+        return false;
+    }
+    super::constant_arithmetic::names_outside(source, statements, |_| true)
+        .is_none_or(|names| names.iter().any(|name| helpers.contains(name)))
+}
+
+/// Non-dunder members of `unittest.TestCase` and `IsolatedAsyncioTestCase`
+/// that a subclass method can override, setup and teardown hooks aside,
+/// including the runner internals of Python 3.8 to 3.10.
+const UNITTEST_MEMBERS: &[&str] = &[
+    "_addDuration",
+    "_addExpectedFailure",
+    "_addSkip",
+    "_addUnexpectedSuccess",
+    "_assertNotWarns",
+    "_asyncioLoopRunner",
+    "_baseAssertEqual",
+    "_callAsync",
+    "_callCleanup",
+    "_callMaybeAsync",
+    "_callSetUp",
+    "_callTearDown",
+    "_callTestMethod",
+    "_executeTestPart",
+    "_feedErrorsToResult",
+    "_formatMessage",
+    "_getAssertEqualityFunc",
+    "_setupAsyncioLoop",
+    "_setupAsyncioRunner",
+    "_tearDownAsyncioLoop",
+    "_tearDownAsyncioRunner",
+    "_truncateMessage",
+    "addAsyncCleanup",
+    "addClassCleanup",
+    "addCleanup",
+    "addTypeEqualityFunc",
+    "assertAlmostEqual",
+    "assertCountEqual",
+    "assertDictEqual",
+    "assertEqual",
+    "assertFalse",
+    "assertGreater",
+    "assertGreaterEqual",
+    "assertIn",
+    "assertIs",
+    "assertIsInstance",
+    "assertIsNone",
+    "assertIsNot",
+    "assertIsNotNone",
+    "assertLess",
+    "assertLessEqual",
+    "assertListEqual",
+    "assertLogs",
+    "assertMultiLineEqual",
+    "assertNoLogs",
+    "assertNotAlmostEqual",
+    "assertNotEqual",
+    "assertNotIn",
+    "assertNotIsInstance",
+    "assertNotRegex",
+    "assertRaises",
+    "assertRaisesRegex",
+    "assertRegex",
+    "assertSequenceEqual",
+    "assertSetEqual",
+    "assertTrue",
+    "assertTupleEqual",
+    "assertWarns",
+    "assertWarnsRegex",
+    "countTestCases",
+    "debug",
+    "defaultTestResult",
+    "doClassCleanups",
+    "doCleanups",
+    "enterAsyncContext",
+    "enterClassContext",
+    "enterContext",
+    "fail",
+    "id",
+    "run",
+    "shortDescription",
+    "skipTest",
+    "subTest",
+];
 
 /// A module-level statement that can run code or rewrite another module at
 /// import: any `pytestmark`, a statement whose source holds a call, or an

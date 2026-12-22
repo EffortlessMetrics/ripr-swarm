@@ -1,0 +1,8 @@
+[package]
+name = "str_guard_early_return_skips_guard_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "str_guard_early_return_skips_guard_fixture"
+path = "src/lib.rs"
