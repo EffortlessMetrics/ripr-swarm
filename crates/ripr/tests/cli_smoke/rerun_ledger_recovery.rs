@@ -593,14 +593,26 @@ fn rerun_gap_ledger_preserves_literal_percent_root_and_refuses_encoded_sibling()
         },
     });
     eprintln!("literal-percent root observations: {observation}");
+    // The producer records its canonical root as text. On Windows that text
+    // uses the stable spelling `ripr check` reports (`/` separators, no `\\?\`
+    // prefix, #19665); on Unix it is the native path. In both, a literal `%`
+    // stays a filename byte and is never display-encoded.
+    let native = expected_root
+        .to_str()
+        .ok_or("native fixture root is not UTF-8")?;
+    let recorded = if cfg!(windows) {
+        let slashed = native.replace('\\', "/");
+        slashed
+            .strip_prefix("//?/")
+            .map_or(slashed.clone(), str::to_string)
+    } else {
+        native.to_string()
+    };
+    assert!(recorded.ends_with("repo%percent"), "{recorded}");
     assert_eq!(
         ledger["root"].as_str(),
-        Some(
-            expected_root
-                .to_str()
-                .ok_or("native fixture root is not UTF-8")?
-        ),
-        "persisted producer identity must be the native path, without display encoding"
+        Some(recorded.as_str()),
+        "persisted producer identity must be the canonical path, without display encoding"
     );
     assert_root_binding_selected(&local, "weakly_gripped")?;
     assert_root_binding_refused(&refused, "stale_gap_ledger", "does not match rerun root")?;

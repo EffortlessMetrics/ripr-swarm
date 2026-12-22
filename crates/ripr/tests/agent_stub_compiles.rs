@@ -2398,14 +2398,15 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
 #[test]
 fn limited_journey_hidden_predicate_ambiguity_keeps_identity_and_refuses_stale_bytes()
 -> Result<(), String> {
-    const SOURCE: &str = "pub fn pair(a: u32, b: u32) -> bool {\n    a >= 10 && b > 20\n}\n";
+    const SOURCE: &str =
+        "pub fn pair(a: u32, b: u32) -> bool {\n    a >= 10 && b > 20 && b.is_power_of_two()\n}\n";
     let scratch = kind_refusal_crate(SOURCE)?;
     let root = &scratch.directory;
     let diff = one_line_diff(
         &scratch,
         "src/lib.rs",
-        "    a > 10 && b > 20",
-        "    a >= 10 && b > 20",
+        "    a > 10 && b > 20 && b.is_power_of_two()",
+        "    a >= 10 && b > 20 && b.is_power_of_two()",
     )?;
     let stdout = check_human(root, &diff)?;
     assert!(

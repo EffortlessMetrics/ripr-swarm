@@ -109,3 +109,41 @@ fn compares_lengths_against_a_literal_stays_credited() {
     c.add(20);
     assert_eq!(c.items.len(), 1);
 }
+
+#[test]
+fn compares_formatted_helper_items_then_checks_non_empty() {
+    let mut c = Bag::new();
+    c.add(20);
+    assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));
+    assert!(!c.items.is_empty());
+}
+
+#[test]
+fn compares_block_wrapped_helper_length_then_a_trivial_assertion() {
+    let mut c = Bag::new();
+    c.add(20);
+    assert_eq!(c.items.len(), { make_bag(20).items.len() });
+    assert!(true);
+}
+
+fn check_formatted_against_helper(b: &Bag) {
+    assert_eq!(format!("{:?}", b.items), format!("{:?}", make_bag(20).items));
+}
+
+#[test]
+fn compares_formatted_helper_items_inside_a_test_helper() {
+    let mut c = Bag::new();
+    c.add(20);
+    check_formatted_against_helper(&c);
+}
+
+fn check_formatted_against(b: &Bag, want: &[u32]) {
+    assert_eq!(format!("{:?}", b.items), format!("{:?}", want));
+}
+
+#[test]
+fn compares_formatted_items_against_a_helper_argument_from_a_helper() {
+    let mut c = Bag::new();
+    c.add(20);
+    check_formatted_against(&c, &make_bag(20).items);
+}

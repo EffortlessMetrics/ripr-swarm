@@ -812,11 +812,11 @@ direction = "higher_is_better"
 # Coverage, not correctness: the verdict rates above say whether ripr is
 # right on the covered cases. `verdict-corpus check` separately fails when
 # a locked example loses its case (spec-examples.lock). Scoping in
-# a new spec lowers this displayed rate without lowering the count. The
-# committed `metrics/dx-scoreboard/baseline.json` snapshot does not yet
-# include this metric, so `--gate` reports it incomparable rather than as a
-# regression. The hard gate remains the ledger floor; seeding that snapshot
-# is a separate receipt refresh, not this producer.
+# a new spec, or a numbered example added to an in-scope spec without a
+# case citing it, lowers this displayed rate without lowering the count. The
+# committed `metrics/dx-scoreboard/baseline.json` snapshot holds this metric
+# at 1.0, so `--gate` fails on any such drop: a PR that adds an acceptance
+# example to an in-scope spec carries its runtime-labeled case (#20011).
 target = 1.0
 regression_pct = 0
 regression_floor = 0
