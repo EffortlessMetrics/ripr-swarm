@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Rust: a changed early-return float literal behind an `is_empty()` or integer comparison guard no longer reads `exposed` from an exact `assert_eq!` pin when the two literals collapse to one value at `f32` width (such as `1.0` to `1.00000001`), because the spelled `f64` may really be `f32` through a type alias or import that no scan closes off. A change that also separates at `f32` keeps its `exposed` reading (#20058).
