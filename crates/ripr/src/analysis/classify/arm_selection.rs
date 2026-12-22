@@ -2341,11 +2341,13 @@ pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
     may_rebind || parent_glob_may_rebind(source)
 }
 
-/// Whether the file declares a `const`/`static` item named `name`.
+/// Whether the file declares a `const`/`static` item named `name`, spelled
+/// plainly or as a raw identifier (`const r#Beta`, #20056).
 fn declares_constant(source: &str, name: &str) -> bool {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, name).into_iter().any(|offset| {
-        let before = masked[..offset].trim_end();
+        let before = &masked[..offset];
+        let before = before.strip_suffix("r#").unwrap_or(before).trim_end();
         let before = before.strip_suffix("mut").map_or(before, str::trim_end);
         before.ends_with("const") || before.ends_with("static")
     })
