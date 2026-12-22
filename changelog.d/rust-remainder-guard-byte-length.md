@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Rust: a changed remainder guard on a string parameter's length (`if data.len() % 2 != 0`) is now read from the related tests' literal inputs when they land on both sides of it, instead of stopping at "boundary operand is a local or computed value". An emptiness or remainder guard in a function that returns `Result` is read too: the `Ok(..)`/`Err(..)` an `assert_eq!` expects is no longer mistaken for a call inside the owner's arguments (#12771).
