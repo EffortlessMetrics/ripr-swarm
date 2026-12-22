@@ -604,7 +604,16 @@ pub(in crate::analysis) fn reveal_outcome(
         &owner_calls,
         &near_owner,
     );
-    let observe = build_observe_evidence(analysis.matched_any, analysis.refused_context);
+    let observe = if analysis.matched_any && analysis.strongest_reach_only {
+        // #5334: the oracle is there, but nothing shows it observes the change.
+        StageEvidence::new(
+            StageState::Yes,
+            Confidence::Medium,
+            HELPER_VALUE_REACH_ONLY_OBSERVE,
+        )
+    } else {
+        build_observe_evidence(analysis.matched_any, analysis.refused_context)
+    };
     let discriminate = if analysis.refused_context && !analysis.matched_any {
         StageEvidence::new(
             StageState::No,
@@ -686,7 +695,15 @@ const PROXIMITY_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: no ass
 
 /// #5334: the wording when the best related assertion is in a test that
 /// reaches the change only by formatting a helper-built value.
-const HELPER_VALUE_REACH_ONLY: &str = "Discriminator unconfirmed: the related test reaches this change only by formatting a helper-built value, which does not show which branches run, so its assertions cannot confirm the change (observation_unverified)";
+pub(in crate::analysis) const HELPER_VALUE_REACH_ONLY: &str = "Discriminator unconfirmed: the related test reaches this change only by formatting a helper-built value, which does not show which branches run, so its assertions cannot confirm the change (observation_unverified)";
+
+const HELPER_VALUE_REACH_ONLY_OBSERVE: &str = "A related test formats a helper-built value; whether its assertion observes the changed behavior is not established";
+
+/// #5334: the `missing` entry and next step for such a finding, in place of
+/// the weak-assertion advice: the assertion may already be exact.
+pub(super) const HELPER_VALUE_REACH_ONLY_MISSING: &str = "ripr can see the test reach this code only by formatting a value a test helper built, so it cannot tell whether the assertion observes this change";
+
+pub(in crate::analysis) const HELPER_VALUE_REACH_ONLY_NEXT_STEP: &str = "Check whether a test formats a value whose input runs the changed line and asserts the formatted text; if none does, add an input that takes this path.";
 
 /// #14206: the wording when the best related assertion calls the changed
 /// function but its compared value does not carry the call's result.

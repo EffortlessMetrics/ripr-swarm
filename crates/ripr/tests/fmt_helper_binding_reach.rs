@@ -492,6 +492,79 @@ fn literal_form(body: &str) -> String {
     )
 }
 
+/// An exact assertion on a helper-built value is already there, so the generic
+/// weak-assertion advice would be wrong: say that only formatting a
+/// helper-built value reaches the change, and ask for the input.
+#[test]
+fn a_reach_only_finding_names_its_own_gap_and_next_step() -> Result<(), String> {
+    let files = Files::with_test(&format!(
+        "#[test]\nfn {TEST_NAME}() {{\n    let version = version(\"123\");\n    assert_eq!(\"v123\", format!(\"{{}}\", version));\n}}\n"
+    ));
+    let files = files
+        .edit(
+            "src/lib.rs",
+            "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
+            "        show(self.major, formatter)\n",
+        )?
+        .edit(
+            "src/lib.rs",
+            "\nfn digits",
+            "\nfn show(major: u64, formatter: &mut fmt::Formatter) -> fmt::Result {\n    write!(formatter, \"v{}\", major)\n}\n\nfn digits",
+        )?;
+    let repo = TempRepo::create_changing(
+        &files.0,
+        "    write!(formatter, \"w{}\", major)\n",
+        "    write!(formatter, \"v{}\", major)\n",
+    )?;
+    let findings = repo.findings()?;
+    let finding = findings
+        .iter()
+        .find(|finding| finding.class == ExposureClass::WeaklyExposed)
+        .ok_or_else(|| format!("premise: a weakly_exposed row: {findings:?}"))?;
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .any(|test| test.name == TEST_NAME),
+        "premise: the helper value relates the test: {finding:?}"
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line == REACH_ONLY_MISSING),
+        "{:?}",
+        finding.missing
+    );
+    assert!(
+        !finding
+            .missing
+            .iter()
+            .any(|line| line.contains("No strong")),
+        "{:?}",
+        finding.missing
+    );
+    assert_eq!(
+        finding.recommended_next_step.as_deref(),
+        Some(REACH_ONLY_NEXT_STEP)
+    );
+    assert!(
+        !finding
+            .ripr
+            .reveal
+            .observe
+            .summary
+            .contains("observes a value or effect"),
+        "{}",
+        finding.ripr.reveal.observe.summary
+    );
+    Ok(())
+}
+
+const REACH_ONLY_MISSING: &str = "ripr can see the test reach this code only by formatting a value a test helper built, so it cannot tell whether the assertion observes this change";
+
+const REACH_ONLY_NEXT_STEP: &str = "Check whether a test formats a value whose input runs the changed line and asserts the formatted text; if none does, add an input that takes this path.";
+
 /// A change inside `fmt` sits behind a width branch the test never takes: a
 /// helper value must read as if it were not there.
 #[test]

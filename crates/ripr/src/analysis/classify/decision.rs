@@ -155,7 +155,9 @@ pub(in crate::analysis) fn missing_evidence(
         missing.push("No relevant oracle was detected".to_string());
     }
     if discriminate.state != StageState::Yes {
-        if matches!(
+        if discriminate.summary == super::reveal::HELPER_VALUE_REACH_ONLY {
+            missing.push(super::reveal::HELPER_VALUE_REACH_ONLY_MISSING.to_string());
+        } else if matches!(
             probe.family,
             ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
         ) && wrapper_error_seam_expression(&[probe.expression.as_str()])

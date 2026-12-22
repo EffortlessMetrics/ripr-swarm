@@ -952,7 +952,8 @@ pub(in crate::analysis) const CALL_BUDGET_SATURATED: &str =
     "gap_admission: a related test line is at the call-fact budget";
 
 /// Absence lines `missing_evidence` derives from a test's calls and inputs.
-const BUDGET_ABSENCE_LINES: [&str; 4] = [
+const BUDGET_ABSENCE_LINES: [&str; 5] = [
+    super::reveal::HELPER_VALUE_REACH_ONLY_MISSING,
     "No relevant oracle was detected",
     "No strong discriminator was detected",
     "No exact error variant discriminator was detected",
