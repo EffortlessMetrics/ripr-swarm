@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Rust: a changed `let` returned by its function (alone, as a tuple element or as a struct field, including through a lookup table the test passes) no longer reads `exposed` from an exact assertion that never runs, such as one in an uncalled closure, an `if false` block, after a `return`, in a `#[should_panic]` or `#[ignore]` test, or under a `cfg` that compiles it out (#18859).

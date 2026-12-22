@@ -182,6 +182,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,

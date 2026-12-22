@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- A Python change to a guard in `__init__` or `__post_init__` no longer reads `exposed` when the tests build the class but ripr cannot read what those builds pass, for example because the class has a base class with methods. The finding is now `weakly_exposed` and says the inputs could not be read. A test that does pass the boundary input can lose credit in that case too, which is the safe direction (#19864).

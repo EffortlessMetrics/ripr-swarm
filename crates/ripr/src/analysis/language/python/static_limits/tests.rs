@@ -55,6 +55,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
         alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -575,6 +576,29 @@ fn a_signature_declares_its_parameters_and_the_body_uses_them() {
         "def test_x(fee):\n    def helper(fee):\n        pass\n",
         "fee"
     ));
+}
+
+#[test]
+fn pytest_collection_controls_keep_their_own_diagnosis() {
+    let (cause, next) = crate::domain::PYTHON_PYTEST_COLLECTION_LIMIT;
+    for (control, detail) in [
+        ("pytest.collection(python_functions)", next),
+        ("pytest.collection(__test__ = False)", next),
+    ] {
+        // An absent diagnosis reads as "" and fails the cause prefix below.
+        let missing = super::collection_control_missing("test_price", control).unwrap_or_default();
+        assert!(missing.starts_with(cause), "{control}: {missing}");
+        assert!(
+            missing.contains("test_price") && missing.contains(detail),
+            "{control}: {missing}"
+        );
+    }
+    for decorator in ["pytest.mark.skip", "custom.wrapper", "pytest.collection"] {
+        assert_eq!(
+            super::collection_control_missing("test_price", decorator),
+            None
+        );
+    }
 }
 
 /// #19328: the unevaluated `approx` band limit names pytest's full default tolerances.

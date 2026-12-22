@@ -974,6 +974,7 @@ fn finishing_an_index_releases_the_spare_capacity_the_builders_left() -> Result<
         declaration: "mod large;".into(),
         line: 1,
         requires_test: true,
+        block_level: false,
     });
     facts.role_provenance.edges.reserve_exact(8);
     for edge in &mut facts.role_provenance.edges {

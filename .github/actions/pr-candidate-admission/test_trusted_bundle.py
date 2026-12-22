@@ -8,6 +8,13 @@ import sys
 import tempfile
 import unittest
 
+if __name__ != "__main__":
+    # ROOT comes from argv, which under pytest or unittest discovery is the
+    # runner's own arguments, so every policy read would miss (#19603).
+    raise ImportError(
+        "test_trusted_bundle.py is a script, not a test module: run "
+        "`python .github/actions/pr-candidate-admission/test_trusted_bundle.py --self-test` "
+        "from the repository root, or pass the repository root as its only argument")
 ROOT = (Path(sys.argv[1]).resolve() if sys.argv[1:] != ["--self-test"]
         else Path(__file__).resolve().parents[3])
 sys.argv = sys.argv[:1]
@@ -32,12 +39,20 @@ def bash():
     prefer Git for Windows' bash and ignore PATH, which a case may poison."""
     if os.name != "nt":
         return "bash"
+    tried = []
     for variable in ("ProgramFiles", "ProgramFiles(x86)"):
         prefix = os.environ.get(variable)
+        if not prefix:
+            tried.append(f"%{variable}% (not set)")
+            continue
         for relative in ("Git/bin/bash.exe", "Git/usr/bin/bash.exe"):
-            if prefix and (Path(prefix) / relative).is_file():
-                return str(Path(prefix) / relative)
-    raise RuntimeError("Git for Windows bash.exe not found under ProgramFiles")
+            candidate = Path(prefix) / relative
+            if candidate.is_file():
+                return str(candidate)
+            tried.append(str(candidate))
+    raise RuntimeError(
+        "Git for Windows bash.exe not found; tried " + ", ".join(tried)
+        + ". Install Git for Windows, or set ProgramFiles to the folder that holds Git")
 
 
 def shell(source):

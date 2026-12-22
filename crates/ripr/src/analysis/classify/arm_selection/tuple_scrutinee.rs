@@ -18,22 +18,27 @@
 //! like a top-level binding.
 
 use super::super::reveal::{matching_parenthesis, split_top_level_arguments};
+use super::reference_scrutinee::ReferenceForm;
 use super::{
     ArmSelection, PatternHead, input_head, input_path_root, input_qualifier, is_identifier,
     is_variant_name, judge_alternative, parameter_may_change_in,
 };
 
-/// One component of a tuple scrutinee: a plain parameter, or a positional
-/// field of one (`a.1`).
+/// One component of a tuple scrutinee: a plain parameter, a positional
+/// field of one (`a.1`), or one parameter behind a deref or borrow
+/// (`*k`, `&k`; #19663).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ScrutineeComponent<'a> {
     pub(super) name: &'a str,
     pub(super) projection: Option<usize>,
+    pub(super) reference: Option<ReferenceForm>,
 }
 
 /// The components of a scrutinee written as `(a, b, ..)` or `(a.1, b.1)`:
 /// two or more distinct plain lowercase names, each optionally followed by
-/// one positional field. `self`, named fields, calls, nested tuples and a
+/// one positional field. At most one component may sit behind a deref or
+/// borrow (`*k`, `&k`), with no projection and a name no other component
+/// uses (#19663). `self`, named fields, calls, nested tuples and a
 /// trailing comma are not read.
 pub(super) fn scrutinee_parameters(scrutinee: &str) -> Option<Vec<ScrutineeComponent<'_>>> {
     let inner = scrutinee.trim().strip_prefix('(')?.strip_suffix(')')?;
@@ -41,22 +46,45 @@ pub(super) fn scrutinee_parameters(scrutinee: &str) -> Option<Vec<ScrutineeCompo
     if entries.len() < 2 {
         return None;
     }
-    let mut seen = Vec::with_capacity(entries.len());
+    let mut seen: Vec<ScrutineeComponent> = Vec::with_capacity(entries.len());
+    let mut reference_seen = false;
     for entry in entries {
+        let (reference, entry) = match entry.chars().next() {
+            Some('*') => (Some(ReferenceForm::Deref), entry[1..].trim_start()),
+            Some('&') => (Some(ReferenceForm::Borrow), entry[1..].trim_start()),
+            _ => (None, entry),
+        };
+        if reference.is_some() {
+            if reference_seen {
+                return None;
+            }
+            reference_seen = true;
+        }
         let (name, projection) = match entry.split_once('.') {
             Some((name, index)) => {
-                if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+                if reference.is_some()
+                    || index.is_empty()
+                    || !index.bytes().all(|byte| byte.is_ascii_digit())
+                {
                     return None;
                 }
                 (name, Some(index.parse().ok()?))
             }
             None => (entry, None),
         };
-        let component = ScrutineeComponent { name, projection };
+        let component = ScrutineeComponent {
+            name,
+            projection,
+            reference,
+        };
+        let name_clash = seen
+            .iter()
+            .any(|other| other.name == name && (reference.is_some() || other.reference.is_some()));
         if !is_identifier(name)
             || is_variant_name(name)
             || name == "self"
             || seen.contains(&component)
+            || name_clash
         {
             return None;
         }
@@ -149,18 +177,23 @@ pub(super) fn tuple_input(input: &str) -> PatternHead {
 /// The input text a call passes for the tuple scrutinee: the arguments at
 /// `positions`, in the scrutinee's order. A projected component takes the
 /// entry of a tuple-literal argument; any other argument keeps the projection
-/// written out (`a.1`), which reads as unreadable.
+/// written out (`a.1`), which reads as unreadable. A deref component reads
+/// only an argument that is exactly `&<expr>` and takes `<expr>`; any other
+/// argument makes the whole input unreadable (#19663).
 pub(super) fn call_tuple_input(
     arguments: &[&str],
-    positions: &[(usize, Option<usize>)],
+    positions: &[(usize, Option<usize>, Option<ReferenceForm>)],
 ) -> Option<String> {
     let entries = positions
         .iter()
-        .map(|(position, projection)| {
+        .map(|(position, projection, reference)| {
             let argument = arguments.get(*position)?.trim();
-            Some(match projection {
-                None => argument.to_string(),
-                Some(index) => components_of(argument)
+            Some(match (projection, reference) {
+                (None, Some(ReferenceForm::Deref)) => {
+                    super::reference_scrutinee::borrowed_argument(argument)?.to_string()
+                }
+                (None, _) => argument.to_string(),
+                (Some(index), _) => components_of(argument)
                     .and_then(|entries| entries.get(*index).map(|entry| entry.to_string()))
                     .unwrap_or_else(|| format!("{argument}.{index}")),
             })
