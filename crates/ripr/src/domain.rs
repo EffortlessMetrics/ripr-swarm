@@ -321,23 +321,6 @@ pub(crate) const PYTHON_REQUEST_EXEMPTION_LIMIT: (&str, &str) = (
     "Send a request through the framework's test client that the relaxed check would otherwise reject (for example a POST without a CSRF token, or no login), and assert the exact status code or response.",
 );
 
-/// The Python `(cause, next step)` pair a finding's missing lines record, so
-/// every surface that shows a static limitation's next step gives the same
-/// specific advice instead of the limit kind's generic one.
-pub(crate) fn python_static_limit_guidance(
-    missing: &[String],
-) -> Option<(&'static str, &'static str)> {
-    [
-        PYTHON_CALL_ARGUMENT_LIMIT,
-        PYTHON_CASE_ID_LIMIT,
-        PYTHON_MODEL_VALIDATOR_LIMIT,
-        PYTHON_REQUEST_GUARD_LIMIT,
-        PYTHON_REQUEST_EXEMPTION_LIMIT,
-    ]
-    .into_iter()
-    .find(|(cause, _)| missing.iter().any(|line| line.contains(cause)))
-}
-
 pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
     "Static analysis could not establish that pytest collects the related test.",
     "Run `python -m pytest --collect-only -q` from the project root. If the test is missing, check the collection settings or add a test that pytest collects.",
@@ -355,7 +338,7 @@ pub(crate) const PYTHON_ENCLOSING_FACTORY_LIMIT: (&str, &str) = (
 /// Route-specific Python static-limit `(cause, next step)` pairs the producer
 /// records on a finding's `missing` lines. Surfaces that show a limitation's
 /// reason and recovery read this before the limit kind's generic vocabulary
-/// (#19934).
+/// (#18099, #19934).
 pub(crate) fn python_static_limit_guidance(
     missing: &[String],
 ) -> Option<(&'static str, &'static str)> {
@@ -364,6 +347,9 @@ pub(crate) fn python_static_limit_guidance(
         PYTHON_CASE_ID_LIMIT,
         PYTHON_PYTEST_COLLECTION_LIMIT,
         PYTHON_ENCLOSING_FACTORY_LIMIT,
+        PYTHON_MODEL_VALIDATOR_LIMIT,
+        PYTHON_REQUEST_GUARD_LIMIT,
+        PYTHON_REQUEST_EXEMPTION_LIMIT,
     ]
     .into_iter()
     .find(|(cause, _)| missing.iter().any(|line| line.starts_with(cause)))
