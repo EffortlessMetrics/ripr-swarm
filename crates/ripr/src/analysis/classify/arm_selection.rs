@@ -3210,17 +3210,14 @@ fn mounted_parent_by_search(
     // The same layout declared under more than one crate root (for
     // example an inline `mod outer { mod tests; }` in both `lib.rs` and
     // `main.rs`) names the same test file from each root. When every
-    // root's immediate parent scope binds the same names, that scope is
-    // the parent whichever root compiled the test; when the immediate
-    // scopes differ, no single parent is established and the layout must
+    // root's scope chain binds the same names, that chain is the parent
+    // whichever root compiled the test; when any scope in the chain
+    // differs (the immediate parent or an ancestor a `super` glob can
+    // climb to), no single parent is established and the layout must
     // not credit a bare input as the variant (#20074).
     let mut unique: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     for matched in matches {
-        let immediate = matched.1.first();
-        if !unique
-            .iter()
-            .any(|existing| existing.1.first() == immediate && immediate.is_some())
-        {
+        if !unique.iter().any(|existing| existing.1 == matched.1) {
             unique.push(matched);
         }
     }

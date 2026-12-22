@@ -588,9 +588,9 @@ implies but does not spell out:
   parent is established only when exactly one indexed inline declaration's
   default (or `#[path]`) file layout names the test file. The same layout
   declared under more than one crate root (`lib.rs` and `main.rs`) establishes
-  a single parent only when every root's immediate parent scope binds the
-  same names; differing immediate scopes are ambiguous, and a bare input is
-  not read as the variant through them (#20074). `super::super::*`
+  a single parent only when every root's parent scope chain binds the
+  same names; differing scopes anywhere in the chain are ambiguous, and a
+  bare input is not read as the variant through them (#20074). `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
   that itself globs `super::*` is read up the chain (at most four modules).
   When the parent is not established, the earlier reading stands. A known variant name is then not
