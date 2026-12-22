@@ -381,6 +381,14 @@ const ASSOC_GUARDED: &str = "    struct H;\n    impl H {\n        fn f(x: u32) {
 const MODULE_EXIT: &str =
     "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n";
 const MODULE_CHAIN_EXIT: &str = "    mod m {\n        pub fn inner() {\n            std::process::exit(0)\n        }\n        pub fn outer() {\n            inner();\n        }\n    }\n";
+/// #19988: an exiting inherent method called on a unit struct by its type
+/// name (`S.finish()`); controls call another type's quiet method of the same
+/// name, a quiet method of the same type, and a method that exits only on a
+/// branch.
+const UNIT_METHOD_EXIT: &str = "    struct S;\n    impl S {\n        fn finish(&self) {\n            std::process::exit(0)\n        }\n    }\n";
+const OTHER_UNIT_METHOD: &str = "    struct S;\n    impl S {\n        fn finish(&self) {\n            std::process::exit(0)\n        }\n    }\n    struct T;\n    impl T {\n        fn finish(&self) {}\n    }\n";
+const UNIT_METHOD_QUIET: &str = "    struct S;\n    impl S {\n        fn finish(&self) {\n            std::process::exit(0)\n        }\n        fn quiet(&self) {}\n    }\n";
+const UNIT_METHOD_GUARDED: &str = "    struct S;\n    impl S {\n        fn finish(&self, x: u32) {\n            if x > 100 {\n                std::process::exit(0)\n            }\n        }\n    }\n";
 const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
 const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
 const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
@@ -541,6 +549,11 @@ fn residual_refusals() -> Vec<Case> {
             "Some(1).map(f);",
         ),
         after_halt("c: associated function helper", ASSOC_EXIT, "H::f();"),
+        after_halt(
+            "c: exiting method of a unit struct",
+            UNIT_METHOD_EXIT,
+            "S.finish();",
+        ),
         after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
         after_halt(
             "c: helper reached through a module chain",
@@ -760,6 +773,21 @@ fn residual_controls() -> Vec<Case> {
             "H::f(0);",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
+        after_halt(
+            "quiet method of another unit struct",
+            OTHER_UNIT_METHOD,
+            "T.finish();",
+        ),
+        after_halt(
+            "quiet method of the same unit struct",
+            UNIT_METHOD_QUIET,
+            "S.quiet();",
+        ),
+        after_halt(
+            "unit struct method that exits on a branch",
+            UNIT_METHOD_GUARDED,
+            "S.finish(0);",
+        ),
         after_halt(
             "function-pointer alias of a quiet helper",
             QUIET,

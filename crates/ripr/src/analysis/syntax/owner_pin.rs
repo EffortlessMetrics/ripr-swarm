@@ -6167,6 +6167,7 @@ fn imported_exiting_helpers(
 /// declaration of that name, and not a value or variable spelled the same.
 fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     calls_qualified_exiting_helper(tokens, exiting)
+        || calls_exiting_unit_method(tokens, exiting)
         || tokens.iter().enumerate().any(|(at, token)| {
             if token.kind() != SyntaxKind::IDENT || !exiting.contains(unraw(token.text())) {
                 return false;
@@ -6237,6 +6238,38 @@ fn calls_qualified_exiting_helper(
             }
         }
         false
+    })
+}
+
+/// #19988: whether `tokens` hold `S.finish(..)`, a method call on a unit
+/// struct spelled by its type name, where `S::finish` is an exiting function
+/// of an inherent `impl S`. The receiver must be a bare capitalized name, so
+/// a variable or module (`s.finish()`, `m.f()`) and a longer receiver
+/// (`x.S.finish()`, `m::S.finish()`) are not read.
+fn calls_exiting_unit_method(
+    tokens: &[ra_ap_syntax::SyntaxToken],
+    exiting: &BTreeSet<String>,
+) -> bool {
+    let text_at = |index: usize| tokens.get(index).map(|token| token.text());
+    let ident_at = |index: usize| {
+        tokens
+            .get(index)
+            .filter(|token| token.kind() == SyntaxKind::IDENT)
+            .map(|token| unraw(token.text()))
+    };
+    tokens.iter().enumerate().any(|(at, _)| {
+        let Some(receiver) = ident_at(at) else {
+            return false;
+        };
+        let prior = at.checked_sub(1).and_then(text_at);
+        if matches!(prior, Some("." | ":" | "::" | "fn"))
+            || !receiver.starts_with(|first: char| first.is_ascii_uppercase())
+            || text_at(at + 1) != Some(".")
+            || text_at(at + 3) != Some("(")
+        {
+            return false;
+        }
+        ident_at(at + 2).is_some_and(|method| exiting.contains(&format!("{receiver}::{method}")))
     })
 }
 
