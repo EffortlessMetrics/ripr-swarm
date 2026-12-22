@@ -80,6 +80,23 @@ pub(crate) const HUMAN_EVIDENCE_LEGEND: &str = concat!(
     "      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers\n",
 );
 
+/// #18905: static limitations that name why a test's call path to the owner
+/// is unresolved. Their own `Next:` replaces the generic
+/// `transitive_reach_unresolved` line; any other limitation keeps it.
+fn is_reach_limitation(kind: &crate::domain::StaticLimitKind) -> bool {
+    use crate::domain::StaticLimitKind;
+    matches!(
+        kind,
+        StaticLimitKind::RustTransitiveReachUnresolved
+            | StaticLimitKind::RustIntegrationPublicApiPathUnresolved
+            | StaticLimitKind::RustTraitDispatchUnresolved
+            | StaticLimitKind::RustMacroReachUnresolved
+            | StaticLimitKind::RustMacroWrappedTestCallUnresolved
+            | StaticLimitKind::RustSubprocessBinaryReachUnresolved
+            | StaticLimitKind::PythonTransitiveReachUnresolved
+    )
+}
+
 fn next_step_prefix(step: &str) -> &'static str {
     const NEXT_STEP_PREFIX: &str = "  Next step: ";
     const NEXT_STEP_NESTED_PREFIX: &str = "  Next step — ";
@@ -249,6 +266,13 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
 /// reason in the same words. `None` when no hint applies or the digest's own
 /// `Analyzer limit` line already states the reason.
 pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
+    if crate::output::python_repair_card::python_missing_activation_input(finding).is_some() {
+        return Some(format!(
+            "Why {}: {}",
+            finding.class.plain_label(),
+            trim_field_period(&finding.ripr.infect.summary)
+        ));
+    }
     if finding.class == ExposureClass::StaticUnknown
         && finding.static_limit_kind
             == Some(crate::domain::StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated)
@@ -1127,6 +1151,19 @@ fn render_finding_block(
             {
                 continue;
             }
+            // #18905: a reach-family static limitation's `Next:` names the
+            // route-specific recovery (call the returned closure, go through
+            // the public API, ...). The generic reach line above it would
+            // contradict it, for example by saying to call a nested function
+            // a test cannot name.
+            if *reason == crate::domain::StopReason::TransitiveReachUnresolved
+                && finding
+                    .static_limit_kind
+                    .as_ref()
+                    .is_some_and(is_reach_limitation)
+            {
+                continue;
+            }
             out.push_str(&format!("    Next: {}\n", reason.next_step()));
         }
     }
@@ -1136,19 +1173,14 @@ fn render_finding_block(
     // reader understands *why* ripr could not resolve the path. Fail-closed
     // disclosure only — `describe()` asserts no coverage.
     if let Some(static_limit_kind) = &finding.static_limit_kind {
-        let (description, next) = [
-            crate::domain::PYTHON_CALL_ARGUMENT_LIMIT,
-            crate::domain::PYTHON_CASE_ID_LIMIT,
-        ]
-        .into_iter()
-        .find(|(cause, _)| finding.missing.iter().any(|line| line.starts_with(cause)))
-        .map(|(cause, next)| (std::borrow::Cow::Borrowed(cause), next))
-        .unwrap_or_else(|| {
-            (
-                static_limit_kind.describe_for_family(&finding.probe.family),
-                static_limit_kind.next_step_for_language(finding.language),
-            )
-        });
+        let (description, next) = crate::domain::python_static_limit_guidance(&finding.missing)
+            .map(|(cause, next)| (std::borrow::Cow::Borrowed(cause), next))
+            .unwrap_or_else(|| {
+                (
+                    static_limit_kind.describe_for_family(&finding.probe.family),
+                    static_limit_kind.next_step_for_language(finding.language),
+                )
+            });
         out.push_str("\nStatic limitation\n");
         out.push_str(&format!(
             "  {} \u{2014} {}\n",

@@ -68,6 +68,27 @@ fn an_operand_that_keeps_the_difference_folds_to_two_values() {
 }
 
 #[test]
+fn a_compound_sign_test_folds_to_two_booleans() {
+    // #18183: `(size(100) - 2)` is -1 at the old value and 0 at the new one.
+    assert_eq!(
+        folded("(size(100) - 2).is_negative()", 1),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
+        folded("(size(100) - 2).is_negative()", 2),
+        Some(Value::Bool(false))
+    );
+    assert_eq!(
+        folded("(size(100) - 1).is_positive()", 1),
+        Some(Value::Bool(false))
+    );
+    assert_eq!(
+        folded("(size(100) - 1).is_positive()", 2),
+        Some(Value::Bool(true))
+    );
+}
+
+#[test]
 fn shapes_the_fold_cannot_tie_to_the_owner_are_refused() {
     for operand in [
         // The bare call is the existing reading's.

@@ -1486,7 +1486,9 @@ fn visibility(owner: &str, baseline: &str, test: &str) -> Result<RangeChangeVisi
         .find(|function| function.name == "owner")
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
-    Ok(owner_change_visibility(owner, baseline, &tests, false))
+    Ok(owner_change_visibility(
+        owner, baseline, &tests, false, None,
+    ))
 }
 
 /// #14840: a record argument is read only to withhold credit. A call at

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a block-level `#[path] mod` inside an `include!`d fragment that is not a `.rs` file (`include!("frag.inc")`) now withholds credit from the tests of the file it loads, as the same block written in the including file already did. That covers a block inside an inline module of the fragment of a shadowed integration-test root too. `cargo test` never runs those tests (#20044).

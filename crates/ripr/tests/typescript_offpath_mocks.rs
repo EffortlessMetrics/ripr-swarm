@@ -366,3 +366,47 @@ fn a_mock_of_a_module_the_owner_imports_through_an_unnamed_runner_alias_keeps_th
     }
     Ok(())
 }
+
+#[test]
+fn kept_mocked_module_limitation_sample_points_at_the_mock_call_not_the_change()
+-> Result<(), String> {
+    let finding = owner_finding("onpath-sample", Some("./kinds"))?;
+    let sample = finding
+        .evidence
+        .iter()
+        .find(|line| {
+            line.starts_with("typescript_limitation_sample: typescript_mock_only_observer at ")
+        })
+        .ok_or_else(|| format!("missing limitation sample line: {:?}", finding.evidence))?;
+    if sample.contains(OWNER_FILE) {
+        return Err(format!(
+            "limitation sample must not point at the changed production line, got {sample}"
+        ));
+    }
+    if !sample.contains("src/view.test.ts:") {
+        return Err(format!(
+            "limitation sample must point at the declaring test file, got {sample}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn multiple_kept_mocks_pick_the_first_mock_call_by_file_and_line() -> Result<(), String> {
+    const VIEW_TWO_MOCKS: &str = "import { expect, test, vi } from \"vitest\";\nimport { remoteCount } from \"./view\";\n\nvi.mock(\"./labels\");\nvi.mock(\"./kinds\");\n\ntest(\"counts remote kinds from the store\", () => {\n  expect(remoteCount()).toBe(2);\n});\n";
+    let finding = owner_finding_with("two-mocks", None, &[("src/view.test.ts", VIEW_TWO_MOCKS)])?;
+    let sample = finding
+        .evidence
+        .iter()
+        .find(|line| {
+            line.starts_with("typescript_limitation_sample: typescript_mock_only_observer at ")
+        })
+        .ok_or_else(|| format!("missing limitation sample: {:?}", finding.evidence))?;
+    if sample != "typescript_limitation_sample: typescript_mock_only_observer at src/view.test.ts:4"
+    {
+        return Err(format!(
+            "deterministic mock-call selection must use the lexicographically first kept site, got {sample}"
+        ));
+    }
+    Ok(())
+}

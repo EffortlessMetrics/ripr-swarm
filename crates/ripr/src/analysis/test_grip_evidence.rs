@@ -49,11 +49,12 @@ use value_contradiction::{
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
     ReceiverDiscriminants, ReceiverReadings, asserted_operand_collapses_change,
-    change_is_invisible_at_receiver, change_is_invisible_to_every_assertion,
-    change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
-    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
-    owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
-    return_seam_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
+    asserted_operand_separates_change, change_is_invisible_at_receiver,
+    change_is_invisible_to_every_assertion, change_is_invisible_with_module_constants,
+    every_call_zeroes_a_factor_of_the_product, every_owner_call_separates, fold_owner_body_at,
+    owner_change_visibility, owner_change_visibility_at_receiver, range_change_visibility,
+    reached_tail_pin_operands, return_seam_tail_reached_by_call, skipped_branch_change,
+    tuple_branch_reached,
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
@@ -139,6 +140,11 @@ pub(crate) struct TestGripEvidence {
     /// bump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) new_test_target: Option<NewTestTargetAdmission>,
+    /// Every `fn` name spelled in repair-target files this seam may name
+    /// (`related_tests` files plus any admitted new-test proposal file),
+    /// keyed by the indexed repo-relative path (#19135).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) repair_target_spelled_function_names: BTreeMap<PathBuf, BTreeSet<String>>,
 }
 
 impl TestGripEvidence {
@@ -837,6 +843,7 @@ impl<'index> EvidencePass<'index> {
                     missing_discriminators: Vec::new(),
                     statically_contradicted_related_tests: 0,
                     new_test_target: None,
+                    repair_target_spelled_function_names: BTreeMap::new(),
                     unresolved_reach_limit: None,
                 }
             })
@@ -1599,6 +1606,7 @@ fn evidence_for_seam_with_context<'a>(
         missing_discriminators,
         statically_contradicted_related_tests,
         new_test_target,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     // #8600: read over the full related set, the same set the stages read.
     let saturated = call_budget::any_saturated(related.iter().copied());
@@ -1634,7 +1642,53 @@ fn evidence_for_seam_with_context<'a>(
             .map(|(indexed, _)| indexed.test),
     );
     withhold_unverified_property_provider(&mut evidence, owner_fn, context);
+    populate_repair_target_spelled_function_names(&mut evidence, seam, context.index);
     evidence
+}
+
+/// Collect every indexed function and executable-test name spelled in each
+/// repair-target file a seam may name for stub or packet routing.
+fn populate_repair_target_spelled_function_names(
+    evidence: &mut TestGripEvidence,
+    seam: &RepoSeam,
+    index: &RustIndex,
+) {
+    let mut files = BTreeSet::<PathBuf>::new();
+    files.insert(seam.file().to_path_buf());
+    for grip in &evidence.related_tests {
+        files.insert(grip.file.clone());
+    }
+    if let Some(proposal) = evidence
+        .new_test_target
+        .as_ref()
+        .and_then(|admission| admission.proposal.as_ref())
+    {
+        files.insert(proposal.file.clone());
+    }
+    if files.is_empty() {
+        return;
+    }
+    for function in index.functions() {
+        if files.contains(&function.file) {
+            evidence
+                .repair_target_spelled_function_names
+                .entry(function.file.clone())
+                .or_default()
+                .insert(function.name.clone());
+        }
+    }
+    for test in index.tests() {
+        if files.contains(&test.file) {
+            evidence
+                .repair_target_spelled_function_names
+                .entry(test.file.clone())
+                .or_default()
+                .insert(test.name.clone());
+        }
+    }
+    evidence
+        .repair_target_spelled_function_names
+        .retain(|_, names| !names.is_empty());
 }
 
 /// The producer-owned `return_value` missing-discriminator fact (#10701): a
@@ -3333,6 +3387,7 @@ pub(crate) fn compact_evidence_for_seam(
         missing_discriminators,
         statically_contradicted_related_tests,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     // #8600: read over every ranked related test, before the compact cap.
     let saturated = call_budget::any_saturated(ranked.iter().map(|(indexed, _)| indexed.test));
@@ -3367,6 +3422,7 @@ pub(crate) fn compact_evidence_for_seam(
             .map(|(indexed, _)| indexed.test),
     );
     withhold_unverified_property_provider(&mut evidence, owner_fn, context);
+    populate_repair_target_spelled_function_names(&mut evidence, seam, context.index);
     evidence
 }
 
@@ -8214,7 +8270,7 @@ fn sort_value_facts(values: &mut Vec<ValueFact>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 pub(crate) use tests::panic_marker::panic_marker_test_entries;
