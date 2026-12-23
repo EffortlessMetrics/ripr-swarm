@@ -175,12 +175,6 @@ fn an_export_name_bound_to_the_declaration_still_credits_it() -> Result<(), Stri
             "export { price, flat as cost };",
             ESM_TEST,
         ),
-        (
-            "bound-esm-raw-alias",
-            "mjs",
-            "export { price as raw, flat as price };",
-            "import test from 'node:test';\nimport assert from 'node:assert';\nimport { raw } from '../lib/calc.mjs';\ntest('price', () => { assert.strictEqual(raw(2), 6); });\n",
-        ),
     ] {
         let finding = finding(label, ext, exports, test)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
@@ -212,6 +206,18 @@ fn a_rebound_esm_slot_is_read_the_same_through_every_import_form() -> Result<(),
         let finding = finding(label, "mjs", exports, &format!("{head}{body}"))?;
         assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
     }
+    // The alias keeps reaching the declaration, at the weak reading it had
+    // before the slots were recorded.
+    let raw = finding(
+        "raw-alias",
+        "mjs",
+        exports,
+        &format!(
+            "{head}import {{ raw }} from '../lib/calc.mjs';\ntest('t', () => {{\n  assert.strictEqual(raw(2), 6);\n}});\n"
+        ),
+    )?;
+    assert_eq!(raw.class, ExposureClass::WeaklyExposed);
+    assert!(!raw.related_tests.is_empty());
     for (import, reaches) in [("raw", true), ("price", false)] {
         let root = ts_unique_tempdir("rebound-barrel")?;
         ts_write_file(
