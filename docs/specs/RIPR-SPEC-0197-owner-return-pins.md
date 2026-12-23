@@ -3948,22 +3948,29 @@ the owner when every call of that name in it is a method call on a number the
 test wrote, and the primitive defines that method itself. Three conditions
 hold together:
 
-1. The receiver is a decimal suffixed literal (`5u32.wrapping_add(5)`), or a
-   local the test function binds exactly once, immutably, by `let` to a
-   decimal number literal that is suffixed or ascribed a primitive number type
-   of the literal's own kind (`let b = 5u32;`, `let b: u32 = 5;`). A test that
-   spells a raw identifier, declares a macro, or hands the name to a macro
-   other than a standard assertion has no such local.
+1. The receiver is a decimal integer literal with a type suffix
+   (`5u32.wrapping_add(5)`), or a number local: a name the test function
+   binds exactly once, immutably, by an unattributed `let` that is a direct
+   statement of the function body and the name's first mention in the test,
+   to a decimal number literal that is suffixed or ascribed a primitive
+   number type of the literal's own kind (`let b = 5u32;`, `let b: u32 = 5;`,
+   `let x = 2.5f64;`). A test that spells a raw identifier, declares a macro,
+   or hands the name to a macro other than a standard assertion has no such
+   local. A `let` in an inner block or a nested item is not one either.
 2. The method is on a closed list of methods that every integer primitive
    (`wrapping_add`, `checked_mul`, `pow`, `count_ones`, ...) or both float
-   primitives (`min`, `max`, `clamp`, `is_nan`, ...) define inherently. An
-   inherent method is chosen before any trait method, so no workspace or
-   external trait can be what the call runs.
-3. The assertion, with its local initializers written in, is a standard
-   `assert!`, `assert_eq!` or `assert_ne!` (or the `debug_` form) made only of
-   number literals, such locals, calls of the name and punctuation. Any other
-   word, a path, a block, a closure or a nested macro keeps the earlier
-   reading, since it may carry the owner's result into the number method.
+   primitives (`min`, `max`, `clamp`, `is_nan`, `is_finite`, `is_infinite`,
+   `to_bits`) define inherently and take `self` by value. Such a method is
+   chosen before any trait method, so no workspace or external trait can be
+   what the call runs.
+3. The assertion is a standard `assert!`, `assert_eq!` or `assert_ne!` (or the
+   `debug_` form) whose ASCII text holds only number literals, number locals,
+   method calls of the name and punctuation. One more kind of word is read:
+   a local bound the same strict way to an initializer of that same closed
+   kind (`let got = b.wrapping_add(5);`), one step deep. Any other word, a
+   bare mention of the name, another method or a call, a path, a block, a
+   closure or a nested macro keeps the earlier reading, since it may carry
+   the owner's result into the number method.
 
 Left as before: a receiver whose number type is not written in the test (a
 function's return, a field, a constant, an unsuffixed and unascribed literal,

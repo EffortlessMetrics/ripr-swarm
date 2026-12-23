@@ -26,7 +26,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
 use ra_ap_syntax::{
     AstNode,
-    ast::{self, HasName},
+    ast::{self, HasAttrs, HasName},
 };
 
 /// Whether `assertion_text` reads only other types' same-named methods.
@@ -268,7 +268,9 @@ fn primitive_receiver(test: &TestSummary, receiver: &str) -> Option<&'static str
 /// The type ascription and initializer of the one `let name [: T] = ..;` that
 /// binds `name` in the test function, when that is the only binding of the
 /// name the test can hold: immutable, by value, no `else`, no other
-/// declaration of the name in the syntax tree, no raw identifier or macro
+/// declaration of the name in the syntax tree, a direct unattributed
+/// statement of the function body that is the name's first mention, no raw
+/// identifier or macro
 /// declaration in the test, and the name handed to no macro but a standard
 /// assertion (a macro can bind a name it is given, out of the tree's sight).
 fn sole_immutable_let(test: &TestSummary, name: &str) -> Option<(Option<String>, String)> {
@@ -328,7 +330,40 @@ fn sole_immutable_let(test: &TestSummary, name: &str) -> Option<(Option<String>,
         return None;
     }
     let statement = pattern.syntax().parent().and_then(ast::LetStmt::cast)?;
-    if statement.let_else().is_some() {
+    if statement.let_else().is_some() || statement.attrs().next().is_some() {
+        return None;
+    }
+    // A direct statement of a top-level function's body, and the first
+    // mention of the name in the text: every later read of the name in that
+    // function is this binding, never a global of the same name. A `let` in
+    // an inner block, a nested item or a disabled statement binds nothing
+    // the assertion can read.
+    let function = statement
+        .syntax()
+        .parent()
+        .and_then(ast::StmtList::cast)
+        .and_then(|list| list.syntax().parent())
+        .and_then(ast::BlockExpr::cast)
+        .and_then(|block| block.syntax().parent())
+        .and_then(ast::Fn::cast)?;
+    if function
+        .syntax()
+        .parent()
+        .and_then(ast::SourceFile::cast)
+        .is_none()
+    {
+        return None;
+    }
+    let masked_body = mask_comments_and_strings(&test.body);
+    let first_mention = masked_body.match_indices(name).find_map(|(at, _)| {
+        let before = masked_body[..at].chars().next_back().is_some_and(is_word);
+        let after = masked_body[at + name.len()..]
+            .chars()
+            .next()
+            .is_some_and(is_word);
+        (!before && !after).then_some(at)
+    })?;
+    if first_mention != usize::from(pattern.syntax().text_range().start()) {
         return None;
     }
     Some((
@@ -416,7 +451,8 @@ const INTEGER_METHODS: &[&str] = &[
     "abs_diff",
 ];
 
-/// Methods both float types define inherently, in `core`.
+/// Methods both float types define inherently, in `core`, taking `self` by
+/// value (a by-reference inherent method loses to a by-value trait method).
 const FLOAT_METHODS: &[&str] = &[
     "min",
     "max",
@@ -425,7 +461,6 @@ const FLOAT_METHODS: &[&str] = &[
     "is_finite",
     "is_infinite",
     "to_bits",
-    "total_cmp",
 ];
 
 /// Whether `primitive` itself defines a method `name`.
@@ -449,32 +484,59 @@ fn assertion_reads_only_numbers(test: &TestSummary, masked: &str, name: &str) ->
     let Some((macro_name, rest)) = text.split_once('!') else {
         return false;
     };
-    STANDARD_ASSERTIONS.contains(&macro_name.trim()) && reads_only_numbers(test, rest, name, 0)
+    STANDARD_ASSERTIONS.contains(&macro_name.trim()) && reads_only_numbers(test, rest, name, true)
 }
 
-/// Whether `text` holds only number literals, number locals, calls of `name`,
-/// punctuation, and locals bound once to an initializer of the same kind
-/// (`let got = b.wrapping_add(5);`).
-fn reads_only_numbers(test: &TestSummary, text: &str, name: &str, depth: usize) -> bool {
-    // `!=` is the one bang a number comparison spells.
-    if text.replace("!=", "").contains(['{', '#', '|', '!'])
+/// Whether `text` holds only number literals, number locals, method calls
+/// `.name(` and punctuation. With `result_locals`, a word may also be a local
+/// bound once to an initializer of that same kind (`let got =
+/// b.wrapping_add(5);`), read one step deep and no further.
+fn reads_only_numbers(test: &TestSummary, text: &str, name: &str, result_locals: bool) -> bool {
+    // `!=` is the one bang a number comparison spells. A non-ASCII name
+    // would not split into whole words below.
+    if !text.is_ascii()
+        || text.replace("!=", "").contains(['{', '#', '|', '!'])
         || text.contains("::")
         || text.contains("=>")
     {
         return false;
     }
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-        .filter(|word| !word.is_empty())
-        .all(|word| {
-            word == name
-                || word.starts_with(|first: char| first.is_ascii_digit())
-                || primitive_receiver(test, word).is_some()
-                || (depth < 4
-                    && sole_immutable_let(test, word).is_some_and(|(_, initializer)| {
-                        let initializer = mask_comments_and_strings(&initializer);
-                        reads_only_numbers(test, &initializer, name, depth + 1)
-                    }))
-        })
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        if !is_word(bytes[start]) {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < bytes.len() && is_word(bytes[end]) {
+            end += 1;
+        }
+        let word = &text[start..end];
+        let method = text[..start].trim_end().ends_with('.');
+        let called = text[end..].trim_start().starts_with('(');
+        let admitted = if bytes[start].is_ascii_digit() {
+            // A literal, or a tuple index on one; never a call.
+            !called
+        } else if word == name {
+            method && called
+        } else {
+            !method
+                && !called
+                && (primitive_receiver(test, word).is_some()
+                    || (result_locals
+                        && sole_immutable_let(test, word).is_some_and(|(_, initializer)| {
+                            let initializer = mask_comments_and_strings(&initializer);
+                            reads_only_numbers(test, &initializer, name, false)
+                        })))
+        };
+        if !admitted {
+            return false;
+        }
+        start = end;
+    }
+    true
 }
 
 /// Whether `candidate` is the only function named like it in an `impl` of
