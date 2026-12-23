@@ -209,10 +209,10 @@ NEGATION = re.compile(
     # is broken.") states a live defect for every subject the "still" clause
     # below anchors to, not only build/ci/tests. The hyphen guard keeps
     # idioms such as "CI fail-closed" admitting.
-    r"|\b(?:build|test|tests|suite|ci|check|checks|job|jobs|lane|lanes|run|runs|pipeline|workflow|gate|step|steps|shard|shards|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:(?:is|are)[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?|failed|incomplete)(?![-\w])"
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:(?:is|are)[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?|failed|incomplete)(?![-\w])"
     # #17158/#16211: the same subjects in a bare not-yet-positive form.
-    r"|\b(?:build|test|tests|suite|ci|check|checks|job|jobs|lane|lanes|run|runs|pipeline|workflow|gate|step|steps|shard|shards|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:is|are)[ \t]+not[ \t]+(?:yet[ \t]+)?(?:green|passing|ready)\b"
-    r"|\b(?:build|test|tests|suite|ci|check|checks|job|jobs|lane|lanes|run|runs|pipeline|workflow|gate|step|steps|shard|shards|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:has|have)[ \t]+not[ \t]+(?:yet[ \t]+)?(?:passed|run)\b(?![ \t]+on[ \t]+this[ \t]+head\b)"
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:is|are)[ \t]+not[ \t]+(?:yet[ \t]+)?(?:green|passing|ready)\b"
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:has|have)[ \t]+not[ \t]+(?:yet[ \t]+)?(?:passed|run)\b(?![ \t]+on[ \t]+this[ \t]+head\b)"
     # #15980 review: the widened negated-blocker filler set makes the phrase
     # strippable, so the remainder scan must cover the "still"/"remains"/
     # "continues to" forms that report a live defect. Without these, "No new
@@ -221,7 +221,7 @@ NEGATION = re.compile(
     # subjects, so narration such as "a wrongly gated control still fails" or
     # "a redirect still fails" admits. The other still-forms stay
     # subject-agnostic.
-    r"|\b(?:build|test|tests|suite|ci|check|checks|job|jobs|lane|lanes|run|runs|pipeline|workflow|gate|step|steps|shard|shards|matrix|probe|fixture|golden|mutant|assertion)\b[^.;\n]*\bstill[ \t]+fail(?:s|ed|ing)?(?![-\w])\b"
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)\b[^.;\n]*\bstill[ \t]+fail(?:s|ed|ing)?(?![-\w])\b"
     r"|\bstill[ \t]+(?:wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
     r"|\bremains?[ \t]+(?:fail(?:s|ed|ing)?|wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
     r"|\bcontinues?[ \t]+to(?:[ \t]+be)?[ \t]+(?:fail(?:s|ed|ing)?|wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
