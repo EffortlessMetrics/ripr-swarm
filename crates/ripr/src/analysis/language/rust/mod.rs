@@ -4022,8 +4022,16 @@ impl RustAdapter {
                 Some(threads) => builder.num_threads(threads),
                 None => builder,
             };
-            match builder.build() {
-                Ok(pool) => pool.install(|| {
+            // Each worker keeps one syntax memo for the whole pass. rayon
+            // starts `map_init` afresh for every split of the probe list, so
+            // a scope entered there alone forgets each file's products
+            // between splits and parses them again (#19968).
+            let worker = |thread: rayon::ThreadBuilder| {
+                let _run_memo = crate::analysis::syntax::run_memo::enter();
+                thread.run();
+            };
+            let classified = builder.build_scoped(worker, |pool| {
+                pool.install(|| {
                     // #9211: the first probe to need the workspace macro-site
                     // scan would run it in line on one worker while the rest
                     // sleep on the memo lock. Pay it here, before any probe
@@ -4053,14 +4061,12 @@ impl RustAdapter {
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes
-                            .par_iter()
-                            .map_init(crate::analysis::syntax::run_memo::enter, |_, probe| {
-                                classify_one(probe)
-                            })
-                            .collect()
+                        seeded_probes.par_iter().map(classify_one).collect()
                     }
-                }),
+                })
+            });
+            match classified {
+                Ok(classified) => classified,
                 Err(_) => {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
                     seeded_probes.iter().map(classify_one).collect()
