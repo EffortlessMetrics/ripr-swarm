@@ -1630,11 +1630,13 @@ fn collect_body_shadow_facts(
     // after. It is recorded like a `let` of that name on the block's first
     // line, which only a call of that same name consults: an unrelated
     // rename must not count as a nested function for the consumers that
-    // refuse on any. It is recorded only when that block calls the name, so
-    // a rename in one assertion's block leaves a later call alone. A rename
+    // refuse on any. It is recorded only when that block calls the name and
+    // nothing outside the block does: the entry has no end line, so a call
+    // after the block would read as shadowed too. A rename
     // to the path's own last segment (`use demo::owner as owner;`) changes
     // nothing and is left out, like a `use` that does not rename.
     let mut renamed_in_macro: Vec<(TextSize, String)> = Vec::new();
+    let mut bare_calls = None;
     for token in function
         .syntax()
         .descendants_with_tokens()
@@ -1687,24 +1689,63 @@ fn collect_body_shadow_facts(
                 if aliases.is_empty() {
                     continue;
                 }
-                let called: BTreeSet<String> = block
-                    .descendants_with_tokens()
-                    .filter_map(|element| element.into_token())
-                    .filter(|inner| inner.kind() == ra_ap_syntax::SyntaxKind::IDENT)
-                    .filter(|inner| {
-                        let mut after = inner.next_token();
-                        while let Some(current) = after {
-                            if !current.kind().is_trivia() {
-                                return current.kind() == ra_ap_syntax::SyntaxKind::L_PAREN;
+                let calls = bare_calls.get_or_insert_with(|| {
+                    function
+                        .syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .filter(|inner| inner.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                        // A call of the bare name: not a method or a path's
+                        // last segment.
+                        .filter(|inner| {
+                            let mut before = inner.prev_token();
+                            while let Some(current) = before {
+                                if !current.kind().is_trivia() {
+                                    return !matches!(
+                                        current.kind(),
+                                        ra_ap_syntax::SyntaxKind::DOT
+                                            | ra_ap_syntax::SyntaxKind::COLON2
+                                    );
+                                }
+                                before = current.prev_token();
                             }
-                            after = current.next_token();
-                        }
-                        false
-                    })
-                    .map(|inner| inner.text().trim_start_matches("r#").to_string())
-                    .collect();
+                            true
+                        })
+                        .filter(|inner| {
+                            let mut after = inner.next_token();
+                            while let Some(current) = after {
+                                if !current.kind().is_trivia() {
+                                    return current.kind() == ra_ap_syntax::SyntaxKind::L_PAREN;
+                                }
+                                after = current.next_token();
+                            }
+                            false
+                        })
+                        .map(|inner| {
+                            (
+                                inner.text().trim_start_matches("r#").to_string(),
+                                inner.text_range(),
+                                in_token_tree(&inner),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                });
                 for alias in aliases {
-                    if called.contains(&alias) {
+                    // Every call of the name sits in this block, and one of
+                    // them is code (not text under `stringify!`).
+                    let mut inside = false;
+                    let mut outside = false;
+                    for (name, at, code) in calls.iter() {
+                        if *name != alias {
+                            continue;
+                        }
+                        if !range.contains_range(*at) {
+                            outside = true;
+                        } else if *code {
+                            inside = true;
+                        }
+                    }
+                    if inside && !outside {
                         renamed_in_macro.push((range.start(), alias));
                     }
                 }

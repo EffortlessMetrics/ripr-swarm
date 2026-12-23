@@ -203,6 +203,10 @@ fn an_unrelated_item_inside_a_macro_argument_keeps_the_owner_call() -> Result<()
     for body in [
         "    assert!({ use std::fmt::Write as owner; true });\n    assert_eq!(owner(100, 100), 90);\n",
         "    assert!({ use demo::rival as owner; true });\n    assert_eq!(owner(100, 100), 90);\n",
+        // The renamed name called in the block, and the owner after it.
+        "    assert!({ use demo::rival::other as owner; owner(1, 1) == 777 });\n    assert_eq!(owner(100, 100), 90);\n",
+        // Text under `stringify!` calls nothing.
+        "    assert!({ use std::fmt::Write as owner; !stringify!(owner()).is_empty() });\n    assert_eq!(owner(100, 100), 90);\n",
     ] {
         assert_eq!(
             class_with("use demo::owner;\n", body)?,

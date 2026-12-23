@@ -293,12 +293,13 @@ the #13162 `expect_response` comparison shape.
   `fn <name>` is a `nested_fn_names` entry as a nested `fn` statement is,
   and a `use <path> as <name>;` whose name differs from the path's last
   segment is a `let_bindings` entry for that name on the first line of the
-  braced block that holds it, when that block calls the name and no `let`
-  in the function binds it, so only a call of that name is affected, a
-  rename in an earlier assertion's block leaves a later call alone, and a
-  local of that name keeps its single binding. The entry has no end line:
-  a test that calls the renamed name in the block and the owner after it
-  reads the later call as shadowed too. A `use`
+  braced block that holds it, when that block calls the bare name, nothing
+  outside the block calls it, and no `let` in the function binds it. So
+  only a call of that name is affected, a rename in one assertion's block
+  leaves a call outside it alone (the entry has no end line, so a test
+  that calls the name both inside and outside the block reads as it did
+  without the entry), and a local of that name keeps its single binding.
+  A `use`
   that does not rename, a pattern
   in a `match` arm or `for`, and tokens under `stringify!` are not read;
   the byte scanner can see whole-word shapes
