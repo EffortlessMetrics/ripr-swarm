@@ -1259,7 +1259,7 @@ pub(super) struct UnavailableAdapterCoverage {
     pub(super) languages: Vec<UnavailableLanguage>,
     /// Nested Python package roots from a not-enabled Python advisory (#13761).
     pub(super) nested_python_packages: Vec<String>,
-    /// Sample changed paths from that advisory, for package selection.
+    /// Every changed path of that advisory, for package selection.
     pub(super) nested_python_changed_paths: Vec<String>,
 }
 

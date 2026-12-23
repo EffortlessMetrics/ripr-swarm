@@ -541,27 +541,58 @@ fn many_changed_files_across_two_packages_use_full_path_list() -> Result<(), Str
     Ok(())
 }
 
+/// `api/` and `web/` packages; Python source only under `api/`; tests in `qa/unit/`.
+#[cfg(feature = "lang-python")]
+fn materialize_api_web_qa_monorepo(label: &str) -> Result<(TempDirGuard, PathBuf), String> {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-preview-api-web-qa-{label}-{}-{id}",
+        std::process::id()
+    ));
+    let guard = TempDirGuard(root.clone());
+    for (path, text) in [
+        (
+            "api/pyproject.toml",
+            "[project]\nname = \"api\"\nversion = \"0.0.0\"\n",
+        ),
+        ("api/m.py", "def value():\n    return 1\n"),
+        (
+            "web/pyproject.toml",
+            "[project]\nname = \"web\"\nversion = \"0.0.0\"\n",
+        ),
+        ("qa/unit/test_m.py", "def test_value():\n    assert True\n"),
+        ("ripr.toml", "[languages]\nenabled = [\"rust\", \"python\"]\n"),
+    ] {
+        let file = root.join(path);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("create {path}: {error}"))?;
+        }
+        write_text(&file, text)?;
+    }
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
+    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "init"])?;
+    Ok((guard, root))
+}
+
 /// Pilot keeps the monorepo analysis root when Python preview is enabled (#17537).
 #[cfg(feature = "lang-python")]
 #[test]
 fn pilot_keeps_root_when_python_preview_enabled() -> Result<(), String> {
-    let (_guard, root) = materialize_nested_python_packages_monorepo("pilot-enabled")?;
-    write_text(
-        &root.join("ripr.toml"),
-        "[languages]\nenabled = [\"rust\", \"python\"]\n",
-    )?;
-    write_text(
-        &root.join("libs/b/libb/ship.py"),
-        "def heavy(weight):\n    return weight > 12\n",
-    )?;
+    let (_guard, root) = materialize_api_web_qa_monorepo("pilot-enabled")?;
+    write_text(&root.join("api/m.py"), "def value():\n    return 2\n")?;
     let pilot = ripr_stdout_at_root(&root, &["pilot", "--root", "."])?;
-    assert!(
-        !pilot.contains("libs/b"),
-        "pilot must not narrow Python --root when Python is enabled at the monorepo root; got:\n{pilot}"
-    );
     assert!(
         pilot.contains("ripr check --root"),
         "expected a Python check route; got:\n{pilot}"
+    );
+    assert!(
+        !pilot.contains("/api") && !pilot.contains("\\api"),
+        "pilot must not narrow Python --root when Python is enabled at the monorepo root (qa/unit tests must stay in scope); got:\n{pilot}"
     );
     Ok(())
 }

@@ -195,7 +195,7 @@ impl PilotLanguageRoutes {
 
     /// Rebind the Python `ripr check --root` route to nested packages that
     /// contain changed files when the current change names Python paths
-    /// (#13761).
+    /// (#13761). A route whose adapter is enabled keeps the root (#17537).
     pub(crate) fn with_python_check_routes_from_change(
         mut self,
         root: &Path,
@@ -206,11 +206,9 @@ impl PilotLanguageRoutes {
         }
         let check_root =
             crate::output::nested_python_preview::pilot_check_root(root, changed_relative_paths);
-        for route in self
-            .routes
-            .iter_mut()
-            .filter(|route| route.language == LanguageId::Python && route.command.is_some())
-        {
+        for route in self.routes.iter_mut().filter(|route| {
+            route.language == LanguageId::Python && !route.enabled && route.command.is_some()
+        }) {
             route.command = Some(format!(
                 "ripr check --root {}",
                 shell_arg(&root_path_display(&bound_root_path(&check_root)))
@@ -418,7 +416,9 @@ fn route_for(
         } else {
             (None, remediation)
         };
-    let check_root = if language == LanguageId::Python {
+    // With Python enabled here, a check at this root reads every package and
+    // its tests, so only a root that does not analyze Python is narrowed.
+    let check_root = if language == LanguageId::Python && !enabled {
         crate::output::nested_python_preview::pilot_check_root(
             root,
             python_relative_paths.unwrap_or(&[]),

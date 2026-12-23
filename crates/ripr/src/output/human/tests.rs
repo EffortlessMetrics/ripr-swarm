@@ -9186,6 +9186,7 @@ fn render_python_not_enabled_note_names_every_changed_package() {
     );
     assert!(!rendered.contains("ripr check --root "), "got:\n{rendered}");
     output.preview_language_advisories[0].sample_paths = vec!["services/b/src/y.py".to_string()];
+    output.preview_language_advisories[0].changed_paths = vec!["services/b/src/y.py".to_string()];
     let one = render(&output);
     assert!(!one.contains("Your changes are in"), "got:\n{one}");
 }
