@@ -640,7 +640,7 @@ fn select_output_format(
 /// badge, or repo formats" wording left out.
 fn suppression_policy_format_refusal(format: OutputFormat) -> String {
     format!(
-        "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt) and to sarif and sarif-compact; \
+        "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt, agent) and to sarif and sarif-compact; \
          --format {} does not apply it. Drop the flag, or pick one of those formats",
         format.primary_cli_name()
     )
@@ -1242,6 +1242,7 @@ fn check_inner(
                 | OutputFormat::JsonCompact
                 | OutputFormat::Github
                 | OutputFormat::MissedTxt
+                | OutputFormat::Agent
                 | OutputFormat::Sarif
                 | OutputFormat::SarifCompact
         )

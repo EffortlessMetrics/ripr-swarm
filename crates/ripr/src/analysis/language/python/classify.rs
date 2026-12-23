@@ -26,6 +26,7 @@ use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::handler_entry;
 use super::imported_call_operator::imported_call_credits;
+use super::loop_entry;
 use super::message_pin;
 use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
 use super::no_behavior::{
@@ -1004,6 +1005,7 @@ fn classify_change_for_owner_inner<'a>(
                 .iter()
                 .filter(|candidate| candidate.relation.uses_oracle())
                 .find(|candidate| verify_command_for_test(candidate.test).is_some())
+                .filter(|candidate| candidate.test.collected_from.is_none())
                 .and_then(|candidate| {
                     module_constant
                         .weak_reads
@@ -2063,6 +2065,17 @@ fn classify_change_for_owner_inner<'a>(
                         &focus,
                     )
                 })
+                .or_else(|| {
+                    // #17965: the fall-through `return` of a search loop
+                    // that provably every observed input returns inside.
+                    loop_entry::python_unentered_loop_fallthrough_gap(
+                        owner,
+                        source,
+                        statement_line,
+                        related_candidates,
+                        &focus,
+                    )
+                })
             })
             })
             .flatten();
@@ -2166,7 +2179,7 @@ fn classify_change_for_owner_inner<'a>(
         && matches!(family, ProbeFamily::ErrorPath | ProbeFamily::Predicate)
         && !no_behavior.multi_line_def_header_line)
         .then(|| {
-            message_pin::python_message_pin_gap(
+            let message = message_pin::python_message_pin_gap(
                 line_text,
                 old_line_text,
                 owner,
@@ -2174,8 +2187,8 @@ fn classify_change_for_owner_inner<'a>(
                 line,
                 &related_candidates,
                 &focus,
-            )
-            .or_else(|| {
+            );
+            let argument_raise = || {
                 // #18850: the expected message is none the owner raises, and
                 // an argument call evaluated first can raise it instead. A
                 // changed raise line (#19721) also counts its old message.
@@ -2195,7 +2208,14 @@ fn classify_change_for_owner_inner<'a>(
                     &related_candidates,
                     &focus,
                 )
-            })
+            };
+            // Where every pattern matches neither message, advice to write a
+            // better pattern still could not reach a raise that the argument
+            // call pre-empts, so that cause is named instead (#19721).
+            match message {
+                Some(gap) if !gap.matches_neither_only => Some(gap),
+                message => argument_raise().or(message),
+            }
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.
                 // The credited exception-variant read (below) already granted
