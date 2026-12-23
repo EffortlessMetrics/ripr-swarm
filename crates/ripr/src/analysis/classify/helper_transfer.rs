@@ -1797,13 +1797,16 @@ fn resolve_rival_method_chain(
         verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
         diverging_handlers: diverging_handlers(caller, callee_name, index),
     };
-    Some(extend_chain(
-        hop,
-        callee_name,
-        index,
-        workspace_complete,
-        visited,
-    ))
+    let mut chain = extend_chain(hop, callee_name, index, workspace_complete, visited);
+    // Nothing above `caller` resolved and its name is shared too: the stop is
+    // the uniqueness refusal it would be without the typed readings, so the
+    // abstention that asks which shared name a test enters (#7080) still
+    // sees it.
+    if chain.hops.len() == 1 && chain.stop_above.is_some() && !callee_is_unique(&caller.name, index)
+    {
+        chain.stop_above = Some(uniqueness_stop_edge(&caller.name));
+    }
+    Some(chain)
 }
 
 /// How many direct calls of `callee_name` one recorded call text holds: a
