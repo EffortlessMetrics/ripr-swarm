@@ -251,7 +251,7 @@ pub(super) fn environment_gap(
                     .skip(1)
                     .chain(call.keywords.iter().map(|keyword| &keyword.value));
                 own.literals
-                    .extend(given.filter_map(|arg| scalar(text_for_range(&text, arg.range()))));
+                    .extend(given.filter_map(|arg| scalar(&text_for_range(&text, arg.range()))));
             }
         });
     }
