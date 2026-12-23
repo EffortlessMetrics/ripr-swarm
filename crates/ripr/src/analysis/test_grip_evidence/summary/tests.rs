@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
 use crate::analysis::test_grip_evidence::{RelationConfidence, TestTargetEvidence};
@@ -45,6 +46,7 @@ fn empty_grip(
         missing_discriminators: missing,
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: std::collections::BTreeMap::new(),
     }
 }
 

@@ -44,9 +44,6 @@ Evidence
   - source assertion argument value 1 at line 21
   - source assertion argument value "receipt-1" at line 22
   - source assertion argument value 0 at line 22
-  - source assertion argument value "request_identity_v2" at line 24
-  - source assertion argument value 0 at line 24
-  - source assertion argument value 1 at line 24
 
 Weakness
   - No strong discriminator was detected
@@ -89,9 +86,6 @@ Evidence
   - source assertion argument value 1 at line 21
   - source assertion argument value "receipt-1" at line 22
   - source assertion argument value 0 at line 22
-  - source assertion argument value "request_identity_v2" at line 24
-  - source assertion argument value 0 at line 24
-  - source assertion argument value 1 at line 24
 
 Weakness
   - No strong discriminator was detected

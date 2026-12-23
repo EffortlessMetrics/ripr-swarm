@@ -31,6 +31,7 @@ pub(crate) enum Product {
     FunctionOracles,
     ForeignEntryImport,
     SourceNamings,
+    ReachImportNames,
     CallMakingClosure,
     OwnerItemScan,
     ModuleScopes,
@@ -54,6 +55,9 @@ pub(crate) enum Product {
     ExitRecordTypes,
     ScalarReturnExits,
     ReturnsLeaveTheFunction,
+    /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
+    /// the workspace root (#18102).
+    CargoMetadataProbe,
 }
 
 impl Product {
@@ -64,6 +68,7 @@ impl Product {
             Self::FunctionOracles => "function_oracles",
             Self::ForeignEntryImport => "foreign_entry_import",
             Self::SourceNamings => "source_namings",
+            Self::ReachImportNames => "reach_import_names",
             Self::CallMakingClosure => "call_making_closure",
             Self::OwnerItemScan => "owner_item_scan",
             Self::ModuleScopes => "module_scopes",
@@ -87,6 +92,7 @@ impl Product {
             Self::ExitRecordTypes => "exit_record_types",
             Self::ScalarReturnExits => "scalar_return_exits",
             Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
+            Self::CargoMetadataProbe => "cargo_metadata_probe",
         }
     }
 }

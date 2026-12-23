@@ -531,6 +531,234 @@ fn seam_without_any_proposal_still_refuses() -> Result<(), String> {
     assert_refused_not_started(&fixture.root, "no proposal", NO_SAFE_TEST_REASON)
 }
 
+const CLONE_LIB: &str = "#[derive(Debug, PartialEq)]\npub struct Ident {\n    pub head: u32,\n    pub tail: Vec<u8>,\n}\n\nimpl Ident {\n    pub fn new(head: u32) -> Self {\n        Ident { head, tail: Vec::new() }\n    }\n\n    pub fn is_inline(&self) -> bool {\n        self.tail.is_empty()\n    }\n}\n\nimpl Clone for Ident {\n    fn clone(&self) -> Self {\n        if self.is_inline() {\n            Ident {\n                head: self.head,\n                tail: Vec::new(),\n            }\n        } else {\n            Ident {\n                head: self.head,\n                tail: self.tail.clone(),\n            }\n        }\n    }\n}\n";
+
+const CLONE_TEST: &str = "use proposal_fixture::Ident;\n\n#[test]\nfn test_new() {\n    let ident = Ident::new(7);\n    assert_eq!(ident.is_inline(), true);\n    assert_eq!(ident, ident.clone());\n}\n";
+
+/// The `field_construction` seam on the first `head: self.head` line of
+/// [`CLONE_LIB`], and that 1-based line.
+fn clone_head_seam(root: &Path, root_arg: &str) -> Result<(String, u64), String> {
+    let line = CLONE_LIB
+        .lines()
+        .position(|text| text.trim() == "head: self.head,")
+        .map(|index| index as u64 + 1)
+        .ok_or("fixture has no `head: self.head` line")?;
+    let output = run_ripr(
+        root,
+        &[
+            "check",
+            "--root",
+            root_arg,
+            "--mode",
+            "draft",
+            "--format",
+            "repo-exposure-json",
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(format!("repo-exposure failed: {}", combined(&output)));
+    }
+    let report = stdout_json(&output)?;
+    let seam = report
+        .pointer("/seams")
+        .and_then(Value::as_array)
+        .and_then(|seams| {
+            seams.iter().find(|seam| {
+                seam.get("line").and_then(Value::as_u64) == Some(line)
+                    && seam.get("kind").and_then(Value::as_str) == Some("field_construction")
+            })
+        })
+        .and_then(|seam| seam.get("seam_id").and_then(Value::as_str))
+        .ok_or_else(|| format!("no field_construction seam on line {line}: {report}"))?;
+    Ok((seam.to_owned(), line))
+}
+
+/// #19156: a `tests/` file already calls the owner, so "found no test in
+/// `tests/`" is not why the start is refused. The refusal names the check the
+/// route still needs and the calling test, and does not pre-fill a stub
+/// command that would itself refuse (the changed field sits in a branch
+/// literal).
+#[test]
+fn refusal_beside_a_calling_test_names_the_missing_check_not_a_missing_file() -> Result<(), String>
+{
+    let fixture = fixture_with("calling-test-refusal", CLONE_LIB, false)?;
+    write(&fixture.root, "tests/test_ident.rs", CLONE_TEST)?;
+    commit_all(&fixture.root, "calling test")?;
+    let root_arg = fixture.root.display().to_string();
+    let (seam, line) = clone_head_seam(&fixture.root, &root_arg)?;
+    let output = run_ripr(
+        &fixture.root,
+        &[
+            "agent",
+            "repair",
+            "--root",
+            &root_arg,
+            "--seam-id",
+            &seam,
+            "--phase",
+            "before",
+        ],
+    )?;
+    let text = combined(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains(NOT_STARTED_TEXT), "{text}");
+    assert!(text.contains(NO_TEST_ROUTE_CODE), "{text}");
+    assert!(
+        text.contains(&format!("the change at `src/lib.rs:{line}`: it cannot shape the test yet: it still needs a test assertion that checks the changed field value.")),
+        "{text}"
+    );
+    assert!(
+        text.contains("Write the test by hand beside `test_new` (tests/test_ident.rs:4), which already calls this code; no repair attempt was started."),
+        "{text}"
+    );
+    assert!(!text.contains(NO_SAFE_TEST_REASON), "{text}");
+    assert!(!text.contains("ripr agent stub"), "{text}");
+    // The command the old text pre-filled refuses for this seam.
+    let stub = run_ripr(
+        &fixture.root,
+        &["agent", "stub", "--root", &root_arg, "--seam-id", &seam],
+    )?;
+    let stub_text = combined(&stub);
+    assert!(!stub.status.success(), "{stub_text}");
+    assert!(stub_text.contains("field_not_returned"), "{stub_text}");
+    Ok(())
+}
+
+/// The control for the test above: the same library with no test that calls
+/// the owner keeps the layout sentence, whatever the readiness still needs.
+#[test]
+fn refusal_without_a_calling_test_keeps_the_layout_reason() -> Result<(), String> {
+    let fixture = fixture_with("no-calling-test-refusal", CLONE_LIB, true)?;
+    let root_arg = fixture.root.display().to_string();
+    let (seam, _) = clone_head_seam(&fixture.root, &root_arg)?;
+    let output = run_ripr(
+        &fixture.root,
+        &[
+            "agent",
+            "repair",
+            "--root",
+            &root_arg,
+            "--seam-id",
+            &seam,
+            "--phase",
+            "before",
+        ],
+    )?;
+    let text = combined(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains(NO_TEST_ROUTE_CODE), "{text}");
+    // Since #18665 the layout sentence for a library whose owner `tests/`
+    // cannot be shown to import is this one, not `NO_SAFE_TEST_REASON`.
+    assert!(
+        text.contains("cannot confirm that a file in `tests/` can import its owner"),
+        "{text}"
+    );
+    assert!(!text.contains("it still needs"), "{text}");
+    assert!(!text.contains("which already calls this code"), "{text}");
+    Ok(())
+}
+
+const GUARDED_SHIPPING_LIB: &str = "pub const FREE_OVER_CENTS: u32 = 5_000;\n\npub fn shipping_cost(weight_g: u32, order_cents: u32, express: bool) -> u32 {\n    if order_cents >= FREE_OVER_CENTS && !express {\n        return 0;\n    }\n    if express { weight_g * 2 } else { weight_g }\n}\n";
+
+const GUARDED_SHIPPING_TEST: &str = "use proposal_fixture::shipping_cost;\n\n#[test]\nfn express_orders() {\n    assert_eq!(shipping_cost(100, 5000, true), 200);\n    assert_eq!(shipping_cost(100, 4999, true), 200);\n}\n";
+
+/// #19167 review: the calling test passes `express = true` at 5000 and 4999,
+/// so it never reaches the free-shipping comparison. The refusal asks for an
+/// input that reaches the change, not for an assertion on those calls.
+#[test]
+fn refusal_beside_a_test_that_misses_the_guard_asks_for_a_reaching_input() -> Result<(), String> {
+    let fixture = fixture_with("guard-missed-refusal", GUARDED_SHIPPING_LIB, false)?;
+    write(&fixture.root, "tests/shipping.rs", GUARDED_SHIPPING_TEST)?;
+    commit_all(&fixture.root, "calling test")?;
+    let root_arg = fixture.root.display().to_string();
+    let output = run_ripr(
+        &fixture.root,
+        &[
+            "check",
+            "--root",
+            &root_arg,
+            "--mode",
+            "draft",
+            "--format",
+            "repo-exposure-json",
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(format!("repo-exposure failed: {}", combined(&output)));
+    }
+    let report = stdout_json(&output)?;
+    let seam = report
+        .pointer("/seams")
+        .and_then(Value::as_array)
+        .and_then(|seams| {
+            seams.iter().find(|seam| {
+                seam.get("kind").and_then(Value::as_str) == Some("predicate_boundary")
+                    && seam.get("expression").and_then(Value::as_str)
+                        == Some("order_cents >= FREE_OVER_CENTS")
+            })
+        })
+        .ok_or_else(|| format!("no comparison seam: {report}"))?;
+    assert_eq!(
+        seam.get("grip_class").and_then(Value::as_str),
+        Some("activation_unknown"),
+        "premise: the calls miss the guard: {seam}"
+    );
+    let seam_id = seam
+        .get("seam_id")
+        .and_then(Value::as_str)
+        .ok_or("seam has no id")?;
+    let output = run_ripr(
+        &fixture.root,
+        &[
+            "agent",
+            "repair",
+            "--root",
+            &root_arg,
+            "--seam-id",
+            seam_id,
+            "--phase",
+            "before",
+        ],
+    )?;
+    let text = combined(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains(NO_TEST_ROUTE_CODE), "{text}");
+    assert!(
+        text.contains("it still needs a test input that reaches the changed code."),
+        "{text}"
+    );
+    assert!(!text.contains("it still needs a test assertion"), "{text}");
+    Ok(())
+}
+
+/// An exact boundary whose two operators return the same value cannot be
+/// offered as a fallback after admission refused the missing test target.
+#[test]
+fn missing_test_target_omits_a_known_indistinguishable_starter() -> Result<(), String> {
+    for (result, refused) in [(120, true), (121, false)] {
+        let source = format!(
+            "pub fn cap(x: u32) -> u32 {{\n    if x > 120 {{ {result} }} else {{ x }}\n}}\n"
+        );
+        let fixture = fixture_with("same-boundary-repair", &source, false)?;
+        let output = start(&fixture.root)?;
+        let text = combined(&output);
+        if output.status.success()
+            || !text.contains(NO_TEST_ROUTE_CODE)
+            || !text.contains(NOT_STARTED_TEXT)
+            || text.contains("same value with both comparison operators") != refused
+            || text.contains("if you find an input or observable side effect") != refused
+            || text.contains("ripr agent stub") == refused
+            || fs::read_to_string(fixture.root.join("src/lib.rs")).map_err(|e| e.to_string())?
+                != source
+        {
+            return Err(format!(
+                "unexpected refusal or workspace write for {result}: {text}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Two governed inline test modules: the insertion anchor is ambiguous, so the
 /// producer admits nothing and the start still refuses.
 #[test]
@@ -668,6 +896,44 @@ fn package_name_preflight_agrees_with_cargo_metadata() -> Result<(), String> {
                 "a rejected name must leave no durable attempt: {published:?}"
             );
         }
+    }
+    Ok(())
+}
+
+const PRIVATE_DISCOUNT_FN: &str = "pub(crate) fn discount(amount: i32, threshold: i32) -> i32 {\n    if amount >= threshold {\n        amount - 10\n    } else {\n        amount\n    }\n}\n";
+
+/// #15279: a seam in a private module has no place in `tests/`, which links
+/// the library from outside. The refusal must not send the reader there; it
+/// names the crate's own out-of-line test module and keeps the stub route.
+#[test]
+fn private_owner_refusal_names_the_in_crate_test_module_not_tests_dir() -> Result<(), String> {
+    let lib = "mod pricing;\n\npub fn public_total() {}\n\n#[cfg(test)]\nmod tests;\n";
+    let fixture = fixture_with("a0-private-owner", lib, true)?;
+    write(&fixture.root, "src/pricing.rs", PRIVATE_DISCOUNT_FN)?;
+    write(
+        &fixture.root,
+        "src/tests.rs",
+        "use crate::pricing::discount;\n\n#[test]\nfn discounts() {\n    assert!(discount(5, 10) <= 5);\n}\n",
+    )?;
+    commit_all(&fixture.root, "private owner")?;
+    let output = start(&fixture.root)?;
+    let text = combined(&output);
+    if output.status.success()
+        || !text.contains(NO_TEST_ROUTE_CODE)
+        || !text.contains("src/pricing.rs:")
+    {
+        return Err(format!("expected a no-test-route refusal\n{text}"));
+    }
+    if text.contains("by hand in a file in `tests/`") || text.contains("safely add to") {
+        return Err(format!("private owner was sent to `tests/`\n{text}"));
+    }
+    if !text.contains("`src/tests.rs`")
+        || !text.contains("ripr agent stub")
+        || !text.contains("cannot confirm that a file in `tests/` can import its owner")
+    {
+        return Err(format!(
+            "refusal names neither `src/tests.rs` nor the stub\n{text}"
+        ));
     }
     Ok(())
 }

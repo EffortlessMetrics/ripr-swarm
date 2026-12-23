@@ -204,6 +204,7 @@ fn rerun_documents() -> Result<Vec<(&'static str, Value)>, String> {
         let conflict_ledger = keep(
             "conflict-ledger.json",
             json!({
+                "schema_version": "0.1",
                 "kind": "gap_decision_ledger",
                 "root": root_arg,
                 "records": [
@@ -221,6 +222,7 @@ fn rerun_documents() -> Result<Vec<(&'static str, Value)>, String> {
         let typed_ledger = keep(
             "typed-ledger.json",
             json!({
+                "schema_version": "0.1",
                 "kind": "gap_decision_ledger",
                 "root": root_arg,
                 "records": [{
@@ -353,6 +355,7 @@ fn typescript_gap_rerun(side: &Path) -> Result<Value, String> {
     write(
         &ledger,
         &json!({
+            "schema_version": "0.1",
             "kind": "gap_decision_ledger",
             "root": root_arg,
             "records": [{

@@ -571,3 +571,289 @@ fn dropped_term_reads_a_renamed_default_import() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #18872: the span reader keeps credit only where nothing folds the sum
+/// away between the term and the returned value.
+#[test]
+fn dropped_term_span_reaches_value_only_through_value_brackets() {
+    for (old, new, reaches) in [
+        ("a + b", "a + b + b", true),
+        ("2 + (a + b)", "2 + (a + b + b)", true),
+        ("{ v: a + b }", "{ v: a + b + b }", true),
+        (
+            "{ tier, totalCents: total + fee }",
+            "{ tier, totalCents: total }",
+            true,
+        ),
+        ("[a, b + c]", "[a, b]", true),
+        ("a * b + c", "a * b", true),
+        ("(a + b).toFixed(0)", "(a + b + b).toFixed(0)", false),
+        (
+            "(s + c).trim().slice(0, 1)",
+            "(s + c + c).trim().slice(0, 1)",
+            false,
+        ),
+        ("Math.sign(a + b)", "Math.sign(a + b + b)", false),
+        ("f(a + rate)", "f(a)", false),
+        ("2 * (a + b)", "2 * (a + b + b)", false),
+        ("c ? a : b + t", "c ? a : b", false),
+        ("a ?? b + t", "a ?? b", false),
+        ("a + t > 3", "a > 3", false),
+        ("a + t === b", "a === b", false),
+        ("[a, b + c][0]", "[a, b][0]", false),
+        ("{ v: a + b }.v", "{ v: a + b + b }.v", false),
+        ("{ [a + b]: 1 }", "{ [a + b + b]: 1 }", false),
+        ("`${a + b}`", "`${a + b + b}`", false),
+        ("'a + b'", "'a + b + b'", false),
+        ("(x, a + b)", "(x, a + b + b)", false),
+        ("x => x + t", "x => x", false),
+        ("typeof a + b", "typeof a + b + b", false),
+    ] {
+        assert_eq!(
+            ts_term_span_reaches_value(old, new),
+            reaches,
+            "{old} -> {new}"
+        );
+        assert_eq!(
+            ts_term_span_reaches_value(new, old),
+            reaches,
+            "{new} -> {old}"
+        );
+    }
+}
+
+#[test]
+fn one_line_returned_expression_reads_only_a_lone_return() {
+    for (line, expression) in [
+        (
+            "module.exports = function wrap(a, b) { return a + b; }",
+            Some("a + b"),
+        ),
+        (
+            "export function f(a: number) { return (a + 1); }",
+            Some("(a + 1)"),
+        ),
+        ("function f(a) { return a + '}'; }", Some("a + '}'")),
+        ("async function f(a) { return a + 1; }", None),
+        ("function* f(a) { return a + 1; }", None),
+        ("function f(a) { if (a) return 0; return a + 1; }", None),
+        ("function f(a) { return a + 1; a = 2; }", None),
+        ("function f(a) { returnValue(a); }", None),
+        ("const f = (a) => a + 1;", None),
+    ] {
+        assert_eq!(
+            ts_one_line_returned_expression(line).as_deref(),
+            expression,
+            "{line}"
+        );
+    }
+}
+
+/// #18872: a non-zero term counts only where the changed sum is the value
+/// every observed call returns. The test `wrap(1, 5)` makes `b` non-zero.
+#[test]
+fn dropped_term_credit_needs_the_sum_to_reach_the_returned_value() -> Result<(), String> {
+    let test = "const wrap = require('../src/wrap.js');\n\ntest('adds', () => {\n  expect(wrap(1, 5)).toBe(6);\n});\n";
+    for (label, old_body, new_body, class) in [
+        (
+            "dropped-term-dead-store",
+            "  const unused = a + b;\n  return a + b;",
+            "  const unused = a + b + b;\n  return a + b;",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "dropped-term-untaken-branch",
+            "  if (a > 3) {\n    return a + b;\n  }\n  return a + b;",
+            "  if (a > 3) {\n    return a + b + b;\n  }\n  return a + b;",
+            // The unentered-guard reader on main reads this first: no test
+            // call enters `a > 3`, so the changed line never runs.
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "dropped-term-folded-sum",
+            "  return Math.sign(a + b);",
+            "  return Math.sign(a + b + b);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "dropped-term-returned-sum",
+            "  return a + b;",
+            "  return a + b + b;",
+            ExposureClass::Exposed,
+        ),
+        (
+            "dropped-term-grouped-sum",
+            "  return 2 + (a + b);",
+            "  return 2 + (a + b + b);",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let old_source = format!("module.exports = function wrap(a, b) {{\n{old_body}\n}};\n");
+        let new_source = format!("module.exports = function wrap(a, b) {{\n{new_body}\n}};\n");
+        let (old_lines, new_lines): (Vec<&str>, Vec<&str>) =
+            (old_source.lines().collect(), new_source.lines().collect());
+        let Some(changed) = (0..new_lines.len()).find(|&at| old_lines.get(at) != new_lines.get(at))
+        else {
+            return Err(format!("{label}: no changed line"));
+        };
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(&root.join("src/wrap.js"), &new_source)?;
+        ts_write_file(&root.join("tests/wrap.test.js"), test)?;
+        let line = changed + 1;
+        let file = ChangedFile {
+            path: PathBuf::from("src/wrap.js"),
+            added_lines: vec![crate::analysis::diff::ChangedLine {
+                line,
+                text: new_lines[changed].to_string(),
+                new_side_line: line,
+            }],
+            removed_lines: vec![crate::analysis::diff::ChangedLine {
+                line,
+                text: old_lines[changed].to_string(),
+                new_side_line: line,
+            }],
+        };
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[file],
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let finding = result?
+            .findings
+            .into_iter()
+            .find(|finding| finding.probe.location.line == line)
+            .ok_or_else(|| format!("{label}: expected a finding on the changed line"))?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+        if class == ExposureClass::WeaklyExposed {
+            assert!(
+                finding.missing.iter().any(
+                    |line| line.contains("`b`, which is not shown to reach the asserted value")
+                ),
+                "{label}: {:?}",
+                finding.missing
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #17784: the finding for `return ch + str;` becoming `return ch + str + ch;`
+/// in a CommonJS `wrap(str, ch)`, under a Jest test that calls `call`.
+fn wrap_finding(label: &str, body: &str, call: &str, expected: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    let added = "  return ch + str + ch;";
+    ts_write_file(
+        &root.join("index.js"),
+        &format!("module.exports = function wrap(str, ch) {{\n{body}{added}\n}};\n"),
+    )?;
+    ts_write_file(
+        &root.join("__tests__/wrap.test.js"),
+        &format!(
+            "const wrap = require('..');\n\ntest('wraps', () => {{\n  expect({call}).toBe({expected});\n}});\n"
+        ),
+    )?;
+    let line = 2 + body.lines().count();
+    let changed = ChangedFile {
+        path: PathBuf::from("index.js"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line,
+            text: added.to_string(),
+            new_side_line: line,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line,
+            text: "  return ch + str;".to_string(),
+            new_side_line: line,
+        }],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == line)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+#[test]
+fn string_argument_witnesses_only_a_stable_non_numeric_literal() {
+    let params = ["str".to_string(), "ch".to_string()];
+    let witnessed = |term: &str, stable: [bool; 2], arguments: &[&str]| {
+        let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
+        ts_string_argument_witnesses_term(term, &params, &stable, &arguments)
+    };
+    for argument in ["'*'", "\"*\"", "`*`", "' - '", "'ab'"] {
+        assert!(
+            witnessed("ch", [true, true], &["'a'", argument]),
+            "{argument}"
+        );
+    }
+    assert!(witnessed(" ch ", [true, true], &["'a'", "'*'"]));
+    for argument in [
+        "''",
+        "' '",
+        "'0'",
+        "'a1'",
+        "'Infinity'",
+        "'-Infinity'",
+        "`${q}`",
+        "'a\\n'",
+        "'a' + 'b'",
+        "q",
+        "5",
+        "...rest",
+    ] {
+        assert!(
+            !witnessed("ch", [true, true], &["'a'", argument]),
+            "{argument}"
+        );
+    }
+    // The term must be the parameter itself, bound and never rebound.
+    assert!(!witnessed("ch.trim()", [true, true], &["'a'", "'*'"]));
+    assert!(!witnessed("other", [true, true], &["'a'", "'*'"]));
+    assert!(!witnessed("ch", [true, false], &["'a'", "'*'"]));
+    assert!(!witnessed("ch", [true, true], &["'a'"]));
+}
+
+#[test]
+fn added_string_term_keeps_credit_with_a_non_empty_string_argument() -> Result<(), String> {
+    // `wrap('a', '*')` returns `'*a'` before and `'*a*'` after.
+    let finding = wrap_finding("string-term-star", "", "wrap('a', '*')", "'*a'")?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+
+    // `ch` is `''` for the only tested call: both versions return `'a'`.
+    let finding = wrap_finding("string-term-empty", "", "wrap('a', '')", "'a'")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("additive term `ch`")),
+        "{:?}",
+        finding.missing
+    );
+
+    // An argument the test does not spell as a literal stays unwitnessed.
+    let finding = wrap_finding("string-term-name", "", "wrap('a', mark)", "'*a'")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+
+    // The body rebinds `ch`, so the argument is not the term's value.
+    let finding = wrap_finding(
+        "string-term-rebound",
+        "  ch = '';\n",
+        "wrap('a', '*')",
+        "'a'",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
