@@ -3233,14 +3233,14 @@ replaces a module only for the tests of the file that declares it, and a
 runner setup file's mock reaches every test the config governs (it is
 copied into each governed test's `mocks_in_file`). An inherited mock
 affects the routes that load the mocked module and rule 8 for a changed
-callee. It limits an owner only when the owner's source names an import from
-the mocked module (`add_inherited_owner_mocks`), since the substituted value
-can then reach the assertion from an unchanged line. Its presence alone does
+callee. It limits an owner only when it names the owner's own module, its
+specifier cannot be read, or the owner's source names an import from the
+mocked module (`add_inherited_owner_mocks`): in the last case the substituted
+value can reach the assertion from an unchanged line. Its presence alone does
 not limit an unrelated owner (#18083).
 An `exposed` finding under `mocked_module` is read twice more, once with only
 the related tests whose file declares no mocks and inherits none that limits
-the owner, and once with every related
-test and no file-local mock paths. Both readings retain setup substitutions.
+the owner, and once with every related test and no mock paths. Both readings retain setup substitutions.
 When both read `exposed`, the second reading is the finding, with a
 `typescript_mock_scope:` evidence line naming the deciding unmocked files
 and the mocked ones; otherwise the finding and its limit stand. The
@@ -5886,7 +5886,7 @@ keys); do not take the next number.
   `named_limitation_for_static_limit`).
 - `crates/ripr/src/analysis/language/typescript/oracle.rs`:
   `mock_paths_from_candidates` projects file-local mock registrations;
-  `setup_file_mocks.rs` adds the inherited ones the owner uses. Rule 8
+  `setup_file_mocks.rs` adds the inherited ones that bear on the owner. Rule 8
   also reads mocks from the governing runner setup. An inherited module
   matches the changed-line callee by import identity, including resolved
   aliases; an external package and a relative file with the same basename

@@ -14,7 +14,7 @@
 //! an `exposed` finding, and only when both of these classify `exposed`:
 //!
 //! 1. the same changed line with only tests that declare no local mocks and
-//!    inherit none of a module the owner uses. Other inherited mocks still
+//!    inherit none that bears on the owner. Other inherited mocks still
 //!    participate in relation resolution and rule 8, so a substituted owner or
 //!    changed callee cannot supply this reading;
 //! 2. the same changed line with every related test and no mock paths: the

@@ -329,6 +329,46 @@ fn a_setup_mock_the_owner_uses_off_the_changed_line_keeps_the_limit() -> Result<
     Ok(())
 }
 
+/// #15949: a setup mock of the changed file itself, or one whose specifier
+/// cannot be read, still names the limit.
+#[test]
+fn a_setup_mock_of_the_owner_or_an_unread_module_names_the_limit() -> Result<(), String> {
+    for (label, mock) in [
+        ("owner-module", "vi.mock('../src/math');"),
+        (
+            "unread-module",
+            "const name = '../src/math';\nvi.mock(name);",
+        ),
+    ] {
+        let setup = format!("import {{ vi }} from 'vitest';\n{mock}\n");
+        let finding = owner_finding(
+            label,
+            &[
+                ("vitest.config.ts", VITEST_CONFIG),
+                ("test/setup.ts", &setup),
+                (
+                    "src/math.ts",
+                    "export const double = (n: number) => n * 3;\n",
+                ),
+                (
+                    "test/math.test.ts",
+                    "import { expect, it } from 'vitest';\nimport { double } from '../src/math';\nit('doubles', () => { expect(double(2)).toBe(4); });\n",
+                ),
+            ],
+            "src/math.ts",
+            (1, "export const double = (n: number) => n * 2;"),
+            "double",
+        )?;
+        assert_ne!(finding.class, "exposed", "{label}");
+        assert_eq!(
+            finding.static_limit.as_deref(),
+            Some("mocked_module"),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_vitest_setup_file_mock_of_the_owner_withholds() -> Result<(), String> {
     assert_class(
