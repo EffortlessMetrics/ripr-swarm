@@ -27,6 +27,7 @@ pub mod language_capability;
 #[cfg(test)]
 pub mod language_capability_drift;
 pub mod limit_guidance;
+pub mod operational_identity;
 pub mod probe;
 pub mod project_facts;
 #[cfg(any(test, kani))]
@@ -123,6 +124,9 @@ pub use language::{
 pub use language::{
     PYTEST_VERIFY_INTERPRETERS, PYTEST_VERIFY_PROGRAM, is_pytest_verify_command,
     pytest_verify_interpreter,
+};
+pub use operational_identity::{
+    CommandId, OperationalIdentityParseError, ReceiptId, repair_attempt_wire_is_valid,
 };
 pub use probe::{
     ARM_UNSELECTED_REASON_PREFIX, GUARD_UNENTERED_REASON_PREFIX, STRONG_CHECK_UNTIED_NEXT_STEP,

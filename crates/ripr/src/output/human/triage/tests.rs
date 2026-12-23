@@ -2842,6 +2842,65 @@ fn preview_safe_action_names_the_unbindable_boundary_operand() {
     );
 }
 
+/// #19532: a finding that prints a Missing check is not told that none is
+/// named; the reason says what the check lacks. The decline and its manual
+/// step are unchanged. Control: with no Missing check text the old line stays
+/// (pinned above and by the helper rows here).
+#[test]
+fn preview_safe_action_does_not_deny_a_named_missing_check() {
+    let mut named = test_finding("finding:named-missing-check");
+    named.class = ExposureClass::WeaklyExposed;
+    named.language = Some(LanguageId::Python);
+    named.language_status = Some(LanguageStatus::Preview);
+    named.missing = vec!["No related Python test calls `_normalize_tabular_data` directly; add a direct pytest or unittest call with an exact-value assertion".to_string()];
+    let named_action = python_preview_safe_action(&named, false);
+    assert!(
+        named_action.contains(
+            "static evidence names the missing check but not enough to build a card from it"
+        ) && !named_action.contains("names no concrete missing check"),
+        "{named_action}"
+    );
+    assert!(
+        named_action.contains("no repair card")
+            && named_action.contains("add or strengthen a test by hand"),
+        "the decline and its manual step are unchanged: {named_action}"
+    );
+    // Two weakness entries print the label as "Missing check (1 of 2)";
+    // that line still names a missing check, so the reason must not deny it.
+    let mut windowed = named.clone();
+    windowed.missing.push(
+        "No related Python test asserts the returned header row; add an exact-value assertion"
+            .to_string(),
+    );
+    let windowed_action = python_preview_safe_action(&windowed, false);
+    assert!(
+        windowed_action.contains(
+            "static evidence names the missing check but not enough to build a card from it"
+        ) && !windowed_action.contains("names no concrete missing check"),
+        "{windowed_action}"
+    );
+    // Control: a propagation-unknown finding prints its `missing` text as
+    // an analyzer limit, not a Missing check, so it keeps the old line.
+    let mut limited = named.clone();
+    limited.class = ExposureClass::PropagationUnknown;
+    let limited_action = python_preview_safe_action(&limited, false);
+    assert!(
+        !limited_action.contains("names the missing check")
+            && limited_action.contains("names no concrete missing check"),
+        "{limited_action}"
+    );
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        python_no_card_generic_reason(&none),
+        "static evidence names no concrete missing check"
+    );
+    assert_eq!(
+        python_no_card_generic_reason(&["  ".to_string(), String::new()]),
+        "static evidence names no concrete missing check",
+        "blank Missing lines name nothing"
+    );
+}
+
 #[test]
 fn withheld_on_boundary_route_asks_to_run_the_existing_test_first() {
     // #17344: an existing test already calls the owner on the changed
