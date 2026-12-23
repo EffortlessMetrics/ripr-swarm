@@ -442,14 +442,11 @@ fn comparisons_with_arithmetic_or_signed_sides_stay_unresolved() {
         input_for(&source, "discountedTotal", CHANGED_LINE),
         Some(resolved(10000))
     );
+    // Signed literals on the changed line are not derived unless the same
+    // comparison appears in the module source (`signed_integer_operands_*`).
     assert_eq!(
-        input_for(&source, "discountedTotal", "  if (amount >= -5) {",),
-        Some(Some(TypeScriptBoundaryInput {
-            parameter: "amount".to_string(),
-            index: 0,
-            operand: "-5".to_string(),
-            value: -5,
-        }))
+        input_for(&source, "discountedTotal", "  if (amount >= -5) {"),
+        Some(None),
     );
     for changed in [
         "  if (OFFSET + amount >= DISCOUNT_THRESHOLD) {",
