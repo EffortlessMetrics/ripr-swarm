@@ -9232,6 +9232,14 @@ fn pilot_seam_budget_default_constant_is_smaller_than_repo_exposure_cap() {
 // drops, so the effective limit is stable while an analysis runs.
 
 #[test]
+fn canonical_snapshot_guard_disables_pilot_and_inventory_limits() -> Result<(), String> {
+    let _guard = PilotCanonicalSnapshotSeamLimits::enter()?;
+    assert_eq!(pilot_seam_budget()?, None);
+    assert_eq!(repo_exposure_seam_limit()?, None);
+    Ok(())
+}
+
+#[test]
 fn pilot_default_guard_excludes_concurrent_mutators_until_dropped() -> Result<(), String> {
     // Anchor the base value under the lock: while the mutator lock is
     // free the cap always equals the restored base, so this anchor is
