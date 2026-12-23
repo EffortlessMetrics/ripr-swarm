@@ -84,7 +84,7 @@ fn a_file_that_names_no_gated_module_stays_a_note() -> Result<(), String> {
         "mod row_tests { pub fn x() {} }\nfn t() { row_tests::x(); self::row_tests::x(); }",
         "fn t(a: u8) { let row_tests: u8 = a; }",
         // An attribute on a gated module's declaration is outside the module.
-        "#[cfg(test)]\n#[expect(clippy::panic)]\nmod more;",
+        "#[cfg(test)]\n#[rustfmt::skip]\nmod more;",
     ] {
         let more = gate_line(PY);
         let extra = [(
