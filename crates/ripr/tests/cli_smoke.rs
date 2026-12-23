@@ -14,6 +14,8 @@ mod advisory_write_safety;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/agent_brief_scoped_inventory.rs"]
 mod agent_brief_scoped_inventory;
+#[path = "common/latency_phase_status.rs"]
+mod latency_phase_status_harness;
 
 #[path = "cli_smoke/agent_journey_budget.rs"]
 mod agent_journey_budget;
@@ -39838,24 +39840,17 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
         }
         let trace = String::from_utf8(output.stderr)?;
         let mut windows = 0;
-        for line in trace
-            .lines()
-            .filter(|line| line.contains("phase=review_evidence_window"))
-        {
+        let width_limit = width.parse::<usize>()?;
+        for line in trace.lines() {
+            let Some((window_len, retained)) =
+                latency_phase_status_harness::try_parse_review_evidence_window_evaluated_from_line(
+                    line,
+                )?
+            else {
+                continue;
+            };
             windows += 1;
-            let counts = line
-                .split("_window_")
-                .nth(1)
-                .ok_or("missing window trace")?;
-            let (actual, rest) = counts
-                .split_once("_retained_")
-                .ok_or("missing retained trace")?;
-            assert!(actual.parse::<usize>()? <= width.parse::<usize>()?);
-            let retained = rest
-                .split_whitespace()
-                .next()
-                .ok_or("missing retained count")?
-                .parse::<usize>()?;
+            assert!(window_len <= width_limit);
             assert!(retained <= 10);
         }
         assert!(windows > 1, "fixture must span windows: {trace}");

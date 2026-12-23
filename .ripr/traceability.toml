@@ -8266,6 +8266,9 @@ name = "Downstream review consumer use case"
 spec = "docs/specs/RIPR-SPEC-0070-downstream-review-consumer-use-case.md"
 tests = [
   "crates/ripr/tests/cli_smoke.rs::review_guidance_windows_preserve_output_and_bound_retained_payloads",
+  "crates/ripr/src/analysis/latency_phase_status/tests.rs::producer_evaluated_status_round_trips_without_test_side_literals",
+  "crates/ripr/src/analysis/latency_phase_status/tests.rs::supplementary_status_under_review_evidence_window_is_tolerated",
+  "crates/ripr/src/analysis/latency_phase_status/tests.rs::evaluated_shape_missing_retained_names_phase_status_and_producer",
   "crates/ripr/src/app/agent_brief/tests.rs::streamed_selection_matches_complete_ranking_and_omissions_across_windows",
   "crates/ripr/src/app/agent_brief/tests.rs::streamed_selection_rejects_duplicate_identity_across_windows",
   "crates/ripr/src/app/agent_brief/tests.rs::streamed_first_stage_threshold_matches_full_selection_with_hidden_ties",
@@ -8276,6 +8279,7 @@ fixtures = []
 code = [
   "crates/ripr/src/app/agent_brief/bounded.rs",
   "crates/ripr/src/analysis/seam_inventory.rs",
+  "crates/ripr/src/analysis/latency_phase_status.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0070-downstream-review-consumer-use-case.md",
