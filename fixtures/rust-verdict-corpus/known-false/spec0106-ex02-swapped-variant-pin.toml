@@ -1,4 +1,0 @@
-case = "spec0106-ex02-swapped-variant-pin"
-issue = 20036
-accepted_growth = 20036
-reason = "spec0106-ex02-swapped-variant-pin is a known false actionable, added with its case for #20011 to measure RIPR-SPEC-0106 example 2: the #18663 removed-variant pin credits the swapped line's error_path finding, but the same line's return_value finding still reads weakly_exposed (Missing check value: PayError::Code), so the file reads gap although `cargo test` fails on the edit (#20036)."

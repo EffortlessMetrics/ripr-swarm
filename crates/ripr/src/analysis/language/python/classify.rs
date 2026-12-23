@@ -43,7 +43,7 @@ use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
     prefer_candidates_passing_changed_parameters, python_method_owner_has_no_bound_test,
-    python_repair_placement, related_test_candidates, related_tests_for_candidates,
+    python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
     sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
@@ -3682,7 +3682,7 @@ fn classify_change_for_owner_inner<'a>(
         // skips a test whose expected classes cannot catch it.
         let raised_chain = owner_source
             .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
-        python_repair_placement(
+        python_repair_placement_for_owner(
             &class,
             Some(owner),
             &related_candidates,
@@ -3713,6 +3713,22 @@ fn classify_change_for_owner_inner<'a>(
             missing.value
         )),
         _ => recommended,
+    };
+    // #19942: with the method or its class replaced at import, neither the
+    // related test nor a new one on the class is known to run the change.
+    let recommended = if matches!(class, ExposureClass::WeaklyExposed)
+        && recommended.is_some()
+        && owner.class_facts.replaced_at_import
+        && matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        ) {
+        Some(format!(
+            "Python preview: ripr cannot rule out that `{}` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, holds the method's name as a string, hands the class to a call of something imported from the workspace, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion.",
+            owner.qualified_name
+        ))
+    } else {
+        recommended
     };
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6

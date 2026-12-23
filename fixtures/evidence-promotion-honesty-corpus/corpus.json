@@ -7034,6 +7034,46 @@
       ]
     },
     {
+      "id": "rust_match_arm_parent_imported_constant_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/match_arm_parent_imported_constant_not_credited",
+      "vector": "bare_input_read_as_variant_when_parent_module_imports_a_constant_of_that_name",
+      "probe_family": "match_arm",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_float_pin_digit_run_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_float_pin_digit_run_not_credited",
+      "vector": "float_pin_sharing_only_a_digit_run_with_the_changed_float_literal",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_match_arm_proximity_confirmation_not_credited",
       "language": "rust",
       "tier": "pure",
@@ -25279,6 +25319,30 @@
       ]
     },
     {
+      "id": "typescript_guard_decided_dead_arm",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_guard_decided_dead_arm",
+      "vector": "an_edit_to_a_ternary_arm_a_guard_already_decides_cannot_run",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "infection_unknown"
+        }
+      ]
+    },
+    {
       "id": "typescript_registration_loop_exit_before_registration",
       "language": "typescript",
       "tier": "pure",
@@ -26361,6 +26425,35 @@
       "tier": "pure",
       "source_fixture": "fixtures/rust_record_literal_argument_boundary_on_read_field_control",
       "vector": "record_literal_argument_boundary_on_the_read_field",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_closure_adaptor_tail_boundary_far_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_closure_adaptor_tail_boundary_far",
+      "vector": "closure_comparison_in_tail_adaptor_exact_pin_without_a_boundary_element",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_closure_adaptor_tail_boundary_on_boundary_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_closure_adaptor_tail_boundary_on_boundary_control",
+      "vector": "closure_comparison_in_tail_adaptor_exact_pin_with_a_boundary_element",
       "probe_family": "return_value",
       "assertions": [
         {"type": "must_not_report_clean"},

@@ -63,6 +63,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// call.
     pub(in crate::analysis) owner_is_free_function: bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
+    /// of a test that the owner pin admits, already graded as the exact pin
+    /// they are read as. Everything else a tolerance call is stays unlisted.
+    pub(in crate::analysis) tolerance_pins: &'a dyn Fn(&TestSummary) -> Vec<OracleFact>,
     /// #9766: this exact assertion passed the fixture-receiver owner gate
     /// itself, not merely some other owner-pin route (chain entry, display,
     /// field projection, fallible check). Only this per-assertion fact may
@@ -141,6 +145,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// change (`test_grip_evidence::asserted_operand_collapses_change`), so
     /// relative to this probe it is masked like a discarded call.
     pub(in crate::analysis) asserted_operand_collapses_change:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #18183: whether this assertion is a boolean integer sign test of the
+    /// owner's result whose both-versions fold differs
+    /// (`test_grip_evidence::asserted_operand_separates_change`), so the
+    /// lexical relational reading rises to an exact one.
+    pub(in crate::analysis) asserted_operand_separates_change:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// Whether a function of this name transitively calls the changed
     /// owner. An equality whose one side calls the owner and whose other
@@ -275,6 +285,7 @@ fn reveal_evidence_closed_constant(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -289,6 +300,7 @@ fn reveal_evidence_closed_constant(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -337,6 +349,7 @@ fn reveal_evidence_with_exit(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -350,6 +363,7 @@ fn reveal_evidence_with_exit(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -417,6 +431,7 @@ fn reveal_evidence_proximity_reach_pinning(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -431,6 +446,7 @@ fn reveal_evidence_proximity_reach_pinning(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -4750,17 +4766,21 @@ fn analyze_related_assertions(
     // The paired old line must itself be an exact construction of the SAME
     // enum with a DIFFERENT variant. Whether a test's input reaches the
     // changed line is decided per test (`removed_exit_entered`).
-    let removed_variant_exit = matches!(probe.family, ProbeFamily::ErrorPath)
-        .then(|| {
-            let qualifier = error_construction_qualifier.as_deref()?;
-            let variant = error_construction_variant.as_deref()?;
-            let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
-            let mut segments = removed.rsplit("::");
-            let removed_variant = segments.next()?;
-            (segments.next()? == qualifier && removed_variant != variant)
-                .then(|| (qualifier.to_string(), removed_variant.to_string()))
-        })
-        .flatten();
+    // #20036: the same line's `return_value` probe reads the same swap.
+    let removed_variant_exit = matches!(
+        probe.family,
+        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+    )
+    .then(|| {
+        let qualifier = error_construction_qualifier.as_deref()?;
+        let variant = error_construction_variant.as_deref()?;
+        let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
+        let mut segments = removed.rsplit("::");
+        let removed_variant = segments.next()?;
+        (segments.next()? == qualifier && removed_variant != variant)
+            .then(|| (qualifier.to_string(), removed_variant.to_string()))
+    })
+    .flatten();
     let removed_variant_exit_payload = removed_variant_exit
         .as_ref()
         .zip(probe.before.as_deref())
@@ -4769,8 +4789,19 @@ fn analyze_related_assertions(
             // kept as text no pin can equal, so only a wildcard pin reads it.
             variant_payload(before, qualifier, variant).unwrap_or_else(|| Some("?".to_string()))
         });
+    // #20083: both texts, since the analysis expression may be the whole
+    // enclosing literal of a changed field, and the removed text, since a
+    // pin of the old value discriminates as well.
+    // Sorted: `confirming_digit_words` looks values up by binary search.
+    let mut changed_floats: Vec<f64> = [probe.expression.as_str(), analysis_expression]
+        .into_iter()
+        .chain(probe.before.as_deref())
+        .flat_map(changed_number_values)
+        .collect();
+    changed_floats.sort_by(f64::total_cmp);
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
+        changed_floats: &changed_floats,
         effect_literals: &effect_literals,
         match_arm_variants: &match_arm_variants,
         match_arm_literals: &match_arm_literals,
@@ -5048,6 +5079,12 @@ fn analyze_related_assertions(
         } else {
             Vec::new()
         };
+        let tolerance_candidates: Vec<OracleFact> =
+            if matches!(probe.family, ProbeFamily::ReturnValue) {
+                (return_admission.tolerance_pins)(test)
+            } else {
+                Vec::new()
+            };
         // #14968: an unconditional literal-only assertion (`assert!(true)`
         // as a top-level statement) reads nothing, so it is never credited.
         // It still counts toward the single-assertion fallback (below), except
@@ -5095,9 +5132,12 @@ fn analyze_related_assertions(
             .filter(|assertion| !constant_only_assertion(assertion))
             .filter(|assertion| (return_admission.assertion_admitted)(test, assertion))
             .chain(claims_candidates.iter())
+            .chain(tolerance_candidates.iter())
             .collect();
         let refused_here = assertions.len()
-            != test.assertions.len().saturating_sub(literal_only) + claims_candidates.len();
+            != test.assertions.len().saturating_sub(literal_only)
+                + claims_candidates.len()
+                + tolerance_candidates.len();
         refused_context |= refused_here;
         if assertions.is_empty() {
             related.push(RelatedTest {
@@ -5918,10 +5958,17 @@ fn analyze_related_assertions(
                 // cannot have written: literals, a struct literal of them, or
                 // a local bound once to one (`let other = Bag { items:
                 // vec![20] }`) and named nowhere else in the test.
-                let effect_operands_owner_independent = !assertion_outside_test(test, assertion)
+                let effect_operands_owner_independent = (!assertion_outside_test(test, assertion)
                     && owner_independent_operands::compares_only_owner_independent_values(
                         &assertion.text,
                         &test.body,
+                    ))
+                    // #20024: or inside the one same-file helper the test
+                    // calls, with its parameters read at their call sites.
+                    || owner_independent_operands::compares_only_owner_independent_values_via_helper(
+                        &assertion.text,
+                        &test.body,
+                        return_admission.callee_bodies,
                     );
                 let direct_collection_read = collection_observer_confirms(
                     &probe.expression,
@@ -6024,11 +6071,18 @@ fn analyze_related_assertions(
                             bool_field_assertion(test, &assertion.text, owner, field)
                         })
                     });
-                let mut relative_strength = if strength_raising_pin || bool_field_pin {
-                    OracleStrength::Strong
-                } else {
-                    probe_relative_oracle_strength(&probe.family, assertion)
-                };
+                // #18183: a boolean sign test whose both-versions fold
+                // differs pins the changed value as exactly as its
+                // `assert_eq!(.., true)` twin, so its lexical relational
+                // strength rises the same way.
+                let sign_test_separates = predicate_family
+                    && (return_admission.asserted_operand_separates_change)(test, assertion);
+                let mut relative_strength =
+                    if strength_raising_pin || bool_field_pin || sign_test_separates {
+                        OracleStrength::Strong
+                    } else {
+                        probe_relative_oracle_strength(&probe.family, assertion)
+                    };
                 relative_strength = self_computed_cap(relative_strength, self_computed);
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.
@@ -6682,6 +6736,10 @@ fn identifier_names_error_observer(token: &str) -> bool {
 /// (grouped so the per-assertion matcher stays under the argument limit).
 struct RevealMatchContext<'a> {
     probe_tokens: &'a [String],
+    /// #20083: the values of the float literals in the changed expression.
+    /// A digit-run token found inside a float literal of the assertion
+    /// confirms only when that literal is one of these values.
+    changed_floats: &'a [f64],
     effect_literals: &'a [String],
     match_arm_variants: &'a [String],
     match_arm_literals: &'a [String],
@@ -7967,6 +8025,7 @@ fn assertion_matches_probe_detail_with_literals(
 ) -> (bool, bool) {
     let RevealMatchContext {
         probe_tokens,
+        changed_floats,
         effect_literals,
         match_arm_variants,
         match_arm_literals,
@@ -8005,9 +8064,10 @@ fn assertion_matches_probe_detail_with_literals(
         ..assertion.clone()
     });
     let assertion = scoped_assertion.as_ref().unwrap_or(assertion);
+    let assertion_floats = std::cell::OnceCell::new();
     let token_match = probe_tokens
         .iter()
-        .any(|token| contains_as_whole_word(&assertion.text, token));
+        .any(|token| names_token(&assertion.text, token, &assertion_floats, changed_floats));
     // #5830: the subset of `token_match` that can confirm observation. An
     // owner-scoped token counts only when the assertion is bound to the
     // owner's result: it calls the owner, or names a test `let` bound from
@@ -8018,9 +8078,15 @@ fn assertion_matches_probe_detail_with_literals(
         .then(|| return_confirmation_operands(&assertion.text))
         .flatten();
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
+    let confirmation_floats = std::cell::OnceCell::new();
     let confirming_token_match = probe_tokens.iter().any(|token| {
         !(proximity_token_withheld && super::argument_fold::is_const_like(token))
-            && contains_as_whole_word(confirmation_text, token)
+            && names_token(
+                confirmation_text,
+                token,
+                &confirmation_floats,
+                changed_floats,
+            )
             && (owner_bound || !owner_scoped_tokens.contains(token))
             && (!operand_literal_tokens.contains(token)
                 || owner_callee.is_some_and(|owner| {
@@ -8230,7 +8296,15 @@ fn assertion_matches_probe_detail_with_literals(
         if matches!(family, ProbeFamily::ErrorPath) {
             return (variant_matches, variant_confirms);
         }
-        return (token_match || effect_literal_match, variant_confirms);
+        // #20036: a removed-variant pin at a swapped exit names no token of
+        // the new construction, so it matches the same line's `return_value`
+        // probe only through the selection the `error_path` probe reads.
+        let removed_exit_pin =
+            removed_variant_selected && matches!(family, ProbeFamily::ReturnValue);
+        return (
+            token_match || effect_literal_match || removed_exit_pin,
+            variant_confirms,
+        );
     }
     let family_match = oracle_matches_family(family, assertion);
     let matched = token_match
@@ -8280,6 +8354,7 @@ fn assertion_matches_probe_detail(
     assertion_matches_probe_detail_with_literals(
         &RevealMatchContext {
             probe_tokens,
+            changed_floats: &[],
             effect_literals: &[],
             match_arm_variants,
             match_arm_literals,
@@ -9083,6 +9158,239 @@ pub(in crate::analysis) fn last_top_level_map_err_dot(expression: &str) -> Optio
         index += 1;
     }
     last
+}
+
+/// The float literals of a text, in text order: span and value.
+type FloatLiterals = Vec<(std::ops::Range<usize>, Option<f64>)>;
+
+/// The float literals in `text` (`100.25`, `1_000.5`, `2.5f32`, `1.0e-3`):
+/// each one's byte range and its value when the spelling parses. A field or
+/// tuple access (`pair.0`, `x.len`) and a range (`1..100`) are not literals:
+/// digits that start a token, a point, then a digit.
+fn float_literals(text: &str) -> FloatLiterals {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(&(start, ch)) = chars.get(at) {
+        let previous = at
+            .checked_sub(1)
+            .and_then(|before| chars.get(before))
+            .map(|(_, ch)| *ch);
+        // A `.` before a digit is a field access (`x.0`) unless it closes a
+        // range operator (`..100.25`), whose end is a literal of its own.
+        let range_end = at
+            .checked_sub(2)
+            .and_then(|before| chars.get(before))
+            .is_some_and(|(_, ch)| *ch == '.');
+        let starts_token =
+            previous.is_none_or(|before| !(word(before) || (before == '.' && !range_end)));
+        if !(starts_token && ch.is_ascii_digit()) {
+            at += 1;
+            continue;
+        }
+        let run = |from: usize, keep: &dyn Fn(char) -> bool| {
+            chars
+                .iter()
+                .skip(from)
+                .take_while(|(_, ch)| keep(*ch))
+                .count()
+        };
+        let point = at + run(at, &|ch| ch.is_ascii_digit() || ch == '_');
+        let is_point = chars.get(point).is_some_and(|(_, ch)| *ch == '.');
+        let fraction_led = chars
+            .get(point + 1)
+            .is_some_and(|(_, ch)| ch.is_ascii_digit());
+        if !(is_point && fraction_led) {
+            at = point.max(at + 1);
+            continue;
+        }
+        let mut end = point + 1 + run(point + 1, &word);
+        // A signed exponent: `1.0e-3`.
+        let exponent_open = chars
+            .get(end.saturating_sub(1))
+            .is_some_and(|(_, ch)| matches!(ch, 'e' | 'E'));
+        let signed = chars
+            .get(end)
+            .is_some_and(|(_, ch)| matches!(ch, '+' | '-'));
+        if exponent_open && signed {
+            let digits = run(end + 1, &word);
+            if digits > 0 {
+                end += 1 + digits;
+            }
+        }
+        // A dotted run (`192.168.1.10`, `1.2.3`) is not a float: its digit
+        // words stay outside every float literal, as on main.
+        let dotted = chars.get(end).is_some_and(|(_, ch)| *ch == '.')
+            && chars
+                .get(end + 1)
+                .is_some_and(|(_, ch)| ch.is_ascii_digit());
+        if dotted {
+            at = end + run(end, &|ch| ch.is_ascii_digit() || ch == '.' || ch == '_');
+            continue;
+        }
+        let stop = chars.get(end).map_or(text.len(), |(offset, _)| *offset);
+        let spelled: String = text
+            .get(start..stop)
+            .unwrap_or("")
+            .chars()
+            .filter(|ch| *ch != '_')
+            .collect();
+        found.push((start..stop, float_prefix_value(&spelled)));
+        at = end;
+    }
+    found
+}
+
+/// The value of the float a spelling starts with, whatever follows it: a
+/// type suffix (`100.5f64`) or, inside a string, a unit (`100.5ms`). An
+/// `f32` literal holds its value at `f32` precision: `16777216.5f32` is
+/// `16777216.0`.
+fn float_prefix_value(spelled: &str) -> Option<f64> {
+    let (number, suffix) = float_prefix_split(spelled)?;
+    if suffix.starts_with("f32") {
+        return number.parse::<f32>().ok().map(f64::from);
+    }
+    number.parse::<f64>().ok()
+}
+
+/// The decimal number a float spelling starts with, read as `f64` whatever
+/// its suffix: an `f32` owner pinned `100.1` is compared at `f32` by the
+/// test, so a changed `100.1f32` also spells `100.1`.
+fn float_decimal_value(spelled: &str) -> Option<f64> {
+    float_prefix_split(spelled)?.0.parse::<f64>().ok()
+}
+
+/// A float spelling split into its number and whatever follows it.
+fn float_prefix_split(spelled: &str) -> Option<(&str, &str)> {
+    let digits = |text: &str| text.chars().take_while(char::is_ascii_digit).count();
+    let whole = digits(spelled);
+    let fraction = digits(spelled.get(whole + 1..)?);
+    if whole == 0 || fraction == 0 {
+        return None;
+    }
+    let mut end = whole + 1 + fraction;
+    let tail = spelled.get(end..).unwrap_or("");
+    if tail.starts_with(['e', 'E']) {
+        let sign = usize::from(
+            tail.get(1..)
+                .is_some_and(|rest| rest.starts_with(['+', '-'])),
+        );
+        let exponent = digits(tail.get(1 + sign..).unwrap_or(""));
+        if exponent > 0 {
+            end += 1 + sign + exponent;
+        }
+    }
+    Some((spelled.get(..end)?, spelled.get(end..).unwrap_or("")))
+}
+
+/// The numbers a changed expression spells: its float literals, and its
+/// integer literals as floats (`105 as f64` is pinned as `105.0`).
+fn changed_number_values(text: &str) -> Vec<f64> {
+    let literals = float_literals(text);
+    let mut values: Vec<f64> = literals
+        .iter()
+        .filter_map(|(range, _)| {
+            let spelled: String = text
+                .get(range.clone())?
+                .chars()
+                .filter(|ch| *ch != '_')
+                .collect();
+            float_decimal_value(&spelled)
+        })
+        .collect();
+    // An `f32` value read as `f64` (`100.1f32 as f64`) is pinned at its
+    // widened value, `100.0999984741211`.
+    let widened: Vec<f64> = values
+        .iter()
+        .map(|value| f64::from(*value as f32))
+        .filter(|value| value.is_finite())
+        .collect();
+    values.extend(widened);
+    // The text with its float literals taken out, in one pass.
+    let mut rest = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (range, _) in &literals {
+        rest.push_str(text.get(copied..range.start).unwrap_or(""));
+        rest.push(' ');
+        copied = range.end;
+    }
+    rest.push_str(text.get(copied..).unwrap_or(""));
+    values.extend(extract_identifier_tokens(&rest).iter().filter_map(|token| {
+        let digits: String = token
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit() || *ch == '_')
+            .filter(|ch| *ch != '_')
+            .collect();
+        digits.parse::<f64>().ok()
+    }));
+    values
+}
+
+/// The digit-led words of `text` that can name a digit run of the changed
+/// expression (#20083). A word outside every float literal always can. A
+/// word inside a float literal (`100` in `100.25`) is part of that literal's
+/// value, and can only when the literal is one of `changed_floats` (sorted by
+/// `f64::total_cmp`).
+fn confirming_digit_words(
+    text: &str,
+    changed_floats: &[f64],
+) -> std::collections::BTreeSet<String> {
+    let literals = float_literals(text);
+    let ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let mut words = std::collections::BTreeSet::new();
+    let mut offset = 0;
+    for piece in text.split(|ch: char| !ident(ch)) {
+        let start = offset;
+        let end = start + piece.len();
+        offset = text
+            .get(end..)
+            .and_then(|rest| rest.chars().next())
+            .map_or(end, |separator| end + separator.len_utf8());
+        if !piece.starts_with(|ch: char| ch.is_ascii_digit()) {
+            continue;
+        }
+        // The literals are in text order and do not overlap.
+        let next = literals.partition_point(|(range, _)| range.end < end);
+        let confirms = match literals
+            .get(next)
+            .filter(|(range, _)| range.start <= start && end <= range.end)
+        {
+            // A spelling with no readable value is matched as text.
+            Some((_, value)) => value.is_none_or(|value| {
+                changed_floats
+                    .binary_search_by(|changed| changed.total_cmp(&value))
+                    .is_ok()
+            }),
+            None => true,
+        };
+        if confirms {
+            words.insert(piece.to_string());
+        }
+    }
+    words
+}
+
+/// Whether `text` names `token` as a whole word. A token that starts with a
+/// digit is a digit run of the changed expression and is looked up in
+/// `digit_words`, the [`confirming_digit_words`] of `text`, read once per
+/// text and only when such a token is present.
+fn names_token(
+    text: &str,
+    token: &str,
+    digit_words: &std::cell::OnceCell<std::collections::BTreeSet<String>>,
+    changed_floats: &[f64],
+) -> bool {
+    let digit_run = token.starts_with(|ch: char| ch.is_ascii_digit())
+        && token
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    if !digit_run {
+        return contains_as_whole_word(text, token);
+    }
+    digit_words
+        .get_or_init(|| confirming_digit_words(text, changed_floats))
+        .contains(token)
 }
 
 /// Establish the wrapper-to-variant binding for a wrapper error seam.
