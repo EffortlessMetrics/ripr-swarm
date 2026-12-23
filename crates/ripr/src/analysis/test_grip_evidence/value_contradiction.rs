@@ -4622,130 +4622,183 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
     .unwrap_or(false)
 }
 
-/// #16006: whether a call reaches a tuple returned from a guard statement
-/// (`if guard { return (.., ..); }`) rather than the body's tuple tail.
-fn guarded_return_tuple_reached_by_call(
-    owner: &FunctionSummary,
-    tuple_text: &str,
-    tuple_line: usize,
-    oracle_text: &str,
-    test_body: &str,
-    constant: &dyn Fn(&str) -> Option<(String, String)>,
-) -> Option<bool> {
-    if equality_assertion_shape(oracle_text)?.0
-        || oracle_text
-            .trim_start()
-            .trim_start_matches("::")
-            .starts_with("debug_")
+fn fold_body_let(
+    let_stmt: &ast::LetStmt,
+    fold: &dyn Fn(&str, &BTreeMap<String, i128>, &BTreeMap<String, bool>) -> Option<Value>,
+    ints: &mut BTreeMap<String, i128>,
+    bools: &mut BTreeMap<String, bool>,
+) -> Option<()> {
+    let ast::Pat::IdentPat(ident) = let_stmt.pat()? else {
+        return None;
+    };
+    if ident.pat().is_some() || ident.mut_token().is_some() || let_stmt.let_else().is_some() {
+        return None;
+    }
+    let name = ident.name()?.text().to_string();
+    let text = let_stmt.initializer()?.syntax().text().to_string();
+    match fold(&text, ints, bools)? {
+        Value::Int(value) => {
+            bools.remove(&name);
+            ints.insert(name, value);
+        }
+        Value::Bool(value) => {
+            ints.remove(&name);
+            bools.insert(name, value);
+        }
+    }
+    Some(())
+}
+
+fn return_tuple_expr_on_seam(
+    return_expr: &ast::ReturnExpr,
+    target: &str,
+    seam_body_line: usize,
+    body: &str,
+) -> Option<ast::TupleExpr> {
+    let value = return_expr.expr()?;
+    let ast::Expr::TupleExpr(tuple) = value else {
+        return None;
+    };
+    if line_of_offset(body, usize::from(return_expr.syntax().text_range().start())) != seam_body_line
     {
         return None;
     }
-    let call_arguments = single_compared_owner_call_in(owner, oracle_text, test_body, false)?;
-    let parse = parse_clean_source_file(owner.body.as_str())?;
-    let function = parse
-        .tree()
-        .syntax()
-        .descendants()
-        .find_map(ast::Fn::cast)?;
-    let param_list = function.param_list()?;
-    if param_list.self_param().is_some() {
+    (normalized_expression(&tuple.syntax().text().to_string()) == target).then_some(tuple)
+}
+
+fn if_then_return_tuple_on_seam(
+    guard: &ast::IfExpr,
+    target: &str,
+    seam_body_line: usize,
+    body: &str,
+) -> Option<String> {
+    if guard.else_branch().is_some() {
         return None;
     }
-    let mut names = Vec::new();
-    let mut types = Vec::new();
-    for param in param_list.params() {
-        let ast::Pat::IdentPat(ident) = param.pat()? else {
+    let then = guard.then_branch()?;
+    let return_expr = then.tail_expr().and_then(|expr| match expr {
+        ast::Expr::ReturnExpr(return_expr) => Some(return_expr),
+        _ => None,
+    });
+    let return_expr = if let Some(return_expr) = return_expr {
+        return_expr
+    } else {
+        let mut statements = then.statements();
+        let (Some(statement), None) = (statements.next(), statements.next()) else {
             return None;
         };
-        if ident.pat().is_some() || ident.ref_token().is_some() || ident.mut_token().is_some() {
+        let ast::Stmt::ExprStmt(expr_stmt) = statement else {
+            return None;
+        };
+        let ast::Expr::ReturnExpr(return_expr) = expr_stmt.expr()? else {
+            return None;
+        };
+        return_expr
+    };
+    return_tuple_expr_on_seam(&return_expr, target, seam_body_line, body)?;
+    Some(guard.condition()?.syntax().text().to_string())
+}
+
+fn pat_matches_folded_value(pattern: &ast::Pat, value: &Value) -> Option<bool> {
+    match pattern {
+        ast::Pat::LiteralPat(literal) => match value {
+            Value::Int(int) => {
+                let folded = fold_expression(&literal.syntax().text().to_string(), &BTreeMap::new())?;
+                Some(folded == *int)
+            }
+            Value::Bool(boolean) => {
+                let text = literal.syntax().text().to_string();
+                Some((text == "true" && *boolean) || (text == "false" && !*boolean))
+            }
+        },
+        ast::Pat::WildcardPat(_) => Some(true),
+        _ => None,
+    }
+}
+
+fn match_arm_return_tuple_reached(
+    matched: &ast::MatchExpr,
+    target: &str,
+    seam_body_line: usize,
+    body: &str,
+    fold: &dyn Fn(&str, &BTreeMap<String, i128>, &BTreeMap<String, bool>) -> Option<Value>,
+    ints: &BTreeMap<String, i128>,
+    bools: &BTreeMap<String, bool>,
+) -> Option<bool> {
+    let scrut_text = matched.expr()?.syntax().text().to_string();
+    let scrut_value = fold(&scrut_text, ints, bools)?;
+    let arms = matched.match_arm_list()?.arms();
+    for arm in arms {
+        if arm.guard().is_some() {
             return None;
         }
-        names.push(ident.name()?.text().to_string());
-        types.push(param.ty()?.syntax().text().to_string());
+        let expr = arm.expr()?;
+        let return_expr = match expr {
+            ast::Expr::ReturnExpr(return_expr) => return_expr,
+            ast::Expr::BlockExpr(block) => block.tail_expr().and_then(|tail| match tail {
+                ast::Expr::ReturnExpr(return_expr) => Some(return_expr),
+                _ => None,
+            })?,
+            _ => continue,
+        };
+        if return_tuple_expr_on_seam(&return_expr, target, seam_body_line, body).is_none() {
+            continue;
+        }
+        let pattern = arm.pat()?;
+        return pat_matches_folded_value(&pattern, &scrut_value);
     }
-    if names.len() != call_arguments.len() {
-        return None;
-    }
-    let block = function.body()?;
-    let body = owner.body.as_str();
-    let seam_body_line = tuple_line.checked_sub(owner.start_line)? + 1;
-    let target = normalized_expression(tuple_text);
-    let range = named_integer_range(&function.syntax().text().to_string())?;
-    let mut ints = BTreeMap::new();
-    let mut bools = BTreeMap::new();
-    let fold = |text: &str, ints: &BTreeMap<String, i128>, bools: &BTreeMap<String, bool>| {
-        fold_typed(text, ints, bools, constant, Some(range))
-    };
-    for ((name, ty), argument) in names.into_iter().zip(&types).zip(&call_arguments) {
-        match (ty.trim(), argument.trim()) {
-            ("bool", "true") => {
-                bools.insert(name, true);
-            }
-            ("bool", "false") => {
-                bools.insert(name, false);
-            }
-            (ty, text) => {
-                let (low, high) = declared_integer_range(ty)?;
-                let value = fold_expression(text, &BTreeMap::new())?;
-                if !(low..=high).contains(&value) {
+    None
+}
+
+/// #16006: whether a call reaches a tuple returned from a statement before the
+/// body tail (`if guard { return .. }`, a `match` arm `return`, etc.).
+fn statement_returned_tuple_reach(
+    block: &ast::BlockExpr,
+    target: &str,
+    seam_body_line: usize,
+    body: &str,
+    fold: &dyn Fn(&str, &BTreeMap<String, i128>, &BTreeMap<String, bool>) -> Option<Value>,
+    ints: &mut BTreeMap<String, i128>,
+    bools: &mut BTreeMap<String, bool>,
+) -> Option<bool> {
+    for statement in block.statements() {
+        match statement {
+            ast::Stmt::LetStmt(let_stmt) => fold_body_let(&let_stmt, fold, ints, bools)?,
+            ast::Stmt::ExprStmt(expr_stmt) => match expr_stmt.expr()? {
+                ast::Expr::IfExpr(guard) => {
+                    if let Some(condition) =
+                        if_then_return_tuple_on_seam(&guard, target, seam_body_line, body)
+                    {
+                        return Some(bool_value(fold(&condition, ints, bools)?)?);
+                    }
+                    if guard.else_branch().is_some() {
+                        return None;
+                    }
+                    let condition = guard.condition()?.syntax().text().to_string();
+                    if bool_value(fold(&condition, ints, bools)?)? {
+                        return Some(false);
+                    }
+                }
+                ast::Expr::MatchExpr(matched) => {
+                    if let Some(reached) = match_arm_return_tuple_reached(
+                        &matched,
+                        target,
+                        seam_body_line,
+                        body,
+                        fold,
+                        ints,
+                        bools,
+                    ) {
+                        return Some(reached);
+                    }
                     return None;
                 }
-                ints.insert(name, value);
-            }
+                _ => return None,
+            },
+            ast::Stmt::Item(_) => return None,
         }
     }
-    let mut guarded_condition = None;
-    for statement in block.statements() {
-        let ast::Stmt::ExprStmt(expr_stmt) = statement else {
-            continue;
-        };
-        let ast::Expr::IfExpr(guard) = expr_stmt.expr()? else {
-            continue;
-        };
-        if guard.else_branch().is_some() {
-            continue;
-        }
-        let Some(then) = guard.then_branch() else {
-            continue;
-        };
-        let return_expr = then.tail_expr().and_then(|expr| match expr {
-            ast::Expr::ReturnExpr(return_expr) => Some(return_expr),
-            _ => None,
-        });
-        let return_expr = if let Some(return_expr) = return_expr {
-            return_expr
-        } else {
-            let mut statements = then.statements();
-            let (Some(statement), None) = (statements.next(), statements.next()) else {
-                continue;
-            };
-            let ast::Stmt::ExprStmt(expr_stmt) = statement else {
-                continue;
-            };
-            let ast::Expr::ReturnExpr(return_expr) = expr_stmt.expr()? else {
-                continue;
-            };
-            return_expr
-        };
-        let Some(value) = return_expr.expr() else {
-            continue;
-        };
-        let ast::Expr::TupleExpr(_) = value else {
-            continue;
-        };
-        if line_of_offset(body, usize::from(return_expr.syntax().text_range().start()))
-            != seam_body_line
-        {
-            continue;
-        }
-        if normalized_expression(&value.syntax().text().to_string()) != target {
-            continue;
-        }
-        guarded_condition = Some(guard.condition()?.syntax().text().to_string());
-        break;
-    }
-    let condition = guarded_condition?;
-    Some(bool_value(fold(&condition, &ints, &bools)?)?)
+    None
 }
 
 /// #16006: [`return_seam_tail_reached_by_call`] for an owner whose body tail
@@ -4776,15 +4829,6 @@ pub(in crate::analysis) fn returned_tuple_tail_reached_by_call(
         constant,
     )
     .unwrap_or(false)
-        || guarded_return_tuple_reached_by_call(
-            owner,
-            tuple_text,
-            tuple_line,
-            oracle_text,
-            test_body,
-            constant,
-        )
-        .unwrap_or(false)
 }
 
 /// `qualified_owner_path` is the one path the caller established as the
@@ -5067,13 +5111,26 @@ fn tail_reach(
         (SeamTail::IfBranch(text), ast::Expr::IfExpr(tail_if)) => {
             (normalized_expression(text), Some(tail_if))
         }
-        (SeamTail::Tuple(text), ast::Expr::TupleExpr(tuple)) => {
+        (SeamTail::Tuple(text), tail_expr) => {
             let target = normalized_expression(text);
-            if normalized_expression(&tuple.syntax().text().to_string()) != target
-                || line_of_offset(body, usize::from(tuple.syntax().text_range().start()))
-                    != seam_body_line
-            {
-                return None;
+            let tuple_on_tail = match tail_expr {
+                ast::Expr::TupleExpr(tuple) => {
+                    normalized_expression(&tuple.syntax().text().to_string()) == target
+                        && line_of_offset(body, usize::from(tuple.syntax().text_range().start()))
+                            == seam_body_line
+                }
+                _ => false,
+            };
+            if !tuple_on_tail {
+                return statement_returned_tuple_reach(
+                    &block,
+                    &target,
+                    seam_body_line,
+                    body,
+                    &fold,
+                    &mut ints,
+                    &mut bools,
+                );
             }
             (target, None)
         }

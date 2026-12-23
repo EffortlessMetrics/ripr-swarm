@@ -1070,7 +1070,15 @@ impl Reader<'_> {
                 if scrutinee == Sink::Record {
                     Sink::Masked
                 } else if scrutinee.reaches() {
-                    Sink::Value
+                    if let Some(kept) = self.kept_tuple_index {
+                        if match_expr_observes_tuple_component(matched, kept) {
+                            Sink::Value
+                        } else {
+                            Sink::Masked
+                        }
+                    } else {
+                        Sink::Value
+                    }
                 } else {
                     self.unfollowed(expr.syntax())
                 }
@@ -1289,6 +1297,18 @@ impl Reader<'_> {
         {
             return Sink::Masked;
         }
+        // #16006: a helper or closure that receives the whole owner tuple may
+        // answer from any field (`snd`, `|p| p.1`), so the kept component is
+        // not observed at the comparison.
+        if self.kept_tuple_index.is_some()
+            && name != self.owner
+            && arguments.len() == 1
+            && parts
+                .first()
+                .is_some_and(|part| part.reaches() || *part == Sink::Record)
+        {
+            return Sink::Masked;
+        }
         // A function may ignore an argument when it has another input to
         // answer from (`first(true, over(10))`). A one-argument call is read
         // as forwarding; so are the conversion spellings.
@@ -1438,9 +1458,6 @@ impl Reader<'_> {
 
     fn macro_call(&self, invocation: &ast::MacroExpr, expr: &ast::Expr, depth: usize) -> Sink {
         let unfollowed = self.unfollowed(expr.syntax());
-        if unfollowed == Sink::Absent {
-            return Sink::Absent;
-        }
         let Some(call) = invocation.macro_call() else {
             return unfollowed;
         };
@@ -1449,6 +1466,11 @@ impl Reader<'_> {
             .and_then(|path| path.segment())
             .and_then(|segment| segment.name_ref())
             .map(|name| name.text().to_string());
+        // `matches!(local, pat)` often names only a binding, not the owner;
+        // still read the pattern when a kept tuple component is under test.
+        if unfollowed == Sink::Absent && name.as_deref() != Some("matches") {
+            return Sink::Absent;
+        }
         let Some(items) = macro_arguments(&call) else {
             return unfollowed;
         };
@@ -1883,6 +1905,56 @@ fn tuple_match_pattern_observes_component(pattern: &str, kept_index: usize) -> b
         .is_some_and(|parsed| tuple_pat_component_observes_value(&parsed, kept_index))
 }
 
+/// #16006: every arm must observe the kept tuple component and agree on its
+/// discriminating literal when each arm names one.
+fn match_expr_observes_tuple_component(matched: &ast::MatchExpr, kept_index: usize) -> bool {
+    let arms: Vec<ast::Pat> = matched
+        .match_arm_list()
+        .into_iter()
+        .flat_map(|list| list.arms())
+        .filter_map(|arm| arm.pat())
+        .collect();
+    if arms.is_empty() {
+        return false;
+    }
+    arms.iter()
+        .all(|arm| tuple_pat_component_observes_value(arm, kept_index))
+        && tuple_or_pat_component_literals_agree(&arms, kept_index)
+}
+
+fn tuple_or_pat_component_literals_agree(arms: &[ast::Pat], kept_index: usize) -> bool {
+    let literals: Vec<String> = arms
+        .iter()
+        .filter_map(|arm| tuple_pat_component_literal(arm, kept_index))
+        .collect();
+    let Some(first) = literals.first() else {
+        return false;
+    };
+    literals.iter().all(|text| text == first)
+}
+
+/// When every arm names one literal at `kept_index`, those spellings must agree.
+fn tuple_pat_component_literal(pattern: &ast::Pat, kept_index: usize) -> Option<String> {
+    match pattern {
+        ast::Pat::LiteralPat(literal) => Some(literal.syntax().text().to_string()),
+        ast::Pat::PathPat(path) => Some(path.syntax().text().to_string()),
+        ast::Pat::ParenPat(parenthesized) => parenthesized
+            .pat()
+            .and_then(|inner| tuple_pat_component_literal(&inner, kept_index)),
+        ast::Pat::TuplePat(tuple) => tuple
+            .fields()
+            .nth(kept_index)
+            .and_then(|field| tuple_pat_component_literal(&field, kept_index)),
+        ast::Pat::OrPat(alternative) => {
+            let arms: Vec<_> = alternative.pats().collect();
+            tuple_or_pat_component_literals_agree(&arms, kept_index)
+                .then(|| tuple_pat_component_literal(arms.first()?, kept_index))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
 fn tuple_pat_component_observes_value(pattern: &ast::Pat, kept_index: usize) -> bool {
     match pattern {
         ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => false,
@@ -1895,9 +1967,11 @@ fn tuple_pat_component_observes_value(pattern: &ast::Pat, kept_index: usize) -> 
             .fields()
             .nth(kept_index)
             .is_some_and(|field| tuple_pat_component_observes_value(&field, kept_index)),
-        ast::Pat::OrPat(alternative) => alternative
-            .pats()
-            .all(|arm| tuple_pat_component_observes_value(&arm, kept_index)),
+        ast::Pat::OrPat(alternative) => {
+            let arms: Vec<ast::Pat> = alternative.pats().collect();
+            arms.iter().all(|arm| tuple_pat_component_observes_value(arm, kept_index))
+                && tuple_or_pat_component_literals_agree(&arms, kept_index)
+        }
         ast::Pat::RefPat(reference) => reference
             .pat()
             .is_some_and(|inner| tuple_pat_component_observes_value(&inner, kept_index)),
