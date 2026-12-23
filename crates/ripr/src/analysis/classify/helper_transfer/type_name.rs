@@ -9,19 +9,33 @@
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::rust_index::RustIndex;
+use std::path::Path;
 
 /// Whether some indexed file gives `name` a second meaning: a `type` alias, a
-/// rename to it with `as`, a `const` or `static` of that name, or a second
-/// struct, enum, union, trait or module. Read over the whole workspace,
-/// because a glob import may bring any of them into the caller's scope.
+/// rename to it with `as`, a `const` or `static` of that name, a second
+/// struct, enum, union, trait or module, or an enum variant some file imports
+/// out of its enum. Read over the whole workspace, because a glob import may
+/// bring any of them into the caller's scope; the answer is kept per name for
+/// the life of the index.
 pub(super) fn type_name_may_be_ambiguous(name: &str, index: &RustIndex) -> bool {
+    index
+        .call_identity_memos
+        .memo_flag(format!("type_name_ambiguous:{name}"), || {
+            type_name_may_be_ambiguous_uncached(name, index)
+        })
+}
+
+fn type_name_may_be_ambiguous_uncached(name: &str, index: &RustIndex) -> bool {
+    let sources = crate::analysis::test_grip_evidence::masked_index_sources(index);
     let mut definitions = 0usize;
-    for facts in index.files().values() {
-        if !facts.source.contains(name) {
+    let mut enums = Vec::new();
+    for masked in sources {
+        let mut mentions = word_starts(masked, name).peekable();
+        if mentions.peek().is_none() {
             continue;
         }
-        let masked = mask_comments_and_strings(&facts.source);
-        for at in word_starts(&masked, name) {
+        enums.extend(enums_with_variant(masked, name));
+        for at in mentions {
             match previous_words(&masked[..at]) {
                 (_, "type" | "as" | "const" | "static") | ("static", "mut") => return true,
                 (_, "struct" | "enum" | "union" | "trait" | "mod") => definitions += 1,
@@ -30,6 +44,48 @@ pub(super) fn type_name_may_be_ambiguous(name: &str, index: &RustIndex) -> bool 
         }
     }
     definitions > 1
+        || (!enums.is_empty()
+            && sources
+                .iter()
+                .any(|masked| use_items(masked).any(|item| imports_variant(item, name, &enums))))
+}
+
+/// The names of the enums in `text` that have a variant `name` (over-read: a
+/// variant's field types count too).
+fn enums_with_variant(text: &str, name: &str) -> Vec<String> {
+    word_starts(text, "enum")
+        .filter_map(|at| {
+            let rest = text[at + "enum".len()..].trim_start();
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
+            let enum_name: String = rest.chars().take_while(|c| is_word(*c)).collect();
+            let body = &rest[rest.find('{')?..];
+            let mut depth = 0usize;
+            let end = body.char_indices().find_map(|(at, c)| {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                (depth == 0).then_some(at)
+            });
+            let body = &body[..end.unwrap_or(body.len())];
+            word_starts(body, name)
+                .any(|at| before_name(&body[..at]).ends_with(['{', ',', ']']))
+                .then_some(enum_name)
+        })
+        .collect()
+}
+
+/// Whether a `use` item may bring the variant `name` into scope unqualified:
+/// it names the variant or a glob, below one of `enums` or below a
+/// capitalized segment (an enum may be renamed first).
+fn imports_variant(item: &str, name: &str, enums: &[String]) -> bool {
+    (item.contains('*') || word_starts(item, name).next().is_some())
+        && item.match_indices("::").any(|(at, _)| {
+            let (_, segment) = previous_words(&item[..at]);
+            segment.starts_with(|c: char| c.is_uppercase())
+                || enums.iter().any(|enum_name| enum_name == segment)
+        })
 }
 
 /// Whether the caller's own file or text may bind `name` to something other
@@ -45,7 +101,16 @@ pub(super) fn caller_may_rebind_type_name(
     if called && binds_value(&mask_comments_and_strings(&caller.body), name) {
         return true;
     }
-    let Some(facts) = index.files().get(&caller.file) else {
+    let key = format!("type_name_imported:{}:{name}", caller.file.display());
+    index
+        .call_identity_memos
+        .memo_flag(key, || file_may_import_type_name(&caller.file, name, index))
+}
+
+/// The import half of [`caller_may_rebind_type_name`], read once per file and
+/// name.
+fn file_may_import_type_name(file: &Path, name: &str, index: &RustIndex) -> bool {
+    let Some(facts) = index.files().get(file) else {
         return true;
     };
     let masked = mask_comments_and_strings(&facts.source);
@@ -55,8 +120,7 @@ pub(super) fn caller_may_rebind_type_name(
     let defined_here = ["struct", "enum", "union"]
         .iter()
         .any(|keyword| defines(keyword, name));
-    word_starts(&masked, "use").any(|at| {
-        let item = masked[at + "use".len()..].split(';').next().unwrap_or("");
+    use_items(&masked).any(|item| {
         let first = item
             .trim_start()
             .trim_start_matches("::")
@@ -74,7 +138,7 @@ pub(super) fn caller_may_rebind_type_name(
 /// closure position.
 fn binds_value(text: &str, name: &str) -> bool {
     word_starts(text, name).any(|at| {
-        let before = text[..at].trim_end();
+        let before = before_name(&text[..at]);
         if matches!(previous_words(before).1, "let" | "mut" | "ref") {
             return true;
         }
@@ -84,6 +148,18 @@ fn binds_value(text: &str, name: &str) -> bool {
         }
         after.starts_with([',', ')', '|', '=', '@']) && !before.ends_with([':', '>', '<', '&'])
     })
+}
+
+/// `text` up to a name, without trailing space or the name's raw prefix
+/// (`r#P` is `P`).
+fn before_name(text: &str) -> &str {
+    let text = text.trim_end();
+    text.strip_suffix("r#").unwrap_or(text).trim_end()
+}
+
+/// The text of every `use` item, from after the keyword to its `;`.
+fn use_items(text: &str) -> impl Iterator<Item = &str> {
+    word_starts(text, "use").map(|at| text[at + "use".len()..].split(';').next().unwrap_or(""))
 }
 
 fn is_word(c: char) -> bool {
@@ -107,7 +183,7 @@ fn previous_words(text: &str) -> (&str, &str) {
             .find(|(_, c)| !is_word(*c))
             .map_or(0, |(at, c)| at + c.len_utf8())
     };
-    let text = text.trim_end();
+    let text = before_name(text);
     let last = trailing(text);
     let rest = text[..last].trim_end();
     (&rest[trailing(rest)..], &text[last..])

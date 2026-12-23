@@ -78,7 +78,7 @@ pub(in crate::analysis) use selected_inherent_call::{
 use super::value_transfer::ExactInputs;
 use crate::analysis::facts::{CallFact, FunctionImplContext, FunctionSummary, RustIndex};
 use crate::analysis::syntax::unraw_identifier;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The configured hop bound for helper transfer. Exceeding it yields a
 /// typed limitation naming the chain's stop, never a silent drop.
@@ -350,10 +350,18 @@ pub(crate) fn ambiguous_helper_entry_called_by_tests_of<'a>(
     if tests_enter_uniqueness_stop(chain, index, stop_name, owner) {
         return Some(stop_name);
     }
+    // [`callee_is_unique`] for every caller at once: a shared method name can
+    // have thousands of callers, and each caller is itself one definition.
+    let mut definitions: BTreeMap<&str, usize> = BTreeMap::new();
+    for function in index.functions().iter() {
+        *definitions
+            .entry(unraw_identifier(&function.name))
+            .or_default() += 1;
+    }
     let mut extras: Vec<&str> = direct_callers(stop_name, index)
         .into_iter()
         .filter(|caller| {
-            !callee_is_unique(&caller.name, index)
+            definitions.get(unraw_identifier(&caller.name)) != Some(&1)
                 && tests_call_function(index, caller)
                 && caller_invokes_named_entry(caller, stop_name, index)
         })
@@ -1171,28 +1179,38 @@ fn literal_receiver_type(
         }
         [name, function] if close == ')' && upper(name) && is_identifier(function) => {
             let ty = resolve(name)?;
-            let mut defined = index.functions().iter().filter(|candidate| {
-                candidate.name == *function
-                    && impl_self_type(candidate).as_deref() == Some(ty.as_str())
-            });
-            let (Some(definition), None) = (defined.next(), defined.next()) else {
-                return None;
-            };
-            let inherent = matches!(
-                &definition.item.container,
-                crate::analysis::facts::FunctionContainer::Inherent { .. }
-            );
-            let returned = super::owner_pin::declared_return_type(&definition.body)?;
-            let before_fn = definition.body.split("fn ").next().unwrap_or("");
-            let plain = !before_fn.split_whitespace().any(|word| word == "async");
-            (inherent
-                && !definition.item.has_self_param
-                && plain
-                && (returned == "Self" || returned == ty))
+            // Read once per constructor: a workspace may call it thousands of
+            // times.
+            index
+                .call_identity_memos
+                .memo_flag(format!("constructs_own_type:{ty}::{function}"), || {
+                    constructs_own_type(&ty, function, index)
+                })
                 .then_some(MethodReceiver::Constructed(ty))
         }
         _ => None,
     }
+}
+
+/// Whether `ty::function` is the one inherent, plain associated function of
+/// that name on `ty` and is declared to return `Self` or `ty`.
+fn constructs_own_type(ty: &str, function: &str, index: &RustIndex) -> bool {
+    let mut defined = index.functions().iter().filter(|candidate| {
+        candidate.name == function && impl_self_type(candidate).as_deref() == Some(ty)
+    });
+    let (Some(definition), None) = (defined.next(), defined.next()) else {
+        return false;
+    };
+    let inherent = matches!(
+        &definition.item.container,
+        crate::analysis::facts::FunctionContainer::Inherent { .. }
+    );
+    let Some(returned) = super::owner_pin::declared_return_type(&definition.body) else {
+        return false;
+    };
+    let before_fn = definition.body.split("fn ").next().unwrap_or("");
+    let plain = !before_fn.split_whitespace().any(|word| word == "async");
+    inherent && !definition.item.has_self_param && plain && (returned == "Self" || returned == ty)
 }
 
 /// The receiver of a rustfmt-chained method call whose line starts with
@@ -1790,7 +1808,13 @@ fn resolve_rival_method_chain(
     if visited.len() >= MAX_HELPER_HOPS || visited.iter().any(|name| name == callee_name) {
         return None;
     }
-    let mut bound: Vec<&FunctionSummary> = Vec::new();
+    let rival_types: BTreeSet<String> = index
+        .functions()
+        .iter()
+        .filter(|rival| rival.name == callee_name && rival.id != callee.id)
+        .filter_map(impl_self_type)
+        .collect();
+    let mut bound: Option<&FunctionSummary> = None;
     for caller in direct_callers(callee_name, index) {
         // A test is never a hop of the chain, whatever its receiver is.
         if caller.source_role.is_evidence_role() {
@@ -1805,24 +1829,19 @@ fn resolve_rival_method_chain(
                 binds = true;
                 continue;
             }
-            let rival_receiver = index.functions().iter().any(|rival| {
-                rival.name == callee_name
-                    && rival.id != callee.id
-                    && impl_self_type(rival).is_some_and(|rival_type| {
-                        receiver_binds_to_type(caller, &receiver, &rival_type)
-                    })
-            });
-            if !rival_receiver {
+            if !rival_types
+                .iter()
+                .any(|rival_type| receiver_binds_to_type(caller, &receiver, rival_type))
+            {
                 return None;
             }
         }
-        if binds {
-            bound.push(caller);
+        // A second binding caller declines, whatever the callers after it do.
+        if binds && bound.replace(caller).is_some() {
+            return None;
         }
     }
-    let [caller] = bound.as_slice() else {
-        return None;
-    };
+    let caller = bound?;
     let sites = call_sites_for(caller, callee_name, Some(callee), index)?;
     let multi_site = sites.len() > 1
         || sites
@@ -1836,7 +1855,7 @@ fn resolve_rival_method_chain(
     }
     let (call_text, arguments) = sites[0].clone();
     let hop = HelperHop {
-        caller: (*caller).clone(),
+        caller: caller.clone(),
         call_text,
         arguments,
         receiver: None,

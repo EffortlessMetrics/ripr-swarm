@@ -1887,6 +1887,20 @@ thread_local! {
     static PIN_DECISIONS_COMPUTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Every indexed source with comments and strings masked, built once per
+/// index.
+pub(in crate::analysis) fn masked_index_sources(index: &RustIndex) -> &[String] {
+    index.call_identity_memos.masked_sources(|| {
+        #[cfg(test)]
+        MASK_BUILD_COUNT.with(|count| count.set(count.get() + 1));
+        index
+            .files()
+            .iter()
+            .map(|(_, facts)| crate::analysis::extract::mask_comments_and_strings(&facts.source))
+            .collect()
+    })
+}
+
 /// Whether the owner's signature or the changed expression may name a type
 /// with a non-plain `Drop` impl. Fails closed: `Self` is read as the impl's
 /// self type (withheld when not established); a type alias withholds; a
@@ -1906,15 +1920,7 @@ pub(in crate::analysis) fn names_non_plain_drop_type(
         return true;
     }
     // Masked once per index, read once per type name.
-    let masked = index.call_identity_memos.masked_sources(|| {
-        #[cfg(test)]
-        MASK_BUILD_COUNT.with(|count| count.set(count.get() + 1));
-        index
-            .files()
-            .iter()
-            .map(|(_, facts)| crate::analysis::extract::mask_comments_and_strings(&facts.source))
-            .collect()
-    });
+    let masked = masked_index_sources(index);
     let uppercase_words = |text: &str| -> Vec<String> {
         text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
             .filter(|word| word.starts_with(|ch: char| ch.is_ascii_uppercase()))

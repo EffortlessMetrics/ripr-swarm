@@ -630,6 +630,8 @@ fn a_type_name_the_caller_may_rebind_does_not_type_its_receiver() -> Result<(), 
         "mod h {\n    pub type P = super::Q;\n}\n\npub fn top(n: u64) -> u64 {\n    use h::*;\n    P::make(n).unit()\n}",
         "mod h {\n    pub use super::Q as P;\n}\n\npub fn top(n: u64) -> u64 {\n    use h::*;\n    P::make(n).unit()\n}",
         "pub use api::top;\n\nmod api {\n    type P = super::Q;\n\n    pub fn top(n: u64) -> u64 {\n        P::make(n).unit()\n    }\n}",
+        "pub fn top(n: u64) -> u64 {\n    type r#P = Q;\n    P::make(n).unit()\n}",
+        "pub enum E {\n    P { s: u64 },\n}\n\nimpl E {\n    pub fn unit(&self) -> u64 {\n        6\n    }\n}\n\npub use api::top;\n\nmod api {\n    use super::E::*;\n\n    pub fn top(n: u64) -> u64 {\n        P { s: n }.unit()\n    }\n}",
         "pub fn top(n: u64) -> u64 {\n    let P = Q::make;\n    P(n).unit()\n}",
         "const P: fn(u64) -> Q = Q::make;\n\npub fn top(n: u64) -> u64 {\n    P(n).unit()\n}",
         "fn with(P: fn(u64) -> Q, n: u64) -> u64 {\n    P(n).unit()\n}\n\npub fn top(n: u64) -> u64 {\n    with(Q::make, n)\n}",
@@ -653,6 +655,7 @@ fn an_unambiguous_type_name_still_types_its_receiver() -> Result<(), String> {
     for top in [
         "pub fn top(n: u64) -> u64 {\n    P { s: n }.unit()\n}",
         "pub fn top(n: u64) -> u64 {\n    P::make(n).unit()\n}",
+        "pub enum E {\n    P(P),\n}\n\npub fn top(n: u64) -> u64 {\n    P { s: n }.unit()\n}",
         "pub use api::top;\n\nmod api {\n    use super::*;\n\n    pub fn top(n: u64) -> u64 {\n        P::make(n).unit()\n    }\n}",
     ] {
         let finding = Fixture::with_lib(
