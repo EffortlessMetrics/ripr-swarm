@@ -61,6 +61,8 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     let masked = mask_comments_and_strings(assertion_text);
     let name = owner.name.as_str();
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let number_scope = std::cell::OnceCell::new();
+    let number_only = std::cell::OnceCell::new();
     let mut calls = 0usize;
     for (at, _) in masked.match_indices(name) {
         if masked[..at].chars().next_back().is_some_and(is_word)
@@ -85,9 +87,10 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver) else {
             // #20159: a receiver the test wrote as a primitive number runs
             // that primitive's own method, which wins over any trait's.
-            if primitive_receiver(test, &receiver)
+            let lets = number_scope.get_or_init(|| SoleLets::of_test(test));
+            if primitive_receiver(lets, &receiver)
                 .is_some_and(|primitive| primitive_defines_method(primitive, name))
-                && assertion_reads_only_numbers(test, &masked, name)
+                && *number_only.get_or_init(|| assertion_reads_only_numbers(lets, &masked, name))
             {
                 calls += 1;
                 continue;
@@ -211,15 +214,9 @@ const PRIMITIVES: &[&str] = &[
 ];
 
 /// The primitive a suffixed number literal states (`5u32`, `1_000i64`,
-/// `2.5f32`), parentheses and a leading minus aside.
+/// `2.5f32`), a leading minus aside.
 fn suffixed_literal(text: &str) -> Option<&'static str> {
-    let mut text = text.trim();
-    while let Some(inner) = text
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        text = inner.trim();
-    }
+    let text = text.trim();
     let text = text.strip_prefix('-').unwrap_or(text).trim_start();
     let primitive = PRIMITIVES
         .iter()
@@ -240,11 +237,11 @@ fn suffixed_literal(text: &str) -> Option<&'static str> {
 /// that is suffixed or ascribed the primitive. A name bound anywhere else in the
 /// test (a second `let`, a parameter, a pattern, a loop variable), a local
 /// macro and anything that does not parse answer `None`.
-fn primitive_receiver(test: &TestSummary, receiver: &str) -> Option<&'static str> {
+fn primitive_receiver(lets: &SoleLets, receiver: &str) -> Option<&'static str> {
     if let Some(primitive) = suffixed_literal(receiver) {
         return Some(primitive);
     }
-    let (ascription, initializer) = sole_immutable_let(test, receiver.trim())?;
+    let (ascription, initializer) = lets.get(receiver.trim())?;
     // The value is a number literal either way, so the local cannot carry
     // the owner's result under a primitive ascription.
     match ascription {
@@ -256,120 +253,125 @@ fn primitive_receiver(test: &TestSummary, receiver: &str) -> Option<&'static str
             // The literal's own kind matches the ascription, so the name
             // written there cannot be an alias of another kind of type.
             let float = matches!(primitive, "f32" | "f64");
-            (suffixed_literal(&initializer).is_none_or(|suffix| suffix == primitive)
-                && plain_number(&initializer)
-                && (initializer.contains('.') == float || suffixed_literal(&initializer).is_some()))
+            (suffixed_literal(initializer).is_none_or(|suffix| suffix == primitive)
+                && plain_number(initializer)
+                && (initializer.contains('.') == float || suffixed_literal(initializer).is_some()))
             .then_some(primitive)
         }
-        None => suffixed_literal(&initializer),
+        None => suffixed_literal(initializer),
     }
 }
 
-/// The type ascription and initializer of the one `let name [: T] = ..;` that
-/// binds `name` in the test function, when that is the only binding of the
-/// name the test can hold: immutable, by value, no `else`, no other
-/// declaration of the name in the syntax tree, a direct unattributed
-/// statement of the function body that is the name's first mention, no raw
-/// identifier or macro
-/// declaration in the test, and the name handed to no macro but a standard
-/// assertion (a macro can bind a name it is given, out of the tree's sight).
-fn sole_immutable_let(test: &TestSummary, name: &str) -> Option<(Option<String>, String)> {
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    {
-        return None;
+/// The locals of one test whose single `let name [: T] = ..;` is the only
+/// thing the name can mean anywhere in the test, each with its type
+/// ascription and initializer text. Read once per assertion.
+///
+/// The test text must be one function with nothing in it that can give a
+/// name another meaning out of the binding scan's sight: no nested item (a
+/// `use` in an inner block renames a local there; a `static`, `const` or
+/// `fn` does too), no macro call but a standard assertion (a macro can bind
+/// or import a name), no macro declaration and no raw identifier. A local
+/// then qualifies when its name is declared exactly once in the function, by
+/// an immutable, by-value, unattributed `let` without `else` that is a direct
+/// statement of the function body and the name's first mention.
+struct SoleLets(std::collections::BTreeMap<String, (Option<String>, String)>);
+
+impl SoleLets {
+    fn get(&self, name: &str) -> Option<(&Option<String>, &str)> {
+        self.0
+            .get(name)
+            .map(|(ascription, initializer)| (ascription, initializer.as_str()))
     }
-    if test.body.contains("macro_rules") || test.body.contains("r#") {
-        return None;
+
+    fn of_test(test: &TestSummary) -> Self {
+        Self(Self::read(test).unwrap_or_default())
     }
-    let parse = crate::analysis::syntax::parse_clean_source_file_memoized(&test.body)?;
-    let root = parse.tree();
-    let mut bound = root
-        .syntax()
-        .descendants()
-        .filter_map(ast::IdentPat::cast)
-        .filter(|pattern| pattern.name().is_some_and(|bound| bound.text() == name));
-    let pattern = bound.next()?;
-    if bound.next().is_some()
-        || pattern.ref_token().is_some()
-        || pattern.mut_token().is_some()
-        || pattern.pat().is_some()
-    {
-        return None;
+
+    fn read(
+        test: &TestSummary,
+    ) -> Option<std::collections::BTreeMap<String, (Option<String>, String)>> {
+        if test.body.contains("macro_rules") || test.body.contains("r#") || !test.body.is_ascii() {
+            return None;
+        }
+        let parse = crate::analysis::syntax::parse_clean_source_file_memoized(&test.body)?;
+        let root = parse.tree();
+        let mut items = 0usize;
+        for node in root.syntax().descendants() {
+            if let Some(call) = ast::MacroCall::cast(node.clone()) {
+                let standard = call.path().is_some_and(|path| {
+                    STANDARD_ASSERTIONS.contains(&path.syntax().text().to_string().as_str())
+                });
+                if !standard {
+                    return None;
+                }
+            } else if ast::Item::can_cast(node.kind()) {
+                items += 1;
+            }
+        }
+        if items != 1 {
+            return None;
+        }
+        let function = root.syntax().children().find_map(ast::Fn::cast)?;
+        let mut declared = std::collections::BTreeMap::<String, usize>::new();
+        for name in root.syntax().descendants().filter_map(ast::Name::cast) {
+            *declared.entry(name.text().to_string()).or_default() += 1;
+        }
+        let masked_body = mask_comments_and_strings(&test.body);
+        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+        // The start of the first whole-word mention of each word.
+        let mut first_mention = std::collections::BTreeMap::<&str, usize>::new();
+        let bytes = masked_body.as_bytes();
+        let mut start = 0;
+        while start < bytes.len() {
+            if !is_word(bytes[start]) {
+                start += 1;
+                continue;
+            }
+            let mut end = start;
+            while end < bytes.len() && is_word(bytes[end]) {
+                end += 1;
+            }
+            first_mention
+                .entry(&masked_body[start..end])
+                .or_insert(start);
+            start = end;
+        }
+        let mut lets = std::collections::BTreeMap::new();
+        for statement in function.body()?.statements() {
+            let ast::Stmt::LetStmt(statement) = statement else {
+                continue;
+            };
+            let Some(ast::Pat::IdentPat(pattern)) = statement.pat() else {
+                continue;
+            };
+            let Some(name) = pattern.name() else {
+                continue;
+            };
+            let name = name.text().to_string();
+            if statement.let_else().is_some()
+                || statement.attrs().next().is_some()
+                || pattern.ref_token().is_some()
+                || pattern.mut_token().is_some()
+                || pattern.pat().is_some()
+                || declared.get(&name) != Some(&1)
+                || first_mention.get(name.as_str())
+                    != Some(&usize::from(pattern.syntax().text_range().start()))
+            {
+                continue;
+            }
+            let Some(initializer) = statement.initializer() else {
+                continue;
+            };
+            lets.insert(
+                name,
+                (
+                    statement.ty().map(|ty| ty.syntax().text().to_string()),
+                    initializer.syntax().text().to_string(),
+                ),
+            );
+        }
+        Some(lets)
     }
-    let declared = root
-        .syntax()
-        .descendants()
-        .filter_map(ast::Name::cast)
-        .filter(|declared| declared.text() == name)
-        .count();
-    if declared != 1 {
-        return None;
-    }
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
-    let hands_name_to_other_macro = root
-        .syntax()
-        .descendants()
-        .filter_map(ast::MacroCall::cast)
-        .any(|call| {
-            let standard = call.path().is_some_and(|path| {
-                STANDARD_ASSERTIONS.contains(&path.syntax().text().to_string().as_str())
-            });
-            !standard
-                && call.token_tree().is_some_and(|tree| {
-                    tree.syntax()
-                        .text()
-                        .to_string()
-                        .split(|ch: char| !is_word(ch))
-                        .any(|word| word == name)
-                })
-        });
-    if hands_name_to_other_macro {
-        return None;
-    }
-    let statement = pattern.syntax().parent().and_then(ast::LetStmt::cast)?;
-    if statement.let_else().is_some() || statement.attrs().next().is_some() {
-        return None;
-    }
-    // A direct statement of a top-level function's body, and the first
-    // mention of the name in the text: every later read of the name in that
-    // function is this binding, never a global of the same name. A `let` in
-    // an inner block, a nested item or a disabled statement binds nothing
-    // the assertion can read.
-    let function = statement
-        .syntax()
-        .parent()
-        .and_then(ast::StmtList::cast)
-        .and_then(|list| list.syntax().parent())
-        .and_then(ast::BlockExpr::cast)
-        .and_then(|block| block.syntax().parent())
-        .and_then(ast::Fn::cast)?;
-    if function
-        .syntax()
-        .parent()
-        .and_then(ast::SourceFile::cast)
-        .is_none()
-    {
-        return None;
-    }
-    let masked_body = mask_comments_and_strings(&test.body);
-    let first_mention = masked_body.match_indices(name).find_map(|(at, _)| {
-        let before = masked_body[..at].chars().next_back().is_some_and(is_word);
-        let after = masked_body[at + name.len()..]
-            .chars()
-            .next()
-            .is_some_and(is_word);
-        (!before && !after).then_some(at)
-    })?;
-    if first_mention != usize::from(pattern.syntax().text_range().start()) {
-        return None;
-    }
-    Some((
-        statement.ty().map(|ty| ty.syntax().text().to_string()),
-        statement.initializer()?.syntax().text().to_string(),
-    ))
 }
 
 const STANDARD_ASSERTIONS: &[&str] = &[
@@ -479,19 +481,19 @@ fn primitive_defines_method(primitive: &str, name: &str) -> bool {
 /// or closure call, a path, a nested macro, a block) answers `false`, so an
 /// owner result reaching the number method as an argument keeps the earlier
 /// reading.
-fn assertion_reads_only_numbers(test: &TestSummary, masked: &str, name: &str) -> bool {
+fn assertion_reads_only_numbers(lets: &SoleLets, masked: &str, name: &str) -> bool {
     let text = masked.trim_start();
     let Some((macro_name, rest)) = text.split_once('!') else {
         return false;
     };
-    STANDARD_ASSERTIONS.contains(&macro_name.trim()) && reads_only_numbers(test, rest, name, true)
+    STANDARD_ASSERTIONS.contains(&macro_name.trim()) && reads_only_numbers(lets, rest, name, true)
 }
 
 /// Whether `text` holds only number literals, number locals, method calls
 /// `.name(` and punctuation. With `result_locals`, a word may also be a local
 /// bound once to an initializer of that same kind (`let got =
 /// b.wrapping_add(5);`), read one step deep and no further.
-fn reads_only_numbers(test: &TestSummary, text: &str, name: &str, result_locals: bool) -> bool {
+fn reads_only_numbers(lets: &SoleLets, text: &str, name: &str, result_locals: bool) -> bool {
     // `!=` is the one bang a number comparison spells. A non-ASCII name
     // would not split into whole words below.
     if !text.is_ascii()
@@ -514,7 +516,10 @@ fn reads_only_numbers(test: &TestSummary, text: &str, name: &str, result_locals:
             end += 1;
         }
         let word = &text[start..end];
-        let method = text[..start].trim_end().ends_with('.');
+        // `0..name(5)` is a range over a free call, not a method call.
+        let before = text[..start].trim_end();
+        let method = before.ends_with('.') && !before.ends_with("..");
+        let ranged = before.ends_with("..");
         let called = text[end..].trim_start().starts_with('(');
         let admitted = if bytes[start].is_ascii_digit() {
             // A literal, or a tuple index on one; never a call.
@@ -524,11 +529,12 @@ fn reads_only_numbers(test: &TestSummary, text: &str, name: &str, result_locals:
         } else {
             !method
                 && !called
-                && (primitive_receiver(test, word).is_some()
+                && !ranged
+                && (primitive_receiver(lets, word).is_some()
                     || (result_locals
-                        && sole_immutable_let(test, word).is_some_and(|(_, initializer)| {
-                            let initializer = mask_comments_and_strings(&initializer);
-                            reads_only_numbers(test, &initializer, name, false)
+                        && lets.get(word).is_some_and(|(_, initializer)| {
+                            let initializer = mask_comments_and_strings(initializer);
+                            reads_only_numbers(lets, &initializer, name, false)
                         })))
         };
         if !admitted {

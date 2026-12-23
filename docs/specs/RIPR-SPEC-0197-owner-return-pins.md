@@ -3948,15 +3948,16 @@ the owner when every call of that name in it is a method call on a number the
 test wrote, and the primitive defines that method itself. Three conditions
 hold together:
 
-1. The receiver is a decimal integer literal with a type suffix
+1. The receiver is a decimal literal with a type suffix
    (`5u32.wrapping_add(5)`), or a number local: a name the test function
-   binds exactly once, immutably, by an unattributed `let` that is a direct
+   declares exactly once, by an immutable, unattributed `let` that is a direct
    statement of the function body and the name's first mention in the test,
-   to a decimal number literal that is suffixed or ascribed a primitive
+   bound to a decimal number literal that is suffixed or ascribed a primitive
    number type of the literal's own kind (`let b = 5u32;`, `let b: u32 = 5;`,
-   `let x = 2.5f64;`). A test that spells a raw identifier, declares a macro,
-   or hands the name to a macro other than a standard assertion has no such
-   local. A `let` in an inner block or a nested item is not one either.
+   `let x = 2.5f64;`). A test has no number local at all when it holds a
+   nested item (a `use` in an inner block renames a local there), a macro
+   call other than a standard assertion, a macro declaration, a raw
+   identifier or non-ASCII text.
 2. The method is on a closed list of methods that every integer primitive
    (`wrapping_add`, `checked_mul`, `pow`, `count_ones`, ...) or both float
    primitives (`min`, `max`, `clamp`, `is_nan`, `is_finite`, `is_infinite`,
