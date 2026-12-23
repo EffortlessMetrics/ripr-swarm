@@ -46,15 +46,15 @@ pub(in crate::analysis) struct RecordFieldLine<'a> {
     pub(in crate::analysis) pin_admitted: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
 }
 
-/// Shared oracle provenance at the reveal admission boundary. The same
-/// execution/macro decision also gates predicate boundary pairing; it applies
-/// before token, strength, observation, or owner-pin confirmation.
 /// #20124: see [`ReturnOracleAdmission::arm_float_change`].
 pub(in crate::analysis) type ArmFloatAdmission<'a> = (
     &'a super::ArmFloatChange,
     &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
 );
 
+/// Shared oracle provenance at the reveal admission boundary. The same
+/// execution/macro decision also gates predicate boundary pairing; it applies
+/// before token, strength, observation, or owner-pin confirmation.
 pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// #9766: the trait double demonstrably retains this call's argument in
     /// the exact subsequently asserted field. It grants neither reach nor strength.

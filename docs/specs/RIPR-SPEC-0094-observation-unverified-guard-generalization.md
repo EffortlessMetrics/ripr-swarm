@@ -753,7 +753,8 @@ guard in both versions, and only literals, paths and negated literals in
 the match, so no call or operator can reach the owner again through
 another arm). The owner file, and every line the diff removes from it,
 holds only attributes that rewrite no function body (`inline`, `must_use`,
-lint levels, docs, `derive`, `cfg`, `test`), since an attribute macro on the
+lint levels, docs, `derive`, `cfg`, `test` and the other built-in
+attributes listed in `attributes_inert`), since an attribute macro on the
 owner, its `impl` block or an enclosing inline module may rewrite the
 result. Then an `assert_eq!` of the bare
 owner call against a float literal equal, at the owner's width, to neither

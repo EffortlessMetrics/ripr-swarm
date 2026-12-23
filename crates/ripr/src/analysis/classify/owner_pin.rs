@@ -6333,10 +6333,6 @@ impl OwnerReturnPin {
         self
     }
 
-    /// #14387: bind a guard-return pin to the diff's real old owner. The
-    /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
-    /// one-line tail `if` when its condition changed beside the arm. Every
-    /// other gate passes through unchanged.
     /// #20124 review: the one-exit float tail holds only for the diff's
     /// strict sole change of the owner (see
     /// [`float_tail::FloatTailChange::holds_for_sole_change`]).
@@ -6351,6 +6347,10 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #14387: bind a guard-return pin to the diff's real old owner. The
+    /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
+    /// one-line tail `if` when its condition changed beside the arm. Every
+    /// other gate passes through unchanged.
     pub(in crate::analysis) fn with_closed_guard_old_owner(
         mut self,
         sole_change: Option<&str>,
