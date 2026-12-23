@@ -192,15 +192,62 @@ trusted: an owner whose body returns a non-number despite it (an `any`
 cast, an implicitly `any` value such as `JSON.parse(s).count`) is out
 of scope, as it is for every other TypeScript type ripr reads.
 
-Known limit: `==` still equals a value of another type that converts to
-the literal: a number's own numeric string (`20 == "20"`), a BigInt
-(`20n == 20`), a one-element array (`["bronze"] == "bronze"`) or a
-wrapper object whose `valueOf` or `toString` returns it, and the same
-for each `deepEqual` leaf (`{ count: "3" }` against `{ count: 3 }`). Each
-needs a mutant that changes the result's type while keeping its printed
-value. Runners that strip types without checking them (Vitest, esbuild,
-ts-jest `isolatedModules`) do not refuse such a mutant, so rule 2 accepts
-this residual false credit as rare rather than impossible.
+Amended 2026-12-09 (#17991, type-changing edit): `==` still equals a
+value of another type that converts to the literal: a number's own
+numeric string (`"8080" == 8080`), a BigInt (`20n == 20`), a one-element
+array (`["ann"] == "ann"`) or a wrapper object whose `valueOf` or
+`toString` returns it, and the same for each `deepEqual` leaf
+(`{ count: "3" }` against `{ count: 3 }`). An edit that changes the
+result's type and keeps its printed value (a dropped `parseInt` or
+`Number`, `names[0]` rewritten as `names.slice(0, 1)`, a value wrapped in
+`String(...)`) leaves such an assertion passing, and a JavaScript file
+has no type checker to refuse it. So the `exact_value` / strong reading
+above holds for one changed line only when static evidence shows the
+edit keeps the value's type:
+
+- the owner is a function or arrow whose own source declares a return
+  type that is exactly the literal's type (`number` for a number literal,
+  `string` for a string or template literal), and the assertion observes
+  the whole result of one owner call through a binding the test file
+  imports from the owner's module (the typed-owner conditions above); an
+  object or array literal under `deepEqual` never qualifies this way; or
+- the change replaces lines one for one, and the old and new changed
+  lines are the same code apart from the text inside string literals
+  (`"ann"` against `"bob"`), apart from number literals (`q * 3` against
+  `q * 4`; not a `BigInt` literal), or apart from one operator among `-`, `*`, `/`, `%`, `**` swapped for
+  another of them, or one comparison operator among `<`, `<=`, `>`, `>=`,
+  `==`, `!=`, `===`, `!==` swapped for another of them. `+` does not
+  qualify: it also concatenates strings. A number or a quoted literal
+  alone between `[` and `]` or as the sole numeric argument to `.at(..)`
+  (including `?.at(..)`) does not qualify either: it selects another
+  element or property, whose type the line does not show; or
+- the change replaces lines one for one, the old and new changed lines
+  are each one whole `key: value,` property, `return value;` statement or
+  `const name = value;` binding with the same key or name, and each value
+  is a string whatever its operands hold: one template literal, or a `+`
+  chain in which a string or template literal is an operand
+  (`"items: " + count` against `` `items: ${count}` ``). Every operand of
+  the chain is a literal or names, member reads, numbers and bracketed
+  groups; a ternary, `||`, `??`, a comparison or any other operator
+  outside a group does not qualify; or
+- the literal is a number and the observed expression ends in `.length`,
+  `.size`, `.callCount()` or `.callCount`, a count that is a number
+  whatever the edit does.
+
+For any other edit, including an added line with no old counterpart and
+a hunk that does not replace lines one for one, the
+assertion reads `relational_check` / weak for that change, and the
+finding says that the loose comparison does not show the value's type.
+`strictEqual` and `deepStrictEqual` are not affected.
+
+Known limit: the second condition reads the changed line only. A number
+or string literal passed to a call that returns another type for another
+argument, or a changed comparison that selects a branch returning the
+same printed value in another type, keeps the exact reading. In the other
+direction, an edit outside the listed forms that does keep the type
+(`q * 3` against `q * q`) reads weak in a file with no declared return
+type. A prototype change under legacy `deepEqual` is not read by this
+rule either.
 
 **Rule 3. A literal inline snapshot pins the value.**
 `toMatchInlineSnapshot` with exactly one argument, a string literal or an
@@ -257,11 +304,35 @@ payload reads `mock_expectation` / strong when all of these hold:
   literal and no non-ASCII character;
 - the test file's top level is imports that each bind a name (no empty
   `{}` and no `type` clause), each from the owner's module,
-  `@jest/globals` or `vitest`, and then exactly one `test(...)` or
-  `it(...)` call (amended 2026-10-17: a hook, an earlier test, a
-  top-level statement or another module's top level runs before the test
-  body and can leave a mock with calls on `o.m`, and `spyOn` on a method
-  that is already a mock returns that mock with those calls);
+  `@jest/globals` or `vitest`, and then one or more `test(...)` or
+  `it(...)` calls (amended 2026-10-17: a hook, a top-level statement or
+  another module's top level runs before the test body and can leave a
+  mock with calls on `o.m`, and `spyOn` on a method that is already a
+  mock returns that mock with those calls). Amended 2026-12-12 (#19430):
+  only the test holding `spyOn` may name `o`, any namespace or default
+  import, or any binding imported from outside the owner's module and
+  the test framework; every other test may name the owner's other
+  exports, but not `import`, `module`, `exports`, `arguments`,
+  `globalThis`, `global`, `window`, `self`, `process`, `Reflect` or
+  `Function`, nor spell `prototype`, `__proto__`, `constructor`,
+  `defineProperty`, `setPrototypeOf`, `getPrototypeOf`,
+  `getOwnPropertyDescriptor(s)` or `extend` even as a member, nor hold a
+  spread (`...`) or a computed member key holding a string or template
+  (`x["k"]`, `x[("k")]`; an array literal such as `["a"]` is fine), nor
+  a non-ASCII character in code; it
+  uses `jest`, `vi` and every other framework import (renamed or
+  namespace ones included) only as `x.fn(`, and `expect` and imported
+  `test` and `it` only as calls (each other route loads a live module instance
+  without naming `o`, or replaces what the spy or its matcher reads:
+  `vi.importActual`, `v["importActual"]` through `vi as v`,
+  `module.children`, the CommonJS wrapper's `arguments[1]`,
+  `expect.extend`, a builtin prototype patch); the file
+  also has no `importActual`, `importMock`, `requireMock`, `setMock` or
+  `createMockFromModule`. Owner-module code names `o` only in the
+  owner's call, so a test that cannot name `o` cannot make `o.m` a mock
+  with calls, whichever order the tests run in. Before this amendment
+  one unrelated sibling test (`expect(1 + 1).toBe(2)`) withheld the
+  credit, though real test files nearly always hold several tests;
 - the test file spells `spyOn` exactly once (comments included) and has
   no `\u` escape, dynamic `import(`, `each`, `concurrent`, `retryTimes`,
   `mock`, `doMock`, `unstable_mockModule`, `resetModules`,
@@ -275,13 +346,17 @@ could come from elsewhere: the owner makes no other call, the test makes
 no call but the spy, the one owner call and its assertion, and with no
 word but those the test runs no helper, getter, constructor or `await`
 (which would let other queued work run) between installing the spy and
-asserting. One test after the imports, one `spyOn` in the file and no
-repeated test (`each`, `concurrent`, `retryTimes`) means no earlier code
+asserting. Tests after the imports that cannot reach `o`, one
+`spyOn` in the file and no repeated test (`each`, `concurrent`, `retryTimes`) means no earlier code
 left calls on the spy. Known limit: code ripr does not read, a Jest `automock` or
 `restoreMocks` setting, a Jest
 `setupFiles` / `setupFilesAfterEnv` module or a Vitest run with
 `isolate: false` whose earlier file left `o.m` a mock with calls, can
-still satisfy the assertion.
+still satisfy the assertion. The sibling-test words above close the
+in-file routes ripr can read; deliberately obscured global patching in
+a sibling test (a builtin reached through a key held in a variable,
+`x[k]`, or a builtin static reassigned, `Object.is = ...`) is out of
+scope, as it is for every static rule.
 No module mock, reset or isolation means the test's `o` and the owner's
 `o` are one object. A spy that keeps the method's implementation records
 the call either way. A different spied method, a spy on an object
@@ -332,6 +407,16 @@ and the rejected alternative. Recorded on #6654.
    `deepEqual` weak, which reads the most common Node assertion style as
    unable to pin `"silver"`. Rejected: treat legacy `equal` as strict,
    which credits `assert.equal(isEmpty(x), 0)` against a boolean.
+   Amended 2026-12-09 (#17991): the exact reading holds only for a
+   change shown to keep the value's type (a declared return type that is
+   the literal's type, or a changed line that differs only inside string
+   literals, in number literals or in one arithmetic or comparison
+   operator). Rejected: keep
+   the exact reading for every edit, which credits
+   `assert.equal(port(env), 8080)` when the edit drops `parseInt` and the
+   test passes on both versions. Rejected: read every loose literal weak
+   again, which undoes the rule for the arithmetic edits it was adopted
+   for.
 3. **Inline snapshots (rule 3; amends RIPR-SPEC-0243 decision 1 for the
    inline form).** Adopted: strong for a literal inline snapshot only.
    Rejected: strong for every snapshot, which also credits a committed
@@ -615,7 +700,9 @@ gap.
     mailer }` from it and runs `const send = jest.spyOn(mailer, "send");
     announceMail(7); expect(send).toHaveBeenCalledWith("order 7");`:
     `mock_expectation` / strong, `exposed`, with `vi.spyOn`, `it`, a
-    renamed import, or imports from `@jest/globals`. The same stays
+    renamed import, imports from `@jest/globals`, or other tests in the
+    file that name no `mailer` (an unrelated `expect(1 + 1).toBe(2)`
+    test, an earlier `announceMail(1)` test). The same stays
     `weakly_exposed` with any of these in the owner: a second call
     (`log(id)`, `id.toFixed(0)`), a second mention of `mailer`, a read
     of another module binding (`void config.suffix`), a parameter
@@ -633,7 +720,14 @@ gap.
     or `mailer` imported from another module; or in the file: a second
     or commented `spyOn`, a `\u` escape, a dynamic `import(`,
     `test.each`, `test.concurrent`, `jest.mock(...)` or
-    `jest.retryTimes(...)`, a hook (`beforeEach`), an earlier test, a
+    `jest.retryTimes(...)`, a hook (`beforeEach`), another test that
+    names `mailer` (a `mailer.send = jest.fn()` write, a
+    `mockRestore()`, a later `mailer.send("x")`, inside a template
+    included), a namespace or default import of the module, or a
+    framework or wrapper route to the module (`vi.importActual(...)`,
+    `v["importActual"]` through `vi as v`, `module.children`,
+    `arguments[1]`, `const m = jest`), an `expect.extend(...)` or a
+    builtin prototype patch, a
     `describe` wrapper, a top-level statement, a side-effect, empty or
     `type` import, or an import from any other module.
 
@@ -647,6 +741,11 @@ gap.
 
 ## Test Mapping
 
+- `crates/ripr/tests/javascript_loose_literal_type_change.rs` and the
+  fixtures `javascript_loose_equal_type_changing_edit`,
+  `javascript_strict_equal_type_changing_edit` and
+  `javascript_loose_equal_number_edit` pin the 2026-12-09 type-change
+  amendment of rule 2 (#17991).
 - `crates/ripr/src/analysis/language/typescript/tests/literal_matcher_tests.rs`
   pins examples 1 to 9 at the rule level;
   `mock_payload_on_a_test_file_factory_mock_is_credited` pins the amended
@@ -691,6 +790,10 @@ gap.
 
 ## Implementation Mapping
 
+- `crates/ripr/src/analysis/language/typescript/loose_literal_guard.rs`:
+  `ts_loose_literal_demotions` and `ts_edit_keeps_value_types` (rule 2,
+  amended 2026-12-09 for #17991), reading the `loose_literal_pin` mark that
+  `oracle.rs::assert_call_assertion` sets where rule 2 fires.
 - `crates/ripr/src/analysis/language/typescript/mock_payload_guard.rs`:
   `MockCallFacts` (rule 1); `credits_with_factories`,
   `factory_call_is_initializer` and `keys_mock_once` (decision 8),

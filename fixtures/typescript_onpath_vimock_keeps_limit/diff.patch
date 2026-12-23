@@ -1,0 +1,9 @@
+diff --git a/src/filter.ts b/src/filter.ts
+--- a/src/filter.ts
++++ b/src/filter.ts
+@@ -1,4 +1,4 @@
+ import { normalize } from "./kinds";
+ function isRemote(kind: string): boolean {
+-  return kind === "remote";
++  return kind === "hybrid";
+ }

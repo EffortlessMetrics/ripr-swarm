@@ -24,6 +24,8 @@ Linked issues:
 - #7418 (evaluate a same-module call term)
 - #9515 (TypeScript grid false verdicts: property-test rows)
 - #9437 (false-exposed TypeScript rows: rounding-function swap)
+- #18872 (a non-zero term whose sum never reaches the returned value)
+- #18938 (symbol-keyed property read through `structuredClone`)
 - #17784 (string concatenation read as a numeric term)
 
 Linked PRs:
@@ -92,6 +94,30 @@ reads `weakly_exposed`, discrimination `weak`, and its missing line names
 the term and asks for an input that makes it non-zero. The discriminate
 summary then says a change-specific rule withdrew the credit and repeats
 that line, as it does after RIPR-SPEC-0246 rule 1.
+
+**Early-exit clause (#18186).** A call witnesses the term only when it
+reaches the changed line. Every `return` or `throw` that precedes the changed
+line in the owner body is read as an exit with its enclosing conditions
+(`if (c) return ...;`, `if (c) { return ...; }`, a braceless head on the line
+above, an enclosing block, a `switch` case). The call counts only when, for
+its literal arguments, some condition of every such exit is provably
+unmet (the RIPR-SPEC-0263 / #8569 guard evaluator, which reads stable
+parameters and literals). An exit that is provably or possibly taken, an
+unreadable condition, an exit with no condition (a loop body, dead code), two
+exits on one line, an `else` chain, non-ASCII owner text that holds an
+exit, or a changed line that cannot be located exactly, withdraws that
+call's credit. When every call that folds the term non-zero is withdrawn the
+finding reads `weakly_exposed` and its missing line says the calls may leave
+through a `return` or `throw` before the changed line. CRLF line ends
+are read as LF. A `x.exit(` / `x.abort(` call (`process.exit`, `Deno.exit`)
+is an exit like `return`. A `break` or `continue` (labeled or not) before the
+changed line, and a call to `assert(`, `invariant(` or `expect(` (also
+`assert.ok(`), may leave the owner or the enclosing block, so each withdraws
+the call's credit without a guard reading. A callee that throws for another
+reason (`validate(n)`, any helper) is not seen: an accepted limitation of this
+static reader. The clause sits on the
+fold's per-call loop, so any later extension of the fold to other term kinds
+(a string term) inherits it.
 
 The fold binds:
 
@@ -220,11 +246,13 @@ test may not need.
 
 ### Known limits
 
-- A non-zero fold is necessary, not sufficient. The fold does not ask
-  whether the tested call reaches the changed line (`if (a > 10) return
-  a + t;` tested with `f(1, 5)`) or whether the surrounding expression
-  still lets the term move the result (`c ? a : b + t`, `a ?? b + t`).
-  Those shapes keep the pre-rule credit.
+- A non-zero fold is necessary, not sufficient. Since #18872 a non-zero
+  fold keeps the credit only where the changed sum is the value every call
+  returns (see "Amendment 2026-12-10: the sum must reach the returned
+  value"). The fold still does not ask whether a non-literal operand
+  changes the result some other way. An earlier `return`, `throw`,
+  `x.exit(` or assertion call the tested call may take is read (the
+  early-exit clause of rule 1).
 - Method shorthand and accessors in an object or class literal inside
   the owner body (`{ add(fee) { ... } }`) are not read as nested
   functions, and a declarator scan stops at its first `=`, so a nested
@@ -250,6 +278,67 @@ test may not need.
   identity (`"n=" + 0` differs from `"n="`). Dropping `+ name` from
   `greeting + name` therefore reads `weakly_exposed` even when the test
   pins `"Hi Bob"`. That costs a false gap, never false credit.
+
+## Amendment 2026-12-10: the sum must reach the returned value
+
+The over-credit audit (#18849, #18872) found rule 1 crediting a non-zero
+term that never moves the asserted value. `const unused = a + b;` becoming
+`const unused = a + b + b;`, tested with `expect(wrap(1, 5)).toBe(6)`,
+folds `b` to `5`, yet the returned `a + b` is unchanged and the test passes
+on both versions.
+
+A non-zero fold now keeps the credit only when all of these hold:
+
+- The changed line is the whole expression the owner returns: a
+  `return <expression>;` line (or the multi-line `return` rule 18 shares),
+  the body of an expression-bodied arrow, or the lone `return` of a
+  one-line owner `function f(a) { return <expression>; }`.
+- That `return` runs for every call: nothing before it in the owner can
+  branch or return early, and the owner is neither `async` nor a
+  generator (`changed_return_runs_unconditionally`).
+- The added or dropped span sits where nothing folds the sum away: every
+  bracket around it is a grouping `( )`, an array element `[ ]` or an
+  object property value `{ k: ... }` with no call, member, index or
+  optional chain applied to it, and beside the sum at every level there is
+  no operator that binds looser than `+` (comparison, logical, `??`,
+  conditional, bitwise, assignment, arrow, comma, `in`, `instanceof`,
+  `typeof`). Outer levels also may not scale the group with `*`, `/` or
+  `%`. A span inside a string or template literal is never credited.
+
+The same holds for a term witnessed by the string amendment (#17784): the
+audit's string cases (`wrap('a', '*')` with the dead store, the untaken
+branch and `(str + ch + ch).trim().slice(0, 1)`) are not credited.
+
+Otherwise the finding reads `weakly_exposed` with the missing line "The
+change to `wrap` only adds or drops the additive term `b`, which is not
+shown to reach the asserted value: ...". The amendment only withdraws
+credit.
+
+Acceptance examples (tested with `wrap(1, 5)`):
+
+- `const unused = a + b + b;` with `return a + b;` unchanged:
+  `weakly_exposed` (fixture `javascript_dropped_term_dead_store_control`).
+- `return a + b + b;` inside `if (a > 3) { ... }`: not credited. The
+  unentered-guard reader reads it first as `reachable_unrevealed`, because
+  no test call enters `a > 3`; this gate would otherwise leave it
+  `weakly_exposed`.
+- `return Math.sign(a + b + b);` and `(s + c + c).trim().slice(0, 1)`:
+  `weakly_exposed`.
+- `return a + b + b;`, `return 2 + (a + b + b);`,
+  `return { v: a + b + b };` and the arrow `(a, b) => a + b + b`:
+  `exposed`.
+
+Known limits:
+
+- A sum stored in a local and then returned unchanged
+  (`const t = a + b + b; return t;`) reads `weakly_exposed`; the local is
+  not followed to the `return`. That costs a missed credit, never a false
+  one.
+- A `return` after an early `if` that the tested call does not take, or
+  inside a branch it does take, reads `weakly_exposed`: the path condition
+  is not evaluated.
+- `2 * (a + b + b)` reads `weakly_exposed` even though a non-zero factor
+  keeps the change visible.
 
 ## Amendment 2026-10-22: rules 2 and 3
 
@@ -313,6 +402,130 @@ Known limits of rules 2 and 3:
   locals (`const a = f(t); const b = f(a); ...`) or a destructured binding
   keeps the credit.
 
+## Amendment 2026-12-10: rule 5
+
+**Rule 5. A symbol-keyed property cannot be seen through `structuredClone`
+(#18938).** `structuredClone` copies string-keyed properties only, so an
+assertion on `structuredClone(parseURL(input))` cannot notice an edit to a
+property keyed by a `Symbol`. On a `return_value` or `field_construction`
+probe, an `exposed` result reads `weakly_exposed` when all of these hold:
+
+- the changed line and the old line are each exactly one `[key]: <value>,`
+  property, `key` the same plain identifier, and each value a plain
+  expression: names and literals joined only by `!`, `===`, `!==`, `&&`,
+  `||`, `typeof`, `void` and `? :`, with no call, member access, index,
+  object, array, template, spread, comma, assignment, update, arrow, `??`,
+  `await`, `yield`, `new`, `delete`, `in` or `instanceof`, and no arithmetic,
+  bitwise, relational or loose-equality operator (`+input` throws on a
+  `bigint`; `a < b` and `a == b` run an operand's `valueOf`). Such a value
+  cannot run other code, coerce an operand or throw, so the
+  clone hides everything the edit changes; a second property on the line
+  (`[key]: a, host: b,`) is refused with the rest;
+- the owner's source mentions `key` only as such a computed property key, so
+  no read, parameter, local binding or alias exists in the owner, and every
+  mention sits inside the returned literal (an array-pattern parameter
+  `[key]: T[]` is spelled like a computed key and shadows the symbol);
+- the owner's source holds no `this` word and no `get` or `set` word outside a
+  member access, because `structuredClone` evaluates a string-keyed getter and
+  copies its value, and a getter can read the symbol-keyed property through
+  `this` without spelling `key` (an alias declared outside the owner, or the
+  object's listed symbol keys);
+- every name the old and the new value read is bound in the owner before the
+  property by a `const`, `let` or `var` statement at the top level of the
+  owner's body: one name directly before the `=`, or a destructuring pattern
+  that opens directly after the keyword and names it before the first `=`. A
+  parameter, a second declarator and an annotated declaration are not read.
+  Reading any other name can throw (an undeclared name, a binding declared
+  later, a global with a throwing getter), and every assertion on the owner
+  sees a throw;
+- the owner's module does not name `structuredClone`, `globalThis`, `global`,
+  `self` or `window`, and holds no backslash (an identifier escape can spell
+  any of them), outside strings and comments, and does not spell
+  `structuredClone` or `stubGlobal` anywhere, a string included;
+- that property sits directly in the object literal of a `return {` that is at
+  the owner function's top level, not nested in a block, call or inner object,
+  and the literal's closing brace ends the return statement and is followed
+  only by the owner's closing brace (`}[alias]` returns a member, not the
+  object);
+- every statement at the top level of the owner's module is a declaration that
+  runs no code when the module loads: a named import, a `function`, an
+  `interface`, a one-line `type` alias, or a `const` whose initializer is a
+  string, number, `true`, `false`, `null`, regular expression, `Symbol(...)` or
+  `Symbol.for(...)`. An assignment, call, loop, `class`, `enum`, computed
+  `const` initializer, namespace or side-effect import or re-export at module
+  level refuses, because such code can patch `Symbol.for`, the copy function
+  or the module's own exports before any test runs;
+- the owner's module names the owner only directly before a `(` (its function
+  declaration or a call) or directly after `const`, so no alias, assignment,
+  destructuring target or re-export can make the exported name stand for a
+  wrapper, never spells the owner's name as a whole quoted string, and does
+  not name `exports`, `module`, `require`, `Reflect` or `defineProperty`
+  (each can replace the export through the module's export object under a
+  CommonJS transform);
+- the owner's module declares `key` exactly once, at column zero, as `const key
+  = Symbol(...)` or `Symbol.for(...)`, that call being the whole initializer
+  (`Symbol.for("a").toString()` is a string key) and its argument one string
+  literal or nothing (any other argument is code that runs when the module
+  loads), with no import or other
+  binding of `key` and no other mention of `Symbol` in the module (a
+  declaration, an import on any line, an assignment);
+- every oracle-bearing related test calls the owner directly or through an
+  import, and every assertion naming the owner observes it as
+  `structuredClone(<whole owner call>)`, with every owner call in the test body
+  inside such an assertion, `structuredClone` neither imported nor declared
+  in the test, the owner imported under one spelling only (`import {
+  parse, parse as direct }` refuses), and no other assertion in the test: an
+  assertion on another callee could reach the owner under a name re-exported
+  from another file. The test body's count of `expect` words and `assert...`
+  words must equal the accounted assertions, so an assertion inside a nested
+  callback refuses as well;
+- every mention of the owner anywhere in the test file, outside its one-line
+  static imports, is one of those accounted assertions: a file-level
+  `const r = parse(x)`, an alias (`const p = parse`), `m.parse`, a dynamic
+  `import(...)` or a destructured `require` refuses, since another test could
+  then assert the uncloned result without naming the owner in its own body;
+- the test file reaches module exports only through static named imports:
+  every `import` word opens a named clause (`import {` or `import type {`),
+  so a namespace, default or side-effect import, a dynamic `import(...)` and
+  `import.meta` refuse, as do a `default` member, `require`, `importActual`,
+  `requireActual` and `Reflect`, since each can call the owner under a spelling the count above
+  cannot see (`m["parse"]`, a re-exported default);
+- the test file registers no `beforeEach`, `afterEach`, `beforeAll` or
+  `afterAll` hook and names no snapshot matcher: a hook can assert on the
+  owner outside the test bodies, and a snapshot prints symbol keys;
+- the test file's source spells `structuredClone` only as the callee of a
+  plain call: a file-level declaration, an assignment, a parameter, a member
+  such as `globalThis.structuredClone`, or the name inside a string or
+  comment (`vi.stubGlobal("structuredClone", ...)`) refuses, since any of
+  them can stand for a copy that keeps symbol keys;
+- the test file's source does not name `key` and does not list symbol keys
+  (`getOwnPropertySymbols`, `ownKeys`), so no setup hook or file-level code
+  reads the property outside the test bodies.
+
+Known limits, disclosed rather than read: an owner call built from a string
+(`eval`); an assertion on the owner made by a helper or setup file other than
+the test file; a file-level value computed through a named import that another
+module re-exports under a different name (`export { parse as direct }`, then
+`const r = direct(x)` outside every test) and asserted by a test that never
+calls the owner; a test in another file that reaches the owner through a
+spelling the related-test relation does not resolve (`m["parse"]`), which is
+not a related test at all; a `Symbol` global replaced through a quoted name
+(`globalThis["Symbol"] = ...`) or by a module imported for its side effects; a
+replacement of `structuredClone` installed outside the test file (a setup file
+or a module the owner's module imports) or through a computed name
+(`globalThis["structured" + "Clone"]`); and another function that reads
+`result[key]` and is tested through its own entry (a `peek(x)` that returns
+`parse(x)[key]`, asserted in a test that never calls `parse`). That test is not
+a related test of the changed owner, so the finding speaks only of the related
+assertions on the owner. The finding's next step names the clone and the key
+instead of asking for an input that flips a branch.
+
+Any other shape keeps the credit: a string or expression key, a property that
+continues on another line, one direct assertion on the owner among the clones
+(the direct assertion can see the symbol key), a result bound to a local first,
+or a key the reader cannot show to be a module `Symbol`. The rule only moves
+`exposed` to `weakly_exposed`; it adds no credit.
+
 ## Required Evidence
 
 - The rule only moves `exposed` to `weakly_exposed`.
@@ -371,9 +584,26 @@ Known limits of rules 2 and 3:
     the only test is `expect(normalize(normalize(t))).toEqual(normalize(t))`:
     `weakly_exposed` (rule 3). Adding
     `expect(normalize(" a ")).toBe("a")`: `exposed`.
+14. `return { host, [tag]: !protocol, }` becomes `[tag]: protocol,` with
+    `const tag = Symbol.for("x")` in the module, and the only test is
+    `expect(structuredClone(parse(i))).toEqual(out)`: `weakly_exposed`
+    (rule 5). Asserting `expect(parse(i)).toEqual({ ..., [tag]: true })`
+    directly, or editing a string-keyed field, keeps `exposed`.
+
+15. `process.exit(1);` with no guard, or `assert(n !== 5);`, precedes
+    `return x + n;`, which becomes `return x + n + n;`, and the only test
+    is `expect(wrap(1, 5)).toBe(1)` (or `wrap(1, 2)` for the assertion):
+    `weakly_exposed` naming the earlier exit; before the early-exit clause
+    both read `exposed`. With `const seen = [x].map(String);` in place of
+    the exit: `exposed`. A guarded exit the call takes
+    (`if (n === 5) { return x; }` with `wrap(1, 5)`) already reads
+    `reachable_unrevealed` (#18280), and one the call passes reads
+    `weakly_exposed` under the #18872 reach amendment.
 
 ## Test Mapping
 
+- `crates/ripr/tests/typescript_added_term_early_exit.rs` pins example 15
+  and the early-exit clause through `ripr check`.
 - `crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs`
   pins rule 2: whole inputs, a discriminating fractional input, fractional
   inputs both functions round alike, negative directions and unreadable
@@ -383,6 +613,9 @@ Known limits of rules 2 and 3:
   `shipping(subtotal)` call term.
 - `crates/ripr/src/analysis/language/typescript/tests/value_hiding_tests.rs`
   pins examples 11 to 13.
+- `crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard_tests.rs`
+  pins the rule 5 readers; fixtures `typescript_symbol_key_structured_clone`
+  and `typescript_symbol_key_direct_assertion` pin example 14 and its control.
 - `fixtures/typescript-verdict-corpus` pins example 1 itself:
   `ts-nodetest-quote-shipping-term` reads `gap`; `ts-grid-arithmetic-property`
   and `ts-grid-returns-property` pin rules 2 and 3.
@@ -391,8 +624,13 @@ Known limits of rules 2 and 3:
 
 - `crates/ripr/src/analysis/language/typescript/dropped_term_guard.rs`:
   `ts_dropped_additive_term`, `ts_parameter_is_stable`.
+- `crates/ripr/src/analysis/language/typescript/dropped_term_reach.rs`:
+  `ts_term_span_reaches_value`, `ts_one_line_returned_expression`; called
+  from `ts_dropped_term_reaches_result` in `classifier.rs` (#18872).
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `ts_apply_post_ladder_rules`, `ts_dropped_term_witness`.
+- `crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs`:
+  `early_exits_before`, `call_may_exit_early` (early-exit clause).
 - `crates/ripr/src/analysis/language/typescript/value_hiding_guard.rs`:
   `ts_neutral_operand_change`.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
@@ -401,6 +639,10 @@ Known limits of rules 2 and 3:
   `dynamic_argument_text` fills `TypeScriptAssertion::dynamic_expected_text`.
 - `crates/ripr/src/analysis/language/typescript/rounding_mode_guard.rs`:
   `ts_rounding_swap`, `ts_rounding_witness` (rule 2).
+- `crates/ripr/src/analysis/language/typescript/symbol_key_clone_guard.rs`:
+  `ts_symbol_key_property`, `ts_module_symbol_const`,
+  `ts_owner_returns_symbol_key`; `classifier.rs`: `ts_clone_hides_symbol_key`
+  (rule 5).
 - `crates/ripr/src/analysis/language/typescript/mock_payload_guard.rs`:
   `masked_owner_body`, shared with RIPR-SPEC-0247 rule 1.
 

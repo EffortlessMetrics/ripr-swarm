@@ -208,6 +208,14 @@ required result.
   the updated branch, then rerun before labeling. Repeat after a rebase. The
   hosted PR and queue jobs still run the full honesty gate on their own trees.
 - Apply lane-selecting labels such as `full-ci` before `merge-ready`.
+- If `Admit PR Candidate` refuses a `merge-ready` request, the routed workflow
+  automatically removes the `merge-ready` label from that PR and posts the
+  first refusal line as a comment (at most one comment per distinct refusal,
+  keyed by head and refusal text). A refused PR therefore cannot keep
+  re-requesting qualification on the same refusal. Fix the named refusal,
+  then re-apply `merge-ready` for a fresh request. The automatic strip only
+  removes that one label; it never adds labels, closes or drafts the PR, and
+  does not enqueue it or change queue settings.
 - A push after a request needs affected review/proof refreshed. Inspect current
   request and run state before any new request, using the shared handoff. Preserve
   a current-subject in-flight run; reapplying the label cancels it.
@@ -257,8 +265,15 @@ gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-test
 ```
 
 `packages` is a space-separated list of workspace packages (default `ripr`), and
-`filter` is a nextest filterset (default `all()`). A filter that matches no test
-fails rather than passing. Read the run with
+`filter` is a nextest filterset (default `all()`). The run has two jobs: `lib`
+builds only the library unit tests and runs the filter's `kind(lib)` tests, and
+`other` builds every target and runs the rest. One job for both stopped fitting
+its time limit (#19693). When a filter can match on one side only, add
+`-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
+the `lib` job skips a named package that has no library target, such as
+`xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
+in any job fails the `Focused tests result` job rather than passing, and that
+job is the one verdict to cite. Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
 `head_sha` is the head you will enqueue. The branch must contain the workflow
 file, so a branch cut before it landed merges main first. This run is
@@ -381,6 +396,19 @@ exact reviewed head immediately before issuing it:
    in the queue ahead and changes `crates/ripr/src/output` (#16468 on November
    28, 2026) is not on `main` yet, and the group composes it under yours: when
    one is queued, wait for it to land and compare again.
+
+   A wording PR avoids this for everyone else by adding an entry to the golden
+   wording migration table (`xtask/src/reports/fixtures/wording_migrations.rs`,
+   #19434) in the same commit as the wording change. `goldens check` then
+   accepts a human golden that still carries the entry's exact old text when
+   replacing it with the new text reproduces the output, so queued fixture PRs
+   with the old wording keep passing in either landing order. JSON surfaces
+   never migrate. A later sweep PR re-blesses the remaining old-wording goldens
+   and deletes the entry. When the old line holds a per-fixture path, or one
+   old line becomes one of several new lines, add a line rule instead
+   (`LINE_MIGRATIONS`, #17605): an old prefix, one path token with no
+   whitespace or backtick, an old suffix, and the list of accepted new spans.
+   It is checked line by line, and every other line must still match.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
@@ -779,6 +807,57 @@ ref) to the same identities before it records anything: `G`'s parents must be
 the base tip then `H`, `B` must be in that base tip, `S` must be in `H`, and `S`
 must not already be in that base tip. A moved head, a base that already carries
 `S`, or any unreadable ancestry fails the job.
+
+The continuity witness (`history_sync_live.py`), read at admission and again
+before the terminal result, binds the admitted base, not the live tip. With
+`B0` the base this request carried, the live PR must still name head `H`, base
+`B0` and merge commit `G`; `G`'s parents must be exactly `[B0, H]`; and `B0`
+must be live `main` or an ancestor of it. `main` landing other work during the
+hosted run therefore does not refuse the run, because the tested tree is still
+`B0` merged with `H`. A `main` that no longer contains `B0` (rewritten,
+diverged, or unreadable), a moved head, or a recomposed merge commit refuses.
+What the result then proves is that exact composition: commits that landed on
+`main` after `B0` are not in the hosted-tested tree. The landing step binds the
+qualified `H`. The relaxation covers a clean move only. The Rust gates still
+refuse a moved `main` that conflicts with `H` ("Base moved and now conflicts",
+in `Prepare fresh base merge for goldens` and `Base still merges cleanly`),
+with no history-sync exemption, and GitHub refuses a conflicting merge at
+landing. The goldens gate also runs on `H` merged with the `main` it reads at
+that step. Apart from that, the hosted run does not re-test a clean textual
+merge with later landings.
+
+That gap is bounded before landing, not by the hosted run. With `M` the live
+`main` commit and both commits fetched, the operator runs:
+
+```bash
+python3 .github/actions/pr-candidate-admission/history_sync_landing.py --main <M> --head <H>
+```
+
+It builds the merge `[M, H]` in a scratch worktree, moving no ref, and runs
+`cargo check --workspace --all-targets`, `cargo xtask goldens check` and
+`cargo xtask check-architecture` there. A conflict, an unread commit or any
+failed gate refuses, and nothing may land. A pass names the exact `M` it
+judged. The check takes longer than the interval between landings on a busy
+`main`, so the read made immediately before the merge is the guard:
+
+```bash
+python3 .github/actions/pr-candidate-admission/history_sync_landing.py guard --main <M> --head <H>
+```
+
+It fetches live `main` and passes when that is still `M`, or when `M` is an
+ancestor of it, it is at most 10 commits past `M`, and it still merges with
+`H` without conflict (a local `git merge-tree`, not GitHub's mergeable flag).
+Otherwise it refuses and the check is repeated on the new tip. Up to 10
+commits can therefore land with `H` without having been compiled against it.
+A true-merge landing under a protection exception creates no merge-queue group
+of its own, so that tree gets its first hosted run only when a later
+merge-queue group builds on it, if one does. A gate that runs longer than one
+hour is stopped and counts as failed, and a scratch worktree that cannot be
+removed is not a pass. An interrupted check stops its running gate before it
+removes the worktree. The check runs on Linux or WSL only and refuses on
+native Windows. Both commands are local operator checks that no workflow
+invokes, not hosted proof and not a lease on `main`: a landing in the seconds
+between the guard and the merge is not covered.
 
 A validated subject is admitted as `history_sync_admitted`, past the size caps
 only. Claim identity, competing candidates, the hard-cut packet, unresolved

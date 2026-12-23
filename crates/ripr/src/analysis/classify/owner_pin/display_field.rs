@@ -259,6 +259,7 @@ fn fmt_is_standard_display(fmt: &FunctionSummary, type_name: &str, index: &RustI
     let FunctionContainer::TraitImpl {
         trait_path,
         self_ty,
+        impl_generics: _,
     } = &fmt.item.container
     else {
         return false;

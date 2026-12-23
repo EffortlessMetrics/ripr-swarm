@@ -6,8 +6,8 @@
 //! passes because `int("x")` raises before `check` runs, so an edit to a
 //! guard inside `check` is not observed: the test passes before and after.
 //! The finding must not read `exposed`. An assertion that matches one of the
-//! owner's own messages keeps its credit, with a literal argument and with a
-//! call argument alike.
+//! owner's own messages is not withheld by this rule; with a call argument
+//! the input is unread, so the boundary rule fails closed (#18095, #19864).
 //!
 //! Static evidence only: no case here claims a runtime mutation outcome.
 
@@ -56,6 +56,16 @@ const NEGATIVE: &str = "raise ValueError(\"retries must not be negative\")";
 /// The one finding for an edit of `owner` (the edited text) that replaced the
 /// line `before` with `after`, under a test whose body is `test` lines.
 fn finding_for(owner: &str, before: &str, after: &str, test: &[&str]) -> Result<Value, String> {
+    let finding = any_finding_for(owner, before, after, test)?;
+    if finding["canonical_gap"]["normalized_discriminator"] != "retries<-5" {
+        return Err(format!("the finding must be the changed guard: {finding}"));
+    }
+    Ok(finding)
+}
+
+/// The one finding for an edit of `owner` that replaced the line `before`
+/// with `after`, whichever line that is.
+fn any_finding_for(owner: &str, before: &str, after: &str, test: &[&str]) -> Result<Value, String> {
     let line = owner
         .lines()
         .position(|text| text == after)
@@ -94,9 +104,6 @@ fn finding_for(owner: &str, before: &str, after: &str, test: &[&str]) -> Result<
     let [finding] = findings.as_slice() else {
         return Err(format!("expected one finding: {json}"));
     };
-    if finding["canonical_gap"]["normalized_discriminator"] != "retries<-5" {
-        return Err(format!("the finding must be the changed guard: {finding}"));
-    }
     Ok(finding.clone())
 }
 
@@ -175,13 +182,33 @@ fn a_message_the_owner_never_raises_is_not_credited_past_an_argument_call() -> R
 fn a_message_the_owner_raises_keeps_its_credit() -> Result<(), String> {
     // The pattern matches the changed guard's own message, so the argument
     // call does not decide where the error comes from.
+    let literal: &[&str] = &[
+        "with pytest.raises(ValueError, match=\"must not be negative\"):",
+        "    Config(retries=-5)",
+    ];
+    assert_eq!(
+        verdict(CLASS_OWNER, NEGATIVE, literal)?,
+        ("exposed".to_string(), false)
+    );
+    // #19864: a constructor input the rows cannot read (`int("-3")`) places
+    // nothing at the guard, so the finding fails closed as it does for a
+    // function owner (#18095). The raise-first rule still names nothing:
+    // the pattern matches the owner's own message.
     let through_call: &[&str] = &[
         "with pytest.raises(ValueError, match=\"must not be negative\"):",
         "    Config(retries=int(\"-3\"))",
     ];
     assert_eq!(
         verdict(CLASS_OWNER, NEGATIVE, through_call)?,
-        ("exposed".to_string(), false)
+        ("weakly_exposed".to_string(), false)
+    );
+    let function_call: &[&str] = &[
+        "with pytest.raises(ValueError, match=\"must not be negative\"):",
+        "    check(int(\"-3\"))",
+    ];
+    assert_eq!(
+        verdict(FUNCTION_OWNER, NEGATIVE, function_call)?,
+        ("weakly_exposed".to_string(), false)
     );
     Ok(())
 }
@@ -274,5 +301,83 @@ fn the_missing_check_names_the_changed_guards_own_message() -> Result<(), String
         "{text}"
     );
     assert!(!text.contains("message \\\"mode not supported"), "{text}");
+    Ok(())
+}
+
+/// #19721: a changed `raise` line. The new source carries only the new
+/// message; a pattern that matches the old one fails after the edit, so it
+/// discriminates and keeps its credit. A pattern that matches neither, past
+/// an argument call that raises first, does not.
+#[test]
+fn a_changed_raise_line_counts_its_old_message() -> Result<(), String> {
+    const OLD: &str = "raise ValueError(\"retries must be non-negative\")";
+    let raise_line = |header: &str, test: &[&str]| -> Result<Value, String> {
+        let indent = if header == CLASS_OWNER {
+            "        "
+        } else {
+            "    "
+        };
+        let owner = format!(
+            "{header}{indent}if retries < 0:\n{indent}    {NEGATIVE}\n{indent}return retries\n"
+        );
+        let finding = any_finding_for(
+            &owner,
+            &format!("{indent}    {OLD}"),
+            &format!("{indent}    {NEGATIVE}"),
+            test,
+        )?;
+        if finding["probe"]["family"] != "error_path" {
+            return Err(format!("the finding must be the changed raise: {finding}"));
+        }
+        Ok(finding)
+    };
+    let foreign: &[&str] = &[
+        "with pytest.raises(ValueError, match=\"invalid literal\"):",
+        "    check(int(\"x\"))",
+    ];
+    let finding = raise_line(FUNCTION_OWNER, foreign)?;
+    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+    assert!(
+        finding.to_string().contains("is evaluated first"),
+        "{finding}"
+    );
+    assert!(
+        finding["missing_discriminators"]
+            .as_array()
+            .is_some_and(|facts| facts
+                .iter()
+                .any(|fact| fact["value"] == "message \"retries must not be negative\"")),
+        "the changed raise's message is named: {finding}"
+    );
+    let method: &[&str] = &[
+        "with pytest.raises(ValueError, match=\"invalid literal\"):",
+        "    Config(retries=int(\"x\"))",
+    ];
+    let finding = raise_line(CLASS_OWNER, method)?;
+    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+    // A pattern that matches the old message or the new one names the
+    // owner's own raise: the argument call does not decide the source.
+    for (name, pattern) in [
+        ("the old message", "must be non-negative"),
+        ("the new message", "must not be negative"),
+    ] {
+        let test = [
+            format!("with pytest.raises(ValueError, match=\"{pattern}\"):"),
+            "    check(int(\"-3\"))".to_string(),
+        ];
+        let test: Vec<&str> = test.iter().map(String::as_str).collect();
+        let finding = raise_line(FUNCTION_OWNER, &test)?;
+        assert_eq!(finding["classification"], "exposed", "{name}: {finding}");
+    }
+    // Literal arguments: nothing is evaluated before the owner that can raise.
+    let literal: &[&str] = &[
+        "with pytest.raises(ValueError, match=\"invalid literal\"):",
+        "    check(-3)",
+    ];
+    let finding = raise_line(FUNCTION_OWNER, literal)?;
+    assert!(
+        !finding.to_string().contains("is evaluated first"),
+        "{finding}"
+    );
     Ok(())
 }
