@@ -54,6 +54,43 @@ fn analyze(label: &str, removed: &str, added: &str, asserts: &str) -> Result<Fin
 }
 
 #[test]
+fn vitest_test_fn_shape_from_final_review() -> Result<(), String> {
+    let root = ts_unique_tempdir("final-review-shape")?;
+    let source = "export function below(n: number): boolean {\n  if (n <= -1) {\n    return true;\n  }\n  return false;\n}\n";
+    ts_write_file(&root.join("src/b.ts"), source)?;
+    ts_write_file(
+        &root.join("tests/b.test.ts"),
+        "import { test, expect } from \"vitest\";\nimport { below } from \"../src/b\";\ntest(\"t\", () => {\n  expect(below(-1)).toBe(true);\n});\n",
+    )?;
+    let changed = ChangedFile {
+        path: PathBuf::from("src/b.ts"),
+        added_lines: vec![ChangedLine {
+            line: 2,
+            text: "  if (n <= -1) {".to_string(),
+            new_side_line: 2,
+        }],
+        removed_lines: vec![ChangedLine {
+            line: 2,
+            text: "  if (n < -1) {".to_string(),
+            new_side_line: 2,
+        }],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 2)
+        .ok_or("expected finding on changed guard")?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn vitest_minus_one_matches_issue_reproduction() -> Result<(), String> {
     let finding = analyze(
         "minus-one",

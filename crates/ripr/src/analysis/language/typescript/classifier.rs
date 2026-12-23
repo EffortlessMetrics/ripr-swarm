@@ -6007,7 +6007,7 @@ fn row_boundary_input_activation(
         // call or getter that reaches the owner with its own input.
         if !arguments
             .iter()
-            .all(|argument| integer_literal_text(argument.trim().trim_start_matches('-')))
+            .all(|argument| integer_literal_text(argument))
         {
             return unresolved;
         }
@@ -6659,10 +6659,9 @@ pub(super) fn is_bare_identifier(text: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
 }
 
-/// A plain decimal integer literal token (`100`, `1_000`).
+/// A plain signed or unsigned decimal integer literal token (`-1`, `100`).
 fn integer_literal_text(text: &str) -> bool {
-    text.starts_with(|ch: char| ch.is_ascii_digit())
-        && text.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+    super::boundary_input::integer_literal(text.trim()).is_some()
 }
 
 /// `true` when `text` is exactly one owner call: a call name or an
@@ -8109,7 +8108,8 @@ pub(crate) fn ts_predicate_boundary_limitation(
 
 fn is_boundary_literal(operand: &str) -> bool {
     let operand = operand.trim();
-    numeric_literal_value(operand).is_some()
+    super::boundary_input::integer_literal(operand).is_some()
+        || numeric_literal_value(operand).is_some()
         || matches!(operand, "true" | "false" | "null" | "undefined")
         || (operand.len() >= 2
             && ['"', '\'', '`']
@@ -9351,6 +9351,16 @@ fn numeric_literal_is_bigint(token: &str) -> bool {
 /// when `strict_numeric_kind` is set, their bigint versus number kind matches
 /// (`4` and `4n` must not match under strict equality).
 fn numeric_literals_match_kind(argument: &str, literal: &str, strict_numeric_kind: bool) -> bool {
+    if let (Some(expected), Some(actual)) = (
+        signed_numeric_expected_value(literal),
+        signed_numeric_expected_value(argument),
+    ) {
+        if expected != actual {
+            return false;
+        }
+        return !strict_numeric_kind
+            || numeric_literal_is_bigint(argument) == numeric_literal_is_bigint(literal);
+    }
     let Some(expected) = numeric_literal_value(literal) else {
         return false;
     };
@@ -9380,7 +9390,9 @@ fn argument_stands_alone_as_literal(
 ) -> bool {
     let argument = argument.trim();
     let literal = literal.trim();
-    if numeric_literal_value(literal).is_some() {
+    if super::boundary_input::integer_literal(literal).is_some()
+        || numeric_literal_value(literal).is_some()
+    {
         return numeric_literals_match_kind(argument, literal, strict_numeric_kind);
     }
     if let Some(body) = literal
