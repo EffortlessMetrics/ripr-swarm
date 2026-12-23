@@ -40,7 +40,7 @@ Static exposure
 
 Evidence
   - reach yes: 2 related Python test(s) found for owner `disabled`
-  - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
+  - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
   - propagation yes: Changed Python return value is already at the owner output boundary
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
@@ -49,13 +49,36 @@ Evidence
   - related test tests/test_core.py:16 test_disabled_setenv uses strong exact value oracle: assert disabled() is True
 
 Weakness
-  - A strong Python oracle reaches `disabled`, but static evidence does not place a related test input at the changed predicate boundary. The edit changes the members of a literal `value.casefold() in` collection whose subject `value` is read from the environment, and static evidence does not read every environment value the related tests set, so whether a test already uses "y" is not established
+  - A strong Python oracle reaches `disabled`, but static evidence does not place a related test input at the changed predicate boundary `value.casefold() == "y"`. The edit changes the members of a literal `value.casefold() in` collection whose subject `value` is read from the environment, and the environment values tests set are not read as inputs, so no test input is placed on the altered members. Add a test case whose environment makes `value.casefold()` equal "y"
 
-Repair placement
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `value.casefold() == "y"`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:pkg/core.py:disabled:return_value:return_value:value.casefold_in_1_true
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: disabled
+  changed behavior: return_value changed at pkg/core.py:6: `return value.casefold() in {"1", "true"}`
+  current test evidence: tests/test_core.py:10 test_disabled_patch_dict currently has oracle_strength=strong, oracle_kind=exact_value: assert disabled() is True
+  missing discriminator: value.casefold() == "y"
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `value.casefold() == "y"`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
   suggested file: tests/test_core.py
   suggested test: test_disabled_patch_dict
   pytest node: tests/test_core.py::test_disabled_patch_dict
   verify (Bash): (cd -P -- <cwd>/fixtures/python_environment_membership_member_no_credit/input && python -m pytest tests/test_core.py::test_disabled_patch_dict) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_environment_membership_member_no_credit/input --diff <cwd>/fixtures/python_environment_membership_member_no_credit/diff.patch --mode fast probe:pkg_core.py:python_preview:4dda3472

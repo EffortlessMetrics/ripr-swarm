@@ -705,6 +705,19 @@ fn the_advised_environment_case_clears_the_gap() -> Result<(), String> {
 }
 
 #[test]
+fn an_environment_patched_in_the_test_body_still_names_the_member() -> Result<(), String> {
+    // `mock.patch.dict` in the body is readable text, so nothing hides `"y"`.
+    let tests = "import os\nfrom unittest import mock\n\nfrom src.conv import disabled\n\n\ndef test_disabled():\n    with mock.patch.dict(os.environ, {\"PKG_DISABLED\": \"1\"}, clear=True):\n        assert disabled() is True\n";
+    let finding = finding_at(ENV_OWNER, 6, ENV_OLD, tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["value.casefold() == \"y\"".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
 fn an_environment_value_set_outside_the_test_body_names_no_member() -> Result<(), String> {
     // Each of these already runs the owner with the removed `"y"`, from text
     // the test body does not show: no case is advised.
