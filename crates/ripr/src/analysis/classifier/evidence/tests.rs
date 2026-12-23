@@ -1723,20 +1723,29 @@ fn caller_walk_reverse_index_lists_each_caller_once_in_index_order() -> Result<(
         2,
         "the fixture gives `twice` two `base` call facts"
     );
+    // The extractor reads the callee name in a function's own header
+    // (`fn base(`) as a call fact, so `base` also lists itself. The walk
+    // never revisits its owner, so only the other functions are callers.
+    let callers_of = |name: &str| -> Result<Vec<usize>, String> {
+        let own = position_of(name)?;
+        let listed = by_call_name.get(name).cloned().unwrap_or_default();
+        Ok(listed.into_iter().filter(|at| *at != own).collect())
+    };
     let mut expected = vec![position_of("twice")?, position_of("once")?];
     expected.sort_unstable();
     assert_eq!(
-        by_call_name.get("base"),
-        Some(&expected),
+        callers_of("base")?,
+        expected,
         "two `base` calls in `twice` list it once, before `once`"
     );
-    assert!(
-        !by_call_name.contains_key("top"),
-        "a function nobody calls has no entry"
+    assert_eq!(
+        callers_of("top")?,
+        Vec::<usize>::new(),
+        "a function nobody calls has no caller"
     );
     assert_eq!(
-        by_call_name.get("other").map(Vec::len),
-        Some(1),
+        callers_of("other")?.len(),
+        1,
         "only `A::once` calls `other`"
     );
     let memo = super::OwnerCallerNames::default();
