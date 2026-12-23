@@ -407,6 +407,7 @@ mod probe_shape;
 mod property_read;
 mod reexports;
 mod related_tests;
+mod replaced_checks;
 mod repo;
 mod returned_dict_local;
 mod route_apps;
@@ -3278,6 +3279,8 @@ mod import_adds_binding_tests;
 mod loop_walk_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod replaced_checks_tests;
 #[cfg(test)]
 mod table_readers_tests;
 #[cfg(test)]

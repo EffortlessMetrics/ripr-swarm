@@ -15,7 +15,7 @@ use super::{
     PythonImport, PythonOwner, PythonParameter, PythonTest, collect_assertions_from_statements,
     expr_full_name, first_parenthesized_string_argument,
 };
-use crate::domain::OwnerKind;
+use crate::domain::{OracleKind, OwnerKind};
 use rustpython_parser::{
     ast::{self, Constant, Expr, Ranged, Stmt},
     text_size::TextRange,
@@ -2866,6 +2866,46 @@ pub(super) fn imported_mixin_uses(
     uses
 }
 
+/// Control each test of a top-level class whose own members, or a local
+/// base's before `TestCase`, may keep its assertion from failing the run
+/// (`replaced_checks.rs`, #20122).
+pub(super) fn apply_replaced_checks(source: &str, statements: &[Stmt], tests: &mut [PythonTest]) {
+    let scope = ScopeClasses::of(statements);
+    let mut before_case: BTreeMap<&str, Vec<&ast::StmtClassDef>> = BTreeMap::new();
+    for test in tests {
+        // Nothing to withhold: a class that replaces the one `assertTrue` its
+        // test calls already grades it as a smoke check (#17331).
+        if !test.assertions.is_empty()
+            && test
+                .assertions
+                .iter()
+                .all(|assertion| assertion.oracle_kind == OracleKind::SmokeOnly)
+        {
+            continue;
+        }
+        let Some((class, _)) = test.qualified_name.split_once('.') else {
+            continue;
+        };
+        let Some((&class, _)) = scope.defs.get_key_value(class) else {
+            continue;
+        };
+        let classes = before_case
+            .entry(class)
+            .or_insert_with(|| scope.classes_before_case(class));
+        if super::replaced_checks::may_replace_the_check(
+            classes,
+            statements,
+            source,
+            &test.body_text,
+            test.framework == PythonFramework::Unittest,
+            !test.assertions.is_empty(),
+        ) {
+            test.activation_controls
+                .push(super::test_activation::replaced_check_control());
+        }
+    }
+}
+
 /// Whether a local class of `mro` is one of `names`.
 fn names_a_local_class(mro: &[MroEntry<'_>], names: &[String]) -> bool {
     mro.iter()
@@ -2880,6 +2920,14 @@ fn lists_case_before(class: &ast::StmtClassDef, mixin: &str) -> bool {
         .iter()
         .map_while(|base| expr_full_name(base).filter(|name| name != mixin))
         .any(|name| names_unittest_case_base(&name))
+}
+
+/// Whether `name` spells one of [`UNITTEST_CASE_BASES`], bare or through
+/// `unittest`.
+fn is_case_base(name: &str) -> bool {
+    UNITTEST_CASE_BASES
+        .iter()
+        .any(|case| name == *case || name.strip_prefix("unittest.") == Some(*case))
 }
 
 /// The classes of one scope, by the last definition of each name.
@@ -2916,6 +2964,14 @@ impl<'a> ScopeClasses<'a> {
     /// exactly once and before `name`. `object` and the
     /// [`UNITTEST_CASE_BASES`] define no `test*` member and are left out.
     fn bases(&self, name: &str) -> Vec<MroEntry<'a>> {
+        let mut bases = self.bases_and_case(name);
+        bases.retain(|base| !matches!(base, MroEntry::External(name) if is_case_base(name)));
+        bases
+    }
+
+    /// [`Self::bases`] with every unittest case base kept, as one external
+    /// `TestCase`.
+    fn bases_and_case(&self, name: &str) -> Vec<MroEntry<'a>> {
         let Some((index, class)) = self.defs.get(name) else {
             return Vec::new();
         };
@@ -2923,13 +2979,9 @@ impl<'a> ScopeClasses<'a> {
             .bases
             .iter()
             .filter_map(expr_full_name)
-            .filter(|base| {
-                base != "object"
-                    && !UNITTEST_CASE_BASES
-                        .iter()
-                        .any(|case| base == *case || base.strip_prefix("unittest.") == Some(*case))
-            })
+            .filter(|base| base != "object")
             .map(|base| match self.defs.get_key_value(base.as_str()) {
+                _ if is_case_base(&base) => MroEntry::External("TestCase".to_string()),
                 Some((&key, (base_index, _)))
                     if base_index < index && !self.redefined.contains(key) =>
                 {
@@ -2965,15 +3017,37 @@ impl<'a> ScopeClasses<'a> {
 
     /// Python's C3 linearization of `name`, or None when it does not exist.
     fn mro(&self, name: &'a str, visiting: &mut Vec<&'a str>) -> Option<Vec<MroEntry<'a>>> {
+        self.linearize(name, visiting, &|name| self.bases(name))
+    }
+
+    /// The classes `self.member` is looked up in before `TestCase` or a base
+    /// this scope does not define, in order, `name` first.
+    fn classes_before_case(&self, name: &'a str) -> Vec<&'a ast::StmtClassDef> {
+        self.linearize(name, &mut Vec::new(), &|name| self.bases_and_case(name))
+            .unwrap_or_default()
+            .into_iter()
+            .map_while(|entry| match entry {
+                MroEntry::Local(key) => self.defs.get(key).map(|(_, class)| *class),
+                MroEntry::External(_) => None,
+            })
+            .collect()
+    }
+
+    fn linearize(
+        &self,
+        name: &'a str,
+        visiting: &mut Vec<&'a str>,
+        bases_of: &dyn Fn(&str) -> Vec<MroEntry<'a>>,
+    ) -> Option<Vec<MroEntry<'a>>> {
         if visiting.contains(&name) {
             return None;
         }
         visiting.push(name);
-        let bases = self.bases(name);
+        let bases = bases_of(name);
         let mut sequences: Vec<Vec<MroEntry<'a>>> = Vec::new();
         for base in &bases {
             sequences.push(match base {
-                MroEntry::Local(key) => self.mro(key, visiting)?,
+                MroEntry::Local(key) => self.linearize(key, visiting, bases_of)?,
                 MroEntry::External(_) => vec![base.clone()],
             });
         }

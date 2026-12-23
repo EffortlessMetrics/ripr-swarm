@@ -914,6 +914,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         module_import_context,
         &mut snapshot.tests,
     );
+    super::owners_tests::apply_replaced_checks(source, &module.body, &mut snapshot.tests);
     // A sibling module's class may inherit this module's mixins (#17852).
     // Their tests take every module-level pass below with this module's own
     // tests, then move to `exported_mixin_tests` at the end.
