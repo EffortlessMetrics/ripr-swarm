@@ -67,6 +67,9 @@ fn affix_atoms_parse_only_the_closed_spellings() {
         "path.endswith((\"a,b\", \"c\"))",
         "path.startswith(\"\")",
         "path.startswith(( \"a\" , \"b\" ))",
+        // A tab or a line break between the literals of a tuple.
+        "path.endswith((\".py\",\t\".pyi\"))",
+        "path.endswith((\n    \".py\",\n    \".pyi\",\n))",
     ] {
         assert!(affix_atom(text).is_some(), "{text}");
         assert!(is_affix_conjunct(&format!("not {text}")), "not {text}");

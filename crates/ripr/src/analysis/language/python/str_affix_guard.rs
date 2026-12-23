@@ -94,7 +94,7 @@ pub(super) fn is_affix_conjunct(conjunct: &str) -> bool {
 
 /// The comma-separated pieces of a tuple body made only of quoted literals.
 /// A comma inside a literal does not split; any text outside a literal other
-/// than commas and spaces refuses the whole body.
+/// than commas and whitespace refuses the whole body.
 fn split_literals(body: &str) -> Option<Vec<&str>> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -108,7 +108,7 @@ fn split_literals(body: &str) -> Option<Vec<&str>> {
                 parts.push(&body[start..index]);
                 start = index + 1;
             }
-            None if ch == ' ' => {}
+            None if ch.is_ascii_whitespace() => {}
             None => return None,
         }
     }
