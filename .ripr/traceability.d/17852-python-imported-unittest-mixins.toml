@@ -16,4 +16,6 @@ tests = [
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_consumer_module_that_patches_the_owner_earns_no_credit",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::ordinary_consumer_members_keep_the_inherited_credit",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_mixin_after_testcase_cannot_override_the_runner",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_mark_hook_or_expectation_written_another_way_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::an_unread_second_module_makes_the_mixin_import_ambiguous",
 ]

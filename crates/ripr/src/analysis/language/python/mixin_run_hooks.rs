@@ -17,6 +17,9 @@ use rustpython_parser::ast::{self, Expr, Stmt};
 /// The hooks a runner calls before the test body.
 const SETUP_HOOKS: [&str; 3] = ["setUp", "setUpClass", "asyncSetUp"];
 
+/// The function a runner calls before the first test of a module.
+const MODULE_HOOK: &str = "setUpModule";
+
 /// Special names that choose, build or look up what the runner calls, which
 /// `TestCase` itself does not define: a definition anywhere in the method
 /// resolution order counts.
@@ -99,12 +102,21 @@ pub(super) fn may_change_the_run(
 /// the mixin's `setUp` and `assertEqual` never run.
 pub(super) fn overrides_the_runner(class: &ast::StmtClassDef) -> bool {
     let overrides = |name: &str| replaces_a_runner_member(name) || SETUP_HOOKS.contains(&name);
-    let method = |name: &str, body: &[Stmt]| {
-        replaces_a_runner_member(name) || (SETUP_HOOKS.contains(&name) && !only_assigns(body))
+    let method = |name: &str, decorators: &[Expr], body: &[Stmt]| {
+        replaces_a_runner_member(name)
+            || (SETUP_HOOKS.contains(&name) && !hook_only_assigns(decorators, body))
     };
     class.body.iter().any(|stmt| match stmt {
-        Stmt::FunctionDef(function) => method(function.name.as_str(), &function.body),
-        Stmt::AsyncFunctionDef(function) => method(function.name.as_str(), &function.body),
+        Stmt::FunctionDef(function) => method(
+            function.name.as_str(),
+            &function.decorator_list,
+            &function.body,
+        ),
+        Stmt::AsyncFunctionDef(function) => method(
+            function.name.as_str(),
+            &function.decorator_list,
+            &function.body,
+        ),
         Stmt::ClassDef(nested) => overrides(nested.name.as_str()),
         Stmt::Assign(assign) => !assign
             .targets
@@ -118,24 +130,48 @@ pub(super) fn overrides_the_runner(class: &ast::StmtClassDef) -> bool {
 }
 
 /// Whether the consumer's module can stop its classes' tests outside the
-/// class statements: a `setUpModule` that does more than assign, or any
+/// class statements: a `setUpModule` that does more than assign or that the
+/// module binds any other way (an import, an assignment, a nested `def`), or any
 /// mention of one of `classes` (`CacheTest.test_x = None`, `del`, a call that
 /// takes the class). Another class naming one as its base changes nothing.
 pub(super) fn module_may_change_the_run(statements: &[Stmt], classes: &[&str]) -> bool {
     statements.iter().any(|stmt| {
         let hook = match stmt {
             Stmt::ClassDef(_) => return false,
-            Stmt::FunctionDef(function) if function.name.as_str() == "setUpModule" => {
-                !only_assigns(&function.body)
+            Stmt::FunctionDef(function) if function.name.as_str() == MODULE_HOOK => {
+                !hook_only_assigns(&function.decorator_list, &function.body)
             }
-            _ => false,
+            other => binds_module_hook(other),
         };
         let mut mentioned = false;
         visit_exprs_in_statements(std::slice::from_ref(stmt), &mut |expr| {
-            mentioned |= matches!(expr, Expr::Name(name) if classes.contains(&name.id.as_str()));
+            mentioned |= matches!(expr, Expr::Name(name)
+                if name.id.as_str() == MODULE_HOOK || classes.contains(&name.id.as_str()));
         });
         hook || mentioned
     })
+}
+
+/// Whether `stmt` binds `setUpModule` by an import or by a `def` or `class`
+/// at any depth. A name target is an expression, which the caller visits.
+fn binds_module_hook(stmt: &Stmt) -> bool {
+    let imported = |names: &[ast::Alias]| {
+        names
+            .iter()
+            .any(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == MODULE_HOOK)
+    };
+    let mut binds = false;
+    super::module_constants::visit_statements(std::slice::from_ref(stmt), &mut |stmt| {
+        binds |= match stmt {
+            Stmt::Import(import) => imported(&import.names),
+            Stmt::ImportFrom(import) => imported(&import.names),
+            Stmt::FunctionDef(function) => function.name.as_str() == MODULE_HOOK,
+            Stmt::AsyncFunctionDef(function) => function.name.as_str() == MODULE_HOOK,
+            Stmt::ClassDef(class) => class.name.as_str() == MODULE_HOOK,
+            _ => false,
+        };
+    });
+    binds
 }
 
 fn replaces_a_runner_member(name: &str) -> bool {
@@ -152,6 +188,35 @@ fn binds_only_names(target: &Expr, allowed: &dyn Fn(&str) -> bool) -> bool {
     }
 }
 
+/// A setup hook that no decorator wraps (`@unittest.skip` on `setUp` skips
+/// every test) and whose body only assigns.
+fn hook_only_assigns(decorators: &[Expr], body: &[Stmt]) -> bool {
+    decorators
+        .iter()
+        .all(|decorator| matches!(decorator, Expr::Name(name) if name.id.as_str() == "classmethod"))
+        && only_assigns(body)
+}
+
+/// Whether evaluating `value` names a call that skips or fails the test
+/// (`self.n = self.skipTest("no")`).
+fn may_end_the_test(value: &Expr) -> bool {
+    let ends = |name: &str| {
+        matches!(
+            name,
+            "skipTest" | "SkipTest" | "skip" | "importorskip" | "xfail" | "fail" | "exit"
+        )
+    };
+    let mut found = false;
+    super::module_constants::walk_expr(value, &mut |expr| {
+        found |= match expr {
+            Expr::Name(name) => ends(name.id.as_str()),
+            Expr::Attribute(attribute) => ends(attribute.attr.as_str()),
+            _ => false,
+        };
+    });
+    found
+}
+
 /// A hook body that only stores values on `self` or `cls` or in locals, or
 /// calls the parent hook. A skip, a raise, a branch, an import or a write to
 /// another object can each keep the test from noticing a change.
@@ -165,8 +230,12 @@ fn only_assigns(body: &[Stmt]) -> bool {
         _ => false,
     };
     body.iter().all(|stmt| match stmt {
-        Stmt::Assign(assign) => assign.targets.iter().all(stores),
-        Stmt::AnnAssign(assign) => stores(&assign.target),
+        Stmt::Assign(assign) => {
+            assign.targets.iter().all(stores) && !may_end_the_test(&assign.value)
+        }
+        Stmt::AnnAssign(assign) => {
+            stores(&assign.target) && !assign.value.as_deref().is_some_and(may_end_the_test)
+        }
         Stmt::Global(_) | Stmt::Pass(_) => true,
         Stmt::Expr(expr) => match expr.value.as_ref() {
             Expr::Constant(_) => true,
@@ -185,7 +254,9 @@ fn calls_the_parent_hook(call: &ast::ExprCall) -> bool {
     let Expr::Call(parent) = method.value.as_ref() else {
         return false;
     };
-    SETUP_HOOKS.contains(&method.attr.as_str())
+    call.args.is_empty()
+        && call.keywords.is_empty()
+        && SETUP_HOOKS.contains(&method.attr.as_str())
         && matches!(parent.func.as_ref(), Expr::Name(name) if name.id.as_str() == "super")
 }
 
@@ -225,10 +296,19 @@ pub(super) fn computed_members(class: &ast::StmtClassDef, statements: &[Stmt]) -
     computed
 }
 
-/// Whether `body_text` reads one of `members` through `self`.
+/// Whether `body_text` reads one of `members` through `self`, with any
+/// spacing Python allows around the dot.
 pub(super) fn reads_a_member(body_text: &str, members: &[String]) -> bool {
-    body_text.match_indices("self.").any(|(at, prefix)| {
-        let name: &str = body_text[at + prefix.len()..]
+    let spacing = |ch: char| ch.is_whitespace() || ch == '\\';
+    body_text.match_indices("self").any(|(at, receiver)| {
+        let Some(member) = body_text[at + receiver.len()..]
+            .trim_start_matches(spacing)
+            .strip_prefix('.')
+        else {
+            return false;
+        };
+        let name: &str = member
+            .trim_start_matches(spacing)
             .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
             .next()
             .unwrap_or("");

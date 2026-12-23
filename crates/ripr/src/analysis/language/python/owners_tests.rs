@@ -2700,7 +2700,27 @@ pub(super) fn collect_exported_mixin_tests(
             }) || classes.may_change_the_run(&mro, statements, source, import_context.body)
         });
         let computed = classes.computed_members(name, statements);
+        // A skip or xfail mark on the mixin or its bases is an attribute the
+        // consumer class inherits.
+        let marks: Vec<_> = classes
+            .ancestors_or_self(name)
+            .iter()
+            .filter_map(|ancestor| {
+                classes
+                    .defs
+                    .get(ancestor)
+                    .zip(local_classes.definition_imports.get(ancestor))
+            })
+            .flat_map(|((_, class), imports)| {
+                super::test_activation::activation_controls(
+                    &class.decorator_list,
+                    imports,
+                    super::test_activation::DeclarationSite::Class,
+                )
+            })
+            .collect();
         for test in &mut from_mixin {
+            test.activation_controls.extend(marks.iter().cloned());
             test.decorators
                 .extend(decorator_names(&class.decorator_list));
             if run_unread || super::mixin_run_hooks::reads_a_member(&test.body_text, &computed) {

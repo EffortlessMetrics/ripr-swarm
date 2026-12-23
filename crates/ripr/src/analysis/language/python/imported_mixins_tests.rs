@@ -751,6 +751,191 @@ fn a_consumer_module_that_patches_the_owner_earns_no_credit() -> Result<(), Stri
     Ok(())
 }
 
+/// Shapes that stop the inherited test, or make it compare the changed code
+/// with itself, without a plain `def` or `self.want` in sight. The real runs
+/// of each row notice nothing.
+#[test]
+fn a_mark_hook_or_expectation_written_another_way_earns_no_credit() -> Result<(), String> {
+    const OFF: &str = "def off():\n    raise unittest.SkipTest(\"no\")\n";
+    let marked = |mark: &str| {
+        format!(
+            "import unittest\n{}",
+            SIZE_MIXIN.replace("class SizeMixin", &format!("{mark}\nclass SizeMixin"))
+        )
+    };
+    let member = |text: &str| SIZE_CONSUMER.replace("    pass\n", text);
+    let module = |text: &str| SIZE_CONSUMER.replace("\n\nclass ", &format!("\n{text}\n\nclass "));
+    let assertion = "        self.assertEqual(size(1), \"1 Byte\")";
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "mixin skip",
+            marked("@unittest.skip(\"no\")"),
+            SIZE_CONSUMER.to_string(),
+        ),
+        (
+            "mixin skipIf",
+            marked("@unittest.skipIf(True, \"no\")"),
+            SIZE_CONSUMER.to_string(),
+        ),
+        (
+            "mixin skipUnless",
+            marked("@unittest.skipUnless(False, \"no\")"),
+            SIZE_CONSUMER.to_string(),
+        ),
+        (
+            "mixin expectedFailure",
+            marked("@unittest.expectedFailure"),
+            SIZE_CONSUMER.to_string(),
+        ),
+        (
+            "mixin parent skip",
+            marked("@unittest.skip(\"no\")\nclass Off:\n    pass\n\n")
+                .replace("class SizeMixin:", "class SizeMixin(Off):"),
+            SIZE_CONSUMER.to_string(),
+        ),
+        (
+            "spaced member",
+            SIZE_MIXIN.replace("\"1 Byte\"", "self .want"),
+            member("    want = size(1)\n").replace(
+                "import unittest\n",
+                "import unittest\nfrom pkg.sizes import size\n",
+            ),
+        ),
+        (
+            "local expectation",
+            SIZE_MIXIN.replace(
+                assertion,
+                "        want = size(1)\n        self.assertEqual(size(1), want)",
+            ),
+            SIZE_CONSUMER.to_string(),
+        ),
+        (
+            "imported setUpModule",
+            SIZE_MIXIN.to_string(),
+            module("from .hooks import off as setUpModule\n"),
+        ),
+        (
+            "assigned setUpModule",
+            SIZE_MIXIN.to_string(),
+            module(&format!("\n{OFF}\n\nsetUpModule = off\n")),
+        ),
+        (
+            "nested setUpModule",
+            SIZE_MIXIN.to_string(),
+            module("if True:\n    def setUpModule():\n        raise unittest.SkipTest(\"no\")\n"),
+        ),
+        (
+            "decorated setUpModule",
+            SIZE_MIXIN.to_string(),
+            module("\n@unittest.skip(\"no\")\ndef setUpModule():\n    pass\n"),
+        ),
+        (
+            "decorated setUp",
+            SIZE_MIXIN.to_string(),
+            member("    @unittest.skip(\"no\")\n    def setUp(self):\n        self.n = 1\n"),
+        ),
+        (
+            "skip in a stored value",
+            SIZE_MIXIN.to_string(),
+            member("    def setUp(self):\n        self.n = self.skipTest(\"no\")\n"),
+        ),
+        (
+            "skip in a parent call",
+            SIZE_MIXIN.to_string(),
+            member("    def setUp(self):\n        super().setUp(*[self.skipTest(\"no\")])\n"),
+        ),
+    ];
+    let read = |label: &str, mixin: &str, consumer: &str| {
+        analyze_one_line(
+            &format!("mixin-written-{}", label.replace(' ', "-")),
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/sizes.py", SIZES_PY),
+                ("tests/__init__.py", mixin),
+                ("tests/hooks.py", &format!("import unittest\n\n\n{OFF}")),
+                ("tests/test_sizes.py", consumer),
+            ],
+            "pkg/sizes.py",
+            3,
+        )
+    };
+    for (label, mixin, consumer) in rows {
+        let finding = read(label, &mixin, &consumer)?;
+        if finding.class == ExposureClass::Exposed || related(&finding).is_empty() {
+            return Err(format!(
+                "{label}: the related test notices nothing, got {:?}: {:?}",
+                finding.class, finding.evidence
+            ));
+        }
+    }
+    // An inert mark, a literal local and a literal member keep the credit.
+    let controls = [
+        (
+            "inert mark",
+            marked("@unittest.skipIf(False, \"no\")"),
+            SIZE_CONSUMER.to_string(),
+        ),
+        (
+            "literal local",
+            SIZE_MIXIN.replace(
+                assertion,
+                "        want = \"1 Byte\"\n        self.assertEqual(size(1), want)",
+            ),
+            SIZE_CONSUMER.to_string(),
+        ),
+        (
+            "literal member",
+            SIZE_MIXIN.replace("\"1 Byte\"", "self .want"),
+            member("    want = \"1 Byte\"\n"),
+        ),
+        (
+            "classmethod hook",
+            SIZE_MIXIN.to_string(),
+            member("    @classmethod\n    def setUpClass(cls):\n        cls.n = 1\n"),
+        ),
+    ];
+    for (label, mixin, consumer) in controls {
+        let finding = read(label, &mixin, &consumer)?;
+        if finding.class != ExposureClass::Exposed {
+            return Err(format!(
+                "{label}: the assertion still answers, got {:?}: {:?}",
+                finding.class, finding.evidence
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A module that exists but that ripr did not read still makes the import
+/// ambiguous: Python loads the package `tests/target/`, a directory ripr
+/// skips, and not `tests/target.py`.
+#[test]
+fn an_unread_second_module_makes_the_mixin_import_ambiguous() -> Result<(), String> {
+    let consumer = SIZE_CONSUMER.replace("from . import", "from .target import");
+    let package = SIZE_MIXIN.replace("\"1 Byte\"", "size(1)");
+    let mut files = vec![
+        ("pkg/__init__.py", ""),
+        ("pkg/sizes.py", SIZES_PY),
+        ("tests/__init__.py", ""),
+        ("tests/target.py", SIZE_MIXIN),
+        ("tests/test_sizes.py", consumer.as_str()),
+    ];
+    let one = analyze_one_line("mixin-one-module", &files, "pkg/sizes.py", 3)?;
+    if one.class != ExposureClass::Exposed {
+        return Err(format!("one module names the mixin, got {:?}", one.class));
+    }
+    files.push(("tests/target/__init__.py", &package));
+    let two = analyze_one_line("mixin-two-modules", &files, "pkg/sizes.py", 3)?;
+    if !related(&two).is_empty() || two.class == ExposureClass::Exposed {
+        return Err(format!(
+            "the package wins the import, got {:?}: {:?}",
+            two.class,
+            related(&two)
+        ));
+    }
+    Ok(())
+}
+
 /// Hooks that only store values, a parent call, teardown, helpers and a
 /// `unittest.main()` guard leave the inherited assertion in place.
 #[test]

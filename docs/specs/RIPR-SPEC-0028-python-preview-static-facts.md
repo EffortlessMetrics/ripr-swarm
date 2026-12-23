@@ -199,7 +199,8 @@ Test discovery:
   and pytest's `python_files` rule read the consumer's module. It is read
   only when the base name and the mixin class are each their module's only
   binding of the name, the import names exactly one module file in the
-  consumer's own directory, and no other opaque base precedes the mixin.
+  consumer's own directory (a second candidate on disk counts even when ripr
+  did not read it), and no other opaque base precedes the mixin.
   A member the consumer or an earlier local base binds (a method, a nested
   class, or an assignment target, tuple, list and starred unpacking
   included) is not inherited; a class body with any statement whose
@@ -213,11 +214,15 @@ Test discovery:
   The same limit applies when a class on either side may change the run: it
   replaces a `TestCase` member, its `setUp`, `setUpClass` or `setUpModule`
   does more than store values or call the parent hook (for a mixin, only when
-  it is listed before `TestCase`, whose own members otherwise win), it has a metaclass or
+  it is listed before `TestCase`, whose own members otherwise win), a decorator wraps one of those hooks,
+  `setUpModule` is imported or assigned, it has a metaclass or
   a decorator that is not a recognized mark, another base is outside its
   module, a module-level statement or function names it (`CacheTest.test_x =
   None`), or the test reads through `self` a member that either class computes
-  at run time (`want = size(1)`).
+  at run time (`want = size(1)`). A skip or xfail mark on the mixin or one of
+  its bases controls the inherited test, and a local in the mixin's method that
+  holds the changed code's own result (`want = size(1)`) is not an
+  independent expectation.
   A substitution in the consumer's module (a patch started in its setup
   hooks, `setUpModule` or top-level code, or `tests.size = ...`) is read as if
   the test were written there.

@@ -2013,7 +2013,9 @@ impl PythonAdapter {
             &mut all_tests,
             &imported_mixin_uses,
             &exported_mixin_tests,
-            |path| workspace_read.sources.contains_key(path),
+            // A module that exists but was not read still makes the name
+            // ambiguous.
+            |path| workspace_read.sources.contains_key(path) || options.root.join(path).exists(),
         );
         // Before every reader of the test list: a class that no runner
         // collects contributes no test (#17880).
