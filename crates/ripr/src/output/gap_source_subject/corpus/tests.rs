@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 #[test]
@@ -53,4 +54,106 @@ fn production_membership_is_sorted_deduplicated_and_fails_closed() {
     }
     let corpus = serde_json::json!({"analyzed_production_files": []});
     assert_eq!(analyzed_production_files(&corpus), Some(BTreeSet::new()));
+}
+
+fn admission(
+    mismatched: &[&'static str],
+    ledger: Option<&str>,
+    current: Option<&str>,
+) -> CoverageAdmission {
+    admission_from(
+        mismatched.to_vec(),
+        ledger.map(str::to_string),
+        current.map(str::to_string),
+    )
+}
+
+fn assert_refused(decision: CoverageAdmission, classes: &[&str]) {
+    let refused = match decision {
+        CoverageAdmission::Refused(found) => Some(found),
+        CoverageAdmission::Admitted { .. } => None,
+    };
+    assert_eq!(refused.as_deref(), Some(classes), "expected a refusal");
+}
+
+#[test]
+fn admission_without_a_mismatch_is_not_in_tree_only() {
+    // Whatever the identities say, a matching machine-bound identity is the
+    // ordinary route and carries no in-tree-only disclosure.
+    for (ledger, current) in [(None, None), (Some("a"), Some("b")), (Some("a"), Some("a"))] {
+        assert!(matches!(
+            admission(&[], ledger, current),
+            CoverageAdmission::Admitted {
+                in_tree_only: false
+            }
+        ));
+    }
+}
+
+#[test]
+fn admission_on_machine_bound_classes_needs_equal_present_identities() {
+    for classes in [
+        &["workspace_manifests"][..],
+        &["workspace_manifests", "toolchain"][..],
+    ] {
+        assert!(matches!(
+            admission(classes, Some("same"), Some("same")),
+            CoverageAdmission::Admitted { in_tree_only: true }
+        ));
+        assert_refused(admission(classes, Some("one"), Some("two")), classes);
+    }
+}
+
+#[test]
+fn admission_refuses_a_toolchain_only_difference() {
+    assert_refused(
+        admission(&["toolchain"], Some("same"), Some("same")),
+        &["toolchain"],
+    );
+}
+
+#[test]
+fn admission_refuses_a_ledger_identity_that_is_empty_or_missing() {
+    let empty = serde_json::json!({"corpus": {"portable_workspace_identity": ""}});
+    assert_eq!(ledger_portable_identity(&empty), None);
+    assert_eq!(ledger_portable_identity(&serde_json::json!({})), None);
+    let present = serde_json::json!({"corpus": {"portable_workspace_identity": "abc"}});
+    assert_eq!(ledger_portable_identity(&present).as_deref(), Some("abc"));
+    for ledger in [ledger_portable_identity(&empty), None] {
+        assert_refused(
+            admission_from(vec!["workspace_manifests"], ledger, Some("abc".to_string())),
+            &["workspace_manifests"],
+        );
+    }
+}
+
+#[test]
+fn admission_refuses_when_only_the_gate_side_identity_is_withheld() {
+    assert_refused(
+        admission(&["workspace_manifests"], Some("abc"), None),
+        &["workspace_manifests"],
+    );
+    assert_refused(
+        admission(&["workspace_manifests"], None, None),
+        &["workspace_manifests"],
+    );
+}
+
+#[test]
+fn admission_refuses_when_any_other_class_also_differs() {
+    for other in [
+        "content",
+        "membership",
+        "config",
+        "test_intent",
+        "suppressions",
+        "cfg_features",
+        "lockfile",
+        "analyzer_version",
+    ] {
+        let classes = ["workspace_manifests", "toolchain", other];
+        assert_refused(admission(&classes, Some("same"), Some("same")), &classes);
+        let classes = ["workspace_manifests", other];
+        assert_refused(admission(&classes, Some("same"), Some("same")), &classes);
+    }
 }

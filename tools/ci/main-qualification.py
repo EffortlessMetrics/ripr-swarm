@@ -30,8 +30,14 @@ VERIFY = f"{TESTS} / Rust test shards verify"
 DOCS = "Ripr Docs Gate"
 CORE = {"Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
 FAILURE_STOPS = {"Stop the merge group after a hosted gate failure", "Stop the merge group after a hosted test failure"}
+# #17438: queue-only housekeeping that cancels other, superseded queue runs. It
+# runs no candidate code and feeds no Result, so its own outcome is not proof.
+SUPERSEDED_SWEEP = "Cancel superseded merge-group runs"
 # #17438: the H-only policy preflight is a skipped row in every main run.
 ADMISSION_POLICY = "Repository policy preflight for the admitted head"
+# The admission-refusal hygiene job runs only on a refused H request, so a
+# main run carries it skipped or, before its generation, not at all.
+REFUSAL_HYGIENE = "Remove merge-ready after an admission refusal"
 LEGACY_ROUTE = "Route Ripr Rust Small"
 UNSELECTED = {f"Ripr Rust Small on {runner}" for runner in ("CX43", "CPX42", "CX53")}
 RESULT_STEPS = {
@@ -225,8 +231,12 @@ def judge(run, jobs, result):
                 "inconsistent_native_conclusions")
         return "red", "landed_native_qualification_failed"
     require(run.get("conclusion") == "success" and result.get("conclusion") == "success", "qualification_not_successful")
+    sweep = {SUPERSEDED_SWEEP} & set(jobs)
+    require(all(jobs[name].get("status") == "completed"
+                and jobs[name].get("conclusion") in {"success", "failure", "skipped"} for name in sweep),
+            "incomplete_superseded_sweep")
     require(all(row.get("status") == "completed" and row.get("conclusion") in {"success", "skipped"}
-                for row in jobs.values()), "incomplete_or_failed_native_job")
+                for name, row in jobs.items() if name not in sweep), "incomplete_or_failed_native_job")
     steps = result.get("steps")
     require(type(steps) is list and all(type(step) is dict for step in steps), "missing_result_steps")
     for name in RESULT_STEPS:
@@ -256,11 +266,15 @@ def judge(run, jobs, result):
     if not FAILURE_STOPS.isdisjoint(jobs):
         require(not legacy, "failure_stops_on_retired_execution_route")
         skipped.update(FAILURE_STOPS)
+    require(not (legacy and sweep), "superseded_sweep_on_retired_execution_route")
     # It only runs on an H merge-ready request, so a main run carries it skipped
     # or, before its generation, not at all; it is never proof here.
     if ADMISSION_POLICY in jobs:
         require(not legacy, "admission_policy_on_retired_execution_route")
         skipped.add(ADMISSION_POLICY)
+    if REFUSAL_HYGIENE in jobs:
+        require(not legacy, "refusal_hygiene_on_retired_execution_route")
+        skipped.add(REFUSAL_HYGIENE)
     require(all(name in jobs and jobs[name].get("conclusion") == "success" for name in required)
             and all(name in jobs and jobs[name].get("conclusion") == "skipped" for name in skipped),
             "incomplete_or_unsupported_producer_layout")
@@ -269,7 +283,8 @@ def judge(run, jobs, result):
     extension_name = next(iter(extension))
     require(jobs[extension_name]["conclusion"] == ("skipped" if extension_name == "vscode extension e2e" else "success"),
             "incomplete_extension_producer")
-    require(set(jobs) == CORE | legacy | required | skipped | extension | {RESULT}, "unsupported_or_extra_job_layout")
+    require(set(jobs) == CORE | legacy | required | skipped | extension | sweep | {RESULT},
+            "unsupported_or_extra_job_layout")
     return "green", "exact_landed_native_qualification_observed"
 
 
