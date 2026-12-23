@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Rust: a rebound primitive integer type name (`type u64 = u8;`) or a foreign glob import in the owner file no longer lets the both-versions fold or value-collapse gate treat a saturating tail as separating when the asserted input agrees on both versions; those findings read `weakly_exposed` instead of `exposed` (#19786).

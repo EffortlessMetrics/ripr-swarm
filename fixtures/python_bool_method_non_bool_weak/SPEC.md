@@ -25,5 +25,5 @@ Credit a bare method assert as an exact pin when the method does not provably re
 ## Repair card
 
 The finding stays `weakly_exposed` with a smoke oracle, so it carries one
-`no_strong_oracle` Python repair card (inventory row in
-`gap_decision_ledger/tests/python_repair_card_inventory.rs`).
+`no_strong_oracle` Python repair card (pinned in
+this fixture's `repair_cards.toml`).

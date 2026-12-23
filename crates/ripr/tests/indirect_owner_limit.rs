@@ -1811,6 +1811,105 @@ mod tests {{
 const BLANKET_BEFORE: &str = "            return \"-0.0\".to_string();";
 const BLANKET_AFTER: &str = "            return String::from(\"-0.0\");";
 
+/// Blanket `impl<T: Render> ToText for &T` with a trait default on `ToText`,
+/// plus a method-less concrete `impl ToText for f64` (#19033 item 1).
+fn blanket_ref_with_method_less_rival(tests: &str) -> String {
+    format!(
+        "pub trait Render {{
+    fn render(&self) -> String;
+}}
+
+pub trait ToText {{
+    fn to_text(&self) -> String {{
+        String::new()
+    }}
+}}
+
+impl<T: Render> ToText for &T {{
+    fn to_text(&self) -> String {{
+        self.render()
+    }}
+}}
+
+impl ToText
+    for f64 {{}}
+
+impl Render for f64 {{
+    fn render(&self) -> String {{
+        if *self == 0.0 && self.is_sign_negative() {{
+            return \"-0.0\".to_string();
+        }}
+        format!(\"{{self:?}}\")
+    }}
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+{tests}}}
+"
+    )
+}
+
+#[test]
+fn a_method_less_concrete_entry_impl_keeps_the_blanket_gap() -> Result<(), String> {
+    let lib = blanket_ref_with_method_less_rival(
+        "    #[test]
+    fn pins_text() {
+        assert_eq!(1.0f64.to_text(), \"1.0\");
+    }
+",
+    );
+    keeps_gap(
+        &lib,
+        BLANKET_BEFORE,
+        BLANKET_AFTER,
+        "method-less concrete ToText rival",
+    )
+}
+
+#[test]
+fn a_blanket_call_only_in_an_uncalled_test_helper_keeps_the_gap() -> Result<(), String> {
+    let lib = blanket(
+        "    #[test]
+    fn no_executable_to_text() {
+        fn helper() -> String {
+            (-0.0f64).to_text()
+        }
+        assert_eq!(1 + 1, 2);
+    }
+",
+    );
+    keeps_gap(
+        &lib,
+        BLANKET_BEFORE,
+        BLANKET_AFTER,
+        "uncalled nested helper with blanket call",
+    )
+}
+
+#[test]
+fn a_blanket_call_in_test_body_beside_a_nested_helper_still_withholds() -> Result<(), String> {
+    let lib = blanket(
+        "    #[test]
+    fn negative_zero_keeps_its_sign() {
+        fn helper() -> String {
+            (-0.0f64).to_text()
+        }
+        assert_eq!((-0.0f64).to_text(), \"-0.0\");
+        let _ = helper;
+    }
+",
+    );
+    withheld(
+        &lib,
+        BLANKET_BEFORE,
+        BLANKET_AFTER,
+        "executable blanket call beside nested helper",
+    )
+}
+
 #[test]
 fn a_blanket_impl_hop_the_pin_cannot_read_is_a_limit_not_a_gap() -> Result<(), String> {
     let lib = blanket(

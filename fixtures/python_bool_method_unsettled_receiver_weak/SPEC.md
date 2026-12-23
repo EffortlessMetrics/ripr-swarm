@@ -39,5 +39,12 @@ promotion after an incorrect re-bless.
 ## Repair cards
 
 Each of the five refused bare asserts leaves its finding `weakly_exposed` with a
-smoke oracle, so the fixture carries five `no_strong_oracle` Python repair cards
-(inventory row in `gap_decision_ledger/tests/python_repair_card_inventory.rs`).
+smoke oracle. The `Workspace` test calls `is_dir` on a pytest fixture receiver
+(`tmp_path`), which is not an instance of the changed class, so that finding has
+no runnable repair target (RIPR-SPEC-0238, #11058). `Swapped`, `Reborn` and
+`Packaged` have their method or construction replaced where their module or
+package is imported, so the tests that build them do not run the changed code
+and get no repair target either (#19942). Only `Fake` keeps its
+`no_strong_oracle` Python repair card, pointing at the test that calls its own
+class: the fixture carries one card (pinned in this fixture's
+`repair_cards.toml`).
