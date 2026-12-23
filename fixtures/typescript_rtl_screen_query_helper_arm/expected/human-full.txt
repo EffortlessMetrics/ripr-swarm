@@ -89,7 +89,7 @@ TypeScript repair packet (advisory)
   next capability needed: resolve the named static limit and re-run TypeScript preview evidence extraction
 
 Next step
-  TypeScript preview advisory: static limit `missing_import_graph`; Repair route: add import graph support or inspect the imported implementation before issuing a repair packet.; no actionable repair packet is emitted
+  TypeScript preview advisory: static limit `missing_import_graph`; Check by hand that a test asserts on the effect of that call, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from an import the changed production line calls; no actionable repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_rtl_screen_query_helper_arm/input --diff <cwd>/fixtures/typescript_rtl_screen_query_helper_arm/diff.patch --mode fast probe:src_Badge.tsx:typescript_preview:f5a1eb9c

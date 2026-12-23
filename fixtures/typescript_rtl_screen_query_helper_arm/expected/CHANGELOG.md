@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_rtl_screen_query_helper_arm (3)
+
+Reason:
+RIPR-SPEC-0243 rule 7a: main's static-limit wording for missing_import_graph (#17571)
+
+Command:
+`cargo xtask goldens bless typescript_rtl_screen_query_helper_arm --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
