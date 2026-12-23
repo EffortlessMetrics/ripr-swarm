@@ -1406,7 +1406,7 @@ evidence = [
   "severity table (Warning for headline-eligible, Information for unknowns and opaque)",
   "data.seam_id as hover lookup key",
   "bounded saved-workspace seam diagnostics default on under RIPR-SPEC-0009",
-  "VS Code ripr.check.mode defaults to draft so the extension does not override missing-config defaults with instant mode",
+  "VS Code ripr.check.mode defaults to inherit so the extension does not override ripr.toml or the draft missing-config default",
   "explicit seamDiagnostics: false override",
   "VS Code status bar and Show Status name disabled config, missing workspace, server unavailable, queued, running, complete, no-actionable-seam, stale, and failed states",
   "dirty Rust buffers keep stale status visible until save or close so saved-workspace completion is not shown as fresh unsaved evidence",
