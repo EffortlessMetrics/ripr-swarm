@@ -7,7 +7,7 @@
 //! crate. `let a = 2; assert_eq!(price(a, a), 5)` is the call `price(2, 2)`:
 //! it gives 5 for either version, so the finding must not read `exposed`. A
 //! bound input that separates the versions keeps `exposed`, and a name that
-//! is written anywhere else (a second call, a pattern, an operand, a mutable
+//! is written anywhere else (a pattern, an operand, a later `let`, a mutable
 //! copy) is not resolved, so its verdict is the one it had before. Every case
 //! writes a small crate and reads the finding through `check_workspace`.
 //!
@@ -130,16 +130,18 @@ fn a_local_written_anywhere_else_keeps_its_verdict() -> Result<(), String> {
     // credit these tests earn at 3 is kept.
     expect_class(
         &[
-            // A pattern rebinds the name for the call.
-            "let a = 2;\n        if let Some(a) = Some(3) {\n            assert_eq!(price(a, a), 7);\n        }",
+            // A loop pattern rebinds the name for the call.
+            "let a = 2;\n        for a in [3] {\n            assert_eq!(price(a, a), 7);\n        }",
             // The copy is mutable and written before the call.
             "let a = 2;\n        let mut b = a;\n        b += 1;\n        assert_eq!(price(b, b), 7);",
             // The copy is taken from a later binding of the name.
             "let a = 2;\n        let a = a + 1;\n        assert_eq!(price(a, a), 7);",
             // The inner copy is out of scope at the call, which reads the outer.
             "let b = 3;\n        {\n            let a = 2;\n            let b = a;\n            let _ = b;\n        }\n        assert_eq!(price(b, b), 7);",
-            // A closure parameter of the name.
-            "let a = 2;\n        let f = |a: u32| price(a, a);\n        assert_eq!(f(3), 7);",
+            // A later `let` of the name is the one the call reads.
+            "let a = 2;\n        let a = 3;\n        assert_eq!(price(a, a), 7);",
+            // The name as an operand, not a whole argument.
+            "let a = 2;\n        assert_eq!(price(a + 1, a + 1), 7);",
         ],
         "exposed",
     )

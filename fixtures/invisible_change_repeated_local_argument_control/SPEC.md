@@ -22,7 +22,7 @@ The return-value finding stays `exposed`: the repeated let-bound input
 reaches a difference between the versions.
 
 ```expected-classes
-probe:src_lib.rs:return_value:PROBEID -> exposed
+probe:src_lib.rs:return_value:1f288dd3 -> exposed
 ```
 
 ## Must Not

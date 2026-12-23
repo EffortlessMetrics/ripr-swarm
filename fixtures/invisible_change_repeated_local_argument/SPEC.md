@@ -23,7 +23,7 @@ literal and passed twice is that literal in both places, so the #8659 reading
 folds the asserted call and finds the same value on both versions.
 
 ```expected-classes
-probe:src_lib.rs:return_value:PROBEID -> weakly_exposed
+probe:src_lib.rs:return_value:1f288dd3 -> weakly_exposed
 ```
 
 ## Must Not
