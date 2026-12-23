@@ -66,6 +66,10 @@ fn a_patch_that_can_reach_the_owner_stays_limited() -> Result<(), String> {
         // limit beside a recognized unrelated patch.
         "with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass\n    mp.setattr(\"src.subject.tax_for\", lambda a, r: 1)",
         "with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass\n    make_patcher().setattr(\"src.subject.tax_for\", lambda a, r: 1)",
+        // An aliased patch callee is not a recognized mock site, but its
+        // literal target names the owner, so it keeps the limit beside a
+        // recognized unrelated patch.
+        "with patch(\"os.getcwd\", return_value=\"/tmp\"):\n        pass\n    with p(\"src.subject.tax_for\", return_value=1):\n        pass",
     ] {
         assert!(!exempt(&with_patch(statement))?, "{statement}");
     }

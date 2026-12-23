@@ -41,11 +41,22 @@ pub(super) fn unrelated_literal_patch(
         return false;
     };
     let mut targets: Vec<String> = Vec::new();
+    // Every call's literal dotted first argument, whatever its callee: an
+    // aliased patch (`from unittest.mock import patch as p`, then
+    // `p("src.subject.tax_for")`) is not a recognized mock site, so a
+    // literal naming the owner keeps the limit wherever it appears.
+    let mut call_literals: Vec<String> = Vec::new();
     let mut refused = false;
     visit_exprs_in_statements(&module.body, &mut |expr| {
         let Expr::Call(call) = expr else {
             return;
         };
+        if let Some(Expr::Constant(constant)) = call.args.first()
+            && let Constant::Str(literal) = &constant.value
+            && valid_target(literal)
+        {
+            call_literals.push(literal.clone());
+        }
         let Some(callee) = expr_full_name(call.func.as_ref()) else {
             // An unnamed callee can still end in a mock verb: a call
             // result's `.setattr(...)`, or a `.context()` that hands out
@@ -85,6 +96,14 @@ pub(super) fn unrelated_literal_patch(
         return false;
     }
     let owner_names = owner_names(owner, owner_source);
+    let names_owner = |target: &String| {
+        target
+            .split('.')
+            .any(|segment| owner_names.contains(segment))
+    };
+    if call_literals.iter().any(names_owner) {
+        return false;
+    }
     targets.iter().all(|target| {
         let segments: Vec<&str> = target.split('.').collect();
         segments.len() >= 2
