@@ -308,15 +308,24 @@ fn destructuring_and_reflect_writes_get_no_edge() {
 #[test]
 fn escaping_aliasing_or_exported_value_gets_no_edge() {
     let reader = "export function f(k: string) {\n  return TABLE[k];\n}\n";
-    for (label, extra) in [
-        ("module alias", "const alias = TABLE;\nalias.a = 2;\n"),
-        ("passed to unknown", "mutate(TABLE);\n"),
-        ("call chain write", "TABLE.get(\"x\").prop = 1;\n"),
-        ("re-export", "export { TABLE as T };\n"),
+    for (label, extra, closures) in [
+        (
+            "module alias",
+            "const alias = TABLE;\nalias.a = 2;\n",
+            vec!["f"],
+        ),
+        ("passed to unknown", "mutate(TABLE);\n", vec!["f"]),
+        (
+            "call chain write",
+            "TABLE.get(\"x\").prop = 1;\n",
+            vec!["f"],
+        ),
+        // An export-list name keeps the read-only rule: no closure entry.
+        ("re-export", "export { TABLE as T };\n", vec![]),
     ] {
         let source = format!("const TABLE = {{ a: 1 }};\n{reader}{extra}");
         assert!(entry_names(&source, "TABLE").is_empty(), "{label}");
-        assert_eq!(closure_entry_names(&source, "TABLE"), ["f"], "{label}");
+        assert_eq!(closure_entry_names(&source, "TABLE"), closures, "{label}");
     }
     // An exported value is no followable value node: its reader is only a
     // closure entry (#18431), which never reads stronger than unknown.
