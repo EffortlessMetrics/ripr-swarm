@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_value_sink"))]
 use super::*;
 use crate::analysis::syntax::ra::shadow_facts_for_body_text;
 
@@ -302,6 +303,14 @@ fn a_kept_field_is_read_only_whole_or_through_that_field() {
             "{assertion}"
         );
     }
+    // A named zero is fail-open for the zero-literal gate (#17872).
+    assert_eq!(
+        flow(
+            "let z = 0; assert_eq!(over(10) * z, 0);",
+            "assert_eq!(over(10) * z, 0);"
+        ),
+        OwnerValueFlow::Reaches
+    );
     let body = "let o = over(10);\nassert_eq!(o.retries, 3);";
     assert_eq!(
         kept_flow(body, "assert_eq!(o.retries, 3);", Some("big")),
@@ -354,6 +363,16 @@ fn value_reaching_shapes_read_reaches() {
         // and a comparing method reads its argument past a masked receiver.
         "assert_eq!(over::<u8, u16>(10), true);",
         "assert!(Some(over(9)).is_some().eq(&over(10)));",
+        // Multiplication by a nonzero literal still depends on the call.
+        "assert_eq!(over(10) as u32 * 3, 3);",
+        "assert_eq!(cart.over(10) as u32 * 3, 3);",
+        // #17872 fail-open residuals: casts, negated/computed zeros, floats
+        // and named zeros keep the existing reading.
+        "assert_eq!(over(10) * 0u32 as u32, false);",
+        "assert_eq!(over(10) * -0i32, false);",
+        "assert_eq!(over(10) * (1u32 - 1), false);",
+        "assert_eq!(over(10) * 0.0, false);",
+        "assert_eq!(over(10) * Z, false);",
     ] {
         assert_eq!(one(assertion), OwnerValueFlow::Reaches, "{assertion}");
     }
@@ -380,6 +399,15 @@ fn discarded_or_masked_owner_values_read_masked() {
         "assert_eq!(Some(over(10)).iter().count(), 1);",
         "assert_eq!([over(10)].first().is_some(), true);",
         "assert_eq!(Some(over(10)).map(|_| 1), Some(1));",
+        // #17872: a zero-scaled operand carries no owner value, whichever
+        // side the zero is written on and for a method call on a receiver.
+        "assert_eq!(over(10) * 0, false);",
+        "assert_eq!(0 * over(10), false);",
+        "assert_eq!(over(10) * 0u32, false);",
+        "assert_eq!(over(10) * 0x0, false);",
+        "assert_eq!(over(10) * 0_0u32, false);",
+        "assert_eq!((over(10)) * (0), false);",
+        "assert_eq!(cart.over(10) * 0, false);",
     ] {
         assert_eq!(one(assertion), OwnerValueFlow::Masked, "{assertion}");
     }
@@ -447,6 +475,61 @@ fn a_single_let_binding_is_followed_to_its_initializer() {
         ),
         OwnerValueFlow::Masked
     );
+}
+
+/// #19988: subtracting the same owner-derived value from itself agrees on
+/// both versions; a different call, a changed input, a different string
+/// argument or a merely similar name still reaches.
+#[test]
+fn a_subtraction_of_the_same_owner_value_reads_masked() {
+    for (body, assertion) in [
+        (
+            "let a = over(10) as u32; assert_eq!(a - a, 0);",
+            "assert_eq!(a - a, 0);",
+        ),
+        (
+            "let a = over(10) as u32; let b = over(10) as u32; assert_eq!(a - b, 0);",
+            "assert_eq!(a - b, 0);",
+        ),
+        (
+            "let a = over(10) as u32; assert_eq!(a.wrapping_sub(a), 0);",
+            "assert_eq!(a.wrapping_sub(a), 0);",
+        ),
+        (
+            "let a = over(10) as u32; assert_eq!(a.saturating_sub(a), 0);",
+            "assert_eq!(a.saturating_sub(a), 0);",
+        ),
+    ] {
+        assert_eq!(flow(body, assertion), OwnerValueFlow::Masked, "{body}");
+    }
+    for (body, assertion) in [
+        (
+            "let a = over(10) as u32; let b = over(9) as u32; assert_eq!(a - b, 1);",
+            "assert_eq!(a - b, 1);",
+        ),
+        (
+            "let a = over(10) as u32; assert_eq!(a - 0, 1);",
+            "assert_eq!(a - 0, 1);",
+        ),
+        (
+            "let mut q = 10; let a = over(q) as u32; q = 9; assert_eq!(a - over(q) as u32, 1);",
+            "assert_eq!(a - over(q) as u32, 1);",
+        ),
+        (
+            "let a = over(\"1234567890\") as u32; let b = over(\"123456789\") as u32; assert_eq!(a - b, 1);",
+            "assert_eq!(a - b, 1);",
+        ),
+        (
+            "let a = over(\"a  b\") as u32; let b = over(\"a b\") as u32; assert_eq!(a - b, 1);",
+            "assert_eq!(a - b, 1);",
+        ),
+        (
+            "let a = 1; let aasu32 = 2; let v = over(a as u32) as u32; let w = over(aasu32) as u32; assert_eq!(v - w, 1);",
+            "assert_eq!(v - w, 1);",
+        ),
+    ] {
+        assert_eq!(flow(body, assertion), OwnerValueFlow::Reaches, "{body}");
+    }
 }
 
 #[test]
@@ -546,5 +629,43 @@ fn helper_ignores_its_argument_only_when_the_body_never_reads_it() {
             !helper_ignores_its_argument(&file(helpers), name),
             "{helpers}"
         );
+    }
+}
+
+/// #17711: a binding of the helper's name shadows the helper only where its
+/// scope may hold the call. A `let`, deferred or not, counts everywhere; a
+/// closure parameter, `match` arm, `if let` or `for` pattern counts only
+/// when its scope calls the name; inside macro tokens any spelling that is
+/// not a call or path segment counts.
+#[test]
+fn a_body_binding_shadows_the_helper_only_where_its_scope_may_hold_the_call() {
+    let body = |statements: &str| format!("fn t() {{\n{statements}\n}}");
+    for statements in [
+        "let ignore = |v: bool| v; assert_eq!(ignore(over(10)), true);",
+        "let ignore; ignore = |v: bool| v; assert_eq!(ignore(over(10)), true);",
+        "{ let ignore = |v: bool| v; } assert_eq!(ignore(over(10)), true);",
+        "let check = |ignore: fn(bool) -> bool| assert_eq!(ignore(over(10)), true);",
+        "let check = |r#ignore: fn(bool) -> bool| assert_eq!(r#ignore(over(10)), true);",
+        "match id { Some(ignore) => assert_eq!(ignore(over(10)), true), None => {} }",
+        "if let Some(ignore) = id { assert_eq!(ignore(over(10)), true); }",
+        "for ignore in ids { assert_eq!(ignore(over(10)), true); }",
+        "fn inner(ignore: fn(bool) -> bool) { assert_eq!(ignore(over(10)), true); }",
+        "let check = |ignore: fn(bool) -> bool| ignore::<>(true);",
+        "assert!((|ignore: fn(bool) -> bool| ignore(over(10)))(id));",
+        "assert!(matches!(id, Some(ignore) if ignore(over(10))));",
+        "fn t( {",
+    ] {
+        assert!(body_may_bind(&body(statements), "ignore"), "{statements}");
+    }
+    for statements in [
+        "assert_eq!(ignore(over(10)), true);",
+        "let _ = |ignore: u8| ignore; assert_eq!(ignore(over(10)), true);",
+        "match Some(1) { Some(ignore) => { let _ = ignore; } None => {} } assert_eq!(ignore(over(10)), true);",
+        "if let Some(ignore) = Some(1) { let _ = ignore; } assert_eq!(ignore(over(10)), true);",
+        "for ignore in 0..2 { let _ = ignore; } assert_eq!(ignore(over(10)), true);",
+        "let ignored = 1; assert_eq!(self::ignore(over(10)), x.ignore);",
+        "assert_eq!(r#ignore(over(10)), true);",
+    ] {
+        assert!(!body_may_bind(&body(statements), "ignore"), "{statements}");
     }
 }

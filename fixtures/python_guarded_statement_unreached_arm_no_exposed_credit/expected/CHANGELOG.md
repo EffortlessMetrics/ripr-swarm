@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_guarded_statement_unreached_arm_no_exposed_credit (3)
+
+Reason:
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
+
+Command:
+`cargo xtask goldens bless python_guarded_statement_unreached_arm_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

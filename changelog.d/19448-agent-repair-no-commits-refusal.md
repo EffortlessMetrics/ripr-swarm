@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- `ripr agent repair` in a repository with no commits now refuses in one plain line ("a repair attempt needs a committed base, and this repository has no commits yet; commit once, then rerun") instead of printing the failed `git rev-parse` invocation and Git's `fatal:` text first (#19448). The ending of a generated test name now comes from one table shared by `ripr agent stub` and the repair packet, so the two cannot name the same gap differently (#19136).
