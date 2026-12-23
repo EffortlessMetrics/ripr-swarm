@@ -888,6 +888,26 @@ fn a_mark_hook_or_expectation_written_another_way_earns_no_credit() -> Result<()
             ),
             SIZE_CONSUMER.to_string(),
         ),
+        // The other class's `test_one` compares the changed code with itself,
+        // but no runner collects that class.
+        (
+            "literal local beside another self comparison",
+            format!(
+                "{}\n\n{}",
+                SIZE_MIXIN.replace(
+                    assertion,
+                    "        want = \"1 Byte\"\n        self.assertEqual(size(1), want)",
+                ),
+                SIZE_MIXIN
+                    .replace(
+                        assertion,
+                        "        want = size(1)\n        self.assertEqual(size(1), want)",
+                    )
+                    .replace("class SizeMixin", "class Unused")
+                    .replace("from pkg.sizes import size\n", "")
+            ),
+            SIZE_CONSUMER.to_string(),
+        ),
         (
             "literal member",
             SIZE_MIXIN.replace("\"1 Byte\"", "self .want"),
