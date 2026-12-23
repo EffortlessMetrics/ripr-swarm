@@ -2,6 +2,7 @@
 //! of a same-named owner method.
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::related_tests::{PythonRelationKind, related_test_relation};
+use super::super::source_facts::extract_source_facts;
 use std::path::Path;
 
 const VIEW: &str = "class StatusView:\n    def __init__(self, healthy):\n        self.healthy = healthy\n\n    def get(self, request):\n        status_code = 200 if self.healthy else 500\n        return {\"status\": status_code}\n";
@@ -170,5 +171,28 @@ fn a_test_double_that_may_delegate_to_the_owner_keeps_the_relation() -> Result<(
             .module_classes
             .is_empty()
     );
+    Ok(())
+}
+
+/// A mixin's test that another module inherits (#17852) reads the classes of
+/// the module its body is written in.
+#[test]
+fn an_exported_mixin_test_reads_its_own_modules_classes() -> Result<(), String> {
+    let module = "class FakeClient:\n    def get(self, path):\n        return 200\n\n\nclass ViewMixin:\n    def test_fake(self):\n        client = FakeClient()\n        self.assertEqual(client.get(\"/\"), 200)\n\n    def test_view(self):\n        self.assertEqual(self.view.get(None), {\"status\": 500})\n";
+    let facts = extract_source_facts(Path::new("tests/test_base.py"), module);
+    let owners = extract_owners(Path::new("app/views.py"), VIEW);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "StatusView.get")
+        .ok_or("expected the StatusView.get owner")?;
+    let related = |name: &str| {
+        facts
+            .exported_mixin_tests
+            .iter()
+            .find(|test| test.name == name)
+            .map(|test| related_test_relation(test, owner).is_some())
+    };
+    assert_eq!(related("test_fake"), Some(false));
+    assert_eq!(related("test_view"), Some(true));
     Ok(())
 }
