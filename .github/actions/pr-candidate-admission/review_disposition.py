@@ -205,6 +205,14 @@ NEGATION = re.compile(
     r"|\bblockers?[ \t]+(?:found|remains?|remaining|open|still|exists?)\b"
     r"|\btests?[ \t]+(?:fail|fails|failed|failing)\b|\bci[ \t]+(?:is[ \t]+)?red\b"
     r"|\b(?:build|ci)[ \t]+(?:is[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?)(?![-\w])"
+    # #17158: a standalone bare defect line ("The lane fails.", "The suite
+    # is broken.") states a live defect for every subject the "still" clause
+    # below anchors to, not only build/ci/tests. The hyphen guard keeps
+    # idioms such as "CI fail-closed" admitting.
+    r"|\b(?:build|test|tests|suite|ci|check|checks|job|jobs|lane|lanes|run|runs|pipeline|workflow|gate|step|steps|shard|shards|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:(?:is|are)[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?|failed|incomplete)(?![-\w])"
+    # #17158/#16211: the same subjects in a bare not-yet-positive form.
+    r"|\b(?:build|test|tests|suite|ci|check|checks|job|jobs|lane|lanes|run|runs|pipeline|workflow|gate|step|steps|shard|shards|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:is|are)[ \t]+not[ \t]+(?:yet[ \t]+)?(?:green|passing|ready)\b"
+    r"|\b(?:build|test|tests|suite|ci|check|checks|job|jobs|lane|lanes|run|runs|pipeline|workflow|gate|step|steps|shard|shards|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:has|have)[ \t]+not[ \t]+(?:yet[ \t]+)?(?:passed|run)\b(?![ \t]+on[ \t]+this[ \t]+head\b)"
     # #15980 review: the widened negated-blocker filler set makes the phrase
     # strippable, so the remainder scan must cover the "still"/"remains"/
     # "continues to" forms that report a live defect. Without these, "No new
@@ -2509,6 +2517,18 @@ def self_test() -> None:
             "SOURCE_REVIEW_READY\nIt still fails when no string value carries the missing root",
             True,
         ),
+        # #17158: a standalone bare defect line refuses for every subject in
+        # the "still" list, not only tests, build and ci.
+        ("SOURCE_REVIEW_READY\nThe lane fails.", False),
+        ("SOURCE_REVIEW_READY\nThe check fails.", False),
+        ("SOURCE_REVIEW_READY\nThe job failed.", False),
+        ("SOURCE_REVIEW_READY\nThe suite is broken.", False),
+        ("SOURCE_REVIEW_READY\nThe pipeline is red.", False),
+        ("SOURCE_REVIEW_READY\nThe gate is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nTests are failing.", False),
+        ("SOURCE_REVIEW_READY\nThe lane is not yet green.", False),
+        ("SOURCE_REVIEW_READY\nThe check has not passed.", False),
+        ("REVIEW_READY\nThe run fails.", False),
         # #15980: standalone defect lines, the subject-anchored form now covers
         # probe/fixture/golden/mutant/assertion.
         ("SOURCE_REVIEW_READY\nThe probe still fails.", False),
