@@ -59,6 +59,9 @@ pub(crate) struct PilotOptions {
     pub(crate) timeout_explicit: bool,
     pub(crate) quiet: bool,
     pub(crate) format: PilotStdoutFormat,
+    /// Canonical snapshot materialization for `pr-evidence --canonical-delta`
+    /// bypasses interactive pilot seam caps (#18668).
+    pub(crate) unbounded_seam_limits: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct OutcomeOptions {

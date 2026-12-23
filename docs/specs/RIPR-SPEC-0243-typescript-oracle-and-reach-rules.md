@@ -760,6 +760,17 @@ imports, look-alike specifiers and same-named local helpers stay unbound.
 - An assertion inside a nested callback (`forEach`, `waitFor`, `act`, a
   subtest) or inside a declaration initializer is not collected, except
   the three forms RIPR-SPEC-0246 rule 2 names.
+  When the only statement of a parameterless test arrow is
+  `await waitFor(() => expect(owner(...)).toBe(...))`, the finding names
+  `typescript_test_extraction_partial` at the inner assertion (#6594).
+  This also covers other recognized direct matcher calls and a callback
+  block with that single statement. Both callback arrows must be
+  parameterless. The names must be ambient globals or named value imports
+  of `waitFor` from Testing Library DOM or React and `expect` from Jest,
+  Vitest or Bun. This disclosure grants no callback execution credit.
+  Like every named TypeScript limitation it applies to the whole finding:
+  the repair packet is withheld while it is present, including when
+  another related test holds a collected assertion.
 
 **Rule 11. An inline literal table reads one concrete case per row.**
 Added after the TypeScript verdict corpus (#6686, #6654) showed
@@ -1222,7 +1233,12 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   it observes emptiness of the receiver, leaving its element values and order
   open (#15342). The property terminals `true`, `false`, `ok`,
   `null`, `undefined` and `exist` are `smoke_only` / smoke. Any other
-  chain word or terminal yields no assertion.
+  chain word or terminal yields no assertion. A test whose only
+  statement is `expect(owner(...)).to.be.a("number")` or the same chain
+  with `an` and a string literal names
+  `typescript_custom_matcher_unresolved` at that call. The test must use
+  a parameterless arrow and the named `expect` import from Chai. The
+  unresolved part is the terminal type check (#6594).
 
 **Rule 10. A literal message check in chai or `node:assert` pins the
 error.** Added 2026-10-05 after the TypeScript verdict corpus (#6686)
@@ -1351,8 +1367,11 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
   not the class decision.
 - `oracle_confidence` is high for a strong oracle with a literal expected
   value, medium for any other strong or medium oracle, low for weak or
-  smoke, and unknown otherwise. A non-literal matcher argument (including
-  a regex) adds `typescript_dynamic_assertion_unresolved` and does not
+  smoke, and unknown otherwise. A single string message stored as an error
+  payload counts as a literal for `toThrow`, `toThrowError`, their
+  `rejects` forms and Chai `throw` (#6594). Class references, compound
+  payloads and regular expressions keep their existing grades. A
+  non-literal matcher argument (including a regex) adds `typescript_dynamic_assertion_unresolved` and does not
   change the class.
   (Amended 2026-10-30, #10682: the limitation is added only for an assertion
   in the changed seam's oracle family (RIPR-SPEC-0104
@@ -1902,6 +1921,19 @@ owner-module mock (fail closed). `spyOn(x, "owner")` with
 `resolveTo`, `rejectWith`) removes the trusted relation and adds
 `typescript_spy_fabricated_observer`; a bare `spyOn` still relates.
 
+For a fabricated `spyOn(receiver, "default")`, an isolated relative ES import can
+identify a different workspace module (#7814). A namespace receiver must
+point to that module's own default function. A default-import receiver must
+point to a fresh object with a callable `default` property. The test keeps
+the changed owner's assertion when source resolution establishes this
+separation. The proof requires a literal replacement result, a readable test
+registration, an unconfigured runner and two direct project imports: the
+changed owner and the unrelated receiver. Each module has an inert body
+and exactly one imported binding. The guard-entry reader can then disregard this isolated spy
+when checking whether the asserted input entered the changed branch. A mock, shadow, escaped receiver, forwarded
+value, hidden module remapping, path outside the workspace or bare package
+spelling keeps the fabrication guard.
+
 Setup-file mocks (#15949): a mock registered by a runner setup file counts
 for every test file under the config's directory, exactly like a mock
 written in the test file. Configs read: `vitest.config.*`, `vite.config.*`,
@@ -2076,7 +2108,13 @@ its own name (`{ name }` or `{ name: name }`) or a distinct, static key
 (`{ publicKey: name }`, #17493). Only the exported key names a member call
 on the default import. The object may also be a file-local `const` used
 by `export default`, or the single object literal passed to
-`Object.assign` on a local function. The resulting callable and target may be called directly. An ambiguous
+`Object.assign` on a local function. The assign target may be declared as
+`export function` (#17493): that export exposes the function itself, and
+every other use of its name in the module still counts against the
+exclusive references; a specifier or variable export of the target name
+withholds the relation, as the sindresorhus/is shape
+(`const is = Object.assign(detect, { ... }); export default is`, with the
+target an exported function declaration) otherwise reads no path. The resulting callable and target may be called directly. An ambiguous
 target, rebound or escaped object, shadowed `Object`, or special function
 property withholds the relation. A spread, computed key, method, getter,
 explicit `__proto__` initializer or duplicate key leaves every owner unmarked, as does a
@@ -2263,6 +2301,20 @@ the other placement (`Class.total = ...` beside an instance method,
 an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
+
+A CommonJS prototype method (`Ctor.prototype.m = function () {...}`,
+#17565) is owned only when its source file reaches prototypes as
+`Name.prototype.KEY` (#18227). The file's methods stay unowned, with the
+`member-assigned function` disclosure, when it uses a computed key on any
+prototype (`module.exports.prototype[k] = ...`), takes a prototype from the
+export object, `this`, a call result or an index
+(`exports.Ctor.prototype`, `require('./ctor').prototype`), reads any
+`.constructor` (`Ctor.prototype.constructor.prototype = {...}`), calls
+`getPrototypeOf`, deletes a prototype member, or names `prototype` outside a
+member position (`var { prototype } = Ctor`): each can replace the method
+without a second `Ctor.prototype.m =` write. A plain prototype read of
+another object (`Array.prototype.slice`, `EE.EventEmitter.prototype.on`, a
+second constructor's `Other.prototype.go = ...`) keeps the methods owned.
 
 Rule 29 also covers a prototype write of the class's own source file that is
 no top-level `Class.prototype.NAME = ...` statement (#19460): a call whose
@@ -5416,6 +5468,14 @@ keys); do not take the next number.
   positives and negatives, and the honesty-corpus fixture
   `typescript_guard_skipped_beside_test_constants` refuses promotion
   independently.
+- #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
+  first nonblank line of the test file leaves the set of observed inputs
+  unchanged. Without a semicolon, the next line of code must start with
+  `const ` or `import ` so it cannot continue the string expression.
+  Check the original file before removing imports or test bodies. Other
+  expressions and calls outside the tests keep the existing restrictions.
+  The CommonJS JSON.parse fixtures pair a valid input that skips the
+  changed catch arm with an invalid input that exercises it.
 - #17977: the #8569 reader, the rounding-mode reader and the boundary-input
   miss read CommonJS spellings like their ES-module twins. In the test file, an
   unindented one-line `const name = require('<literal>')` or

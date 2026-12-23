@@ -43,7 +43,7 @@
   },
   "commands": {
     "agent_packet": "ripr agent packet --root <cwd>/fixtures/first_successful_pr/boundary-gap --gap-ledger <cwd>/fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json --gap-id gap:pr:pricing:threshold-boundary --json > <cwd>/fixtures/first_successful_pr/boundary-gap/target/ripr/workflow/agent-packet.json",
-    "receipt": "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command 'cargo xtask fixtures boundary_gap' --status not_run --out target/ripr/receipts/gap-pr-pricing-threshold-boundary.targeted-test-outcome.json",
+    "receipt": "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command 'cargo xtask fixtures boundary_gap' --status not_run --out 'target/ripr/receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json'",
     "regenerate_gap_ledger": "ripr reports gap-ledger --root <cwd>/fixtures/first_successful_pr/boundary-gap --repo-exposure <cwd>/fixtures/first_successful_pr/boundary-gap/target/ripr/reports/repo-exposure.json --out <cwd>/fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json --out-md <cwd>/fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.md",
     "verify": "cargo xtask fixtures boundary_gap"
   },
@@ -86,9 +86,9 @@
     "language": "rust",
     "language_status": "stable",
     "missing_discriminator": "Equality-boundary assertion for the changed behavior.",
-    "receipt_command": "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command 'cargo xtask fixtures boundary_gap' --status not_run --out target/ripr/receipts/gap-pr-pricing-threshold-boundary.targeted-test-outcome.json",
+    "receipt_command": "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command 'cargo xtask fixtures boundary_gap' --status not_run --out 'target/ripr/receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json'",
     "receipt_command_source": "first_pr.default_receipt_write_command",
-    "receipt_path": "target/ripr/receipts/gap-pr-pricing-threshold-boundary.targeted-test-outcome.json",
+    "receipt_path": "target/ripr/receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json",
     "receipt_state": null,
     "repair": {
       "related_test": "tests/pricing.rs::premium_customer_gets_discount",
@@ -108,7 +108,7 @@
       "authority": "advisory_display_only",
       "cwd": "<root>",
       "receipt": {
-        "bash": "(cd -P -- <root> && ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command 'cargo xtask fixtures boundary_gap' --status not_run --out target/ripr/receipts/gap-pr-pricing-threshold-boundary.targeted-test-outcome.json)",
+        "bash": "(cd -P -- <root> && ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command 'cargo xtask fixtures boundary_gap' --status not_run --out 'target/ripr/receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json')",
         "powershell": null,
         "recovery": "PowerShell selected-root form is unavailable because generic shell text does not establish native exit-status semantics. In Git Bash (not WSL) or a Unix shell, use the Bash form. In PowerShell, inspect the raw command in JSON, run it from the selected repository, and check its exit status before recording a receipt."
       },

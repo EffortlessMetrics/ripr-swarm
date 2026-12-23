@@ -1182,3 +1182,24 @@ fn first_pr_report_routes_recover_exact_shapes_and_reject_deviations() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn producer_command_specs_never_carry_wire_rejected_command_ids() -> Result<(), String> {
+    const REJECTED_PREFIX: &str = "ripr:producer:wire-rejected:";
+    const INVALID_FALLBACK: &str = "ripr:producer-wire-invalid";
+    let before = WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT;
+    let after = WORKFLOW_AFTER_SNAPSHOT_ARTIFACT;
+    let verify_out = WORKFLOW_AGENT_VERIFY_ARTIFACT;
+    let specs = [
+        agent_verify_command_spec(PORTABLE_ROOT, before, after, Some(verify_out)),
+        agent_receipt_command_spec(PORTABLE_ROOT, verify_out, "seam:example", None),
+        repair_start_command_spec(PORTABLE_ROOT, "seam:example"),
+    ];
+    for spec in specs {
+        let id = spec.command_id.as_str();
+        if id == INVALID_FALLBACK || id.starts_with(REJECTED_PREFIX) {
+            return Err(format!("producer route must not use fallback id `{id}`"));
+        }
+    }
+    Ok(())
+}
