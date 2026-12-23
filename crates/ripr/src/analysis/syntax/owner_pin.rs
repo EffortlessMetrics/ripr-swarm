@@ -5534,6 +5534,320 @@ pub(crate) fn eager_doctest_let_macros(source: &str) -> Vec<ast::MacroCall> {
         .collect()
 }
 
+/// #19988: iterator adaptors that build a new iterator without running
+/// their closure or fn item; the closure runs only once a consumer
+/// drives the iterator.
+const LAZY_ADAPTORS: &[&str] = &[
+    "cloned",
+    "copied",
+    "enumerate",
+    "filter",
+    "filter_map",
+    "flat_map",
+    "fuse",
+    "inspect",
+    "map",
+    "map_while",
+    "peekable",
+    "rev",
+    "scan",
+    "skip",
+    "skip_while",
+    "step_by",
+    "take",
+    "take_while",
+];
+
+/// #19988: calls that drive an iterator, running its adaptors' closures.
+const ITERATOR_CONSUMERS: &[&str] = &[
+    "all",
+    "any",
+    "collect",
+    "count",
+    "find",
+    "find_map",
+    "fold",
+    "for_each",
+    "last",
+    "max",
+    "max_by",
+    "min",
+    "min_by",
+    "next",
+    "nth",
+    "partition",
+    "position",
+    "product",
+    "reduce",
+    "sum",
+    "try_fold",
+    "unzip",
+];
+
+/// #19988: whether the iterator the lazy `adaptor` builds is provably
+/// never driven before the test ends: the chain is discarded as a
+/// statement, bound to `_`, or bound to a name that is never driven (a
+/// later `drop(name)` drops it without iterating). Any other shape (a
+/// consuming terminal in the chain, a `for` iterable, a returned or
+/// passed-along iterator, a name mentioned again) keeps the exit live.
+fn adaptor_result_never_runs(adaptor: &ast::MethodCallExpr) -> bool {
+    let mut head: SyntaxNode = adaptor.syntax().clone();
+    loop {
+        let Some(parent) = head.parent() else {
+            return false;
+        };
+        if let Some(outer) = ast::MethodCallExpr::cast(parent.clone())
+            && outer
+                .receiver()
+                .is_some_and(|receiver| *receiver.syntax() == head)
+        {
+            let Some(name) = outer.name_ref() else {
+                return false;
+            };
+            if ITERATOR_CONSUMERS.contains(&name.text()) || !LAZY_ADAPTORS.contains(&name.text()) {
+                return false;
+            }
+            head = parent;
+            continue;
+        }
+        if ast::ParenExpr::can_cast(parent.kind()) {
+            head = parent;
+            continue;
+        }
+        break;
+    }
+    let Some(parent) = head.parent() else {
+        return false;
+    };
+    if ast::ForExpr::can_cast(parent.kind()) {
+        return false;
+    }
+    if let Some(binding) = ast::LetStmt::cast(parent.clone()) {
+        if binding
+            .initializer()
+            .is_none_or(|initializer| *initializer.syntax() != head)
+        {
+            return false;
+        }
+        return match binding.pat() {
+            Some(ast::Pat::WildcardPat(_)) => true,
+            Some(ast::Pat::IdentPat(pattern)) => pattern
+                .name()
+                .is_some_and(|name| binding_name_never_driven(unraw(name.text()), &binding)),
+            _ => false,
+        };
+    }
+    ast::ExprStmt::can_cast(parent.kind())
+}
+
+/// Whether `name`, bound by `binding`, is never driven after it: no
+/// later identifier in the function spells it, except as the argument
+/// of a `drop` call, which drops the iterator without iterating it.
+fn binding_name_never_driven(name: &str, binding: &ast::LetStmt) -> bool {
+    let Some(function) = binding.syntax().ancestors().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    let after = binding.syntax().text_range().end();
+    function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text_range().start() >= after)
+        .filter(|token| token.kind() == SyntaxKind::IDENT && unraw(token.text()) == name)
+        .all(|token| {
+            token.parent_ancestors().any(|node| {
+                ast::CallExpr::cast(node).is_some_and(|call| {
+                    let drops = call.expr().is_some_and(|callee| {
+                        let path: String = callee
+                            .syntax()
+                            .text()
+                            .to_string()
+                            .split_whitespace()
+                            .collect();
+                        path == "drop" || path.ends_with("::drop")
+                    });
+                    let sole_name = call.arg_list().is_some_and(|list| {
+                        let mut args = list.args();
+                        matches!(args.next(), Some(ast::Expr::PathExpr(argument))
+                                if argument.path().is_some_and(|path| {
+                                    path.segment().and_then(|segment| segment.name_ref())
+                                        .is_some_and(|leaf| unraw(leaf.text()) == name)
+                                }) && args.next().is_none())
+                    });
+                    drops && sole_name
+                })
+            })
+        })
+}
+
+/// #19988: whether the exiting call `call` sits in a closure that
+/// provably never runs: the closure is the argument of a lazy iterator
+/// adaptor whose iterator is never driven, or of a `map` / `and_then`
+/// on a `None` / `Err` receiver. Every other closure context (a plain
+/// binding, an eager `Some` / `Ok` combinator, a consuming call) keeps
+/// the exit live, as does a call in no closure at all.
+fn closure_held_exit_never_runs(call: &SyntaxNode) -> bool {
+    let Some(closure) = call.ancestors().find_map(ast::ClosureExpr::cast) else {
+        return false;
+    };
+    let Some(arguments) = closure.syntax().parent() else {
+        return false;
+    };
+    if !matches!(arguments.kind(), SyntaxKind::ARG_LIST) {
+        return false;
+    }
+    let Some(owner) = arguments.parent() else {
+        return false;
+    };
+    let Some(method) = ast::MethodCallExpr::cast(owner) else {
+        return false;
+    };
+    let Some(name) = method.name_ref() else {
+        return false;
+    };
+    adaptor_handed_exit_never_runs(&method, name.text())
+}
+
+/// The `Some` / `Ok` / `None` / `Err` constructor `receiver` is built
+/// from, when it is spelled as one: a bare `None` path or a `Some(..)` /
+/// `Ok(..)` / `Err(..)` call. Any other receiver names no constructor.
+fn receiver_constructor(receiver: &ast::Expr) -> Option<String> {
+    let path = match receiver {
+        ast::Expr::PathExpr(path) => path.path(),
+        ast::Expr::CallExpr(call) => match call.expr() {
+            Some(ast::Expr::PathExpr(path)) => path.path(),
+            _ => None,
+        },
+        _ => None,
+    };
+    path.and_then(|path| path.segment())
+        .and_then(|segment| segment.name_ref())
+        .map(|leaf| leaf.text().to_string())
+        .filter(|name| matches!(name.as_str(), "Some" | "Ok" | "None" | "Err"))
+}
+
+/// #19988: whether a closure or fn item handed to `method` provably
+/// never runs: an eager `Option` / `Result` combinator on a `None` /
+/// `Err` receiver never calls it (a `Some` / `Ok` receiver calls it at
+/// once), and a lazy iterator adaptor calls it only once the iterator
+/// it builds is driven. The lazy reading needs an iterator-shaped
+/// receiver (a method chain or a call); a bare name may be an `Option`
+/// and keeps the exit live.
+fn adaptor_handed_exit_never_runs(method: &ast::MethodCallExpr, name: &str) -> bool {
+    if let Some(constructor) = method
+        .receiver()
+        .and_then(|receiver| receiver_constructor(&receiver))
+    {
+        return matches!(constructor.as_str(), "None" | "Err");
+    }
+    if !LAZY_ADAPTORS.contains(&name) {
+        return false;
+    }
+    match method.receiver() {
+        Some(ast::Expr::MethodCallExpr(_) | ast::Expr::CallExpr(_) | ast::Expr::ParenExpr(_)) => {
+            adaptor_result_never_runs(method)
+        }
+        _ => false,
+    }
+}
+
+/// #19988: whether `statement` holds an exiting-helper site that ends
+/// the run: a direct call, a call in a closure that may run, an exiting
+/// fn item handed to a driven iterator, or an eager `Option` hand-off.
+/// A statement whose every exiting site sits in a provably undriven
+/// lazy adaptor does not end the run. Helper calls spelled inside a
+/// macro token tree have no call node, so a statement with no readable
+/// site keeps the whole-statement token reading.
+fn statement_ends_run_via_helper(
+    statement: &SyntaxNode,
+    boundary: &SyntaxNode,
+    exiting: &BTreeSet<String>,
+    process: &StdProcessNames,
+) -> bool {
+    let mut found_site = false;
+    for call in statement.descendants().filter_map(ast::CallExpr::cast) {
+        let tokens: Vec<_> = call
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        if !calls_exiting_helper(&tokens, exiting) {
+            continue;
+        }
+        found_site = true;
+        if runs_whenever_entered(call.syntax(), boundary)
+            || !closure_held_exit_never_runs(call.syntax())
+        {
+            return true;
+        }
+    }
+    for method in statement
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+    {
+        if process.hands_exit_to_option(&method, exiting) {
+            return true;
+        }
+        let unit_method = method.receiver().and_then(|receiver| match receiver {
+            ast::Expr::PathExpr(path) => path
+                .path()
+                .filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .map(|leaf| leaf.text().to_string()),
+            _ => None,
+        });
+        if let (Some(receiver), Some(name)) = (unit_method, method.name_ref())
+            && receiver.starts_with(|first: char| first.is_ascii_uppercase())
+            && exiting.contains(&format!("{receiver}::{}", name.text()))
+        {
+            found_site = true;
+            if runs_whenever_entered(method.syntax(), boundary)
+                || !closure_held_exit_never_runs(method.syntax())
+            {
+                return true;
+            }
+            continue;
+        }
+        let mut arguments = method
+            .arg_list()
+            .map(|list| list.args().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter();
+        let (Some(ast::Expr::PathExpr(item)), None) = (arguments.next(), arguments.next()) else {
+            continue;
+        };
+        let path: String = item
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        let path = path.strip_prefix("::").unwrap_or(&path);
+        let names_exit = exiting.contains(path) || process.diverges(path);
+        if !names_exit {
+            continue;
+        }
+        found_site = true;
+        let never_runs = method
+            .name_ref()
+            .is_some_and(|name| adaptor_handed_exit_never_runs(&method, name.text()));
+        if !never_runs {
+            return true;
+        }
+    }
+    if found_site {
+        return false;
+    }
+    let tokens: Vec<_> = statement
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    calls_exiting_helper(&tokens, exiting)
+}
+
 /// Where a root statement of `function` never completes: a `loop` (or
 /// `while true`) that no `break` leaves, or a standard-library
 /// `process::exit` / `abort` call, spelled in full, through an imported
@@ -5558,12 +5872,7 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
                 .syntax()
                 .children()
                 .filter(|statement| {
-                    let tokens: Vec<_> = statement
-                        .descendants_with_tokens()
-                        .filter_map(|element| element.into_token())
-                        .filter(|token| !token.kind().is_trivia())
-                        .collect();
-                    calls_exiting_helper(&tokens, &exiting)
+                    statement_ends_run_via_helper(statement, statements.syntax(), &exiting, process)
                         || statement
                             .descendants()
                             .filter_map(ast::CallExpr::cast)
@@ -5571,10 +5880,6 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
                                 hands_exit_through_pointer(&call, function, &exiting)
                                     && runs_whenever_entered(call.syntax(), statements.syntax())
                             })
-                        || statement
-                            .descendants()
-                            .filter_map(ast::MethodCallExpr::cast)
-                            .any(|call| process.hands_exit_to_option(&call, &exiting))
                 })
                 .map(|statement| statement.text_range().start())
                 .min()
@@ -5817,30 +6122,12 @@ fn unconditional_exit_start(function: &ast::Fn, process: &StdProcessNames) -> Op
                 .syntax()
                 .children()
                 .filter(|statement| {
-                    statement
-                        .descendants()
-                        .filter_map(ast::CallExpr::cast)
-                        .filter(|call| {
-                            call.syntax()
-                                .descendants()
-                                .all(|node| !ast::ClosureExpr::can_cast(node.kind()))
-                        })
-                        .any(|call| {
-                            let tokens: Vec<_> = call
-                                .syntax()
-                                .descendants_with_tokens()
-                                .filter_map(|element| element.into_token())
-                                .filter(|token| !token.kind().is_trivia())
-                                .collect();
-                            (calls_exiting_helper(&tokens, &exiting)
-                                || hands_exit_through_pointer(&call, function, &exiting))
-                                && runs_whenever_entered(call.syntax(), statements.syntax())
-                        })
+                    statement_ends_run_via_helper(statement, statements.syntax(), &exiting, process)
                         || statement
                             .descendants()
-                            .filter_map(ast::MethodCallExpr::cast)
+                            .filter_map(ast::CallExpr::cast)
                             .any(|call| {
-                                process.hands_exit_to_option(&call, &exiting)
+                                hands_exit_through_pointer(&call, function, &exiting)
                                     && runs_whenever_entered(call.syntax(), statements.syntax())
                             })
                 })

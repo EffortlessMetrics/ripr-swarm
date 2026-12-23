@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- fix(rust): an exiting helper held by a lazy iterator adaptor is now read by whether the iterator is driven: `let _ = [1].iter().map(|x| finish(*x));` and the fn-item spelling `map(finish)` keep the following pins' credit when the iterator is never consumed, while a consumed adaptor (`.collect()`, `.count()`, a `for` loop, or a binding driven later) ends the test run for them (#19988).

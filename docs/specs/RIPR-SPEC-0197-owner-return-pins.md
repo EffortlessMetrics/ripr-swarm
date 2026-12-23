@@ -545,7 +545,20 @@ wrong credits.
    in that position (`run(halt_u)`, a cast or qualified spelling included), ends the
    run before any later invocation; a wrapper that never calls that position, calls
    it on one branch only, or receives a quiet helper keeps the credit, and every
-   same-named definition must agree on the position (#19988). An asserted operand that discards the owner's value (`*
+   same-named definition must agree on the position (#19988). A hand-off through a
+   lazy iterator adaptor is read by whether the iterator is driven: an exiting
+   helper inside the closure or fn item of a lazy adaptor (`map`, `filter`, and
+   their chained kin, spelled `|x| finish(*x)` or `map(finish)`) ends the run only
+   once the built iterator is consumed (a `collect`, `count`, `for_each`, `any`,
+   or sibling terminal in the chain, a `for` loop over it, or a later drive of
+   the bound name), while an adaptor whose result is discarded, bound to `_`,
+   bound to a name that is never driven (a later `drop(name)` drops it without
+   iterating), or held by a helper whose body only builds it keeps the following
+   pins' credit. An eager `Option` / `Result` combinator is not lazy: `Some(..)`
+   / `Ok(..)` run the closure or fn item at once and `None` / `Err` never do.
+   The lazy reading needs a method-chain or call receiver; a bare name may be an
+   `Option` and keeps the exit live, as does any adaptor whose consumption ripr
+   cannot see (#19988). An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
    on the call or a name bound to it) is no boundary observation. A
    subtraction whose two operands hold the same owner-derived value
