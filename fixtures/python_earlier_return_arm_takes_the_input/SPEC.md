@@ -23,4 +23,5 @@ probe:grading.py:python_preview:ce1a5910 -> weakly_exposed
 
 ## Must Not
 
-Report the edit as `exposed`. Before #17848 the guarded-arm gate read early exits only at the changed line's own level, so the exit beside the enclosing guard was not seen and `score = 95` counted as entering the arm.
+- Report the edit as `exposed`.
+- Say that each input takes the early exit, or that no input satisfies `score >= 70`: `score = 10` does not exit early, and `score = 95` does satisfy `score >= 70`.

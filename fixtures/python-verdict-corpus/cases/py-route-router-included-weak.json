@@ -1,0 +1,44 @@
+{
+  "case_id": "py-route-router-included-weak",
+  "subject_id": "authored-py-pytest-route-routers",
+  "diff": "cases/py-route-router-included-weak.diff",
+  "anchor": {
+    "file": "routeapps/routes.py",
+    "line": 13
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "value_return",
+  "test_shape": "pytest_client_over_an_app_that_includes_the_router_weak_assertion",
+  "hard_case": "the route is declared on a router that `routeapps/main.py`'s `app` includes, and the test only asserts the response is not `None`",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, FastAPI 0.141.1, httpx 0.29.0, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return {\"units\": 8}",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: the unit count changes"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "`stock` is declared on the same included router as `items`, and its test only asserts the response is not `None`, so a changed unit count passes it. With the client identified through the inclusion, the weak assertion is a gap rather than an unidentified reach (#14145).",
+  "labeling_observation": {
+    "ripr_commit": "2b7f2112",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

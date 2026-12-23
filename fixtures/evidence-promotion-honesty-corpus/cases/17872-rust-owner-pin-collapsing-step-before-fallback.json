@@ -1,0 +1,25 @@
+{
+  "id": "rust_owner_pin_collapsing_step_before_unwrap_or_fallback_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/owner_pin_collapsing_step_before_fallback_control",
+  "vector": "exact_pin_avoiding_the_fallback_on_an_unwrap_or_tail_whose_changed_part_passes_through_a_value_collapsing_call",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

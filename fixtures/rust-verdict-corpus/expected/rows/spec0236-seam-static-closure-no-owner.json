@@ -15,6 +15,9 @@
     "infection_unknown",
     "static_unknown"
   ],
+  "stop_reasons": [
+    "no_changed_rust_line"
+  ],
   "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 2,

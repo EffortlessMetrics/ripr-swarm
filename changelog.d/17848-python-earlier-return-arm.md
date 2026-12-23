@@ -1,7 +1,6 @@
 <!-- section: Fixed -->
-- Python: a test input that an earlier `if ...: return` catches no longer
-  counts as entering a later guarded arm. With `if score >= 90: return "A"`
-  before `if score >= 70: return "C"`, an edit to the second return read
-  `exposed` from `grade(95)`, which never gets there. It now reads
-  `weakly_exposed` and names the missing input
-  `not (score >= 90) and score >= 70` (#17848).
+- Python: when no test input reaches a guarded line, the finding no longer
+  says every input takes an earlier `return` if only some do, or that no input
+  satisfies a guard that one does. With `if score >= 90: return "A"` above
+  `if score >= 70: return "C"`, the inputs `95` and `10` now read as either
+  exiting early or leaving the guard untaken (#17848).

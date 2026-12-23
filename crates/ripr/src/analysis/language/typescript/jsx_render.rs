@@ -1,12 +1,13 @@
 //! JSX render reach (#15295, RIPR-SPEC-0243): a `<Name .../>` element in a
-//! `.tsx`/`.jsx` test is a call of the imported `Name` component. Kept apart
-//! from `related_tests.rs` so the scan stays a small, separately classified
-//! unit.
+//! `.tsx`/`.jsx` test is a call of the imported `Name` component. A separate
+//! parser check identifies calls supplying rendered child values (#7365).
 
 use super::call_lexer::inside_block_comment;
 use super::related_tests::{
     is_javascript_identifier_char, line_prefix_looks_like_comment_or_string,
 };
+use oxc_ast::ast::{Expression, JSXChild, JSXElementName, Program, Statement};
+use oxc_span::Span;
 use std::path::Path;
 
 /// A JSX element `<Name ...>` / `<Name/>` rendered in a `.tsx`/`.jsx` test is
@@ -49,4 +50,53 @@ pub(crate) fn contains_jsx_element_name(test_file: &Path, body_text: &str, name:
             && !line_prefix_looks_like_comment_or_string(body_text, idx)
             && !inside_block_comment(body_text, idx)
     })
+}
+
+/// Pair the outer helper name with each bare call supplying an entire
+/// child value under an intrinsic element or fragment. Keep original byte
+/// spans with the mask plan so resolving more imports needs no reparse.
+pub(super) fn rendered_child_calls(program: &Program<'_>) -> Vec<(Span, Span)> {
+    fn collect(children: &[JSXChild<'_>], wrapper: Span, calls: &mut Vec<(Span, Span)>) {
+        for child in children {
+            match child {
+                JSXChild::Element(element)
+                    if matches!(element.opening_element.name, JSXElementName::Identifier(_)) =>
+                {
+                    collect(&element.children, wrapper, calls);
+                }
+                JSXChild::Fragment(fragment) => collect(&fragment.children, wrapper, calls),
+                JSXChild::ExpressionContainer(container) => {
+                    if let Some(expression) = container.expression.as_expression()
+                        && let Expression::CallExpression(call) = expression.without_parentheses()
+                        && let Expression::Identifier(id) = &call.callee
+                        && call.type_arguments.is_none()
+                        && !call.optional
+                    {
+                        calls.push((wrapper, id.span));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut calls = Vec::new();
+    if let [Statement::ExpressionStatement(statement)] = program.body.as_slice()
+        && let Expression::CallExpression(render) = statement.expression.without_parentheses()
+        && let Expression::Identifier(id) = &render.callee
+        && !render.optional
+        && let [argument] = render.arguments.as_slice()
+        && let Some(expression) = argument.as_expression()
+    {
+        match expression.without_parentheses() {
+            Expression::JSXElement(element)
+                if matches!(element.opening_element.name, JSXElementName::Identifier(_)) =>
+            {
+                collect(&element.children, id.span, &mut calls);
+            }
+            Expression::JSXFragment(fragment) => collect(&fragment.children, id.span, &mut calls),
+            _ => {}
+        }
+    }
+    calls
 }

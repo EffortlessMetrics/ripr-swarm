@@ -64,7 +64,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let log_text = fs::read_to_string(&options.log)
         .map_err(|err| format!("windows-advisory-acl-evidence: cannot read the log file {}: {err}; a missing log is not evidence", options.log.display()))?;
     let observations = parse_observations(&log_text);
-    let problems = evidence_problems(&options.expected, &observations, status);
+    let compile_failures = compile_failures(&log_text);
+    let problems = evidence_problems(&options.expected, &observations, &compile_failures, status);
     let observed = options
         .expected
         .iter()
@@ -146,18 +147,85 @@ fn parse_observations(log: &str) -> Vec<Observation> {
         .collect()
 }
 
+/// Cargo's compile-failure lines (`error[E..]: ..` and `error: could not
+/// compile ..`). Cargo builds every selected test target before it runs any
+/// test, so one target that does not compile leaves every expected row
+/// unobserved, and the log is the only place that says why (#17202).
+/// Cargo colours this log in CI, so a line is read without its SGR escapes.
+fn compile_failures(log: &str) -> Vec<String> {
+    log.lines()
+        .map(without_sgr)
+        .map(|line| line.trim().to_string())
+        .filter(|line| line.starts_with("error[E") || line.starts_with("error: could not compile"))
+        .collect()
+}
+
+/// `line` without `ESC [ <digits and ;> m` colour sequences.
+fn without_sgr(line: &str) -> String {
+    let mut plain = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find("\u{1b}[") {
+        plain.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let params = after
+            .find(|ch: char| !(ch.is_ascii_digit() || ch == ';'))
+            .unwrap_or(after.len());
+        if after[params..].starts_with('m') {
+            rest = &after[params + 1..];
+        } else {
+            plain.push('\u{1b}');
+            rest = &rest[at + 1..];
+        }
+    }
+    plain.push_str(rest);
+    plain
+}
+
+/// How many compile-failure lines a refusal quotes; the rest stay in the log.
+const QUOTED_COMPILE_FAILURES: usize = 5;
+
 fn evidence_problems(
     expected: &[String],
     observations: &[Observation],
+    compile_failures: &[String],
     status: i32,
 ) -> Vec<String> {
     let mut problems = Vec::new();
+    let unobserved = expected.iter().any(|name| {
+        !observations
+            .iter()
+            .any(|observation| &observation.test == name)
+    });
+    // A compile failure explains missing rows only when rows are missing; with
+    // every row observed, a failure elsewhere is not this step's evidence.
+    if unobserved && !compile_failures.is_empty() {
+        let quoted = compile_failures
+            .iter()
+            .take(QUOTED_COMPILE_FAILURES)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let more = compile_failures
+            .len()
+            .saturating_sub(QUOTED_COMPILE_FAILURES);
+        let more = if more == 0 {
+            String::new()
+        } else {
+            format!(" (and {more} more in the log)")
+        };
+        problems.push(format!(
+            "cargo could not compile a selected test target, so it ran no test before exiting {status}: {quoted}{more}"
+        ));
+    }
     for name in expected {
         let runs: Vec<&Observation> = observations
             .iter()
             .filter(|observation| &observation.test == name)
             .collect();
         match runs.as_slice() {
+            [] if !compile_failures.is_empty() => problems.push(format!(
+                "expected real-ACL test did not run: {name}; cargo stopped at the compile failure above, so this says nothing about the filter"
+            )),
             [] => problems.push(format!(
                 "expected real-ACL test did not run: {name}; a renamed test or a stale filter matches nothing, and cargo reports that silence as exit {status}"
             )),
@@ -208,7 +276,7 @@ mod tests {
             (DOCTOR_KEY_DIR, "ok"),
             (SWEEP, "ok"),
         ]);
-        let problems = evidence_problems(&expected(), &parse_observations(&log), 0);
+        let problems = evidence_problems(&expected(), &parse_observations(&log), &[], 0);
         assert!(
             problems.is_empty(),
             "the observed nightly evidence must be accepted: {problems:?}"
@@ -225,7 +293,7 @@ mod tests {
             (DOCTOR_KEY_DIR, "ok"),
             (SWEEP, "ok"),
         ]);
-        let problems = evidence_problems(&expected(), &parse_observations(&log), 101);
+        let problems = evidence_problems(&expected(), &parse_observations(&log), &[], 101);
         assert!(
             problems.is_empty(),
             "a FAILED row proves the test ran; the outcome is advisory: {problems:?}"
@@ -244,7 +312,7 @@ mod tests {
             (DOCTOR_SHARDED_DIR, "ok"),
             (DOCTOR_KEY_DIR, "ok"),
         ]);
-        let problems = evidence_problems(&expected(), &parse_observations(&log), 0);
+        let problems = evidence_problems(&expected(), &parse_observations(&log), &[], 0);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
             problems[0].contains(SWEEP) && problems[0].contains("did not run"),
@@ -261,7 +329,7 @@ mod tests {
             (SWEEP, "ok"),
             (SWEEP, "ok"),
         ]);
-        let problems = evidence_problems(&expected(), &parse_observations(&log), 0);
+        let problems = evidence_problems(&expected(), &parse_observations(&log), &[], 0);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
             problems[0].contains(SWEEP) && problems[0].contains("observed 2 times"),
@@ -277,7 +345,7 @@ mod tests {
             (DOCTOR_KEY_DIR, "ok"),
             (SWEEP, "ignored"),
         ]);
-        let problems = evidence_problems(&expected(), &parse_observations(&log), 0);
+        let problems = evidence_problems(&expected(), &parse_observations(&log), &[], 0);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
             problems[0].contains(SWEEP) && problems[0].contains("ignored"),
@@ -290,7 +358,7 @@ mod tests {
     #[test]
     fn spawn_status_127_is_an_evidence_failure() {
         let log = log_with(&[(DOCTOR_DENIES_CREATION, "ok")]);
-        let problems = evidence_problems(&expected(), &parse_observations(&log), 127);
+        let problems = evidence_problems(&expected(), &parse_observations(&log), &[], 127);
         assert_eq!(problems.len(), 3, "{problems:?}");
         let log_path = write_temp("acl-guard-127.log", &log);
         let status_path = write_temp("acl-guard-127.status", "127");
@@ -377,6 +445,102 @@ mod tests {
             !step_text.contains("|| true") && !step_text.contains("continue-on-error"),
             "the step may not swallow its own evidence refusal: {step_text}"
         );
+    }
+
+    /// #17202: a compile error in an unrelated test target stops cargo before
+    /// any test runs. The refusal names that cause and quotes the error, not
+    /// a renamed test or a stale filter.
+    #[test]
+    fn a_compile_failure_is_named_as_the_reason_no_test_ran() {
+        let log = "   Compiling ripr v0.11.0\n\
+error[E0433]: cannot find `unix` in `os`\n \
+ --> crates\\ripr\\tests\\cli_smoke\\pilot_timeout_retry.rs:5:14\n\
+error: could not compile `ripr` (test \"cli_smoke\") due to 1 previous error\n";
+        let failures = compile_failures(log);
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        let coloured = "\u{1b}[1m\u{1b}[91merror[E0433]\u{1b}[0m\u{1b}[1m: cannot find `unix` in `os`\u{1b}[0m\n";
+        assert_eq!(
+            compile_failures(coloured),
+            ["error[E0433]: cannot find `unix` in `os`"],
+            "CI colours cargo's output; the error must still be read"
+        );
+        let problems = evidence_problems(&expected(), &parse_observations(log), &failures, 101);
+        assert_eq!(problems.len(), 5, "{problems:?}");
+        assert!(
+            problems[0].contains("could not compile a selected test target")
+                && problems[0].contains("error[E0433]: cannot find `unix` in `os`"),
+            "the first refusal must quote the compile error: {problems:?}"
+        );
+        assert!(
+            problems[1..]
+                .iter()
+                .all(|problem| problem.contains("compile failure above")
+                    && !problem.contains("renamed test")),
+            "missing rows must point at the compile failure, not a rename: {problems:?}"
+        );
+    }
+
+    /// With every row observed, a compile failure in some other target is
+    /// not missing evidence: the guard still accepts the four rows.
+    #[test]
+    fn a_compile_failure_with_every_row_observed_is_not_an_evidence_failure() {
+        let log = log_with(&[
+            (DOCTOR_DENIES_CREATION, "ok"),
+            (DOCTOR_SHARDED_DIR, "ok"),
+            (DOCTOR_KEY_DIR, "ok"),
+            (SWEEP, "ok"),
+        ]);
+        let failures = vec!["error: could not compile `other` (test \"x\")".to_string()];
+        let problems = evidence_problems(&expected(), &parse_observations(&log), &failures, 101);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// The step observes three `ripr` lib unit tests and one unit test of the
+    /// `xtask` binary, so it builds lib and bin test targets only, a subset
+    /// of the workspace runs' selection: an integration target that does not
+    /// compile on Windows must not delete the real-ACL observation (#17202).
+    /// `--lib` alone would silently skip the sweep test, because `xtask` has
+    /// no lib target and `--workspace --lib` drops packages without one.
+    #[test]
+    fn the_step_builds_lib_and_bin_test_targets_only() {
+        let workflow = include_str!("../../.github/workflows/windows-advisory.yml");
+        let commands: Vec<&str> = workflow
+            .lines()
+            .skip_while(|line| {
+                !line.contains("Run the real-ACL tests outside bash (advisory, #10621)")
+            })
+            .take_while(|line| !line.contains("- name: Summarize environment"))
+            .filter(|line| line.contains("-- cargo test"))
+            .collect();
+        assert_eq!(commands.len(), 1, "{commands:?}");
+        let cargo = commands[0]
+            .split_once("-- cargo test")
+            .map(|(_, rest)| rest)
+            .unwrap_or_default();
+        let selection = cargo.split(" -- ").next().unwrap_or_default();
+        let flags: Vec<&str> = selection.split_whitespace().collect();
+        assert!(
+            flags.contains(&"--workspace") && flags.contains(&"--lib"),
+            "the step must select the workspace's lib test targets: {selection}"
+        );
+        assert!(
+            SWEEP.starts_with("reports::") && flags.contains(&"--bins"),
+            "the sweep test lives in the xtask binary's unit tests, which only --bins selects: {selection}"
+        );
+        let xtask_manifest = include_str!("../Cargo.toml");
+        assert!(
+            !xtask_manifest.contains("[lib]")
+                && !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("src/lib.rs")
+                    .exists(),
+            "xtask gained a lib target; revisit whether the step still needs --bins"
+        );
+        for widening in ["--tests", "--all-targets", "--test", "--examples"] {
+            assert!(
+                !flags.contains(&widening),
+                "{widening} compiles targets that hold no real-ACL test: {selection}"
+            );
+        }
     }
 
     fn write_temp(name: &str, contents: &str) -> String {
