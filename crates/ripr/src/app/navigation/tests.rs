@@ -454,6 +454,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
         language: "TypeScript".to_string(),
         reason: "its repair packet is not complete".to_string(),
         production_side_limit: false,
+        inspect_first: false,
     }
     .advisory(gate);
     assert!(
@@ -470,6 +471,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
         reason: "static limit `dynamic_dispatch`".to_string(),
         production_side_limit: true,
         input_step: Some("try the input described in the Next step above"),
+        inspect_first: false,
     }
     .advisory(gate);
     assert!(
@@ -477,6 +479,25 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
             && !production.contains("add or strengthen the test")
             && !production.contains("try the input"),
         "production-side limit must not ask for a test: {production}"
+    );
+    // #18347: when the finding's Next step asks for inspection of existing
+    // test calls first and a new test only when none observes the change, the
+    // tail must not summarise it as "add or strengthen the test".
+    let inspect_first = RepairRouteRefusal::PreviewPacketNotComplete {
+        input_step: None,
+        language: "TypeScript".to_string(),
+        reason:
+            "no trusted related test or observer is available for a bounded TypeScript repair route"
+                .to_string(),
+        production_side_limit: false,
+        inspect_first: true,
+    }
+    .advisory(gate);
+    assert!(
+        inspect_first.contains("inspect existing test calls as the Next step above says")
+            && inspect_first.contains("add a test only if none observes this change")
+            && !inspect_first.contains("add or strengthen the test"),
+        "no-path tail must name inspection first, not a test edit: {inspect_first}"
     );
     // A Python preview finding with no canonical gap names its packet state
     // and points at Safe next action (what Python check prints), not Next step
@@ -486,6 +507,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
         language: "Python".to_string(),
         reason: "analysis limit: code generated at run time".to_string(),
         production_side_limit: false,
+        inspect_first: false,
     }
     .advisory(gate);
     assert!(
