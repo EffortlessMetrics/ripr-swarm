@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::committed_source"))]
 use super::*;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
@@ -1039,7 +1040,15 @@ fn probe_records_snapshot_inputs_without_routed_dirty_paths() -> Result<(), Stri
     )?;
     let config_overlay = probe(&repo.0, DEADLINE)?
         .ok_or("a dirty runner `package.json` alone must install an overlay")?;
-    assert!(config_overlay.dirty_paths().next().is_none());
+    assert_eq!(
+        config_overlay.dirty_paths().collect::<Vec<_>>(),
+        vec!["test/package.json"],
+        "committed config inputs load HEAD bytes into the overlay for #19515"
+    );
+    assert!(
+        config_overlay.dirty_source_paths().is_empty(),
+        "package.json is not adapter-routed"
+    );
     with_overlay(Some(Arc::new(config_overlay)), || {
         assert!(snapshot_inputs_differ_in(&repo.0, Path::new("test")));
     });
@@ -1120,7 +1129,12 @@ fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
 
     let bare = RepoGuard(repo.0.with_extension("bare.git"));
     let bare_arg = bare.0.to_string_lossy().to_string();
-    git(&repo.0, &["clone", "-q", "--bare", ".", &bare_arg])?;
+    // Fixture setup: the trusted fixture runner allows the local `file`
+    // transport that ripr's own git calls refuse (#17489).
+    crate::testing::fixture_git::fixture_git_ok(
+        &repo.0,
+        &["clone", "-q", "--bare", ".", &bare_arg],
+    )?;
     // Fixture check: bare, and the committed base resolves there.
     assert_eq!(
         git(&bare.0, &["rev-parse", "--is-bare-repository"])?,
@@ -1190,4 +1204,22 @@ fn cargo_markers_without_cachedir_tag_mark_target_as_build_output() -> Result<()
         );
     }
     Ok(())
+}
+
+#[test]
+fn toolchain_files_are_cargo_authority_inputs() {
+    // #19134 row 6: a dirty toolchain file must be served from `HEAD`, like
+    // a dirty manifest, when committed history is analysed.
+    for path in [
+        "rust-toolchain.toml",
+        "rust-toolchain",
+        "member/rust-toolchain.toml",
+        "Cargo.toml",
+        ".cargo/config.toml",
+    ] {
+        assert!(cargo_authority_input(path.as_bytes()), "{path}");
+    }
+    for path in ["rust-toolchain.md", "docs/toolchain.toml", "README.md"] {
+        assert!(!cargo_authority_input(path.as_bytes()), "{path}");
+    }
 }

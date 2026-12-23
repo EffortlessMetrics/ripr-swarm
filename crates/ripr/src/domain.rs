@@ -34,6 +34,7 @@ pub use ripr_contract::domain::CanonicalItemParseError;
 pub use ripr_contract::domain::CommandAuthorityBoundary;
 pub use ripr_contract::domain::CommandCostClass;
 pub use ripr_contract::domain::CommandExecutionMode;
+pub use ripr_contract::domain::CommandId;
 pub use ripr_contract::domain::CommandPlatform;
 pub use ripr_contract::domain::CommandRole;
 pub use ripr_contract::domain::CommandSpec;
@@ -87,6 +88,12 @@ pub(crate) use ripr_contract::domain::InterventionStudyError;
 pub(crate) use ripr_contract::domain::LIMITATION_ANALYZER_ROUTE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_HELPER_BOUNDARY_PREFIX;
+pub use ripr_contract::domain::OperationalIdentityParseError;
+pub use ripr_contract::domain::ReceiptId;
+/// Evidence line of a transitive helper-path limit whose reaching test lives
+/// in the changed owner's own file (#18998): a test there can call the owner
+/// directly. Names a route only; it clears no limit and claims no gap.
+pub(crate) const LIMITATION_DIRECT_TEST_ROUTE_PREFIX: &str = "limitation_direct_test_route: ";
 pub(crate) use ripr_contract::domain::LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_NON_CLAIM_PREFIX;
 pub(crate) use ripr_contract::domain::LIVE_PYTHON_TRUTHINESS_ALIGNMENT;
@@ -185,6 +192,10 @@ pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::python_pytest_verify_display;
 pub(crate) use ripr_contract::domain::python_pytest_verify_display_for;
+
+/// Alternate cwd for the Windows Python project route. The legacy command
+/// continues to use the workspace root.
+pub(crate) const WINDOWS_PYTEST_PROJECT_CWD: &str = "suggested_pytest_project_cwd: ";
 pub(crate) use ripr_contract::domain::python_unittest_verify_display;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::row_exact_discriminator_fact;
@@ -265,6 +276,8 @@ pub(crate) use next_action::{
 #[cfg(feature = "lang-python")]
 pub(crate) use python_owner_result_field::python_owner_result_field_unread_line;
 pub(crate) use python_owner_result_field::python_unread_owner_result_field;
+#[cfg(test)]
+pub(crate) use repair_card::REPAIR_CARD_NO_CONTENT_DIGEST;
 pub use repair_card::{
     AgentCardRefusalKind, CardCurrentnessGoal, DEFAULT_REPAIR_CARD_MAX_DETAIL_ITEMS,
     DEFAULT_REPAIR_CARD_MAX_INLINE_DETAIL_BYTES, DEFAULT_REPAIR_CARD_MAX_SERIALIZED_BYTES,
@@ -294,7 +307,87 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
     "Python evaluates the pytest.param case ID while importing the test module.",
     "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
 );
+/// A pydantic validator runs when the model is built (#18099).
+pub(crate) const PYTHON_MODEL_VALIDATOR_LIMIT: (&str, &str) = (
+    "The changed method is a model validator: it runs when the model is built, and ripr does not model its effect on the built value.",
+    "Build the model (`Model(...)` or `Model.model_validate(...)`) with an input that reaches the validator, and assert the exact validated field value or the `ValidationError` it raises.",
+);
+/// A view or permission decorator acts on the request (#18099).
+pub(crate) const PYTHON_REQUEST_GUARD_LIMIT: (&str, &str) = (
+    "The changed owner is a view behind a request or permission decorator, whose behavior only a request through the framework observes.",
+    "Send requests through the framework's test client as a caller the decorator allows and as one it rejects (for example the wrong role or no login), and assert the exact status code or response for each.",
+);
+
+/// A view decorator that relaxes a request check (#18590 review).
+pub(crate) const PYTHON_REQUEST_EXEMPTION_LIMIT: (&str, &str) = (
+    "The changed owner is a view behind a decorator that relaxes a request check, whose behavior only a request through the framework observes.",
+    "Send a request through the framework's test client that the relaxed check would otherwise reject (for example a POST without a CSRF token, or no login), and assert the exact status code or response.",
+);
+
+pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
+    "Static analysis could not establish that pytest collects the related test.",
+    "Run `python -m pytest --collect-only -q` from the project root. If the test is missing, check the collection settings or add a test that pytest collects.",
+);
+
+/// Cause and next step for a nested Python function a test may reach only
+/// through a value its enclosing function hands out: the function it returns,
+/// or a callback it passes on (#17437). The witness pointer names the function
+/// the test reaches, so the next step stays route-level.
+pub(crate) const PYTHON_ENCLOSING_FACTORY_LIMIT: (&str, &str) = (
+    "No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace.",
+    "Check the tests that reach the enclosing function first. If it returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result.",
+);
+
+/// Route-specific Python static-limit `(cause, next step)` pairs the producer
+/// records on a finding's `missing` lines. Surfaces that show a limitation's
+/// reason and recovery read this before the limit kind's generic vocabulary
+/// (#18099, #19934).
+pub(crate) fn python_static_limit_guidance(
+    missing: &[String],
+) -> Option<(&'static str, &'static str)> {
+    [
+        PYTHON_CALL_ARGUMENT_LIMIT,
+        PYTHON_CASE_ID_LIMIT,
+        PYTHON_PYTEST_COLLECTION_LIMIT,
+        PYTHON_ENCLOSING_FACTORY_LIMIT,
+    ]
+    .into_iter()
+    .find(|(cause, _)| missing.iter().any(|line| line.starts_with(cause)))
+    .or_else(|| {
+        // A decorator's own cause follows the generic decorator sentence on
+        // the same line, so it is read anywhere in the line (#18099).
+        [
+            PYTHON_MODEL_VALIDATOR_LIMIT,
+            PYTHON_REQUEST_GUARD_LIMIT,
+            PYTHON_REQUEST_EXEMPTION_LIMIT,
+        ]
+        .into_iter()
+        .find(|(cause, _)| missing.iter().any(|line| line.contains(cause)))
+    })
+}
 
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
+
+/// Evidence-line prefix the TypeScript preview classifier writes on a
+/// `weakly_exposed` finding whose related tests already hold a strong oracle
+/// on the changed owner, where the only shortfall is that static evidence
+/// cannot tie that oracle to the changed line: the line shape is not
+/// recognised, or the predicate boundary is not witnessed and no missing
+/// boundary input is named (#19531). On the Stryker corpus these readings are
+/// missed at about the `exposed` rate, so reader-facing surfaces show them as
+/// a possible gap (`note`) ranked behind other findings. The class, counts and
+/// JSON severity are unchanged.
+pub(crate) const UNTIED_STRONG_ORACLE_PREFIX: &str = "untied_strong_oracle: ";
+
+/// Whether `finding` is a `weakly_exposed` finding the producer marked with
+/// [`UNTIED_STRONG_ORACLE_PREFIX`]. Any other class never qualifies, so a later
+/// pass that changes the class drops the demotion with it.
+pub(crate) fn is_untied_strong_oracle(finding: &Finding) -> bool {
+    finding.class == ExposureClass::WeaklyExposed
+        && finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with(UNTIED_STRONG_ORACLE_PREFIX))
+}
