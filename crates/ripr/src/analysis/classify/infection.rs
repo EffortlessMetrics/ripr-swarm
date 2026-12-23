@@ -1432,6 +1432,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             constructors: receiver_constructors,
                         },
                         !integer_names_rebound,
+                        Some(index),
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer
@@ -1439,12 +1440,12 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         let file = owner_file_source?;
                         crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
                             owner,
-                            before,
-                            &probe.expression,
+                            (before, &probe.expression),
                             related_tests,
                             || file.source(),
                             file.changed_lines,
                             !integer_names_rebound,
+                            Some(index),
                         )
                     })
                 })
@@ -1465,6 +1466,9 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             Confidence::Medium,
                             "Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference",
                         )
+                    }
+                    crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput { every_input_zero } => {
+                        crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(every_input_zero)
                     }
                     crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
                         StageEvidence::new(
