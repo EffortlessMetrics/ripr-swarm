@@ -5469,10 +5469,14 @@ unmet condition keeps today's reading:
    counted with comment and string contents erased, so prose neither makes a
    test name the owner nor counts as a call the fold did not see (#17956). An
    argument that is a plain name resolves to an integer literal only when the
-   code of the test spells that name exactly twice: as the binder of one
-   immutable `let name = <integer literal>;` whose block is still open at
-   the call, and as the argument. Any other spelling leaves the fold unread
-   (#17956).
+   code of the test spells that name first as the binder of one immutable
+   `let name = <integer literal>;` whose block is still open at every later
+   spelling, and after that only as a whole argument of the one call
+   (`price(a, a)`: as many times as the call's arguments hold the name, in
+   one flat argument list) or as the whole initializer of another plain `let`
+   (`let b = a;`), which is read through to the literal for up to four
+   copies. Any other spelling leaves the fold unread (#17956, #20188). A
+   module `const` argument is not resolved.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
