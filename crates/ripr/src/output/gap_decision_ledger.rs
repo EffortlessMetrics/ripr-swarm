@@ -3012,7 +3012,11 @@ fn gap_record_from_python_no_repair_card_finding(
             "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
         )
     } else if first_missing_discriminator_value(finding).is_none() {
-        "static evidence names no concrete missing check".to_string()
+        // #19532: this reads the raw `missing` list, while `ripr check` keys on
+        // the digest's printed label. They agree because this producer only
+        // takes `weakly_exposed` findings with no static limit kind, which the
+        // digest never labels as an analyzer limit.
+        crate::output::human::python_no_card_generic_reason(&missing).to_string()
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
     };
@@ -3236,6 +3240,24 @@ pub(crate) fn preview_receipt_write_command(record: &GapRecord) -> String {
         .first()
         .map(|s| s.as_str())
         .unwrap_or("ripr check --root . --json");
+    // #18020: a nested project's verify command is spelled relative to its
+    // `verify_cwd`, so the embedded verify string uses the rooted form a
+    // reader can run from the workspace root; root-level records (no
+    // `verify_cwd`) keep the previous string byte-identically. This is the
+    // receipt design decision: always-rooted, no `--verify-cwd` flag.
+    let rooted_verify;
+    let verify_cmd = match record
+        .verify_cwd
+        .as_deref()
+        .filter(|cwd| !cwd.trim().is_empty())
+    {
+        Some(cwd) => {
+            rooted_verify =
+                crate::output::python_repair_card::rooted_verify_display(Some(cwd), verify_cmd);
+            rooted_verify.as_str()
+        }
+        None => verify_cmd,
+    };
     receipt_write_command(gap_id_for_receipt, verify_cmd, Some(&receipt_path))
 }
 

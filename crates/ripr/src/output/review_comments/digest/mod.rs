@@ -3,11 +3,12 @@ mod classification;
 
 pub(crate) use classification::{
     PREVIEW_NOT_PROJECTED, PREVIEW_UNLISTED_NOTE, bounded_report, changed_limitations,
-    exact_changed_line, has_unplaced_limitation, limitation_label, outside_changed_lines,
-    preview_files_unlisted, unlisted_count,
+    exact_changed_line, gap_ledger_report, has_unplaced_limitation, limitation_label,
+    limitation_message, outside_changed_lines, preview_files_unlisted, row_behavior, row_location,
+    unlisted_count,
 };
 
-use classification::limitation_on_changed_line;
+use classification::{anchored_gap_card, limitation_placement, rows};
 use serde_json::Value;
 
 pub(crate) struct ReviewDigest<'a> {
@@ -27,30 +28,24 @@ impl<'a> ReviewDigest<'a> {
         let mut changed = Vec::new();
         let mut context = 0;
         let mut unverified = unlisted_count(report);
+        let gap_cards = gap_ledger_report(report);
         for bucket in ["comments", "summary_only"] {
-            let listed = report[bucket]
-                .as_array()
-                .map_or(&[] as &[Value], Vec::as_slice);
+            let listed = rows(report, bucket);
             for row in listed {
                 if outside_changed_lines(row) {
                     context += 1;
-                } else if exact_changed_line(row) {
+                } else if exact_changed_line(row) || (gap_cards && anchored_gap_card(row)) {
                     changed.push(row);
                 } else {
                     unverified = unverified.saturating_add(1);
                 }
             }
         }
-        for row in report["suppressed"]
-            .as_array()
-            .map_or(&[] as &[Value], Vec::as_slice)
-            .iter()
-            .filter(|row| row["reason"] == "static_limitation")
-        {
-            match limitation_on_changed_line(row) {
-                Some(true) => {}
-                Some(false) => context += 1,
-                _ => unverified = unverified.saturating_add(1),
+        for row in rows(report, "suppressed") {
+            match limitation_placement(gap_cards, row) {
+                None | Some(Some(true)) => {}
+                Some(Some(false)) => context += 1,
+                Some(None) => unverified = unverified.saturating_add(1),
             }
         }
         Self {

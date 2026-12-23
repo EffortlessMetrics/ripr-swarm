@@ -199,6 +199,15 @@ existed with no way to begin the attempt.
     than one row per counted boundary: a row per boundary also named the
     unchanged comparison. This is wording only: no start command is built and
     readiness stays the shared validator's.
+    The generic no-repair-card reason is wording only too (#19532): when
+    the finding prints a Missing check and no more specific decline applies,
+    `ripr check` and the `agent repair` refusal say `static evidence names the
+    missing check but not enough to build a card from it` (the Missing check
+    can be a missing assertion value, a skipped test, a stand-in or a heuristic
+    link, so the reason does not name one cause); a finding with no Missing
+    check text, or whose text prints as an analyzer limit, reads `static
+    evidence names no concrete missing check`. Both surfaces take the sentence
+    from one helper.
 12. Preview Route On Seam Inspection Surfaces (#13791): when the selected
     scope's changed code is TypeScript or Python preview only (every changed
     file the shared language router routes is an enabled TypeScript or Python
@@ -369,6 +378,11 @@ existed with no way to begin the attempt.
   unit tests in `app/gap_bound_repair.rs`, `output/human/triage.rs`,
   `output/gap_decision_ledger.rs` and `cli/commands/task_first.rs`, listed in
   `.ripr/traceability.d/13790-repair-preview-wording.toml`.
+- #19532 (item 11): `crates/ripr/src/output/human/triage/tests.rs`
+  (`preview_safe_action_does_not_deny_a_named_missing_check`) and
+  `crates/ripr/tests/python_preview_refusal_circle.rs`
+  (`python_no_card_finding_check_and_agent_repair_agree`), listed in
+  `.ripr/traceability.d/19532-python-no-card-reason.toml`.
 
 ## Implementation Mapping
 

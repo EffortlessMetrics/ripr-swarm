@@ -140,18 +140,30 @@ Hosted gate and shard jobs recheck their own exact native queue ref before
 their next expensive phase (#16731). The shared `queue-group-current` action
 binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
 SHA, native SHA and actual checkout. Only a complete authenticated HTTP 200
-matching-ref response proving that this exact ref is absent or names a different
-SHA withholds the next phase. Matching prefixes are not exact matches. Another
-live queue group never revokes this one. HTTP errors, unavailable credentials or
-checkout, partial or ambiguous responses, duplicate JSON keys, pagination
-headers and malformed metadata are reported as `unknown` and retain the existing
-proof. The action has no qualification or cancellation authority: a withheld
-phase fails its job, preserving the required Result's refusal of incomplete
-proof. Work already running and diagnostic artifact retention are unchanged.
+queue-ref namespace response proving that this exact ref is absent or names a
+different SHA, followed when necessary by a current-`main` read proving the
+exact ref is a stale descendant of a recomposed group, withholds the next
+phase. Exact-ref identity remains authoritative: absence or a changed SHA is
+always supersession, without depending on the `main` read. In the native event
+`merge_group.base_sha` is this group's first parent—the head of the group
+directly ahead, or `main` for the first group—so the predecessor chain is read
+by walking first parents from this head back to current `main`, not by walking
+`base_sha..head_sha`. Every commit strictly between the head and `main` is the
+head of one group ahead; a group already contained in `main` is not ahead. An
+exact current ref may be recognized earlier as stale only when one of those
+predecessor SHAs is no longer the target of any live queue ref. Matching
+prefixes are not exact matches. Another unrelated live queue group never
+revokes this one. HTTP errors, unavailable credentials or checkout, partial or
+ambiguous responses, duplicate JSON keys, pagination headers, invalid `main`
+metadata, missing history and malformed metadata are reported as `unknown` and
+retain the existing proof. The action has no qualification or cancellation
+authority: a withheld phase fails its job, preserving the required Result's
+refusal of incomplete proof. Work already running and diagnostic artifact
+retention are unchanged.
 
 The docs-only job uses the same check between the Markdown contract tests
-and the full precommit table. This costs at most one ref read per docs-only
-merge group.
+and the full precommit table. This costs at most one namespace read, plus one
+`main` read when the exact ref is current, per docs-only merge group.
 
 Each queue run also starts `cancel-superseded-queue-runs` (#17438), a job that
 checks out nothing and feeds no Result. It lists the other queued and
@@ -175,12 +187,23 @@ The checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's
 supersession cannot be cleared by a later unknown read. Each invocation makes
-at most one GET, limited to five seconds plus one second of termination grace,
-with no retries. A full two-shard qualification therefore adds at most ten
-reads and 60 raw runner-seconds of API wait; local validation is additional.
-Logs and step summaries report the decision, reason, call count and measured
-API seconds. This is a phase-boundary cost limit; savings require native
-measurement after deployment and are not implied by a passing fixture.
+at most two GETs, each limited to five seconds plus one second of termination
+grace, with no retries. A full two-shard qualification therefore adds at most
+twenty reads and 120 raw runner-seconds of API wait; local validation is
+additional. Logs and step summaries report the decision, reason, call count
+and measured API seconds. This is a phase-boundary cost limit; savings require
+native measurement after deployment and are not implied by a passing fixture.
+
+Result separately distinguishes supersession from genuine exact-tree failure
+(#17183). It reads this run's job/step metadata on merge-group events, counts
+lanes stopped at the queue guard, and reports the measured last-current to
+first-withheld runner-second window. If a non-guard step also failed, the
+ordinary hosted or sharded-test failure remains the primary message and the
+supersession evidence is appended rather than hidden; when only queue guards
+failed, supersession itself is the failure cause. Shard verification uses the
+same narrow evidence to skip artifact download/cover verification only when
+both shards never started after guard failure. A malformed or incomplete jobs
+frame leaves the existing proof in place.
 
 Five of those checkpoints also read the groups ahead (#17438): repository
 policy, goldens and Clippy in the gates job, and the build and the tests in each
@@ -241,6 +264,20 @@ The admission job also refuses a `merge-ready` pull-request request whose PR has
 unresolved review threads, naming each thread, so the author learns in seconds
 instead of after the roughly hour-long run. It is an early courtesy only: a read
 failure is a warning, and the late recheck above remains the authority.
+
+When `Admit PR Candidate` fails on a same-repository `merge-ready` request, the
+`Remove merge-ready after an admission refusal` hygiene job in the same run
+removes only the `merge-ready` label from that PR and posts the first refusal
+line as a comment. The structured candidate or hard-cut verdict supplies that
+line when admission recorded one; otherwise the first failure annotation of the
+`Admit PR Candidate` job does (for example the source-review attestation
+refusal). A hidden marker keyed by the requested head and the refusal text
+limits this to one comment per distinct refusal, so repeated events cannot
+spam the PR. This stops a refused request from re-requesting qualification
+every few minutes (PR #19868). The job never adds a label, closes or drafts
+anything, is not in the Result's `needs`, and changes neither admission nor
+queue settings; re-applying `merge-ready` after fixing the refusal remains the
+request route.
 
 Source review disposition (#8157): a `merge-ready` request also needs a current-head
 source review attestation, read by `review_disposition.py` from the immutable trusted
@@ -2549,6 +2586,29 @@ ripr review-comments \
   --check-output target/ripr/pr/check.json \
   --out target/ripr/review/comments.json
 ```
+
+That base/head route projects Rust seams only. When the pull request changed
+only Python, TypeScript or JavaScript files (the report warns
+`preview_language_findings_not_projected` and lists no changed Rust production
+file), `ripr reports ci-packet` renders the same `comments.json` from the pull
+request's own `check.json` through the gap-ledger route, so the summary
+comment, the annotations, the inline-comment plan and the gate read those
+languages' cards (#17926):
+
+```bash
+ripr reports gap-ledger --root . \
+  --check-output target/ripr/pr/check.json \
+  --out target/ripr/pr/gap-decision-ledger.json \
+  --out-md target/ripr/pr/gap-decision-ledger.md
+ripr review-comments --root . --base "origin/$GITHUB_BASE_REF" --head HEAD \
+  --gap-ledger target/ripr/pr/gap-decision-ledger.json \
+  --out target/ripr/review/comments.json
+```
+
+A gap record that gets no card (no repair route, not eligible for a PR comment)
+is reported as a changed-line finding to review by hand, never as a clean
+result. If either command fails, the base/head report is written again. A pull
+request that changed Rust as well keeps the base/head report and its warning.
 
 To honor a repository suppression policy in the gate, add
 `--suppression-policy .ripr/suppressions.toml` here and to the `ripr check`

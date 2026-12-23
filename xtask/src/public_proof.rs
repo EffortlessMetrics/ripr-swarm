@@ -1868,6 +1868,10 @@ fn verdict_section(page: &mut Page, verdicts: &Value) -> Result<(), String> {
             "abstention_rate",
             "Abstained (limited or silent where acceptable)",
         ),
+        (
+            "missed_credit_rate",
+            "Missed credit (abstained on discriminated rows)",
+        ),
         ("contradiction_rate", "Findings with a contradiction"),
     ];
     page.line("Only the upstream cases come from real repositories. The authored cases were written to fill verdict and probe-family cells the upstream cases leave empty, so their rates are not real-world rates and are shown apart.");

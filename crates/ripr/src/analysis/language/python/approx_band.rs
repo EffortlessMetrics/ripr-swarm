@@ -119,7 +119,12 @@ pub(super) fn python_band_reading(
         if assertion.oracle_strength.rank() < OracleStrength::Strong.rank() {
             continue;
         }
-        if super::static_limits::approx_call_has_band(&assertion.gate_text) {
+        if super::static_limits::approx_call_has_band(&assertion.gate_text)
+            || super::approx_behind_name::assertion_compares_through_explicit_approx_band(
+                candidate.test,
+                assertion,
+            )
+        {
             banded.push((candidate.test, assertion));
             only_default_bands = false;
         } else if approx_call_has_default_band(&assertion.gate_text) {
@@ -311,18 +316,36 @@ impl ReturnEdit {
         if compare.ops.len() != 1 || !matches!(compare.ops[0], ast::CmpOp::Eq) {
             return None;
         }
+        let call_offset = test
+            .body_text
+            .find(assertion.gate_text.trim())
+            .unwrap_or(test.body_text.len());
+        let left = compare.left.as_ref();
         let right = compare.comparators.first()?;
-        let (call, band) = match (compare.left.as_ref(), right) {
-            (call @ Expr::Call(_), band @ Expr::Call(_)) => {
-                if approx_name(call) {
-                    (band, call)
-                } else {
-                    (call, band)
-                }
-            }
-            _ => return None,
+        let (call, band_expr) = if matches!(left, Expr::Call(_))
+            && !comparison_is_approx_band(left, test, call_offset)
+        {
+            (left, right)
+        } else if (matches!(right, Expr::Call(_))
+            && !comparison_is_approx_band(right, test, call_offset))
+            || comparison_is_approx_band(left, test, call_offset)
+        {
+            (right, left)
+        } else if comparison_is_approx_band(right, test, call_offset) {
+            (left, right)
+        } else {
+            return None;
         };
-        let band = Band::read(band, test)?;
+        let band_source = super::approx_behind_name::resolve_explicit_pytest_approx_expression(
+            band_expr,
+            test,
+            call_offset,
+        )
+        .or_else(|| {
+            (matches!(band_expr, Expr::Call(_)) && approx_name(band_expr))
+                .then(|| band_expr.clone())
+        })?;
+        let band = Band::read(&band_source, test)?;
         let Expr::Call(call_expr) = call else {
             return None;
         };
@@ -347,7 +370,7 @@ impl ReturnEdit {
                 }
             }
         }
-        let bindings = bind_arguments(owner, call_expr, self.receiver_class.is_some())?;
+        let bindings = bind_arguments(owner, call_expr, self.receiver_class.is_some(), test)?;
         let old = self.old.evaluate(&bindings)?;
         let new = self.new.evaluate(&bindings)?;
         let tolerance = band.tolerance();
@@ -405,10 +428,7 @@ impl Band {
         let Expr::Call(call) = call else {
             return None;
         };
-        if !approx_name(&Expr::Call(call.clone()))
-            || !resolves_to_pytest_approx(&call.func, test)
-            || call.args.len() > 4
-        {
+        if !resolves_pytest_approx_callee(&call.func, test) || call.args.len() > 4 {
             return None;
         }
         // `expected` is positional or passed by keyword; both together is a
@@ -716,6 +736,22 @@ fn near_edge(distance: f64, tolerance: f64) -> bool {
     (distance - tolerance).abs() <= EDGE_MARGIN * tolerance.abs().max(1.0)
 }
 
+fn comparison_is_approx_band(side: &Expr, test: &PythonTest, call_offset: usize) -> bool {
+    match side {
+        Expr::Call(call)
+            if approx_name(side) && resolves_pytest_approx_callee(&call.func, test) =>
+        {
+            true
+        }
+        _ => super::approx_behind_name::resolve_explicit_pytest_approx_expression(
+            side,
+            test,
+            call_offset,
+        )
+        .is_some(),
+    }
+}
+
 fn approx_name(expr: &Expr) -> bool {
     let Expr::Call(call) = expr else {
         return false;
@@ -729,26 +765,80 @@ fn approx_name(expr: &Expr) -> bool {
 /// not patched through an attribute and the module's bindings enumerable. A
 /// project helper also named `approx` may read its second argument as an
 /// absolute tolerance (or anything else), so its band is not read (#13723).
+pub(super) fn resolves_pytest_approx_callee(func: &Expr, test: &PythonTest) -> bool {
+    resolves_to_pytest_approx(func, test)
+}
+
 fn resolves_to_pytest_approx(func: &Expr, test: &PythonTest) -> bool {
-    let Some(name) = expr_full_name(func) else {
-        return false;
-    };
-    let (alias, source_module, imported) = match name.as_str() {
-        "approx" => ("approx", "pytest", "approx"),
-        "pytest.approx" => ("pytest", "", "pytest"),
-        _ => return false,
-    };
     let rebinding = &test.constant_rebinding;
-    let imported_from_pytest = test
-        .imports
+    let stable_alias = |alias: &str| -> bool {
+        !rebinding.rebinds(alias) && !rebinding.module_opaque && !rebinding.assigns_attribute(alias)
+    };
+    match func {
+        Expr::Name(name) => {
+            let alias = name.id.as_str();
+            if alias == "approx" {
+                return pytest_approx_import(test, "approx", "pytest", "approx")
+                    && stable_alias("approx")
+                    && !rebinding.assigns_attribute("approx");
+            }
+            test.imports
+                .iter()
+                .rev()
+                .find(|import| import.alias == alias)
+                .is_some_and(|import| {
+                    import.source_module == "pytest" && import.imported == "approx"
+                })
+                && stable_alias(alias)
+        }
+        Expr::Attribute(attribute) if attribute.attr.as_str() == "approx" => {
+            if let Expr::Name(root) = attribute.value.as_ref() {
+                let alias = root.id.as_str();
+                if alias == "pytest" {
+                    return pytest_approx_import(test, "pytest", "", "pytest")
+                        && stable_alias("pytest")
+                        && !rebinding.assigns_attribute("approx");
+                }
+                test.imports
+                    .iter()
+                    .rev()
+                    .find(|import| import.alias == alias)
+                    .is_some_and(|import| {
+                        import.imported == "pytest" && import.source_module.is_empty()
+                    })
+                    && stable_alias(alias)
+                    && !rebinding.assigns_attribute("approx")
+            } else {
+                false
+            }
+        }
+        _ => {
+            let Some(name) = expr_full_name(func) else {
+                return false;
+            };
+            let (alias, source_module, imported) = match name.as_str() {
+                "approx" => ("approx", "pytest", "approx"),
+                "pytest.approx" => ("pytest", "", "pytest"),
+                _ => return false,
+            };
+            pytest_approx_import(test, alias, source_module, imported)
+                && stable_alias(alias)
+                && !rebinding.assigns_attribute("approx")
+        }
+    }
+}
+
+fn pytest_approx_import(
+    test: &PythonTest,
+    alias: &str,
+    source_module: &str,
+    imported: &str,
+) -> bool {
+    test.imports
         .iter()
         .rev()
         .find(|import| import.alias == alias)
-        .is_some_and(|import| import.source_module == source_module && import.imported == imported);
-    imported_from_pytest
-        && !rebinding.rebinds(alias)
-        && !rebinding.module_opaque
-        && !rebinding.assigns_attribute("approx")
+        .is_some_and(|import| import.source_module == source_module && import.imported == imported)
 }
 
 fn call_name(func: &Expr) -> Option<&str> {
@@ -1093,6 +1183,7 @@ fn bind_arguments(
     owner: &PythonOwner,
     call: &ast::ExprCall,
     skip_receiver: bool,
+    test: &PythonTest,
 ) -> Option<BTreeMap<String, f64>> {
     let receiver = usize::from(skip_receiver);
     if skip_receiver
@@ -1118,10 +1209,7 @@ fn bind_arguments(
     }
     let mut bindings = BTreeMap::new();
     for (parameter, argument) in positional.iter().zip(&call.args) {
-        bindings.insert(
-            parameter.name.clone(),
-            evaluate(argument, &BTreeMap::new())?,
-        );
+        bindings.insert(parameter.name.clone(), call_argument_value(argument, test)?);
     }
     for keyword in &call.keywords {
         let name = keyword.arg.as_ref()?.as_str();
@@ -1131,7 +1219,7 @@ fn bind_arguments(
         if bindings
             .insert(
                 parameter.name.clone(),
-                evaluate(&keyword.value, &BTreeMap::new())?,
+                call_argument_value(&keyword.value, test)?,
             )
             .is_some()
         {
@@ -1148,6 +1236,44 @@ fn bind_arguments(
         }
     }
     Some(bindings)
+}
+
+fn call_argument_value(argument: &Expr, test: &PythonTest) -> Option<f64> {
+    if let Expr::Name(name) = argument
+        && let Some(value) = parametrize_numeric_argument(test, name.id.as_str())
+    {
+        return Some(value);
+    }
+    evaluate(argument, &BTreeMap::new())
+}
+
+/// A `@pytest.mark.parametrize` argvalue that every recorded case agrees on.
+fn parametrize_numeric_argument(test: &PythonTest, name: &str) -> Option<f64> {
+    if !test
+        .direct_parametrized
+        .iter()
+        .any(|argname| argname == name)
+    {
+        return None;
+    }
+    let cases = test.parametrize.as_ref()?;
+    let values = cases
+        .cases
+        .iter()
+        .filter_map(|row| row.get(name))
+        .map(|text| evaluate(&parse_expression(text)?, &BTreeMap::new()))
+        .collect::<Option<Vec<_>>>()?;
+    if values.is_empty() {
+        return None;
+    }
+    let first = values[0];
+    if values
+        .iter()
+        .any(|value| (*value - first).abs() > f64::EPSILON)
+    {
+        return None;
+    }
+    Some(first)
 }
 
 /// Evaluate `+ - * /` arithmetic over numeric literals and bound names.

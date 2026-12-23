@@ -309,6 +309,7 @@ fn refusal_codes_are_unique_documented_and_render_one_line() -> Result<(), Strin
 
 use super::*;
 use crate::analysis::REPAIR_SEAM_CEILING;
+use std::collections::BTreeMap;
 
 /// A default-cap cut within the ceiling reruns at its exact total; an
 /// explicit limit, a repository past the ceiling and a complete inventory
@@ -1364,6 +1365,7 @@ pub(crate) fn gate_entry(
             missing_discriminators: Vec::new(),
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class,
     }

@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_predicate_parameter_token_passthrough_field_no_exposed_credit (3)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_predicate_parameter_token_passthrough_field_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_predicate_parameter_token_passthrough_field_no_exposed_credit (1)
 
 Reason:
@@ -43,6 +54,19 @@ Updated:
 
 Reason:
 RIPR-SPEC-0108: constructor rows abstain when __init__ passes self to a call (ValueError.__init__(self, ...)); reading returns to main's weakly_exposed without the unmatched cap
+
+Command:
+`cargo xtask goldens bless python_predicate_parameter_token_passthrough_field_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_predicate_parameter_token_passthrough_field_no_exposed_credit (5)
+
+Reason:
+RIPR-SPEC-0028: #19864 abstaining constructor rows fail closed on unread inputs (class unchanged)
 
 Command:
 `cargo xtask goldens bless python_predicate_parameter_token_passthrough_field_no_exposed_credit --reason "..."`

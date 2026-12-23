@@ -178,6 +178,19 @@ pub(super) fn collect_owners_from_statements(
                 {
                     owner.class_facts.plain = plain;
                     owner.class_facts.no_bases = no_bases;
+                    if owner.class_facts.constructs_own_class
+                        && !super::module_callees::scope_binds_once(&class.body, &owner.name)
+                    {
+                        owner.class_facts.constructs_own_class = false;
+                    }
+                    // A class-scope assignment, `del` or import of the name
+                    // beside its `def` (`make = Rival`) replaces it: no
+                    // factory for the repair-placement reader (#18811).
+                    if owner.class_facts.constructs_own_class_on_every_path
+                        && !super::module_constants::scope_binds_once(&class.body, &owner.name)
+                    {
+                        owner.class_facts.constructs_own_class_on_every_path = false;
+                    }
                 }
                 out.push(owner_from_class(
                     PythonOwnerContext {
@@ -767,6 +780,13 @@ fn owner_from_function(
     } else {
         Vec::new()
     };
+    // A routed handler is followed only through its module's own binding of
+    // the helper (#14150), so it records none.
+    let local_import_callees = if (transparent_decorators || click_command) && !routed_handler {
+        super::module_callees::own_scope_import_callees(context.file, args, body)
+    } else {
+        Vec::new()
+    };
     let constructs_own_class = context.class_context.is_some()
         && classmethod_only
         && super::owner_method_result::constructs_own_class(
@@ -775,6 +795,11 @@ fn owner_from_function(
             is_async,
             term_facts.may_yield(),
         );
+    // The repair-placement reader needs more than `constructs_own_class`: a
+    // body that can run off its end hands back `None` on that path, so it is
+    // no factory for a receiver the repair card names (#18811).
+    let constructs_own_class_on_every_path =
+        constructs_own_class && matches!(body.last(), Some(Stmt::Return(_)));
     PythonOwner {
         name: name.to_string(),
         qualified_name,
@@ -812,6 +837,7 @@ fn owner_from_function(
         route_scope_awaited_callees,
         value_refs,
         alias_callees,
+        local_import_callees,
         module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
@@ -819,7 +845,8 @@ fn owner_from_function(
             direct_statements: direct_expression_statements(context.source, body),
             direct_class_return: direct_class_return(body),
             constructs_own_class,
-            bound_names: super::module_constants::function_bound_names(
+            constructs_own_class_on_every_path,
+            bound_names: super::module_constants::closure_owner_scope_names(
                 args,
                 body,
                 &text_for_range(context.source, range),
@@ -967,6 +994,7 @@ fn owner_from_class(
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
         alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1023,6 +1051,7 @@ pub(super) fn module_owner(
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
         alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1396,6 +1425,21 @@ pub(super) fn collect_tests_from_statements(
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
                 );
+                // The function text is only read to settle a method receiver.
+                if assertions.iter().any(|assertion| {
+                    assertion
+                        .bare_bool_call
+                        .as_ref()
+                        .is_some_and(|call| call.receiver.is_some())
+                }) {
+                    super::bool_oracle::settle_method_receivers(
+                        &mut assertions,
+                        &function.body,
+                        &function.args,
+                        function.range,
+                        &text_for_range(source, function.range),
+                    );
+                }
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(
                         source,
@@ -1479,6 +1523,7 @@ pub(super) fn collect_tests_from_statements(
                     setup_receivers: setup_receivers.clone(),
                     fixture_defs: Vec::new(),
                     value_helpers: Vec::new(),
+                    replacing_helpers: Vec::new(),
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,
@@ -1574,6 +1619,21 @@ pub(super) fn collect_tests_from_statements(
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
                 );
+                // The function text is only read to settle a method receiver.
+                if assertions.iter().any(|assertion| {
+                    assertion
+                        .bare_bool_call
+                        .as_ref()
+                        .is_some_and(|call| call.receiver.is_some())
+                }) {
+                    super::bool_oracle::settle_method_receivers(
+                        &mut assertions,
+                        &function.body,
+                        &function.args,
+                        function.range,
+                        &text_for_range(source, function.range),
+                    );
+                }
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(
                         source,
@@ -1657,6 +1717,7 @@ pub(super) fn collect_tests_from_statements(
                     setup_receivers: setup_receivers.clone(),
                     fixture_defs: Vec::new(),
                     value_helpers: Vec::new(),
+                    replacing_helpers: Vec::new(),
                     direct_parametrized,
                     unsettled_indirect,
                     parametrize_argnames,

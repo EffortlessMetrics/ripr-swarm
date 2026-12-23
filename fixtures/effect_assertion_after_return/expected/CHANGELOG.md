@@ -347,3 +347,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — effect_assertion_after_return (28)
+
+Reason:
+RIPR-SPEC-0197: an assertion after a root return is not listed as an observed value (#19595)
+
+Command:
+`cargo xtask goldens bless effect_assertion_after_return --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
