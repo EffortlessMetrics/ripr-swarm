@@ -258,6 +258,7 @@ mod conditional_assertion_tests;
 mod loop_count_credit;
 mod loop_count_guard;
 mod loop_rows;
+mod loop_scale_guard;
 mod module_siblings;
 mod parse;
 mod paths;
