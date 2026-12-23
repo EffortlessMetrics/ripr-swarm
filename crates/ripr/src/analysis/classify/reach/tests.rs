@@ -1559,6 +1559,19 @@ fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() 
     // The type-position rule is for primitive spellings only: any other free
     // function keeps every bare mention.
     assert!(verdict("kb", &format!("{kb}fn t(x: kb) {{}}\n")));
+
+    // #20012: the look-back for a `//` on the name's line stops at
+    // `LINE_COMMENT_LOOKBACK` bytes. A type position on a long line inside
+    // that window still drops the naming; one further along a single longer
+    // line keeps it, as a comment would.
+    let padded = |zeros: usize| {
+        format!(
+            "{f32_fn}const A: [u8; {zeros}] = [{}]; pub fn g() -> f32 {{ 1.0 }}\n",
+            "0,".repeat(zeros)
+        )
+    };
+    assert!(!verdict("f32", &padded(300)));
+    assert!(verdict("f32", &padded(600)));
 }
 
 /// #10160: a name inside the owner's own body is no unseen caller (the body

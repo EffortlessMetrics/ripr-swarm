@@ -109,6 +109,11 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// removed inside the owner). `None` when the diff is not at hand or
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
+    /// #19067: the probe the activation stage reads a moved comparison
+    /// threshold's boundary from, when [`Self::owner_sole_change`] differs
+    /// from the new line in the threshold alone. `None` keeps
+    /// [`Self::probe`].
+    pub moved_threshold_probe: Option<Probe>,
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
@@ -119,6 +124,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// added line with no positional replacement or a removed line that
     /// replaces nothing, so its old text is not shown.
     pub owner_old_body: Option<String>,
+    /// #19572: no diff line after the probe's field line changed inside the
+    /// owner, so the rebuilt old owner's suffix matches the new one.
+    pub owner_suffix_unchanged: bool,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
@@ -179,12 +187,21 @@ impl<'a> ProbeContext<'a> {
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,
+            moved_threshold_probe: None,
             owner_file_changed_lines: None,
             owner_old_body: None,
+            owner_suffix_unchanged: false,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,
         }
+    }
+
+    /// The probe the activation stage reads the changed boundary from:
+    /// [`Self::moved_threshold_probe`] when the edit moved a threshold,
+    /// otherwise [`Self::probe`].
+    pub(in crate::analysis) fn boundary_probe(&self) -> &Probe {
+        self.moved_threshold_probe.as_ref().unwrap_or(self.probe)
     }
 
     /// Share one classification run's per-file `use` scan across probes.
@@ -296,45 +313,12 @@ impl<'a> ProbeContext<'a> {
             || memo.macro_may_define_callee_name(file, source, callee)
     }
 
-    /// Crate names whose imports bind the owner for a test in `file`: the
-    /// root manifest's `package_names`, plus the names under which the
-    /// test's crate imports the owner's workspace-member library, read from
-    /// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
     fn own_crate_names(
         &self,
         file: &std::path::Path,
         callee: &str,
     ) -> std::borrow::Cow<'_, std::collections::BTreeSet<String>> {
-        // The owner's crate root from module composition, so a `src/` module
-        // of a binary target is never taken for the library.
-        let owner_root = self.owner_fn.and_then(|owner| {
-            super::owner_pin::target_root(&owner.file, self.index, &Default::default())
-        });
-        let Some(owner_root) = owner_root else {
-            return if self.owner_fn.is_some() {
-                std::borrow::Cow::Owned(Default::default())
-            } else {
-                std::borrow::Cow::Borrowed(&self.index.package_names)
-            };
-        };
-        let member = self.index.member_crates.import_names(file, &owner_root);
-        // A `pub use` of a foreign item under the callee's name means the
-        // import may bind that item instead of the owner.
-        if member
-            .iter()
-            .all(|name| self.index.package_names.contains(name))
-            || self
-                .index
-                .member_crates
-                .may_export_foreign(&owner_root, callee, || {
-                    super::owner_pin::library_may_export_other(self.index, &owner_root, callee)
-                })
-        {
-            return std::borrow::Cow::Borrowed(&self.index.package_names);
-        }
-        let mut names = self.index.package_names.clone();
-        names.extend(member);
-        std::borrow::Cow::Owned(names)
+        owner_import_crate_names(self.index, self.owner_fn, file, callee)
     }
 
     /// Borrow just the `TestSummary` references for callers that don't need
@@ -342,6 +326,44 @@ impl<'a> ProbeContext<'a> {
     pub(in crate::analysis) fn related_test_summaries(&self) -> Vec<&TestSummary> {
         self.related_tests.iter().map(|(t, _)| *t).collect()
     }
+}
+
+/// Crate names whose imports bind the owner for a test in `file`: the
+/// root manifest's `package_names`, plus the names under which the
+/// test's crate imports the owner's workspace-member library, read from
+/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+pub(in crate::analysis) fn owner_import_crate_names<'i>(
+    index: &'i RustIndex,
+    owner_fn: Option<&FunctionSummary>,
+    file: &std::path::Path,
+    callee: &str,
+) -> std::borrow::Cow<'i, std::collections::BTreeSet<String>> {
+    // The owner's crate root from module composition, so a `src/` module
+    // of a binary target is never taken for the library.
+    let owner_root = owner_fn
+        .and_then(|owner| super::owner_pin::target_root(&owner.file, index, &Default::default()));
+    let Some(owner_root) = owner_root else {
+        return if owner_fn.is_some() {
+            std::borrow::Cow::Owned(Default::default())
+        } else {
+            std::borrow::Cow::Borrowed(&index.package_names)
+        };
+    };
+    let member = index.member_crates.import_names(file, &owner_root);
+    // A `pub use` of a foreign item under the callee's name means the
+    // import may bind that item instead of the owner.
+    if member.iter().all(|name| index.package_names.contains(name))
+        || index
+            .member_crates
+            .may_export_foreign(&owner_root, callee, || {
+                super::owner_pin::library_may_export_other(index, &owner_root, callee)
+            })
+    {
+        return std::borrow::Cow::Borrowed(&index.package_names);
+    }
+    let mut names = index.package_names.clone();
+    names.extend(member);
+    std::borrow::Cow::Owned(names)
 }
 
 #[cfg(test)]

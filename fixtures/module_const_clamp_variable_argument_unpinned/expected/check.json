@@ -168,7 +168,7 @@
       },
       "classification": "weakly_exposed",
       "severity": "warning",
-      "confidence": 0.92,
+      "confidence": 0.84,
       "probe": {
         "id": "probe:src_lib.rs:return_value:423ffab2",
         "family": "return_value",
@@ -179,23 +179,23 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach delay_ms: the_first_delays_double"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"high"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach delay_ms: the_first_delays_double", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000) (line 4)", "related test tests/backoff.rs:2 the_first_delays_double uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want);", "source table row value 0 at line 3", "source table row value 1 at line 3", "source table row value 100 at line 3", "source table row value 200 at line 3", "source function argument value attempt = 0 at line 4", "source function argument value attempt = 1 at line 4"],
+      "evidence_path": ["reach yes: Related tests appear to reach delay_ms: the_first_delays_double", "infection weak: Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference", "propagation yes: Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000) (line 4)", "related test tests/backoff.rs:2 the_first_delays_double uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want);", "source table row value 0 at line 3", "source table row value 1 at line 3", "source table row value 100 at line 3", "source table row value 200 at line 3", "source function argument value attempt = 0 at line 4", "source function argument value attempt = 1 at line 4"],
       "flow_sinks": [
         {"kind":"return_value","text":"(BASE_MS * 2u64.pow(attempt)).min(5_000)","line":4}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach delay_ms: the_first_delays_double"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference", "Related tests appear to reach delay_ms: the_first_delays_double"],
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
         "3": "for (n, want) in [(0, 100), (1, 200)] {",

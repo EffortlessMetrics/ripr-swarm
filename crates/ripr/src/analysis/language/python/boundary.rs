@@ -426,9 +426,29 @@ fn boundary_evidence_from_test_calls(
     let constants = unrebound_constants(owner, related_candidates);
     let StrongOwnerCallRows {
         mut rows,
-        gaps,
+        mut gaps,
         unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    // A constructor dunder is reached by building its class (#17850).
+    let constructor_dunder = rows.is_empty()
+        && owner.owner_kind == Some(super::OwnerKind::Method)
+        && matches!(owner.name.as_str(), "__init__" | "__post_init__")
+        && !owner.class_path.is_empty();
+    let mut constructor_unread = false;
+    if constructor_dunder && let Some(source) = owner_source {
+        let strong = strong_candidates(related_candidates, focus);
+        match constructor_rows::constructor_call_rows(owner, source, &constants, &strong) {
+            Some(built) if !built.is_empty() => {
+                rows = built;
+                gaps = false;
+            }
+            // #19864: the tests build the class, but the rows cannot read
+            // what those builds pass (a base class, an input set left open).
+            // Falling back to the oracle verdict would credit a test whose
+            // inputs never reach the boundary, so no call is established.
+            _ => constructor_unread = !strong.is_empty(),
+        }
+    }
     // A call the runner makes outside the related test bodies (module scope,
     // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
     // rows alone cannot show that no call reaches the boundary.
@@ -649,6 +669,18 @@ fn boundary_evidence_from_test_calls(
                 reason: format!(
                     "no strong related test call to `{}` binds a literal argument, and some pass inputs in a form static evidence cannot read (a `*args` unpack, a test local, a parametrize row naming a value), so no call is established to reach the changed boundary of `{condition}`",
                     owner.name
+                ),
+            });
+        }
+        if constructor_unread {
+            return Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::UnreadInput,
+                observed_calls: Default::default(),
+                discriminator: None,
+                observed_values,
+                reason: format!(
+                    "the related tests build `{}`, but static evidence cannot read the inputs those builds pass to `{}` (for example through a base class or a build it cannot follow), so no call is established to reach the changed boundary of `{condition}`",
+                    owner.class_path, owner.name
                 ),
             });
         }
@@ -2283,6 +2315,24 @@ struct StrongOwnerCallRows {
     unread_inputs: bool,
 }
 
+/// The related tests whose family-selected assertion is strong.
+fn strong_candidates<'c, 'a>(
+    related_candidates: &'c [PythonRelatedCandidate<'a>],
+    focus: &PythonAssertionFocus,
+) -> Vec<&'c PythonRelatedCandidate<'a>> {
+    related_candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.relation.uses_oracle()
+                && select_relevant_assertion(&candidate.test.assertions, Some(focus))
+                    .assertion()
+                    .is_some_and(|assertion| {
+                        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    })
+        })
+        .collect()
+}
+
 fn strong_owner_call_rows_detail(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
@@ -2313,20 +2363,10 @@ fn strong_owner_call_rows_detail(
     let mut rows = Vec::new();
     let mut gaps = false;
     let mut unread_inputs = false;
-    for candidate in related_candidates {
-        if !candidate.relation.uses_oracle() {
-            continue;
-        }
-        // A strong row is one whose family-selected assertion (#5572) is
-        // strong: the same assertion the finding's row displays.
-        let strong = select_relevant_assertion(&candidate.test.assertions, Some(focus))
-            .assertion()
-            .is_some_and(|assertion| {
-                assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-            });
-        if !strong {
-            continue;
-        }
+    // A strong row is one whose family-selected assertion (#5572) is strong:
+    // the same assertion the finding's row displays. Constructor rows read
+    // the same set (#18123 review).
+    for candidate in strong_candidates(related_candidates, focus) {
         let (candidate_rows, candidate_gaps, candidate_unread) =
             candidate_call_rows(owner, constants, candidate, method_call, skip, expand_loops);
         rows.extend(candidate_rows);
@@ -2403,7 +2443,16 @@ fn candidate_call_rows(
         .rsplit_once('.')
         .map(|(class, _)| class)
         .filter(|class| !class.is_empty() && *class != "<module>");
-    for name in owner_call_names(owner, candidate.test, method_call) {
+    let names = match candidate.forwarder {
+        // A pure forwarder returns `owner(<its own parameters>)`, so its
+        // arguments bind the owner's parameters as they stand (#19203).
+        Some(forwarder) if !method_call => {
+            super::caller_rows::forwarder_call_names(forwarder, candidate.test)
+        }
+        Some(_) => Vec::new(),
+        None => owner_call_names(owner, candidate.test, method_call),
+    };
+    for name in names {
         for (first_line, text) in &sources {
             for (offset, arglist) in call_arglists_with_offsets(text, &name, method_call) {
                 if method_call
@@ -2709,8 +2758,9 @@ fn bind_call_arguments(
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
-        } else if let Some(value) =
-            literal_value(value).or_else(|| imported_constant_value(owner, constants, test, value))
+        } else if let Some(value) = literal_value(value)
+            .or_else(|| super::integer_expression::folded_integer(value))
+            .or_else(|| imported_constant_value(owner, constants, test, value))
         {
             bindings.insert(
                 name,
@@ -2850,7 +2900,11 @@ fn parametrize_case_row(
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(parameter.clone(), keys);
         }
-        if let Some(value) = literal_value(value) {
+        // A row spelled `1024 * 1024` binds the value it computes
+        // (`integer_expression.rs`).
+        if let Some(value) =
+            literal_value(value).or_else(|| super::integer_expression::folded_integer(value))
+        {
             bindings.insert(
                 parameter.clone(),
                 Binding {
@@ -3330,8 +3384,11 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     text.get(colon + 1..)
 }
 
+mod constructor_rows;
 mod derived_numeric_local;
 mod setup_side;
+
+pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
 
 #[cfg(test)]
 mod numeric_coercion_tests;

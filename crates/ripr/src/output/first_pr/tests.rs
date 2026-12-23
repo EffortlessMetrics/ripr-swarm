@@ -2663,16 +2663,21 @@ fn check_output_no_action_keeps_unavailable_and_source_identity_explicit() -> Re
     fs::create_dir_all(&reports).map_err(|e| e.to_string())?;
     fs::create_dir_all(root.join("target/ripr/other")).map_err(|e| e.to_string())?;
     fs::write(reports.join("check.json"), b"{}").map_err(|e| e.to_string())?;
-    let mut spellings = vec![
+    let spellings = vec![
         "target/ripr/other/../reports/check.json".to_string(),
         "target/ripr/reports/CHECK.json".to_string(),
     ];
+    // A symlink is a Unix-only spelling of the same file; the two spellings
+    // above are the whole set Windows can produce.
     #[cfg(unix)]
-    {
+    let spellings = {
         std::os::unix::fs::symlink(reports.join("check.json"), root.join("alias.json"))
             .map_err(|e| e.to_string())?;
-        spellings.push("alias.json".to_string());
-    }
+        spellings
+            .into_iter()
+            .chain(["alias.json".to_string()])
+            .collect::<Vec<_>>()
+    };
     for spelling in spellings {
         let respelled = FirstPrOptions {
             check_output: Some(spelling.clone()),

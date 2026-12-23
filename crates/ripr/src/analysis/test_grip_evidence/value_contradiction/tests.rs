@@ -959,7 +959,7 @@ fn invisible_reason(
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_to_every_assertion(
-        owner, before, after, &tests,
+        owner, before, after, &tests, true,
     ))
 }
 
@@ -1490,6 +1490,7 @@ fn a_byte_literal_owner_folds_on_both_versions_for_the_owner_pin() -> Result<(),
         function,
         Some("(b - b'0') as u64"),
         "((b - b'0') % 9) as u64",
+        true,
     )
     .ok_or("the change is recorded")?;
     assert!(change.folds_both_versions());
@@ -1550,7 +1551,9 @@ fn visibility(owner: &str, baseline: &str, test: &str) -> Result<RangeChangeVisi
         .find(|function| function.name == "owner")
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
-    Ok(owner_change_visibility(owner, baseline, &tests, false))
+    Ok(owner_change_visibility(
+        owner, baseline, &tests, false, None,
+    ))
 }
 
 /// #14840: a record argument is read only to withhold credit. A call at
@@ -1737,6 +1740,7 @@ fn invisible_with_constants_changing(
         &tests,
         || Some(source.as_str()),
         changed_new_lines,
+        true,
     ))
 }
 
@@ -1767,7 +1771,7 @@ fn a_module_const_clamp_no_asserted_input_reaches_reads_invisible() -> Result<()
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
     assert_eq!(
-        change_is_invisible_to_every_assertion(function, CLAMP_BEFORE, CLAMP_AFTER, &tests),
+        change_is_invisible_to_every_assertion(function, CLAMP_BEFORE, CLAMP_AFTER, &tests, true),
         None
     );
     Ok(())
@@ -1797,20 +1801,25 @@ fn clamp_comparisons(
 {CLAMPED_BACKOFF}
 "
     );
+    let path = std::path::PathBuf::from("src/lib.rs");
     let facts = adapter
-        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .summarize_file(path.as_path(), &source)
         .map_err(|error| format!("source summarizes: {error}"))?;
-    let function = facts
-        .functions
+    let mut index = RustIndex::default();
+    index.extend_functions(facts.functions.iter().cloned());
+    index.insert_file_only(path, facts);
+    let function = index
+        .functions()
         .iter()
         .find(|function| function.name == "owner")
         .ok_or("owner function is indexed")?;
     Ok((
-        PointerReturnChange::new(function, Some(CLAMP_BEFORE), CLAMP_AFTER),
+        PointerReturnChange::new(function, Some(CLAMP_BEFORE), CLAMP_AFTER, true),
         PointerReturnChange::with_module_constants(
             function,
             Some(CLAMP_BEFORE),
             CLAMP_AFTER,
+            &index,
             || Some(source.as_str()),
             changed_new_lines,
         ),
@@ -1885,6 +1894,7 @@ fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
         owner,
         Some("100 * 2u64.pow(attempt)"),
         "(100 * 2u64.pow(attempt)).min(5_000)",
+        true,
     )
     .ok_or("the change is recorded")?;
     assert!(!plain.reads_module_constants());

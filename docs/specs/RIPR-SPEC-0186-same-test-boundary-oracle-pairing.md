@@ -25,6 +25,8 @@ Linked issues:
   nested-block scope for voiding)
 - #19638 (a same-named rival's call supplies no boundary input of an
   associated owner)
+- #19647 (a method call on another type supplies no boundary input of a
+  method owner)
 
 Linked PRs:
 
@@ -157,10 +159,12 @@ impl, a helper call) the bare call runs the test-file type, so the deferral
 read those `exposed`. #19619's own rows therefore check that its stand-downs
 keep the test related (`exposed` or `weakly_exposed`). This
 rule adds no receiver proof beyond the owner's own declaration: a method call
-never settles on an owner without a `self` parameter, and otherwise settles by
-its syntax alone, so for
-a trait-impl or trait default owner `L.check(10)` on another type that defines
-`check` still reads as an owner input (#19647). Free-function owners keep
+never settles on an owner without a `self` parameter. A method call whose
+every spelling of the name names its receiver as another indexed type with its
+own `self` method of that name (`L.check(10)` beside a test-file `impl L` or
+`impl Tr for L`, or `demo::E.check(10)` for a second library impl) runs that
+type's method and supplies no boundary input (#19647); a receiver the line does
+not name (a binding, a call result) still settles by syntax. Free-function owners keep
 their own bare and module-path identity rules above.
 
 An owner-call argument is a boundary input only when it is the literal itself
@@ -403,6 +407,7 @@ boundary credit.
 
 - `crates/ripr/tests/owner_pin_execution/boundary_call_identity.rs`
 - `crates/ripr/tests/rival_name_boundary_input.rs` (#19638)
+- `crates/ripr/tests/trait_owner_rival_receiver.rs` (#19647)
 - `fixtures/boundary_pairing_sibling_owner`
 - `fixtures/boundary_pairing_sibling_element`
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`
@@ -433,7 +438,8 @@ boundary credit.
   identity used by direct and let-bound boundary-call pairing.
 - `crates/ripr/src/analysis/classify/activation.rs`:
   `settled_owner_call_views`, the per-call owner identity activation reads
-  for `impl` and `trait` owners (#19638).
+  for `impl` and `trait` owners (#19638), with the rival-receiver check
+  `related_tests::method_calls_name_a_rival_receiver` (#19647).
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`: pairing authority,
   including `loan_pairs_boundary_call` for borrowed check-helper assertions.
 - `crates/ripr/src/analysis/classify/helper_transfer.rs`: the hop forwarding

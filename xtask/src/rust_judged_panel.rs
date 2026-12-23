@@ -15,6 +15,7 @@ mod rolling_observation;
 mod rust_analysis_feedback;
 mod subject;
 
+pub(crate) use packet::retained_generation;
 pub(crate) use release_judgments::check_release_judgments;
 
 pub(crate) const MANIFEST_PATH: &str = "metrics/rust-judged-behavior-panel/manifest.json";
@@ -260,7 +261,7 @@ pub(crate) fn check_canonical() -> Result<(), String> {
     check_at(Path::new(".")).map(|_| ())
 }
 
-fn check_at(root: &Path) -> Result<RustJudgedPanelManifest, String> {
+pub(crate) fn check_at(root: &Path) -> Result<RustJudgedPanelManifest, String> {
     let manifest = check_seed_at(root)?;
     packet::validate_at(root, &manifest)?;
     rolling_observation::validate_at(root, &manifest)?;
