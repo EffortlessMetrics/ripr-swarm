@@ -105,6 +105,15 @@ fn an_item_named_like_the_owner_inside_a_macro_argument_is_not_the_owner() -> Re
             "the block's own item runs, not the owner:\n{imports}{body}"
         );
     }
+    // The rename covers its whole block, a call written before it too.
+    assert_ne!(
+        class_with(
+            "use demo::owner;\n",
+            "    assert_eq!({ let got = owner(100, 100); use demo::rival::other as owner; got }, 777);\n"
+        )?,
+        ExposureClass::Exposed,
+        "the block's rename covers the earlier call"
+    );
     // The rename at the end of a long import list is still the same `use`.
     let names = (0..120)
         .map(|index| format!("other as x{index}"))
@@ -187,6 +196,18 @@ fn an_unrelated_item_inside_a_macro_argument_keeps_the_owner_call() -> Result<()
             class_with(imports, body)?,
             ExposureClass::Exposed,
             "the assertion reads the changed owner:\n{imports}{body}"
+        );
+    }
+    // A rename in one assertion's block ends with that block: the later call
+    // is the owner's.
+    for body in [
+        "    assert!({ use std::fmt::Write as owner; true });\n    assert_eq!(owner(100, 100), 90);\n",
+        "    assert!({ use demo::rival as owner; true });\n    assert_eq!(owner(100, 100), 90);\n",
+    ] {
+        assert_eq!(
+            class_with("use demo::owner;\n", body)?,
+            ExposureClass::Exposed,
+            "the rename's block does not hold the call:\n{body}"
         );
     }
     // An unrelated rename in a macro argument of a parameterised test: the

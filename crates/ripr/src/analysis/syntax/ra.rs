@@ -1626,11 +1626,14 @@ fn collect_body_shadow_facts(
         None
     };
     // `use <path> as <name>;` in a macro argument binds the name to another
-    // item from that line on. It is recorded like a `let` of that name, which
-    // only a call of that same name consults: an unrelated rename must not
-    // count as a nested function for the consumers that refuse on any. A
-    // rename to the path's own last segment (`use demo::owner as owner;`)
-    // changes nothing and is left out, like a `use` that does not rename.
+    // item throughout the block that holds it, before the `use` as well as
+    // after. It is recorded like a `let` of that name on the block's first
+    // line, which only a call of that same name consults: an unrelated
+    // rename must not count as a nested function for the consumers that
+    // refuse on any. It is recorded only when that block calls the name, so
+    // a rename in one assertion's block leaves a later call alone. A rename
+    // to the path's own last segment (`use demo::owner as owner;`) changes
+    // nothing and is left out, like a `use` that does not rename.
     let mut renamed_in_macro: Vec<(TextSize, String)> = Vec::new();
     for token in function
         .syntax()
@@ -1647,25 +1650,63 @@ fn collect_body_shadow_facts(
         match token.kind() {
             ra_ap_syntax::SyntaxKind::FN_KW => nested_fn_names.extend(next_word(&token)),
             ra_ap_syntax::SyntaxKind::USE_KW => {
-                // One `use` statement; the bound keeps a keyword-like `use`
-                // in a token DSL from scanning the rest of the body. Spacing
-                // and comments do not count against it.
+                // The block: the nearest braced token tree, or the macro's
+                // own argument when the `use` sits in no braces.
+                let trees = || {
+                    token
+                        .parent_ancestors()
+                        .filter(|node| node.kind() == ra_ap_syntax::SyntaxKind::TOKEN_TREE)
+                };
+                let Some(block) = trees()
+                    .find(|node| {
+                        node.first_token()
+                            .is_some_and(|first| first.kind() == ra_ap_syntax::SyntaxKind::L_CURLY)
+                    })
+                    .or_else(|| trees().next())
+                else {
+                    continue;
+                };
+                let range = block.text_range();
+                // One `use` statement, which ends at its `;` or with the block.
+                let mut aliases: Vec<String> = Vec::new();
                 let mut next = token.next_token();
-                let mut budget = 4096usize;
                 while let Some(current) = next {
-                    if current.kind() == ra_ap_syntax::SyntaxKind::SEMICOLON || budget == 0 {
+                    if current.kind() == ra_ap_syntax::SyntaxKind::SEMICOLON
+                        || !range.contains_range(current.text_range())
+                    {
                         break;
-                    }
-                    if !current.kind().is_trivia() {
-                        budget -= 1;
                     }
                     if current.kind() == ra_ap_syntax::SyntaxKind::AS_KW
                         && let Some(alias) = next_word(&current)
                         && previous_word(&current).as_deref() != Some(alias.as_str())
                     {
-                        renamed_in_macro.push((token.text_range().start(), alias));
+                        aliases.push(alias);
                     }
                     next = current.next_token();
+                }
+                if aliases.is_empty() {
+                    continue;
+                }
+                let called: BTreeSet<String> = block
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|inner| inner.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                    .filter(|inner| {
+                        let mut after = inner.next_token();
+                        while let Some(current) = after {
+                            if !current.kind().is_trivia() {
+                                return current.kind() == ra_ap_syntax::SyntaxKind::L_PAREN;
+                            }
+                            after = current.next_token();
+                        }
+                        false
+                    })
+                    .map(|inner| inner.text().trim_start_matches("r#").to_string())
+                    .collect();
+                for alias in aliases {
+                    if called.contains(&alias) {
+                        renamed_in_macro.push((range.start(), alias));
+                    }
                 }
             }
             _ => {}
@@ -1785,34 +1826,17 @@ fn collect_body_shadow_facts(
             }
         }
     }
-    // The rename is recorded only for a name the body calls and no `let`
-    // binds: a rename to the name of a local the assertions read is not a
-    // second binding of that local, and must not unsettle the readers that
-    // count a local's bindings.
+    // The rename is recorded only for a name no `let` in the function binds:
+    // a rename to the name of a local the assertions read is not a second
+    // binding of that local, and must not unsettle the readers that count a
+    // local's bindings.
     if !renamed_in_macro.is_empty() {
-        let called: BTreeSet<String> = function
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
-            .filter(|token| {
-                let mut next = token.next_token();
-                while let Some(current) = next {
-                    if !current.kind().is_trivia() {
-                        return current.kind() == ra_ap_syntax::SyntaxKind::L_PAREN;
-                    }
-                    next = current.next_token();
-                }
-                false
-            })
-            .map(|token| token.text().trim_start_matches("r#").to_string())
-            .collect();
         let bound: BTreeSet<String> = let_bindings
             .iter()
             .map(|binding| binding.name.clone())
             .collect();
         for (offset, name) in renamed_in_macro {
-            if !called.contains(&name) || bound.contains(&name) {
+            if bound.contains(&name) {
                 continue;
             }
             if let Some(line) = line_of(offset).checked_sub(fn_line) {
