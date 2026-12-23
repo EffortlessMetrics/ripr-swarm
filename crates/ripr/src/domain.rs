@@ -119,6 +119,7 @@ pub(crate) use ripr_contract::domain::RIPR_INTERVENTION_STUDY_SCHEMA_VERSION;
 pub(crate) use ripr_contract::domain::ReferenceState;
 pub(crate) use ripr_contract::domain::RefusalRemedy;
 pub use ripr_contract::domain::RelatedTest;
+pub(crate) use ripr_contract::domain::RelatedTestEvidenceFacts;
 pub use ripr_contract::domain::RelatedTestMiss;
 pub use ripr_contract::domain::RelatedTestMissSupport;
 pub use ripr_contract::domain::RelatedTestRole;
@@ -151,6 +152,8 @@ pub use ripr_contract::domain::TestCandidateNextRoute;
 pub use ripr_contract::domain::TestCandidateRow;
 pub use ripr_contract::domain::TestCandidateSet;
 pub use ripr_contract::domain::TestEvidenceEntry;
+pub use ripr_contract::domain::TestEvidenceSummary;
+pub(crate) use ripr_contract::domain::TestEvidenceSummaryAnchor;
 pub(crate) use ripr_contract::domain::UNREFERENCED_IN_WORKSPACE;
 pub use ripr_contract::domain::ValueContext;
 pub use ripr_contract::domain::ValueFact;
@@ -187,9 +190,6 @@ pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::python_pytest_verify_display;
 pub(crate) use ripr_contract::domain::python_pytest_verify_display_for;
-pub use ripr_contract::domain::{
-    RelatedTestEvidenceFacts, TestEvidenceSummary, TestEvidenceSummaryAnchor,
-};
 
 /// Alternate cwd for the Windows Python project route. The legacy command
 /// continues to use the workspace root.
