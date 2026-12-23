@@ -243,13 +243,16 @@ a wider reading costs discriminating tests their pairing. Both forms are read
 as the plain assignment is: by text, so a write to a same-named closure
 parameter, a write in code that never runs, and a write of a value that itself
 comes from the owner void the pairing as `got = ..` does. Another overwriting
-method (`got.clear()`, a test type's `got.reset()`), a field or index write,
-and a write that is not at the start of a statement or whose right side holds
-a brace are known limits. The two forms take the boundary mark off the
-binding and leave it in scope, so it keeps hiding an outer binding of the same
-name and later writes land where they would have: beside the earlier forms
-they can remove a pairing and never add one. As for the earlier forms, a write
-after the assertion does not void it.
+method (`got.clear()`, a test type's `got.reset()`), a field or index write, a
+write that is not at the start of a statement or whose right side holds a
+brace, and a write that ends its block without a `;`
+(`{ got.clone_from(&true) }`) are known limits: they leave the pairing. The
+two forms take the boundary mark off the binding and leave it in scope, so it
+keeps hiding an outer binding of the same name and later writes land where
+they would have: beside the earlier forms they can remove a pairing and never
+add one. As for the earlier forms, a write on a line after the assertion does
+not void it; one later on the assertion's own line does, unless the assertion
+is a direct boolean read of the unwritten value (#17059).
 
 A name bound by the pattern of a `for` over a constant-row table (RIPR-SPEC-0197,
 #5328) is also a boundary input, one value per row: `for (amount, want) in
