@@ -1406,7 +1406,6 @@ fn setattr_selector_uses_depth_zero_comma_scan() {
 #[test]
 fn thousand_assignment_owner_selector_scan_is_bounded() -> Result<(), String> {
     use super::SCAN_LINE_CALLS;
-    use std::sync::atomic::Ordering;
 
     let mut source = String::from("class View:\n    def build(self):\n        seed = 1\n");
     for index in 1..1000 {
@@ -1420,9 +1419,9 @@ fn thousand_assignment_owner_selector_scan_is_bounded() -> Result<(), String> {
         .ok_or("expected the build owner")?;
     let new_line = "        seed = 2";
     let old_line = "        seed = 1";
-    SCAN_LINE_CALLS.store(0, Ordering::Relaxed);
+    SCAN_LINE_CALLS.with(|count| count.set(0));
     let _ = changed_result_selectors(Some(&source), owner, 3, new_line, Some(old_line));
-    let scans = SCAN_LINE_CALLS.load(Ordering::Relaxed);
+    let scans = SCAN_LINE_CALLS.with(|count| count.get());
     eprintln!("selector_scan_1000_assignments_scan_line_calls={scans} (#18735 scan probe)");
     if scans > 12_000 {
         return Err(format!(
@@ -1448,6 +1447,13 @@ fn list_index_selectors_withhold_after_list_mutation() -> Result<(), String> {
         "        return [1] + out\n",
         "        return [out[1], out[0]]\n",
         "        out = [1, 2]\n        return out\n",
+        "        if not xs: return out\n        out.reverse()\n        return out\n",
+        "        if not xs: return out\n        return [1, 2]\n",
+        "        if xs == 0: return out\n        return list(reversed(out))\n",
+        "        def g(): return out\n        g().reverse()\n        return out\n",
+        "        try: return out\n        finally: out.reverse()\n",
+        "        if xs: out[0] = 5\n        return out\n",
+        "        out[-2] = 5\n        return out\n",
     ] {
         let source = format!("{PREFIX}{tail}");
         let owners = extract_owners(Path::new("src/view.py"), &source);
