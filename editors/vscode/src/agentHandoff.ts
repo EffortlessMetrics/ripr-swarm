@@ -1149,14 +1149,15 @@ export class AgentHandoffController {
     if (!selected) {
       return;
     }
-    await vscode.commands.executeCommand(
+    const result = await vscode.commands.executeCommand<unknown>(
       selected.command.command,
       ...(selected.command.arguments ?? [])
     );
-    if (candidates.length === 1 && selected.command.command === 'ripr.openRelatedTest') {
+    if (candidates.length === 1 && selected.command.command === 'ripr.openRelatedTest' && result === true) {
       // #18817: with no repair packet here the only candidate is the related
       // test. Opening it without a word read as a jump to an unrelated file
-      // (semver: an activation_unknown spot opened `test_wildcard`).
+      // (semver: an activation_unknown spot opened `test_wildcard`). A
+      // refused open has already said why, so it gets no note.
       this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
     }
   }

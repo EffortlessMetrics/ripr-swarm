@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
@@ -1682,6 +1683,7 @@ suite('Extension Smoke', () => {
       const openedRelatedTests: unknown[] = [];
       context.controller.openRelatedTest = async (target) => {
         openedRelatedTests.push(target);
+        return true;
       };
       const relativePath = 'src/start-shared-repair.rs';
       const uri = workspaceFileUri(relativePath);
@@ -1939,13 +1941,21 @@ suite('Extension Smoke', () => {
     });
   }
 
-  for (const packetOnly of [false, true]) {
-    test(`startCurrentRepair ${packetOnly ? 'adds no related-test note when it runs a repair packet' : 'says why it opened the related test when nothing can be started (#18817)'}`, async function (this: Mocha.Context) {
+  for (const { mode, title } of [
+    { mode: 'auto', title: 'says why it opened the related test when nothing can be started (#18817)' },
+    { mode: 'packet', title: 'adds no related-test note when it runs a repair packet' },
+    { mode: 'refused', title: 'adds no related-test note when the open is refused (#18817)' },
+  ]) {
+    test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
-      const relativePath = `src/start-related-only-${packetOnly ? 'packet' : 'auto'}.rs`;
-      const testPath = `tests/start-related-only-${packetOnly ? 'packet' : 'auto'}.rs`;
+      const packetOnly = mode === 'packet';
+      const relativePath = `src/start-related-only-${mode}.rs`;
+      const testPath = `tests/start-related-only-${mode}.rs`;
       const uri = workspaceFileUri(relativePath);
-      const testUri = workspaceFileUri(testPath);
+      // A target outside the workspace is one `ripr.openRelatedTest` refuses.
+      const testUri = mode === 'refused'
+        ? vscode.Uri.file(path.join(os.tmpdir(), 'ripr-outside-workspace', 'refused.rs'))
+        : workspaceFileUri(testPath);
       const context = createControllerTestContext({ lspResult: [] });
       const collection = vscode.languages.createDiagnosticCollection('ripr-start-related-only');
       let provider: vscode.Disposable | undefined;
@@ -2000,6 +2010,10 @@ suite('Extension Smoke', () => {
             'related-only repair packet'
           );
           assert.deepStrictEqual(explained, [], context.infoMessages.join(' | '));
+        } else if (mode === 'refused') {
+          const active = vscode.window.activeTextEditor?.document.uri.toString();
+          assert.strictEqual(active, uri.toString(), 'a refused open leaves the source editor active');
+          assert.deepStrictEqual(explained, [], 'the note must not claim a test was opened');
         } else {
           const active = vscode.window.activeTextEditor?.document.uri.toString();
           assert.strictEqual(active, testUri.toString(), 'the related test is still what opens');
@@ -6692,11 +6706,11 @@ suite('Extension Smoke', () => {
       context.client.emitNotification('window/logMessage', {
         message: 'ripr analysis refresh completed in 42 ms: generation=7, diagnostics=1, files=1, findings=1, seam_diagnostics=1, enabled_languages=1, enabled_language_names=rust'
       });
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: uri.toString(),
         line: 4,
         test_name: 'below_threshold_has_no_discount'
-      });
+      }), true);
 
       assert.strictEqual(vscode.window.activeTextEditor?.document.uri.toString(), uri.toString());
       assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, 3);
@@ -6714,45 +6728,45 @@ suite('Extension Smoke', () => {
       context.client.emitNotification('window/logMessage', {
         message: 'ripr analysis refresh completed in 42 ms: generation=8, diagnostics=0, files=1, findings=0, seam_diagnostics=0, enabled_languages=0, enabled_language_names='
       });
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: workspaceFileUri('tests/pricing.rs').toString(),
         line: 4,
         test_name: 'below_threshold_has_no_discount'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('language is disabled'));
 
       context.client.emitNotification('window/logMessage', {
         message: 'ripr analysis refresh completed in 42 ms: generation=9, diagnostics=1, files=1, findings=1, seam_diagnostics=1, enabled_languages=1, enabled_language_names=rust'
       });
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: workspaceFileUri('Cargo.toml').toString(),
         line: 1,
         test_name: 'manifest'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('Rust, TypeScript/JavaScript, or Python file'));
 
       const outsideUri = vscode.Uri.file(path.join(folder.uri.fsPath, '..', 'outside.rs'));
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: outsideUri.toString(),
         line: 1,
         test_name: 'outside'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('inside the current workspace'));
 
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: 'untitled:preview.py',
         line: 1,
         test_name: 'scratch'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('requires a file URI'));
 
       const routedDocument = textDocument('rust', workspaceFileUri('tests/pricing.rs'));
       context.controller.markWorkspaceStale(routedDocument);
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: routedDocument.uri.toString(),
         line: 4,
         test_name: 'below_threshold_has_no_discount'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('current saved-workspace analysis'));
     } finally {
       await context.dispose();
