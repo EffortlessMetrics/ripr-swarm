@@ -1084,9 +1084,23 @@ fn fetch_base_step(work: &Path, bin: &Path, env: &[(&str, &str)]) -> TestResult<
     )
 }
 
-const FETCH_TOKEN: &str = "replay-secret";
-/// `x-access-token:replay-secret` in base64.
-const FETCH_HEADER: &str = "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46cmVwbGF5LXNlY3JldA==";
+/// A made-up value standing in for the job token.
+const FETCH_TOKEN: &str = "replay-stand-in";
+
+/// The encoded form the step must pass, computed by the host tools so no
+/// credential-shaped literal sits in this file.
+fn fetch_credential(work: &Path, bin: &Path) -> TestResult<String> {
+    let run = bash(
+        &format!("printf 'x-access-token:%s' '{FETCH_TOKEN}' | base64 | tr -d '\\n'"),
+        work,
+        bin,
+        &[],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    let encoded = run.text().trim().to_string();
+    assert!(!encoded.is_empty() && !encoded.contains(FETCH_TOKEN));
+    Ok(encoded)
+}
 
 #[test]
 fn fetch_base_meets_the_base_from_a_one_commit_head_checkout() -> TestResult {
@@ -1107,6 +1121,7 @@ fn fetch_base_meets_the_base_from_a_one_commit_head_checkout() -> TestResult {
     let bin = tool_dir(&root)?;
     recording_git(&bin)?;
     let work = one_commit_checkout(&root, "feature")?;
+    let encoded = fetch_credential(&root, &bin)?;
     let run = fetch_base_step(&work, &bin, &[("GITHUB_BASE_REF", "main")])?;
     assert!(run.ok(), "{}", run.text());
     assert!(!run.text().contains("::warning"), "{}", run.text());
@@ -1132,15 +1147,12 @@ fn fetch_base_meets_the_base_from_a_one_commit_head_checkout() -> TestResult {
     for fetch in &fetches {
         assert_eq!(
             *fetch,
-            format!("fetch|http.https://github.com/.extraheader|{FETCH_HEADER}"),
+            format!("fetch|http.https://github.com/.extraheader|AUTHORIZATION: basic {encoded}"),
             "{calls}"
         );
     }
     assert!(
-        run.text().contains(&format!(
-            "::add-mask::{}",
-            FETCH_HEADER.trim_start_matches("AUTHORIZATION: basic ")
-        )),
+        run.text().contains(&format!("::add-mask::{encoded}")),
         "{}",
         run.text()
     );
@@ -1190,7 +1202,8 @@ fn fetch_base_leaves_a_kept_credential_alone() -> TestResult {
     assert!(!run.text().contains("::add-mask::"), "{}", run.text());
     let calls = fs::read_to_string(work.join("git.env"))?;
     assert!(calls.contains("fetch||"), "{calls}");
-    assert!(!calls.contains(FETCH_HEADER), "{calls}");
+    assert!(!calls.contains("x-access-token") && !calls.contains(FETCH_TOKEN));
+    assert_eq!(calls.matches("extraheader").count(), 0, "{calls}");
     assert!(
         git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
         "{}",
