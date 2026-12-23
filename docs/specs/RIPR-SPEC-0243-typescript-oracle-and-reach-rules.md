@@ -4829,9 +4829,10 @@ keys); do not take the next number.
 - #12950 (module string constant read through `${X}` or `+`):
   `crates/ripr/tests/typescript_module_string_read.rs` pins the exported-primitive
   `weakly_exposed` reading for the template and concatenation shapes, the
-  full-value assertions (never unreached), and the `no_static_path` controls
-  for an uncalled private reader, a tagged template, a compound assignment and
-  an exported object or `let`.
+  full-value assertions (never unreached), the `no_static_path` controls for
+  an uncalled private reader and a compound assignment, and the
+  `static_unknown` controls for a tagged template (#18675) and an exported
+  object or `let` (#18431).
 
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the
