@@ -70,35 +70,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }} # the PR head, where comments are placed
           persist-credentials: false # leaves no token in .git/config
 
-      # The checkout holds one commit. This fetches the one branch the run
-      # compares with and deepens both sides until they meet, instead of
-      # cloning every branch. The token is passed for this step only.
-      - name: Fetch the base branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RIPR_BASE_BRANCH: ${{ github.base_ref || github.event.repository.default_branch }}
-        run: |
-          [ -n "$RIPR_BASE_BRANCH" ] || exit 0
-          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-          echo "::add-mask::$auth"
-          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
-          base="origin/$RIPR_BASE_BRANCH"; ref="+refs/heads/$RIPR_BASE_BRANCH:refs/remotes/$base"; head="$(git rev-parse HEAD)"
-          stop() { echo "::warning title=RIPR base branch::could not fetch $1 of '$RIPR_BASE_BRANCH'; the Run RIPR step names the repair"; exit 0; }
-          if [ "$(git rev-parse --is-shallow-repository)" != true ]; then
-            git rev-parse --verify --quiet "$base^{commit}" >/dev/null || git fetch --no-tags --quiet origin "$ref" || stop "the tip"
-            exit 0
-          fi
-          git fetch --no-tags --quiet --depth=50 origin "$ref" "$head" || stop "the tip"
-          step=50
-          until git merge-base HEAD "$base" >/dev/null 2>&1; do
-            if [ "$step" -gt 1600 ]; then
-              git fetch --no-tags --quiet --unshallow origin "$ref" "$head" || stop "the full history"
-              break
-            fi
-            git fetch --no-tags --quiet --deepen="$step" origin "$ref" "$head" || stop "more history"
-            step=$((step * 2))
-          done
-
       - name: Remove checked-in RIPR artifacts
         run: rm -rf target/ripr target/ci # a pull request must not supply its own RIPR inputs
 
@@ -110,6 +81,7 @@ jobs:
         with:
           version: @RIPR_VERSION@
           install-only: true
+          fetch-base: true # the checkout holds one commit; this fetches the base branch to compare with
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0; reuses unchanged files' analysis
         with:

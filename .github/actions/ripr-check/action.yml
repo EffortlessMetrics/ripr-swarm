@@ -47,6 +47,16 @@ inputs:
       own ripr commands after the install.
     required: false
     default: 'false'
+  fetch-base:
+    description: >-
+      'true' with `install-only` still fetches the base (the pull request
+      base branch, or the default branch on a manual run) and deepens a
+      shallow checkout until the two meet, so the workflow's own ripr
+      commands can compare with it after a default one-commit checkout. A
+      checkout that kept no credential (`persist-credentials: false`) is
+      fetched with the job token, passed to Git for that step only.
+    required: false
+    default: 'false'
 
 outputs:
   exit-code:
@@ -160,9 +170,11 @@ runs:
     # commit before the push on the default branch, else the default branch.
     - name: Pick the ripr check base
       id: base
-      if: inputs.install-only != 'true'
+      if: inputs.install-only != 'true' || inputs.fetch-base == 'true'
       shell: bash
       env:
+        RIPR_FETCH_BASE: ${{ inputs.fetch-base }}
+        RIPR_FETCH_TOKEN: ${{ inputs.fetch-base == 'true' && github.token || '' }}
         RIPR_INPUT_BASE: ${{ inputs.base }}
         RIPR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         RIPR_EVENT_BEFORE: ${{ github.event.before }}
@@ -201,11 +213,18 @@ runs:
           if [ "$GITHUB_REF" = "refs/heads/$RIPR_DEFAULT_BRANCH" ]; then
             if [ "${GITHUB_EVENT_NAME:-}" = push ] && [[ "${RIPR_EVENT_BEFORE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_EVENT_BEFORE" =~ ^0+$ ]]; then
               base="$RIPR_EVENT_BEFORE"; refspec="$base"; what="commit before this push"
+            elif [ "${RIPR_FETCH_BASE:-}" = true ]; then
+              # A manual run: the caller's ripr commands name the default branch, which a one-commit checkout lacks.
+              base="origin/$RIPR_DEFAULT_BRANCH"; what="default branch '$RIPR_DEFAULT_BRANCH'"; refspec="+refs/heads/$RIPR_DEFAULT_BRANCH:refs/remotes/$base"
             fi
           else
             base="origin/$RIPR_DEFAULT_BRANCH"; what="default branch '$RIPR_DEFAULT_BRANCH'"
             refspec="+refs/heads/$RIPR_DEFAULT_BRANCH:refs/remotes/$base"
           fi
+        fi
+        # `fetch-base`: a checkout that kept no credential gets the job token from this step's environment only (not its config or a command line); a kept credential is left alone, since a second authorization header is refused.
+        if [ -n "${RIPR_FETCH_TOKEN:-}" ] && [ -n "${GITHUB_SERVER_URL:-}" ] && ! git config --get-regexp '^http\..*\.extraheader$' >/dev/null 2>&1; then
+          auth="$(printf 'x-access-token:%s' "$RIPR_FETCH_TOKEN" | base64 | tr -d '\n')"; echo "::add-mask::$auth"; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
         fi
         if [ -n "$refspec" ]; then
           shallow="$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)"

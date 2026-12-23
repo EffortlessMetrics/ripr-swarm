@@ -32,13 +32,13 @@ use sha2::{Digest, Sha256};
 /// instead of docs/CI.md (a link-only byte change) and re-measured it.
 /// #17655 made a failed comment write print a warning naming the
 /// `pull-requests: write` cause, and re-measured it. #17925 replaced the
-/// `fetch-depth: 0` checkout with a one-commit checkout and the
-/// `Fetch the base branch` step, and re-measured it.
+/// `fetch-depth: 0` checkout with a one-commit checkout and the install
+/// step's `fetch-base: true`, and re-measured it.
 /// The unrendered template is the stable identity:
 /// rendering additionally substitutes the install version, the pin
 /// first line, and artifact paths, which the `generated_workflow_*` and
 /// `install_version_*` tests pin at the rendered level.
-const TEMPLATE_SHA256: &str = "46e117fbd9d987a5edc8ee88fb5e3ce3728d0f88bb75ee50876a2ebf191acde1";
+const TEMPLATE_SHA256: &str = "20760566a4e6e674749b3e2c219fd976d6c737b33426cc0054741dfe2ca2731a";
 
 #[test]
 fn template_matches_the_pinned_bytes() {
