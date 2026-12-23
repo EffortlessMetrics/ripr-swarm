@@ -36,6 +36,10 @@ enum DiffScopeGuardKind {
         configured_limit: usize,
         observed_at_least: usize,
     },
+    CopiedAtLeastChangedLines {
+        configured_limit: usize,
+        observed_at_least: usize,
+    },
     RustIndexedFiles {
         files: usize,
         scope_limit: usize,
@@ -86,6 +90,19 @@ impl DiffScopeOversized {
     ) -> Self {
         Self {
             kind: DiffScopeGuardKind::ParserAtLeastChangedLines {
+                configured_limit,
+                observed_at_least,
+            },
+        }
+    }
+
+    /// Reading the files a diff creates by copy exceeded the changed-line budget.
+    pub fn copied_at_least_changed_lines(
+        configured_limit: usize,
+        observed_at_least: usize,
+    ) -> Self {
+        Self {
+            kind: DiffScopeGuardKind::CopiedAtLeastChangedLines {
                 configured_limit,
                 observed_at_least,
             },
@@ -199,6 +216,18 @@ impl fmt::Display for DiffScopeOversized {
                  `--exclude '.venv/**'` for a committed virtualenv) to `ripr check` \
                  (repeatable, repository-relative; files left out are reported as \
                  not analyzed)."
+            ),
+            DiffScopeGuardKind::CopiedAtLeastChangedLines {
+                configured_limit,
+                observed_at_least,
+            } => write!(
+                formatter,
+                "{DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX} at least {observed_at_least} changed lines, counting \
+                 every line of the files the diff creates by copy, exceed the \
+                 {DIFF_CHANGED_LINE_LIMIT_ENV} limit ({configured_limit}); reading stopped before the \
+                 remaining copied lines and analysis was not run. Repair route: reduce the diff \
+                 scope, run a narrower diff, or raise the limit via \
+                 {DIFF_CHANGED_LINE_LIMIT_ENV}=<number>."
             ),
             DiffScopeGuardKind::RustIndexedFiles { files, scope_limit } => write!(
                 formatter,
