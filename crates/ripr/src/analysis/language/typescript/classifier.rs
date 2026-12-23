@@ -16155,7 +16155,18 @@ pub(crate) fn ts_unexercised_default_discriminator(
     flow_sink: Option<&FlowSinkFact>,
 ) -> Option<MissingDiscriminatorFact> {
     let (prop, default) = change.changed_default()?;
-    let body = masked_owner_body(owner.source_text.as_deref()?)?;
+    let source = owner.source_text.as_deref()?;
+    let body = masked_owner_body(source)?;
+    // An earlier guard (`if (options.max === undefined) return 0;`) can take
+    // the omitted case before it reaches the fallback.
+    let leaves_earlier = ts_mask_literals_and_comments(source)
+        .lines()
+        .take(line.saturating_sub(owner.source_start_line()))
+        .any(|line| {
+            ["return", "throw"]
+                .iter()
+                .any(|exit| !identifier_offsets(line, exit).is_empty())
+        });
     // A bare use can hand the object to an alias that writes the property.
     let escapes = identifier_offsets(&body, &change.subject)
         .into_iter()
@@ -16164,6 +16175,7 @@ pub(crate) fn ts_unexercised_default_discriminator(
             !next.starts_with('.') && !next.starts_with("?.")
         });
     if escapes
+        || leaves_earlier
         || change.input("{}") != ChainInput::Differs
         || !ts_nullish_operand_unreached(change, owner, candidates, alias_map, workspace_root)
     {

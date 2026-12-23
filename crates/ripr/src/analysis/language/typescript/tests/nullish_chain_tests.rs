@@ -479,6 +479,36 @@ fn changed_default_names_nothing_when_a_call_may_reach_it() -> Result<(), String
     Ok(())
 }
 
+// Review of 95df1b989e: a call that omits the option leaves through the guard.
+#[test]
+fn changed_default_names_nothing_behind_an_earlier_exit() -> Result<(), String> {
+    for (label, before, named) in [
+        (
+            "exit-return",
+            "if (options.lowercase === undefined) return text;",
+            0,
+        ),
+        (
+            "exit-nullish",
+            "if (options.lowercase == null) return text;",
+            0,
+        ),
+        (
+            "exit-throw",
+            "if (!(\"lowercase\" in options)) throw new Error();",
+            0,
+        ),
+        ("exit-comment", "// return early? no", 1),
+        ("exit-word", "const returned = 1;", 1),
+    ] {
+        let owner = SLUG_OWNER.replacen("{\n", &format!("{{ {before}\n"), 1);
+        let body = "expect(slugify(\"a\", { lowercase: true })).toBe(\"a\");";
+        let finding = slug_finding(label, &owner, SLUG_LINE, body)?;
+        assert_eq!(omission_facts(&finding).len(), named, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn changed_default_reader_is_closed() {
     let params = vec!["options".to_string()];

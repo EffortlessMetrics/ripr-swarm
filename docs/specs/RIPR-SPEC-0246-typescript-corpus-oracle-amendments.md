@@ -356,7 +356,9 @@ digest and repair refusal use the same input guidance. The packet stays
 closed. An input with a missing or unreadable property, a parameter object
 that escapes or can be mutated, a property inherited from Object.prototype,
 or equal old and new literal values with different spellings cannot establish
-this guidance.
+this guidance. Neither can an owner with a `return` or `throw` above the changed
+line, such as `if (options.max === undefined) return 0;`: that exit can take
+the omitted case before it reaches the fallback.
 
 **Rule 6. A `catch` arm no related test can reach needs a throwing call.**
 (Added 2026-10-22, #9437.) When the changed line is located exactly in the

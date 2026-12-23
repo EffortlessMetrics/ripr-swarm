@@ -3,4 +3,5 @@ id = "RIPR-SPEC-0246"
 tests = [
   "crates/ripr/tests/typescript_default_applied.rs::changed_property_fallback_guidance_is_scoped_to_the_asserted_calls",
   "crates/ripr/tests/typescript_default_applied.rs::changed_property_fallback_guidance_requires_a_readable_non_nullish_input",
+  "crates/ripr/src/analysis/language/typescript/tests/nullish_chain_tests.rs::changed_default_names_nothing_behind_an_earlier_exit",
 ]
