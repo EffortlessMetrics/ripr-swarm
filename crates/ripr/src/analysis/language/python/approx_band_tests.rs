@@ -121,6 +121,13 @@ fn only_pytests_own_approx_band_is_read() -> Result<(), String> {
         ))?,
         GAP
     );
+    assert_eq!(
+        edit(test(
+            "import pytest as pt\n",
+            "band(10) == pt.approx(30, 0.1)"
+        ))?,
+        GAP
+    );
     // A project helper named `approx` may read its second argument as an
     // absolute tolerance: `approx(30, 0.1)` is then a band of 0.1, not 3.
     for (head, assertion) in [
@@ -140,7 +147,6 @@ fn only_pytests_own_approx_band_is_read() -> Result<(), String> {
             "from pytest import approx\n\ndef approx(expected, tol):\n    return expected\n",
             "band(10) == approx(30, 0.1)",
         ),
-        ("import pytest as pt\n", "band(10) == pt.approx(30, 0.1)"),
         (
             "import helpers as pytest\n",
             "band(10) == pytest.approx(30, 0.1)",
