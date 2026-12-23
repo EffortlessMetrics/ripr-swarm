@@ -8,10 +8,7 @@ use python_repair_card_inventory::RepairCardAlignment::{
     self, ChangedSinkToken, Direct, DirectThroughModule, FamilySelection, NoStrongOracle,
     Orthogonal,
 };
-use python_repair_card_inventory::{
-    LEGACY_FIXTURE_CEILING, LEGACY_PYTHON_REPAIR_CARD_ROWS, REPAIR_CARDS_FILE,
-    parse_repair_cards_file,
-};
+use python_repair_card_inventory::{REPAIR_CARDS_FILE, parse_repair_cards_file};
 
 fn corpus() -> String {
     include_str!("../../../../../fixtures/gap-decision-ledger/corpus.json").to_string()
@@ -163,75 +160,6 @@ fn python_repair_card_inventory_drift_names_each_disagreeing_fixture() -> Result
         );
     }
     assert!(!error.contains("python_a"), "{error}");
-    Ok(())
-}
-
-/// Adds the fixtures still pinned by legacy rows to `files`. A fixture that
-/// has both a row and its own file is refused, as is a table that grew.
-fn merge_legacy_python_repair_card_rows(
-    files: &mut BTreeMap<String, Result<BTreeMap<RepairCardAlignment, usize>, String>>,
-    legacy: &[(&str, RepairCardAlignment, usize)],
-    ceiling: usize,
-) -> Result<(), String> {
-    let mut by_fixture: BTreeMap<String, BTreeMap<RepairCardAlignment, usize>> = BTreeMap::new();
-    for (fixture, category, count) in legacy {
-        let rows = by_fixture.entry((*fixture).to_string()).or_default();
-        if *count == 0 || rows.insert(*category, *count).is_some() {
-            return Err(format!(
-                "legacy row (\"{fixture}\", {category:?}, {count}) is repeated or pins nothing"
-            ));
-        }
-    }
-    if by_fixture.len() > ceiling {
-        return Err(format!(
-            "the legacy Python repair-card table names {} fixtures, above its frozen ceiling of {ceiling}; pin a new fixture in its own {REPAIR_CARDS_FILE} instead of adding a row",
-            by_fixture.len()
-        ));
-    }
-    for (fixture, rows) in by_fixture {
-        let entry = if files.contains_key(&fixture) {
-            Err(
-                "the fixture also has a legacy row in python_repair_card_inventory.rs; delete that row"
-                    .to_string(),
-            )
-        } else {
-            Ok(rows)
-        };
-        files.insert(fixture, entry);
-    }
-    Ok(())
-}
-
-#[test]
-fn legacy_python_repair_card_rows_cannot_grow_or_shadow_a_file() -> Result<(), String> {
-    let legacy = [("python_a", Direct, 1), ("python_b", Orthogonal, 2)];
-    let mut files = BTreeMap::new();
-    merge_legacy_python_repair_card_rows(&mut files, &legacy, 2)?;
-    assert_eq!(
-        files.get("python_b"),
-        Some(&Ok(BTreeMap::from([(Orthogonal, 2)])))
-    );
-
-    let mut files = BTreeMap::new();
-    let error = merge_legacy_python_repair_card_rows(&mut files, &legacy, 1)
-        .err()
-        .unwrap_or_default();
-    assert!(error.contains("above its frozen ceiling of 1"), "{error}");
-
-    let mut files = BTreeMap::from([("python_a".to_string(), Ok(BTreeMap::from([(Direct, 1)])))]);
-    merge_legacy_python_repair_card_rows(&mut files, &legacy, 2)?;
-    let observed = BTreeMap::from([
-        (("python_a".to_string(), Direct), 1),
-        (("python_b".to_string(), Orthogonal), 2),
-    ]);
-    let error = python_repair_card_inventory_drift(&files, &observed)
-        .err()
-        .unwrap_or_default();
-    assert!(
-        error.contains("fixtures/python_a/repair_cards.toml is not a usable inventory: the fixture also has a legacy row"),
-        "{error}"
-    );
-    assert!(!error.contains("python_b"), "{error}");
     Ok(())
 }
 
@@ -1177,6 +1105,38 @@ fn fallback_gap_id_returns_unknown_for_blank_gap_id() {
         ..GapRecord::default()
     };
     assert_eq!(fallback_gap_id(&with_id), "gap:real");
+}
+
+#[test]
+fn preview_receipt_write_command_roots_nested_verify_and_keeps_root_level() {
+    let nested = GapRecord {
+        canonical_gap_id: "gap:python:price:1".to_string(),
+        language: "python".to_string(),
+        verification_commands: vec![
+            "python -m pytest tests/test_price.py::test_discount".to_string(),
+        ],
+        verify_cwd: Some("py".to_string()),
+        ..GapRecord::default()
+    };
+    let nested_command = preview_receipt_write_command(&nested);
+    assert!(
+        nested_command.contains(
+            "--verify-command '(cd -- py && python -m pytest tests/test_price.py::test_discount)'"
+        ),
+        "nested receipt must embed the rooted verify form, got: {nested_command}"
+    );
+
+    let root_level = GapRecord {
+        verify_cwd: None,
+        ..nested.clone()
+    };
+    let root_command = preview_receipt_write_command(&root_level);
+    assert!(
+        root_command
+            .contains("--verify-command 'python -m pytest tests/test_price.py::test_discount'")
+            && !root_command.contains("cd --"),
+        "root-level receipt must stay byte-identical, got: {root_command}"
+    );
 }
 
 // ── GapDecisionLedgerSourceKind::as_str ─────────────────────────────────
@@ -2277,11 +2237,6 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     if observed.is_empty() {
         return Err("no Python repair card was read from fixtures/python*".to_string());
     }
-    merge_legacy_python_repair_card_rows(
-        &mut files,
-        LEGACY_PYTHON_REPAIR_CARD_ROWS,
-        LEGACY_FIXTURE_CEILING,
-    )?;
     python_repair_card_inventory_drift(&files, &observed)
 }
 
@@ -5549,7 +5504,7 @@ fn parse_gap_records_json_enriches_legacy_regeneration_strings_idempotently() ->
             "ripr reports gap-ledger --repo-exposure repo.json --out ledger.json --out-md ledger.md", std::path::Path::new(".")
         )
         .ok_or("canonical gap-ledger route was not recoverable")?;
-    producer_spec.command_id = "ripr:producer:gap-ledger".to_string();
+    producer_spec.command_id = crate::testing::fixture_command_id("ripr:producer:gap-ledger");
     let producer = serde_json::json!([{
         "gap_id": "gap:producer-regen",
         "kind": "MissingValueAssertion",

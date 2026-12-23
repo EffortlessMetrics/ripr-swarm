@@ -1968,6 +1968,284 @@ impl BodyScan<'_> {
     }
 }
 
+/// Set the helper half of `implicit_reach` per test (#19567). A module that
+/// defines a function with an assertion-like name or an ordinary test-class
+/// method ([`module_helper_heuristics`]) reaches only a test that can run
+/// something the module defines: the file wires a helper up outside function
+/// bodies (`helpers_wired`), or the test can name a local definition
+/// ([`test_may_use_local_name`]). `source` and `statements` are one parse of
+/// the file as written; the tests may come from the helper-inlined rewrite of
+/// it, which keeps names and line numbers but no longer spells an inlined
+/// helper's name.
+pub(super) fn mark_helper_reach(
+    source: &str,
+    statements: &[Stmt],
+    tests: &mut [super::PythonTest],
+) {
+    if !module_helper_heuristics(statements)
+        || tests
+            .iter()
+            .all(|test| test.constant_rebinding.implicit_reach)
+    {
+        return;
+    }
+    let wired = module_helpers_wired(source, statements);
+    let local = module_local_names(statements);
+    let spans = function_spans(source, statements);
+    for test in tests {
+        if !test.constant_rebinding.implicit_reach {
+            test.constant_rebinding.implicit_reach =
+                wired || test_may_use_local_name(test, source, &spans, &local);
+        }
+    }
+}
+
+/// Every name this module binds outside import statements, at module scope,
+/// in a class body or in a compound statement of either: functions, classes,
+/// methods and assignment, loop and `with` targets. A test that spells none
+/// of them cannot call a helper defined here, directly or through an alias.
+/// Holds `*` when a binding cannot be enumerated (a `match` capture).
+fn module_local_names(statements: &[Stmt]) -> BTreeSet<String> {
+    fn targets(target: &Expr, names: &mut BTreeSet<String>) {
+        match target {
+            Expr::Name(name) => {
+                names.insert(name.id.to_string());
+            }
+            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| targets(elt, names)),
+            Expr::List(list) => list.elts.iter().for_each(|elt| targets(elt, names)),
+            Expr::Starred(starred) => targets(&starred.value, names),
+            _ => {}
+        }
+    }
+    fn walk(statements: &[Stmt], names: &mut BTreeSet<String>) {
+        for statement in statements {
+            match statement {
+                Stmt::FunctionDef(function) => {
+                    names.insert(function.name.to_string());
+                }
+                Stmt::AsyncFunctionDef(function) => {
+                    names.insert(function.name.to_string());
+                }
+                Stmt::ClassDef(class) => {
+                    names.insert(class.name.to_string());
+                    walk(&class.body, names);
+                }
+                Stmt::Assign(assign) => assign
+                    .targets
+                    .iter()
+                    .for_each(|target| targets(target, names)),
+                Stmt::AnnAssign(assign) => targets(&assign.target, names),
+                Stmt::AugAssign(assign) => targets(&assign.target, names),
+                Stmt::For(for_stmt) => {
+                    targets(&for_stmt.target, names);
+                    walk(&for_stmt.body, names);
+                    walk(&for_stmt.orelse, names);
+                }
+                Stmt::AsyncFor(for_stmt) => {
+                    targets(&for_stmt.target, names);
+                    walk(&for_stmt.body, names);
+                    walk(&for_stmt.orelse, names);
+                }
+                Stmt::While(while_stmt) => {
+                    walk(&while_stmt.body, names);
+                    walk(&while_stmt.orelse, names);
+                }
+                Stmt::If(if_stmt) => {
+                    walk(&if_stmt.body, names);
+                    walk(&if_stmt.orelse, names);
+                }
+                Stmt::With(with_stmt) => {
+                    for item in &with_stmt.items {
+                        if let Some(vars) = &item.optional_vars {
+                            targets(vars, names);
+                        }
+                    }
+                    walk(&with_stmt.body, names);
+                }
+                Stmt::AsyncWith(with_stmt) => {
+                    for item in &with_stmt.items {
+                        if let Some(vars) = &item.optional_vars {
+                            targets(vars, names);
+                        }
+                    }
+                    walk(&with_stmt.body, names);
+                }
+                Stmt::Try(try_stmt) => {
+                    walk(&try_stmt.body, names);
+                    for handler in &try_stmt.handlers {
+                        let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                        walk(&handler.body, names);
+                    }
+                    walk(&try_stmt.orelse, names);
+                    walk(&try_stmt.finalbody, names);
+                }
+                Stmt::TryStar(try_stmt) => {
+                    walk(&try_stmt.body, names);
+                    for handler in &try_stmt.handlers {
+                        let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                        walk(&handler.body, names);
+                    }
+                    walk(&try_stmt.orelse, names);
+                    walk(&try_stmt.finalbody, names);
+                }
+                Stmt::Match(match_stmt) => {
+                    // Capture patterns bind names this walk does not read.
+                    names.insert("*".to_string());
+                    for case in &match_stmt.cases {
+                        walk(&case.body, names);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut names = BTreeSet::new();
+    walk(statements, &mut names);
+    names
+}
+
+/// Names whose presence in a test means it can reach a definition without
+/// spelling it: a namespace or attribute lookup by string.
+pub(super) const DYNAMIC_LOOKUPS: &[&str] = &[
+    "__bases__",
+    "__code__",
+    "__dict__",
+    "__getattribute__",
+    "__globals__",
+    "__import__",
+    "__mro__",
+    "__subclasses__",
+    "_getframe",
+    "attrgetter",
+    "currentframe",
+    "dir",
+    "eval",
+    "exec",
+    "f_globals",
+    "f_locals",
+    "get_objects",
+    "get_referrers",
+    "getattr",
+    "getmembers",
+    "getmodule",
+    "globals",
+    "import_module",
+    "importorskip",
+    "locals",
+    "methodcaller",
+    "modules",
+    "reload",
+    "stack",
+    "vars",
+];
+
+/// Whether `test` can run something its own file defines: it carries a
+/// decorator other than `pytest.mark.parametrize`, takes a parameter (a
+/// fixture or a row value, either of which may be a local definition), or its
+/// source text from `def` on, strings included, spells a local name other
+/// than its own or a dynamic lookup. Fails closed: a spelled name counts
+/// whatever its role, and a test whose source text is not found, or holds a
+/// non-ASCII character (Python folds identifiers to NFKC, so `ｃheck` names
+/// `check`), counts as using one. The text is read from the file as written.
+fn test_may_use_local_name(
+    test: &super::PythonTest,
+    source: &str,
+    functions: &[FunctionSpan],
+    local: &BTreeSet<String>,
+) -> bool {
+    if local.contains("*")
+        || !test.fixtures.is_empty()
+        || test
+            .decorators
+            .iter()
+            .any(|decorator| decorator != "pytest.mark.parametrize")
+    {
+        return true;
+    }
+    let Some(text) = functions
+        .iter()
+        .find(|span| span.name == test.name && span.lines.contains(&test.line))
+        .and_then(|span| source.get(span.bytes.clone()))
+    else {
+        return true;
+    };
+    if !text.is_ascii() {
+        return true;
+    }
+    let is_word = |c: char| c == '_' || c.is_alphanumeric();
+    text.split(|c: char| !is_word(c))
+        .filter(|word| !word.is_empty() && *word != test.name)
+        .any(|word| {
+            if test
+                .constant_rebinding
+                .module_approx_bands
+                .iter()
+                .any(|constant| constant.name == word)
+                || test.value_helpers.iter().any(|helper| {
+                    helper.name == word
+                        && super::approx_behind_name::value_helper_returns_explicit_approx_band(
+                            helper, test,
+                        )
+                })
+            {
+                return false;
+            }
+            local.contains(word) || DYNAMIC_LOOKUPS.contains(&word) || mangled_local(word, local)
+        })
+}
+
+/// Whether `word` is the spelling Python gives a class-private name of this
+/// module from outside its class (`_TestShop__probe` for `__probe`): a
+/// leading underscore, then some suffix that starts with two underscores and
+/// is a local name. The class part is not checked, so this only over-matches.
+fn mangled_local(word: &str, local: &BTreeSet<String>) -> bool {
+    // Every offset is tried: a class name may itself end in an underscore
+    // (`_TestShop___probe` for `__probe` of `TestShop_`).
+    word.starts_with('_')
+        && (1..word.len()).any(|at| {
+            word.get(at..)
+                .is_some_and(|tail| tail.starts_with("__") && local.contains(tail))
+        })
+}
+
+/// Where one function sits in its file: its byte range from `def` (or
+/// `async`) on, and the 1-based lines that range covers.
+struct FunctionSpan {
+    name: String,
+    bytes: std::ops::Range<usize>,
+    lines: std::ops::RangeInclusive<usize>,
+}
+
+/// Every function at module scope or in a class at any depth, in one pass.
+fn function_spans(source: &str, statements: &[Stmt]) -> Vec<FunctionSpan> {
+    fn walk(statements: &[Stmt], line_starts: &[usize], spans: &mut Vec<FunctionSpan>) {
+        for statement in statements {
+            let (name, range) = match statement {
+                Stmt::FunctionDef(function) => (&function.name, function.range),
+                Stmt::AsyncFunctionDef(function) => (&function.name, function.range),
+                Stmt::ClassDef(class) => {
+                    walk(&class.body, line_starts, spans);
+                    continue;
+                }
+                _ => continue,
+            };
+            let bytes = usize::from(range.start())..usize::from(range.end());
+            let line_of = |offset: usize| line_starts.partition_point(|start| *start <= offset);
+            spans.push(FunctionSpan {
+                name: name.to_string(),
+                lines: line_of(bytes.start)..=line_of(bytes.end),
+                bytes,
+            });
+        }
+    }
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let mut spans = Vec::new();
+    walk(statements, &line_starts, &mut spans);
+    spans
+}
+
 /// The two helper heuristics the broad `implicit_reach` fact adds to
 /// [`module_setup_reach`]: a function with an assertion-like name and an
 /// ordinary method of a test class. `implicit_reach` is whether code outside
@@ -1976,7 +2254,7 @@ impl BodyScan<'_> {
 /// row pass fails closed without reading what that code calls; autouse
 /// fixtures imported by name, import side effects, plugins from ini/addopts
 /// and `sitecustomize` stay invisible.
-pub(super) fn module_helper_heuristics(statements: &[Stmt]) -> bool {
+fn module_helper_heuristics(statements: &[Stmt]) -> bool {
     defines_assertion_like_helper(statements) || has_non_test_class_method(statements)
 }
 
@@ -2406,7 +2684,7 @@ pub(super) fn module_helpers_wired(source: &str, statements: &[Stmt]) -> bool {
 /// Non-dunder members of `unittest.TestCase` and `IsolatedAsyncioTestCase`
 /// that a subclass method can override, setup and teardown hooks aside,
 /// including the runner internals of Python 3.8 to 3.10.
-const UNITTEST_MEMBERS: &[&str] = &[
+pub(super) const UNITTEST_MEMBERS: &[&str] = &[
     "_addDuration",
     "_addExpectedFailure",
     "_addSkip",

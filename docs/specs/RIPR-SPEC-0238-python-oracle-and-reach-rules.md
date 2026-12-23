@@ -337,17 +337,21 @@ one changed raise only (#12952); the general class-only table row stays weak.
    wildcard) that matches both messages, the patterns pin only the exception
    class and the finding is `weakly_exposed` with missing discriminator
    `message "<new message>"`. A literal pattern that matches NEITHER message
-   cannot pass against the changed raise before or after the edit, so it pins
-   a different raise of the owner (a sibling `raise` whose
-   `assertRaisesRegex` shares the owner, #16972) and counts with the
+   cannot pass against the changed raise before or after the edit. The
+   related test is taken to pass before the edit, so the exception it
+   catches comes from a different raise (a sibling `raise` whose
+   `assertRaisesRegex` shares the owner, #16972, or a raise in a callee such
+   as wcwidth `clip`'s painter, #17580), and the pattern counts with the
    non-discriminating patterns; this reading applies only when the raised
    class is `BaseException` itself or another builtin exception other than
-   `KeyError`, and neither the owner
-   module nor the owner's own scope binds the name, so `str()` of the exception is its
-   one message argument, and only when the owner's own body holds another
-   `raise` and no `try` or `with` block that could re-raise the changed
-   message wrapped in text the pattern matches (the owner must be a
-   module-level or class-level `def`; any other owner fails open), and only
+   `KeyError` that neither the owner module nor the owner's own scope binds,
+   so `str()` of the exception is its one message argument, and only when no
+   `try` or `with` block of the owner encloses the changed raise, which could
+   re-raise its message wrapped in text the pattern matches, and the raise is
+   not inside a nested `def` or `class` of the owner, which such a block could
+   call (the owner must be a module-level or class-level `def`; any other
+   owner fails open; a `try` or `with` elsewhere in the owner cannot catch the
+   raise, #17580), and only
    when no related test may rebind the class, since a rebound class can give
    `str()` other text. Only syntactic writes count: the test's file assigns
    that attribute anywhere (top level, `setUp` or the test,
@@ -369,7 +373,35 @@ one changed raise only (#12952); the general class-only table row stays weak.
    message with a prefix) is not read, so a pattern on that wrapped text can
    still read as matching neither; that residual can read `weakly_exposed`
    for a test that does discriminate (a missed credit), never `exposed` for
-   one that does not. One pattern that matches exactly one of the two
+   one that does not. Under the same conditions on the raised class and
+   the owner, a strong assertion whose expected classes are all listed
+   builtin exceptions (`pytest.raises(IndexError, ...)`,
+   `assertRaises((IndexError, TypeError))`) that the raised builtin is not an
+   instance of (neither the raised class nor one of its builtin ancestors)
+   never catches the changed raise, with the old message or the new one, so
+   it observes a different raise whatever its pattern or joined
+   `str(exc.value)` comparison and counts with the non-discriminating
+   assertions (#17580, the python-semver `Version.parse` instance). Each
+   expected name must resolve to the builtin in the test: neither the test
+   nor its module binds or imports it, the module has no star import, and the
+   test, its decorators and requested fixtures write no attribute of that
+   name. `Exception`, `BaseException`, a custom class and an `OSError`-family
+   class are not read. A missed binding there can only skip an assertion that
+   does catch the raise, a missed credit, never an `exposed` reading for one
+   that does not. The wrapper residual above applies here too: a caller or
+   decorator outside the owner that re-raises the message as another class
+   (`raise RuntimeError(f"... {error}")`) is not read. Test-side translation
+   is read, and both readings (matches neither, another class) then fail
+   open for that assertion (#17580 review): a `try` or `raise` statement
+   anywhere in the related test's body (`except ValueError as e: raise
+   IndexError(str(e))` inside the assertion), a `with` statement whose items
+   are not all exception assertions (a nested or multi-item `with` whose
+   `__exit__` could translate), a call in the assertion's body or callable to
+   a function the test module defines or to a `self.` method other than a
+   unittest `assert*` / `fail*` method, or a same-module forwarder between
+   the test and the owner. In the two-step
+   `name = "..."` form, the enclosing-block conditions are read at the
+   resolved `raise Exc(name)` line, not the changed assignment. One pattern that matches exactly one of the two
    messages, regex syntax in a pattern, a non-literal pattern, a comparison of
    `str(exc.value)`, an unreadable interpolated message (a call, subscript or
    operator value, a changed value, or an unreadable `%` / `format`
@@ -393,14 +425,22 @@ one changed raise only (#12952); the general class-only table row stays weak.
    single-line `raise Exc("literal")` and its message counts as one of the
    owner's: a pattern that matches the old message fails after the edit, so
    it keeps its credit. Any other old line keeps the existing verdict.
+   Where the matches-neither reading above also applies, the finding gives
+   this one: a better pattern alone cannot make the test reach the raise.
    The class-build credit (`strong_oracle_observes_constructor_call`,
    RIPR-SPEC-0028) also requires the exception body to be that one
-   construction, bare or bound to a plain name. Any other statement or
+   construction, bare or bound to a plain name, whose arguments cannot
+   raise themselves: literals, signed numeric literals, local names and
+   displays of those (`Config(retries=[0][::0])` raises before the build). Any other statement or
    expression around it (`check_retries(-1); Config(retries=-1)`,
    `[int("x"), Config(retries=-1)]`) can raise the expected error before
    the class is built, or after a constructor that no longer raises, so the
    assertion passes with either version and the credit is withheld
-   (#19746).
+   (#19746). The body ends where the `with` block ends: a rule 14
+   comparison of the raised error after the block
+   (`assert str(err.value) == "..."`) is not a statement of the body, so it
+   does not withhold this credit or count as a call in the body (#19746
+   item 5).
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -971,6 +1011,150 @@ Relations, first match wins (rank, oracle-eligible):
 - R7: `same_stem` (3, heuristic), `test_name_similarity` (2, heuristic),
   `fixture_name` (1, heuristic).
 
+For a method or class-method owner, an R1 or R2 relation supplies a suggested
+repair target only when the test calls the changed owner's method on its class
+or on an instance bound to it. A class name that the test module binds again
+(`Stats = Other` after the import), or a module whose bindings cannot be
+enumerated (a star import, a `globals()` write), supplies no such binding for
+a local, `setUp` or fixture receiver. A same-named call can
+remain a related row without a runnable repair target (#11058). When every
+related test of a method owner is such a row, the next step does not ask to
+strengthen "the existing related test": it says ripr cannot tie the related test's call to
+the changed class (another receiver, or a test module whose bindings cannot be
+enumerated) and asks for a test
+that calls the owner's qualified name on its own class (#19943).
+
+A method owner in a changed file gets no repair target at all when its method
+or class may be replaced where it is imported. That holds when its own module,
+or an `__init__.py` of a directory above it:
+
+- writes an attribute named like the method, the class or any special method,
+  on any receiver (`Cls.method = ..`, `self.method = ..`, `del Cls.method`,
+  `mod.Cls = ..`, `Cls.__new__ = ..`, `Meta.__call__ = ..`); a descriptive
+  dunder (`__name__`, `__doc__`, `__qualname__`, `__module__`,
+  `__annotations__`, `__signature__`, `__wrapped__`) does not count;
+- spells, as a whole word anywhere in the file, a writer of a namespace under
+  a run-time name or a way to reach one (`setattr`, `__setattr__`, `delattr`,
+  `__delattr__`, `__class__`, `__dict__`, `globals`, `locals`, `vars`, `exec`,
+  `eval`, `modules`, `builtins`, `__builtins__`, `currentframe`, `f_globals`,
+  `f_locals`, `mock`, `monkeypatch`, `import_module`, `__import__`, `runpy`,
+  `exec_module`), or a walrus (`:=`); `eval` and `exec` written as an
+  attribute (`model.eval()`) do not count, and `patch` is not a writer word
+  (a mock patcher is imported through `mock`); a word in
+  a comment or string counts; or
+- holds a string literal equal to the method's name (`apply(Cls, "method")`,
+  `TABLE = {"method": ..}`): the name between two matching quotes anywhere in
+  the text (a comment counts), or adjacent literals that join to it; a bytes
+  literal does not count;
+- hands the class to a call of something it imports from a workspace module
+  (`hook.apply(Cls)`, `register(model=Cls)`, `hook.registry().add(Cls)`), at
+  any depth, a parameter annotation or default, an `except` clause's type
+  and a `case` guard included: the
+  callee starts from the imported name, and an argument mentions the class's
+  name or an alias of it, alone or at the end of a dotted path (`apply(Cls())`
+  and `apply(shop.Cls)` count); after a star import of a workspace module
+  every callee counts; or
+- cannot be read as Python.
+
+A loop target of a comprehension counts as a write (`[0 for Cls.method in
+rows]`).
+
+It also holds when workspace code builds the class. The class, and each base
+class a workspace module defines (followed through imports and re-exports;
+eight class levels are read, and a deeper chain refuses), must be bound
+exactly once (a star import in the module counts as a second binding of
+every name, so it refuses) and defined at module level, in a class body or under an `if` or
+`try` of either; take no class keyword (`metaclass=`); define none of
+`__new__`, `__getattribute__` and `__init_subclass__`; and carry only
+decorators that are a name, an attribute of a name or a call of either, where
+the name is bound once in the module, by a top-level import of a module
+outside the workspace (`@dataclass`, `@attr.s(..)`). A decorator imported
+from a workspace module refuses, and so does a workspace base class whose
+import cannot be followed to one file or whose module writes a special method
+or the base's name as an attribute. A write to an attribute named like an
+accepted decorator (`helper.register = ..`) refuses too. A base the module
+never binds is a builtin (`Exception`, `dict`) and is not a route (a star
+import, or a parameter of that name anywhere in the module, counts as a
+binding, so it refuses). A base that is not a
+name, an attribute of a name imported from outside the workspace or a
+subscript of either refuses. The method must be bound exactly once in the
+class namespace (function bodies are not entered, so a parameter or local of
+that name is fine; `@overload` stubs before the definition, `async` ones
+too, are not counted).
+A test that builds the class may otherwise run a replacement instead of the
+changed code.
+
+It holds as well when another workspace file that runs on that import can
+reach the method. Those files are the ones the import statements name, to any
+depth and inside function bodies too, with the `__init__.py` files above each
+(an absolute import is looked up from every directory above the importing
+file). Such a file refuses when it writes an attribute named like the method
+or the class on any receiver (`shop.Cls = ..`), when it names the class and
+writes any special method that is not a descriptive dunder, on any receiver
+(`shop.Cls.__new__ = ..`), or when it spells one of the writer words above
+together with the method's name, the class's name, the owner module's name or a way to
+reach every loaded class (`modules`, `gc`, `__subclasses__`). A writer word
+alone in such a file refuses nothing, and `modules` counts there only beside
+a different writer word.
+
+A write that only passes through the class (`Cls.label = ..`) leaves the
+method in place and keeps the target. The reader goes by what these files
+spell. Not read: what a callee does with a class or a name it is handed or
+finds at run time, whether the callee is workspace code or not (a helper that
+walks frames or takes the method's name from a table, an imported module whose
+import-time code or special methods do the same; #19982), what a decorator or
+a base class from outside the workspace does, a workspace callee reached
+through another name (`run = apply; run(Cls)`), what `__init__` hands the new
+instance to, a file that only a test, a
+`conftest.py` or an entry point imports, a workspace file no import statement
+names (a submodule loaded through `__all__`, `runpy`) or that does not parse,
+and a method defined under an `if` in its class body (it is not extracted as a method owner). The finding stays `weakly_exposed`, and its next
+step says the replacement cannot be ruled out instead of naming a test to
+strengthen (#19942).
+
+For that repair target only, the receiver may also be a declared or derived
+binding: a local annotated once with the class (`t: Target = ...`), a module
+global bound once to a construction of it (`SUBJECT = Target()`), an instance
+of a module class whose only base is the class and that does not define the
+method, or an instance built by a classmethod of the class whose every return
+is `cls(...)`. Each name must be bound once and not shadowed by the test:
+a tuple, list, chained or one-line assignment counts, and so does a `for`
+target list (a comprehension's included), a `with` or `except` `as` clause,
+an `import` list or a `case` pattern that spells the name, or one that
+continues on a later line. A local bound to a construction must hold the call itself, with
+nothing after its closing bracket (`Target.make(1) if flag else Rival()` and
+`Sub().child` are not read). An annotation is taken as declared: the assigned
+value is not read beyond rejecting a construction of another class
+(`t: Target = Rival()`), a callee other than the class's own constructors
+with a whole word that names a test double (`mock`, `spec`, `stub`, `fake`,
+`patch`) and a value whose first line leaves a bracket open or ends in a
+comma or backslash. A test
+file that assigns an attribute named like the method gets no repair target
+through these shapes, and one that assigns an attribute named like a
+constructor classmethod gets none through that classmethod. A write to a
+double-underscore attribute in the test file, a fixture or hook that
+substitutes the owner, and another file's write to the test module's global,
+subclass or class name also close these shapes. These bindings are
+not evidence for an `exposed` classification, which keeps its narrower
+receiver rule. An unannotated factory, a loop element and a classmethod of
+another class stay unbound. A classmethod is a constructor for this reader only
+when it is the one non-async, non-generator definition decorated with exactly
+`@classmethod`, its body ends in a top-level `return cls(...)`, and every `return`
+in its own scope is `cls(...)` on an unrebound `cls`. A body that ends in an
+`if`/`else` (even with both arms returning `cls(...)`), a `raise` or a nested
+`def`, or can run off its end, is not read (#18811). The factory name must also
+be bound once in the class body: `make = Rival` or `del make` beside it removes
+it, as does a walrus in a class-body statement or `if`/`while` test. A
+construction is read by call syntax (`Rival ()` counts, a string argument does
+not), and `Target[int]()` counts as a construction of `Target`; a generic
+construction is read only when the subscript is one-line type-looking text, and
+an f-string or triple-quoted value declines. A module global or subclass whose
+class name the test body imports or binds again, and a receiver name a nested
+`def` or `lambda` takes as a parameter (a nested signature containing a string
+or comment declines), get no card; the bound-receiver reader's direct
+bound-local call pattern in the shared classification reader drops the latter
+too.
+
 This order is the existing behavior and is normative. A callable passed
 by name, as in `self.assertRaisesRegex(E, r, f, '')` or
 `pytest.raises(E, f, '')`, is a reference without a recognized call
@@ -1363,10 +1547,13 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    own key, `r"k"` and `u"k"` spell `"k"`, and an f-string key is no key,
    #18742), or, for a changed condition, one
    its own branches store and no unconditional later store at the
-   condition's depth overwrites, or, for a changed `name = ...`, one whose
+   condition's depth overwrites: a header split across lines before its
+   closing `):` (`if (status >= 500` / `):`) still reaches those branch
+   stores, #19558, or, for a changed `name = ...`, one whose
    stored value reads `name` before a later rebinding of `name` that does
    not read `name` itself, or that the branches of a later condition naming
-   `name` store, #18730, #18742; a key the changed line writes does not
+   `name` store, including when the read sits only on a continuation line
+   of the store's parenthesized right-hand side, #19558, #18730, #18742; a key the changed line writes does not
    count when a later write replaces it before the owner can return: a
    later duplicate key in the same display, or a later plain
    `name[KEY] = ...` or `name.attr = ...` store into the name the changed
@@ -1423,7 +1610,11 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `self.<field>` can reach the returned value: the read sits in a `return` or
    `yield` expression, or in the right side of the one assignment to a local
    name that such an expression reads (`t = self.total` then `return t`), or
-   the owner returns `self` (alone or inside a tuple or list). A read of
+   the owner returns `self` (alone or inside a tuple or list). When only a
+   returned `self` carries the stored field, the assertion must read it as
+   an attribute (`r.total`, `c.add(3).total`): comparing the returned
+   receiver with itself (`r == c`, `c.add(3) is c`) passes on both versions
+   and keeps the credit withheld (#19495 item 2). A read of
    `self.<member>` in that position counts as a read of the field when the
    owner's own class defines `<member>` once, as an exact `@property` read
    bare or an undecorated method called (`self.doubled()`), and the member's
@@ -1469,7 +1660,25 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    whose callee names `setattr`, `patch` or `monkeypatch` with a string
    constant whose last dotted segment is the method
    (`patch.object(c, "add")` over several lines, `mocker.patch("pkg.C.add")`),
-   or a `@patch(...)` decorator naming it, withholds. A test body that cannot
+   or a `@patch(...)` decorator naming it, withholds. So does a write to the
+   instance dict under the method's name or a key that is not a string
+   constant (`c.__dict__["add"] = f`, `vars(c)["add"] = f`), a patch call that
+   names the method as a keyword (`patch.multiple(c, add=f)`), and a
+   `setattr`-style call whose name argument is not a string constant
+   (`setattr(c, name, f)`) (#19495 item 3). An instance-dict call that may
+   write the method withholds too: `.update(...)` with a keyword naming it,
+   a `**` keyword, a non-literal positional argument or a dict literal key
+   that is the name or not a string constant (`c.__dict__.update(add=f)`),
+   and `.setdefault(...)` whose first argument is the name or not a string
+   constant (#19495). A replacement made inside a
+   helper the test calls is read the same way: each module-level function
+   the test calls by bare name and each method of the test's own class it
+   calls through `self.`, followed through those helpers' own such calls (at
+   most 16), is parsed like the test body, and every definition of a twice
+   defined name counts. The method-result credit
+   (`strong_oracle_observes_owner_method_result`) uses the same reading
+   (#19495). A helper imported from another module is not followed, and a
+   fixture's own replacement is decided by the fixture rules. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
    line with several targets keeps its credit when any of their fields
@@ -2206,7 +2415,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
-    `addopts`) withholds credit for its scope. A `norecursedirs` entry with
+    `addopts`) withholds credit for its scope. The detailed report directs the
+    reader to check collection with `python -m pytest --collect-only -q`.
+    A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an
     interior `/` (`tests/mypy_test_cases`: no glob metacharacter, no `\`,
@@ -2854,6 +3065,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     version can evaluate the call. The proof requires a literal `if False`
     filter or a literal empty tuple or list iterable. It does not suppress
     changes in the iterable, a filter or a sibling expression.
+
+36. **A method replaced from another module of the owner's import closure
+    under a run-time name gets no repair card** (#19982). The closure is
+    the owner module, the package `__init__.py` files above it, and the
+    workspace files their imports name to any depth; a star import of a
+    package follows the literal entries of its `__all__` as submodules.
+    Class aliases are followed through re-exports in that closure. A file
+    other than the owner module blocks the card when it writes the method
+    or a dunder through the class or an alias, or when it names a writer
+    (`setattr`) while binding the class or an alias. A writer word alone
+    blocks nothing, so a module that writes only its own instance
+    attributes and never imports the class keeps the card. The finding
+    stays `weakly_exposed`; only the repair placement is withheld.
 
 ### Verdict ladder
 

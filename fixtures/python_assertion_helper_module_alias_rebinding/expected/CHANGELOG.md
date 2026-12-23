@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_assertion_helper_module_alias_rebinding (25)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_module_alias_rebinding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_assertion_helper_wrong_receiver (1)
 
 Reason:
@@ -327,11 +338,12 @@ Updated:
 ## Pending — python_assertion_helper_module_alias_rebinding (27)
 
 Reason:
-RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
+RIPR-SPEC-0238: a class name the test module rebinds (Stats = Other, mod = SimpleNamespace(...)) no longer supplies a bound receiver, so no repair placement names the foreign test (#18806 review)
 
-Operation:
-Scoped mechanical transformation of only the retired verify-confidence line; unrelated active wording migrations were not swept.
+Command:
+`cargo xtask goldens bless python_assertion_helper_module_alias_rebinding --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`

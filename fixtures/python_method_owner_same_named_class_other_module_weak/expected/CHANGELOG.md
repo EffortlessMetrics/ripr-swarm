@@ -16,11 +16,38 @@ Updated:
 ## Pending — python_method_owner_same_named_class_other_module_weak (2)
 
 Reason:
-RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
+RIPR-SPEC-0238: a method repair target needs a receiver bound to the owner's class (#11058); also refreshes the output to main's current render
 
-Operation:
-Scoped mechanical transformation of only the retired verify-confidence line; unrelated active wording migrations were not swept.
+Command:
+`cargo xtask goldens bless python_method_owner_same_named_class_other_module_weak --reason "..."`
 
 Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_method_owner_same_named_class_other_module_weak (3)
+
+Reason:
+RIPR-SPEC-0028: the next step names the changed method when no related test is bound to its class (#19943)
+
+Command:
+`cargo xtask goldens bless python_method_owner_same_named_class_other_module_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_method_owner_same_named_class_other_module_weak (4)
+
+Reason:
+RIPR-SPEC-0238: neutral next-step wording when the related call cannot be tied to the class (#19943)
+
+Command:
+`cargo xtask goldens bless python_method_owner_same_named_class_other_module_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`

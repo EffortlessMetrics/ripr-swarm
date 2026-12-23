@@ -854,7 +854,7 @@ fn projected_receipt_command_is_canonical_receipt_write() -> Result<(), String> 
         format!(
             "ripr receipt write --gap gap:typescript:typescript_preview:a1b2c3d4 \
                  --verify-command {} --status not_run \
-                 --out target/ripr/receipts/gap-typescript-typescript_preview-a1b2c3d4.json",
+                 --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Aa1b2c3d4.json'",
             "'jest tests/discount.test.ts'"
         )
     );

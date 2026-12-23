@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_constructor_base_class_off_boundary_no_credit (2)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_constructor_base_class_off_boundary_no_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_constructor_base_class_off_boundary_no_credit (1)
 
 Reason:

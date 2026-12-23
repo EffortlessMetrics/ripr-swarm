@@ -111,6 +111,48 @@ fn an_operand_that_collapses_old_and_new_is_not_credited() -> Result<(), String>
 }
 
 #[test]
+fn a_sign_test_that_separates_old_and_new_is_credited() -> Result<(), String> {
+    // #18183: `(size(100) - 2)` is -1 on the old version and 0 on the new
+    // one, so `is_negative()` answers true then false; `(size(100) - 1)`
+    // gives the opposite split for `is_positive()`. Both the `assert!` and
+    // the `assert_eq!(.., true)` forms pass on one version and fail on the
+    // other.
+    for assertion in [
+        "assert!((size(100) - 2).is_negative());",
+        "assert_eq!((size(100) - 2).is_negative(), true);",
+        "assert!((size(100) - 1).is_positive());",
+        "assert_eq!((size(100) - 1).is_positive(), true);",
+    ] {
+        assert_eq!(
+            class_with(assertion)?,
+            ExposureClass::Exposed,
+            "the sign test differs between the two versions: {assertion}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_sign_test_that_passes_on_both_versions_stays_weak() -> Result<(), String> {
+    // #18183 control: 1 and 2 are both positive, and `(size(100) - 2)` is
+    // positive on neither version, so these pass (or fail) identically on
+    // both versions and must not be promoted.
+    for assertion in [
+        "assert!(size(100).is_positive());",
+        "assert_eq!(size(100).is_positive(), true);",
+        "assert!((size(100) - 2).is_positive());",
+        "assert_eq!((size(100) - 2).is_positive(), false);",
+    ] {
+        assert_eq!(
+            class_with(assertion)?,
+            ExposureClass::WeaklyExposed,
+            "the sign test is the same for both versions: {assertion}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_operand_the_fold_cannot_evaluate_keeps_its_credit() -> Result<(), String> {
     // `abs` is not a method the fold evaluates, so nothing shows the two
     // versions agree and the exact reading stands.
