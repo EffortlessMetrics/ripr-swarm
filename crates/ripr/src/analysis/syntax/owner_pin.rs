@@ -6711,6 +6711,8 @@ fn always_fails(operand: &ast::Expr) -> bool {
 
 /// #19595: whether `operand` is a name the test binds once, immutably, to an
 /// always-failing value (`let r: Result<(), &str> = Err("x"); r?;`).
+/// #19988: the binding may be an alias of another such name
+/// (`let s = r; s?;`), through any number of single immutable bindings.
 fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
     let ast::Expr::PathExpr(path) = operand else {
         return false;
@@ -6723,6 +6725,35 @@ fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
     else {
         return false;
     };
+    let mut seen = std::collections::BTreeSet::new();
+    name_bound_always_fails(&name, function, &mut seen)
+}
+
+/// Whether `name` is bound once, immutably, to an always-failing value or to
+/// another name that is (see [`bound_always_fails`]). A name bound twice, a
+/// mutable or `ref` binding, a `let else` or an alias cycle is not read. Nor
+/// is a name reached through an alias when a `const` / `static` item shares it:
+/// the pattern count does not see items, so an inner one could be the binding
+/// the alias actually reads.
+fn name_bound_always_fails(
+    name: &str,
+    function: &ast::Fn,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    let through_alias = !seen.is_empty();
+    if !seen.insert(name.to_string()) {
+        return false;
+    }
+    let item_competes = through_alias
+        && function.syntax().descendants().any(|node| {
+            ast::Const::cast(node.clone())
+                .is_some_and(|item| item.name().is_some_and(|bound| bound.text() == name))
+                || ast::Static::cast(node)
+                    .is_some_and(|item| item.name().is_some_and(|bound| bound.text() == name))
+        });
+    if item_competes {
+        return false;
+    }
     let patterns = function
         .syntax()
         .descendants()
@@ -6740,10 +6771,34 @@ fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
                         if pat.mut_token().is_none()
                             && pat.ref_token().is_none()
                             && pat.name().is_some_and(|bound| bound.text() == name))
-                    && binding
-                        .initializer()
-                        .is_some_and(|initializer| always_fails(&initializer))
+                    && binding.initializer().is_some_and(|initializer| {
+                        initializer_always_fails(&initializer, function, seen)
+                    })
             })
+}
+
+/// Whether a `let` initializer is an always-failing value or an alias of a
+/// name bound to one (see [`name_bound_always_fails`]).
+fn initializer_always_fails(
+    initializer: &ast::Expr,
+    function: &ast::Fn,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    if always_fails(initializer) {
+        return true;
+    }
+    match initializer {
+        ast::Expr::ParenExpr(inner) => inner
+            .expr()
+            .is_some_and(|inner| initializer_always_fails(&inner, function, seen)),
+        ast::Expr::PathExpr(path) => path
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment()?.name_ref())
+            .map(|name| name.text().to_string())
+            .is_some_and(|name| name_bound_always_fails(&name, function, seen)),
+        _ => false,
+    }
 }
 
 /// `true`, however many parentheses wrap it (`while (true) {}`).
@@ -7062,6 +7117,14 @@ fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet
             if matches!(before, Some("." | "fn")) {
                 return false;
             }
+            // #19988: the last segment of a qualified path (`n::finish(`)
+            // names that path's function, not a bare namesake of this
+            // scope; the spelled path is read above. A leading `::`
+            // (`::finish(`) still names the bare helper: no segment
+            // precedes it.
+            if path_continues_at(tokens, at) {
+                return false;
+            }
             let text_at = |index: usize| tokens.get(index).map(|token| token.text());
             match text_at(at + 1) {
                 Some("(") => true,
@@ -7077,6 +7140,27 @@ fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet
                 _ => false,
             }
         })
+}
+
+/// Whether the identifier at `at` continues a path: a `::` before it (or
+/// the split `:` `:` of a macro token tree) follows another segment. A
+/// leading `::` at the start of a path does not continue one.
+fn path_continues_at(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> bool {
+    let text_at = |index: usize| tokens.get(index).map(|token| token.text());
+    let is_segment = |index: usize| {
+        tokens
+            .get(index)
+            .is_some_and(|token| token.kind() == SyntaxKind::IDENT)
+    };
+    match at.checked_sub(1).and_then(text_at) {
+        Some("::") => at.checked_sub(2).is_some_and(is_segment),
+        Some(":") => {
+            at.checked_sub(2)
+                .is_some_and(|colon| text_at(colon) == Some(":"))
+                && at.checked_sub(3).is_some_and(is_segment)
+        }
+        _ => false,
+    }
 }
 
 /// #19595: whether `tokens` hold a call spelled as a path from where the
@@ -7382,11 +7466,20 @@ impl StdProcessNames {
                     };
                     inner = next;
                 }
+                // #19988: the last segment alone names a helper of this
+                // scope only when the callee path has no qualifier
+                // (`finish(..)`, `finish::<T>(..)`, `(finish)(..)`). A
+                // qualified callee (`n::finish(..)`) names that path's
+                // function, which only the full spelling read beside
+                // this can name.
                 let named = matches!(&inner, ast::Expr::PathExpr(callee) if callee
                     .path()
-                    .and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|name| known.contains(unraw(name.text()))));
+                    .is_some_and(|path| path.qualifier().is_none())
+                    && callee
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| known.contains(unraw(name.text()))));
                 self.diverges(path) || named || known.contains(path)
             })
             .any(|call| {

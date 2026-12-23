@@ -16253,6 +16253,38 @@ entries below are the complete record.
 - TypeScript: a class method with overload signatures, called on a receiver an exported factory returns (`const r = okAsync(1); r.andThen(...)`), now relates to its tests instead of reading `no_static_path`. Bodiless overload signatures, `abstract` methods and `declare class` members are no longer owners of their own; they define nothing at runtime (#18442).
 - TypeScript: a change inside a closure the changed function only hands to another call (`each(xs, add)`, `matchPattern(p, v, selector)`) no longer reads `exposed` from a test that asserts the function's result. ripr does not establish that the callee invokes the closure, so the assertion can pass without the changed line running, and the finding now reads `weakly_exposed` and names the callee. Closures the function calls itself, returns, or passes to array iteration methods, `Array.from`, promise reactions or `new Promise` keep their reading (#18457).
 - Rust: a test file whose only `mod` declaration sits in a file no Cargo target builds (an undeclared `tests/common/mod.rs`, a stray `notes/x.rs`) is no longer related evidence (#19651).
+- A comparison inside a closure of an iterator-adaptor tail no longer reads
+  `exposed` from an exact return pin when no pinned element sits on the
+  boundary; the tail finding now pairs with the boundary like its predicate
+  twin (#17961).
+- TypeScript edits to a ternary condition (or its dead arm) that an earlier
+  early-exit guard in the same function already decides now read
+  `infection_unknown` under the `guard_decided_condition` shape instead of
+  `exposed`, since no input that reaches the line can tell the edit apart
+  (#18937).
+- Rust: a changed early-return float literal behind `if a == b` in an owner whose two `&str` parameters are first rebuilt by the exact `let p: String = p.chars().filter(|&x| !char::is_whitespace(x)).collect();` shape (strsim's `sorensen_dice`) now reads `exposed` when a pinned call's string literals provably rebuild to equal values and the pin — an exact `assert_eq!` or a verified same-file tolerance macro — tells the two versions' literals apart. Distinct or non-literal arguments, any other rebuild or statement shape, and a file binding `String` or `char` keep their earlier reading (#19534).
+- TypeScript: extracting tests from a large test file no longer grows quadratically with the number of top-level statements. The conditional-credit walk probed every later statement for assertions once per statement, and now does so only after an early-return or environment guard. A check on a test file with 20,000 tests dropped from 54 s to 13 s in a debug build (#19963).
+- fix(rust): an exiting helper handed to a wrapper that calls its fn-pointer or generic `Fn` argument on every path now ends the test run for assertion admission, so assertions after `run(halt)` no longer read `exposed` (#19988).
+- Rust boundary-literal credit: a test that calls a helper whose every path exits or calls itself again (`fn halt(n: u32) { if n == 0 { std::process::exit(0) } else { halt(n - 1) } }`) no longer credits the assertions after that call. A recursive helper with a path that returns stays credited (#19988).
+- The fresh-literal whole-object comparison refusal now also reads an
+  assertion inside a same-file test helper, resolving the helper's
+  parameters at their call sites (#20024).
+- Rust: a block-level `#[path] mod` inside an `include!`d fragment that is not a `.rs` file (`include!("frag.inc")`) now withholds credit from the tests of the file it loads, as the same block written in the including file already did. That covers a block inside an inline module of the fragment of a shadowed integration-test root too. `cargo test` never runs those tests (#20044).
+- A Rust test-side constant spelled as a raw identifier
+  (`const r#Beta: Kind = Kind::Alpha;`) now shadows the glob-imported
+  variant `Beta` in match-arm selection, so `pick(Beta)` no longer credits
+  the arm `Kind::Beta` would take and stays below `exposed` (#20056).
+- A bare match-arm input in a test file named by the same inline module
+  layout under both the `lib.rs` and `main.rs` roots no longer reads
+  `exposed` when the two roots' parent modules bind the name differently:
+  ambiguous duplicate layouts do not credit the input as the scrutinee's
+  variant, while duplicate layouts whose parent scope chains agree keep
+  that parent's reading (#20074).
+- Rust match-arm selection parses each file that declares test modules once
+  per changed arm instead of once per mounted test file, so a crate with
+  hundreds of `use super::*` test files no longer pays for the parent-module
+  check on each of them. Readings are unchanged (#20074).
+- Rust: a `format!` or `to_string()` inside a `stringify!(..)` argument no longer counts as a test formatting a value through `Display`/`Debug`. `stringify!` never evaluates its argument, so the test does not run `fmt` (#20090).
 
 ### Docs
 
