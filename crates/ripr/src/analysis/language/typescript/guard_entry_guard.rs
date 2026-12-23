@@ -536,7 +536,10 @@ impl PriorExits {
 fn switch_discriminant(masked: &str, original: &str) -> Option<String> {
     let lead = masked.len() - masked.trim_start().len();
     let trimmed = masked.trim();
-    let (body, body_original) = unlabeled_head(trimmed, &original[lead..lead + trimmed.len()]);
+    // The enclosing scan hands in same-span ASCII text; `.get` keeps a
+    // future mismatched caller from slicing out of bounds.
+    let original_trimmed = original.get(lead..lead + trimmed.len())?;
+    let (body, body_original) = unlabeled_head(trimmed, original_trimmed);
     let rest = body.strip_prefix("switch")?;
     if rest.starts_with(is_identifier_char) {
         return None;
@@ -675,6 +678,11 @@ fn unlabeled_head<'a>(masked: &'a str, original: &'a str) -> (&'a str, &'a str) 
         return (masked, original);
     }
     let cut = masked.len() - head.len();
+    // Callers hand in ASCII spans, so `cut` is a boundary in both; keep the
+    // invariant local so a future caller cannot slice mid-character.
+    if !original.is_char_boundary(cut) {
+        return (masked, original);
+    }
     (head, &original[cut..])
 }
 
