@@ -145,7 +145,7 @@
           "Do not treat preview-language evidence as gate authority."
         ],
         "owner": "read",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:46c1b090 --verify-command 'node --test tests/read.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-46c1b090.json",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:46c1b090 --verify-command 'node --test tests/read.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A46c1b090.json'",
         "repair_kind": "AddValueAssertion",
         "schema_version": "0.5",
         "source": "typescript_preview_projection",

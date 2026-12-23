@@ -2317,6 +2317,14 @@ impl ReExportIndex {
         let _ = self.class_barrel_locals.set(locals);
     }
 
+    /// Whether [`Self::rewrite_class_barrel_imports`] followed the test file's
+    /// import bound to `local` out of a barrel.
+    fn import_local_followed_barrel(&self, test: &TypeScriptTest, local: &str) -> bool {
+        self.class_barrel_locals.get().is_some_and(|locals| {
+            locals.contains(&(normalized_path(&test.file), local.to_string()))
+        })
+    }
+
     /// Whether the test reaches the owner's class through an import that
     /// [`Self::rewrite_class_barrel_imports`] followed out of a barrel.
     fn class_import_followed_barrel(
@@ -2352,8 +2360,9 @@ impl ReExportIndex {
     /// ambiguity-failing. `None` when no import changes. A mocked module on
     /// the chain or at its end, a mock the test cannot resolve, an ambiguous,
     /// cyclic or over-deep chain, a name that resolves to anything that is
-    /// not a class declaration the owners index knows, and namespace or
-    /// unresolved imports all leave the import as written.
+    /// not a class declaration the owners index knows (or a named exported
+    /// instance factory of one, #15924), and namespace or unresolved imports
+    /// all leave the import as written.
     pub(crate) fn with_class_barrel_imports(
         &self,
         test: &TypeScriptTest,
@@ -2417,8 +2426,7 @@ impl ReExportIndex {
                                 .then(|| "default".to_string())
                         } else {
                             classes
-                                .named
-                                .contains(&(target_module.clone(), target_name.clone()))
+                                .follows_named(&(target_module.clone(), target_name.clone()))
                                 .then_some(target_name)
                         }?;
                         Some((
@@ -2587,13 +2595,21 @@ fn body_declares_class(body_text: &str, name: &str) -> bool {
 
 /// The classes the workspace's owners declare, keyed by declaring module:
 /// `(module, class_name)` for named exports and the modules whose default
-/// export is a class. Only these names are rewritten by
+/// export is a class. Only these names, and the named exported instance
+/// factories of those classes, are rewritten by
 /// [`ReExportIndex::with_class_barrel_imports`]; a barrel name that resolves
-/// to a function, constant or type is never touched.
+/// to any other function, constant or type is never touched.
 #[derive(Debug, Default)]
 pub(crate) struct ExportedClasses {
     named: HashSet<(String, String)>,
     default_modules: HashSet<String>,
+    /// `(module, factory_name)` for each named export that
+    /// `instance_factories` proved returns a fresh instance of an owner's
+    /// class (#15924). A test that imports the factory through a barrel
+    /// (`import { ok } from '../src'`) binds the very function the direct
+    /// import binds, so the factory-built receiver rules see it the same way.
+    /// Never consulted by [`ReExportIndex::prune_absent_class_imports`].
+    factories: HashSet<(String, String)>,
 }
 
 impl ExportedClasses {
@@ -2607,6 +2623,17 @@ impl ExportedClasses {
             if owner.class_default_export {
                 classes.default_modules.insert(module.clone());
             }
+            for entry in &owner.module_entries {
+                if entry.instance_factory
+                    && entry.instance_kind == TypeScriptInstanceKind::ExportedFactory
+                    && !entry.exported_as_default
+                    && entry.cross_module.is_none()
+                {
+                    classes
+                        .factories
+                        .insert((module.clone(), entry.name.clone()));
+                }
+            }
             classes.named.insert((module, class_name.to_string()));
         }
         classes
@@ -2614,6 +2641,12 @@ impl ExportedClasses {
 
     fn is_empty(&self) -> bool {
         self.named.is_empty() && self.default_modules.is_empty()
+    }
+
+    /// Whether `(module, name)` is a named export the barrel rewrite follows:
+    /// an owner's class or a named exported instance factory of one.
+    fn follows_named(&self, key: &(String, String)) -> bool {
+        self.named.contains(key) || self.factories.contains(key)
     }
 }
 
@@ -3648,6 +3681,15 @@ pub(crate) fn owner_call_relation(
     if test_mocks_owner_module(test, owner, alias_map, workspace_root) {
         return None;
     }
+    // A factory owner whose import the barrel rewrite followed (#18349)
+    // reaches the owner through the barrel, and discloses the hop as it did
+    // before the rewrite made the import direct.
+    let through_rewritten_barrel = test.imports_in_file.iter().any(|import| {
+        !import.namespace
+            && import.imported.as_deref() == Some(owner.name.as_str())
+            && reexport_index.import_local_followed_barrel(test, &import.local)
+            && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    });
     // #4103 shape 4: a `vi.spyOn`/`jest.spyOn` on the owner name combined
     // with a value fabrication (`.mockReturnValue(...)` /
     // `.mockImplementation(...)`) replaces the owner implementation — the
@@ -3687,14 +3729,22 @@ pub(crate) fn owner_call_relation(
         // of the owner from the owner's module).
         && direct_owner_call_has_declaration_anchor(test, owner, alias_map, workspace_root)
     {
-        return Some(TypeScriptRelationKind::DirectOwnerCall);
+        return Some(if through_rewritten_barrel {
+            TypeScriptRelationKind::ReExportChainFollowed
+        } else {
+            TypeScriptRelationKind::DirectOwnerCall
+        });
     }
     // Non-namespace alias-rename: `import { OriginalName as local }` from the
     // owner file and `local(...)` in the test body.  Shadow guard: if `local`
     // is re-declared inside the test body the `cv(...)` call reaches the shadow,
     // not the owner — do NOT credit `ImportAliasOwnerCall` in that case.
     if !import_alias_owner_locals(test, owner, alias_map, workspace_root).is_empty() {
-        return Some(TypeScriptRelationKind::ImportAliasOwnerCall);
+        return Some(if through_rewritten_barrel {
+            TypeScriptRelationKind::ReExportChainFollowed
+        } else {
+            TypeScriptRelationKind::ImportAliasOwnerCall
+        });
     }
     let calls_owner = |import: &TypeScriptImport| {
         import_references_owner_call(
@@ -3739,7 +3789,7 @@ pub(crate) fn owner_call_relation(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && calls_owner(import)
         });
-        return Some(if through_namespace_reexport {
+        return Some(if through_namespace_reexport || through_rewritten_barrel {
             TypeScriptRelationKind::ReExportChainFollowed
         } else {
             TypeScriptRelationKind::ImportedOwnerCall
@@ -6002,9 +6052,162 @@ fn constructed_receiver_declaration(
         let receiver_name = receiver_name_from_declaration(declaration)?;
         constructor_names
             .iter()
-            .any(|constructor| contains_new_constructor_call(initializer, constructor))
+            .any(|constructor| initializer_is_direct_construction(initializer, constructor))
             .then_some(receiver_name)
     }
+}
+
+/// `true` when `initializer` is the construction `new C(...)` (with nested
+/// arguments, optionally awaited, parenthesized, non-null asserted or cast),
+/// or a conditional or logical expression with such an arm (`cond ? fake :
+/// new C()`, `x ?? new C()`), so the declared name can hold the `C` instance.
+/// A construction passed to another call (`store.add(new C())`) binds whatever
+/// that call returns, which is no evidence of the class (#18620). A call
+/// chained on the construction (`new C().with(3)`) runs a method of `C`, which
+/// often returns the instance, so the name stays a possible receiver; a
+/// property read off it (`new C().child`) does not. `Object.assign`, `freeze`
+/// and `seal` return their first argument, so that argument is judged in
+/// their place. Arguments continued on a
+/// later line are still the construction: the statement split only sees this
+/// line's text.
+fn initializer_is_direct_construction(initializer: &str, constructor_name: &str) -> bool {
+    top_level_alternatives(skip_leading_block_comments(initializer))
+        .into_iter()
+        .any(|arm| arm_is_direct_construction(arm, constructor_name))
+}
+
+/// `text` split at the conditional (`?`, `:`) and logical (`||`, `&&`, `??`)
+/// operators outside brackets and quotes; optional chaining (`?.`) is kept.
+fn top_level_alternatives(text: &str) -> Vec<&str> {
+    let mut arms = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        let next = chars.peek().map(|(_, next)| *next);
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            '?' if next == Some('.') => {}
+            '?' | ':' | '|' | '&' if depth == 0 => {
+                let doubled = next == Some(ch);
+                if matches!(ch, '|' | '&') && !doubled {
+                    continue;
+                }
+                arms.push(&text[start..idx]);
+                if doubled {
+                    chars.next();
+                }
+                start = chars.peek().map_or(text.len(), |(next_idx, _)| *next_idx);
+            }
+            _ => {}
+        }
+    }
+    arms.push(&text[start..]);
+    arms
+}
+
+/// `text` without leading whitespace and `/* .. */` comments.
+fn skip_leading_block_comments(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some((_, after)) = rest
+        .strip_prefix("/*")
+        .and_then(|comment| comment.split_once("*/"))
+    {
+        rest = after.trim_start();
+    }
+    rest
+}
+
+/// The text after `(` when `text` calls an `Object` method that returns its
+/// first argument itself.
+fn object_identity_call_arguments(text: &str) -> Option<&str> {
+    let member = text.strip_prefix("Object.")?;
+    ["assign", "freeze", "seal"]
+        .into_iter()
+        .find_map(|name| member.strip_prefix(name)?.trim_start().strip_prefix('('))
+}
+
+fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool {
+    let mut rest = initializer;
+    loop {
+        rest = skip_leading_block_comments(rest);
+        if let Some(inner) = rest.strip_prefix('(') {
+            let inner = inner.trim_start();
+            let (group, tail) = super::classifier::balanced_close_offset(inner)
+                .map_or((inner, ""), |close| (&inner[..close], &inner[close + 1..]));
+            // A parenthesized conditional or logical expression holds
+            // several arms (`(flag ? fake : new C())`); judge each of them.
+            // The text after the group is judged like the text after `new C()`.
+            if top_level_alternatives(group).len() > 1 {
+                return tail_keeps_constructed_value(tail)
+                    && initializer_is_direct_construction(group, constructor_name);
+            }
+            rest = inner;
+        } else if let Some(inner) = rest
+            .strip_prefix("await")
+            .filter(|inner| inner.starts_with(char::is_whitespace))
+        {
+            rest = inner;
+        } else if let Some(inner) = skip_type_arguments(rest).filter(|_| rest.starts_with('<')) {
+            // An angle-bracket cast (`<C>new C()`).
+            rest = inner;
+        } else if let Some(inner) = object_identity_call_arguments(rest) {
+            let (arguments, tail) = super::classifier::balanced_close_offset(inner)
+                .map_or((inner, ""), |close| (&inner[..close], &inner[close + 1..]));
+            return tail_keeps_constructed_value(tail)
+                && split_top_level_arguments(arguments)
+                    .first()
+                    .is_some_and(|first| {
+                        initializer_is_direct_construction(first, constructor_name)
+                    });
+        } else {
+            break;
+        }
+    }
+    // The head `new C(` must name the class right after `new`; the shared
+    // constructor-call matcher judges the spelling between them.
+    let Some(open) = rest.find('(') else {
+        return false;
+    };
+    let head = &rest[..=open];
+    let names_class = head
+        .strip_prefix("new ")
+        .is_some_and(|after_new| after_new.trim_start().starts_with(constructor_name));
+    if !names_class || !contains_new_constructor_call(head, constructor_name) {
+        return false;
+    }
+    let args = &rest[open + 1..];
+    let Some(close) = super::classifier::balanced_close_offset(args) else {
+        return true;
+    };
+    tail_keeps_constructed_value(&args[close + 1..])
+}
+
+/// Whether the text after a construction, or after the group holding it,
+/// leaves that value as the initializer: closing parentheses, a non-null
+/// assertion, a cast, the end of the declarator, or a chained method call,
+/// which may return the instance.
+fn tail_keeps_constructed_value(tail: &str) -> bool {
+    let tail = tail.trim_start_matches(|ch: char| ch == ')' || ch == '!' || ch.is_whitespace());
+    tail.is_empty()
+        || tail.starts_with(',')
+        || tail.starts_with("as ")
+        || tail.starts_with("satisfies ")
+        || (tail.starts_with(['.', '?']) && tail.contains('('))
 }
 
 /// `true` when the body calls `method_name` directly on a freshly constructed

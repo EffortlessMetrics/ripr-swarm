@@ -39,6 +39,17 @@ Updated:
 ## Pending — typescript_nullish_guarded_param_boundary_unwitnessed (3)
 
 Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_nullish_guarded_param_boundary_unwitnessed --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — typescript_nullish_guarded_param_boundary_unwitnessed (4)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

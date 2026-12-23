@@ -27,6 +27,18 @@ Updated:
 ## Pending — javascript_boundary_flip_returns_other_value (3)
 
 Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless javascript_boundary_flip_returns_other_value --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — javascript_boundary_flip_returns_other_value (4)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

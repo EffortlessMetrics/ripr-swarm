@@ -504,6 +504,17 @@ Updated:
 ## Pending — ts_repair_packet_boundary_parameter_constant_shaped (43)
 
 Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_parameter_constant_shaped --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — ts_repair_packet_boundary_parameter_constant_shaped (44)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

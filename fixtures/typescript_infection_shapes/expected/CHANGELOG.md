@@ -391,6 +391,17 @@ Updated:
 ## Pending — typescript_infection_shapes (33)
 
 Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_infection_shapes --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — typescript_infection_shapes (34)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

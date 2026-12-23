@@ -27,6 +27,17 @@ Updated:
 ## Pending — typescript_exported_class_member_entry (3)
 
 Reason:
+RIPR-SPEC-0243 (#6594): the single literal in `toThrow` reads with high extraction confidence; the class is unchanged
+
+Command:
+`cargo xtask goldens bless typescript_exported_class_member_entry --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — typescript_exported_class_member_entry (4)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:
