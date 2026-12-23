@@ -1178,6 +1178,103 @@ fn shell_words(command: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
+#[cfg(all(feature = "lang-python", unix))]
+fn run_printed_receipt(cwd: &Path, command: &str) -> Result<std::process::Output, String> {
+    let bin = Path::new(env!("CARGO_BIN_EXE_ripr"))
+        .parent()
+        .ok_or("missing binary directory")?;
+    let path = boundary_gap::isolated_path(bin)?;
+    boundary_gap::run_program_recorded(
+        "bash",
+        Some(cwd),
+        &["--noprofile", "--norc", "-c", command],
+        &[("PATH".as_ref(), &path), ("BASH_ENV".as_ref(), "".as_ref())],
+        None,
+        std::time::Duration::from_secs(30),
+    )
+}
+
+// Both versions of this real Python boundary used to print the same dashed --out.
+#[cfg(all(feature = "lang-python", unix))]
+#[test]
+fn python_printed_ledger_receipts_round_trip_colliding_comparators()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_guard, root, _) = materialize(
+        "blind_journey_installed_python",
+        "head",
+        "py-receipt-pair",
+        None,
+    )?;
+    let mut checks = Vec::new();
+    for (base, predicate, ledger) in [
+        ("HEAD~1", "units>=20", "inclusive.json"),
+        ("HEAD", "units>20", "exclusive.json"),
+    ] {
+        if base == "HEAD" {
+            fixture_git_ok(&root, &["checkout", "HEAD~1", "--", "pricing/core.py"])?;
+        }
+        let check = ripr_output(&root, &["check", "--base", base, "--json"])?;
+        assert!(check.status.success(), "{check:?}");
+        std::fs::write(root.join("check.json"), check.stdout)?;
+        let (ok, report) = ripr(
+            &root,
+            &[
+                "reports",
+                "gap-ledger",
+                "--check-output",
+                "check.json",
+                "--out",
+                ledger,
+                "--out-md",
+                "ledger.md",
+            ],
+        )?;
+        assert!(ok, "{report}");
+        let markdown = std::fs::read_to_string(root.join("ledger.md"))?;
+        let printed = markdown
+            .split_once("- Receipt:\n")
+            .and_then(|(_, rest)| rest.lines().next())
+            .and_then(|line| line.strip_prefix("  - `")?.strip_suffix('`'))
+            .ok_or("no printed receipt")?;
+        let write = run_printed_receipt(&root, printed)?;
+        assert!(write.status.success(), "{write:?}");
+        let gap = format!(
+            "gap:python:pricing/core.py:bulk_discount_rate:predicate_boundary:predicate:{predicate}"
+        );
+        // Without --json the printed command reports only `Wrote <path>` (#17769),
+        // so read the receipt back from the file it names.
+        let stdout = String::from_utf8(write.stdout)?;
+        let written = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("Wrote "))
+            .ok_or("receipt write named no file")?
+            .to_string();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join(&written))?)?;
+        assert_eq!(receipt["canonical_gap_id"], gap);
+        checks.push((gap, ledger, written));
+    }
+    assert_ne!(
+        checks[0].2, checks[1].2,
+        "colliding comparators share a file"
+    );
+    let checks = checks.into_iter().map(|(gap, ledger, _)| (gap, ledger));
+
+    // Look up both IDs only after both writes, using each one's own source ledger.
+    for (gap, ledger) in checks {
+        let result = ripr_output(
+            &root,
+            &[
+                "receipt", "check", "--gap", &gap, "--ledger", ledger, "--json",
+            ],
+        )?;
+        assert!(result.status.success(), "{result:?}");
+        let verdict: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(verdict["cross_reference"]["kind"], "receipt_ok");
+    }
+    Ok(())
+}
+
 /// #4518: the Python `first-pr` receipt route. The `Receipt path:` line equals
 /// the printed receipt command's `--out`; the `Receipt status` line names all
 /// three values; and the exact printed command, run from the selected root,
@@ -1263,7 +1360,7 @@ fn python_first_pr_receipt_path_matches_out_and_statuses_stay_separate() -> Resu
         )?;
     }
 
-    // Run the exact printed command from the selected root (its `cd`).
+    // The explicit-path controls below record separate caller-supplied outcomes.
     let write = |status: &str, out: &str| -> Result<std::process::Output, String> {
         ripr_output(
             &root,
@@ -1289,7 +1386,7 @@ fn python_first_pr_receipt_path_matches_out_and_statuses_stay_separate() -> Resu
     if root.join(&out).exists() {
         return Err("the receipt existed before the command ran".to_string());
     }
-    let written = write("not_run", &out)?;
+    let written = run_printed_receipt(&decoy, receipt_line)?;
     expect_exit(written.status.success(), true, "printed receipt command")?;
     let printed = read(&out)?;
     if printed["verify_status"] != "not_run" || printed["canonical_gap_id"] != gap.as_str() {
@@ -1691,7 +1788,7 @@ fn typescript_incomplete_analysis_withholds_the_gap_bound_start() -> Result<(), 
         .map_err(|error| format!("read {}: {error}", test_path.display()))?;
     let guarded = test_text.replace(
         "    expect(discountedTotal(9999)).toBe(9999);",
-        "    if (process.env.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
+        "    if (globalThis.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
     );
     if guarded == test_text {
         return Err("fixture construction: the guarded assertion was not applied".to_string());
@@ -3936,7 +4033,7 @@ fn gap_currentness_survives_only_proven_workflow_projection_cleanup() -> Result<
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn gap_projection_cleanup_ignores_the_derived_scan_bundle() -> Result<(), String> {
-    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.1/scans.json";
+    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.2/scans.json";
     let attempt = GapAttempt::start("gap-projection-cleanup-bundle")?;
     let bundle = attempt.root.join(BUNDLE);
     let parent = bundle.parent().ok_or("bundle has no parent")?;

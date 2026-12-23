@@ -45,8 +45,8 @@ fn golden_order_is_valid(source: &str) -> bool {
         ordered(
             &steps,
             &[
+                "Add swap headroom for the memory-heavy builds",
                 "Repository policy preflight",
-                "Add swap headroom for the lint builds",
                 CURRENT,
                 "Prepare fresh base merge for goldens",
                 GOLDENS,
