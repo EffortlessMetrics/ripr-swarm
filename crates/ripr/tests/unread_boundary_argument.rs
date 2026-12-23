@@ -177,10 +177,16 @@ fn field_index_and_cast_of_a_binding_are_not_credited() -> Result<(), String> {
         "        let q = [11u32];\n        assert_eq!(over(q[0]), true);\n",
         "q[0]",
     )?;
-    assert_unresolved(
-        "        let q = 11u64;\n        assert_eq!(over(q as u32), true);\n",
-        "q as u32",
-    )
+    // When every owner call passes a cast argument, #19523's reading speaks
+    // first, with its own wording; the class is the same.
+    let (class, infect) =
+        boundary_reading("        let q = 11u64;\n        assert_eq!(over(q as u32), true);\n")?;
+    assert_eq!(class, "infection_unknown", "{infect}");
+    assert!(
+        infect.contains("a cast argument ripr does not resolve (for example `over(q as u32)`)"),
+        "{infect}"
+    );
+    Ok(())
 }
 
 #[test]
