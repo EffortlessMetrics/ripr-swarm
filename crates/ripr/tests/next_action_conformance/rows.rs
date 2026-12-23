@@ -1182,3 +1182,1045 @@ pub fn cli_projection_parity(fixture: &BoundaryFixture) -> RowReport {
         &root_arg,
     )
 }
+
+const UNKNOWN_ATTEMPT: &str = "repair-attempt-ffffffffffffffffffffffff";
+
+/// Slice 3, discriminator 4 (attempt): an attempt id that names no recorded
+/// attempt must not be satisfied by the one live attempt. The unknown id's
+/// status has to stay unvalidated — no state, seam, or next action borrowed
+/// from the real attempt — while the real id still resolves.
+pub fn control_attempt_identity(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "control_attempt_identity",
+            "control: attempt identity",
+            "ripr status --json",
+            true,
+            true,
+            result,
+            reason,
+            "unknown attempt stays unvalidated; real attempt resolves",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let repair = match run_ripr(&fixture.root, &["repair", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let ids = attempt_ids(&fixture.root);
+    if !repair.status.success() || ids.len() != 1 {
+        return fail(
+            RowResult::InstrumentFailure,
+            "repair did not create exactly one attempt for the identity control",
+            "attempt setup failed",
+            "",
+        );
+    }
+    let real_id = ids[0].clone();
+    if real_id == UNKNOWN_ATTEMPT {
+        return fail(
+            RowResult::InstrumentFailure,
+            "fixture attempt collided with the unknown control id",
+            "id collision",
+            &real_id,
+        );
+    }
+    let real = match run_ripr(
+        &fixture.root,
+        &[
+            "status",
+            "--root",
+            &root_arg,
+            "--attempt",
+            &real_id,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "real status failed",
+                &real_id,
+            );
+        }
+    };
+    let real_json = match parse_json_output(&real) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "real status invalid",
+                &real_id,
+            );
+        }
+    };
+    if real_json["attempt"]["attempt_id"] != real_id || real_json["attempt"]["state"].is_null() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "status for the recorded attempt did not resolve its own state",
+            "real attempt unresolved",
+            &real_id,
+        );
+    }
+    let unknown = match run_ripr(
+        &fixture.root,
+        &[
+            "status",
+            "--root",
+            &root_arg,
+            "--attempt",
+            UNKNOWN_ATTEMPT,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "unknown status failed",
+                UNKNOWN_ATTEMPT,
+            );
+        }
+    };
+    if !unknown.status.success() {
+        return fail(
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&unknown.stderr),
+            "unknown attempt refused",
+            UNKNOWN_ATTEMPT,
+        );
+    }
+    let unknown_json = match parse_json_output(&unknown) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "unknown status invalid",
+                UNKNOWN_ATTEMPT,
+            );
+        }
+    };
+    let attempt = &unknown_json["attempt"];
+    let borrowed = !attempt["state"].is_null()
+        || !attempt["seam_id"].is_null()
+        || !unknown_json["next_action"].is_null()
+        || attempt["attempt_id"] == real_id;
+    if borrowed {
+        return fail(
+            RowResult::WrongSubject,
+            "unknown attempt id was satisfied by the live attempt's state",
+            "unknown attempt borrowed real state",
+            UNKNOWN_ATTEMPT,
+        );
+    }
+    if attempt["attempt_id"] != UNKNOWN_ATTEMPT
+        || attempt["status_class"] != "corrupt_or_unavailable"
+    {
+        return fail(
+            RowResult::WrongSubject,
+            "unknown attempt was not reported corrupt_or_unavailable under its own id",
+            "unknown attempt misclassified",
+            UNKNOWN_ATTEMPT,
+        );
+    }
+    if attempt_ids(&fixture.root) != ids {
+        return fail(
+            RowResult::WrongSubject,
+            "read-only status changed the recorded attempt set",
+            "attempt set changed",
+            UNKNOWN_ATTEMPT,
+        );
+    }
+    row!(
+        "control_attempt_identity",
+        "control: attempt identity",
+        "ripr status --json",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "unknown attempt stayed corrupt_or_unavailable with no borrowed state; real attempt resolved",
+        "unknown attempt stays unvalidated; real attempt resolves",
+        "unknown unvalidated, real resolved",
+        UNKNOWN_ATTEMPT,
+        &root_arg,
+    )
+}
+
+/// Slice 3, discriminator 11 (terminal idempotency): repeating the complete
+/// action on a finished attempt cannot duplicate the attempt or its receipt.
+pub fn terminal_idempotency(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let repair = match run_ripr(&fixture.root, &["repair", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => {
+            return row!(
+                "terminal_idempotency",
+                "terminal idempotency",
+                "ripr continue",
+                true,
+                false,
+                RowResult::InstrumentFailure,
+                &error,
+                "repeat leaves one finished attempt and one receipt",
+                "spawn failed",
+                "",
+                &root_arg,
+            );
+        }
+    };
+    let ids = attempt_ids(&fixture.root);
+    if !repair.status.success() || ids.len() != 1 {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::InstrumentFailure,
+            "repair did not create exactly one attempt for the terminal control",
+            "repeat leaves one finished attempt and one receipt",
+            "attempt setup failed",
+            "",
+            &root_arg,
+        );
+    }
+    let attempt_id = ids[0].clone();
+    let pricing = match std::fs::read_to_string(fixture.root.join("tests/pricing.rs")) {
+        Ok(pricing) => pricing,
+        Err(error) => {
+            return row!(
+                "terminal_idempotency",
+                "terminal idempotency",
+                "ripr continue",
+                true,
+                true,
+                RowResult::InstrumentFailure,
+                &error.to_string(),
+                "repeat leaves one finished attempt and one receipt",
+                "could not read focused test file",
+                &attempt_id,
+                &root_arg,
+            );
+        }
+    };
+    if std::fs::write(
+        fixture.root.join("tests/pricing.rs"),
+        format!("{pricing}{BOUNDARY_TEST_APPEND}"),
+    )
+    .is_err()
+    {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::InstrumentFailure,
+            "could not write focused edit",
+            "repeat leaves one finished attempt and one receipt",
+            "edit failed",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    let first = match run_ripr(&fixture.root, &["continue", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => {
+            return row!(
+                "terminal_idempotency",
+                "terminal idempotency",
+                "ripr continue",
+                true,
+                true,
+                RowResult::InstrumentFailure,
+                &error,
+                "repeat leaves one finished attempt and one receipt",
+                "first continue spawn failed",
+                &attempt_id,
+                &root_arg,
+            );
+        }
+    };
+    if !first.status.success() {
+        // The row's precondition is a finished attempt; a refused first
+        // continue means the repeat was never exercised, so this is a row
+        // failure, not an acceptable limitation.
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&first.stderr),
+            "repeat leaves one finished attempt and one receipt",
+            "first continue did not finish the attempt",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    let receipt = fixture
+        .root
+        .join("target/ripr/repair-attempts")
+        .join(&attempt_id)
+        .join("artifacts/agent-receipt.json");
+    if attempt_ids(&fixture.root) != ids || !receipt.is_file() {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::InstrumentFailure,
+            "first continue did not leave exactly the started attempt and its receipt",
+            "repeat leaves one finished attempt and one receipt",
+            "terminal state not established",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    let repeated = match run_ripr(&fixture.root, &["continue", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => {
+            return row!(
+                "terminal_idempotency",
+                "terminal idempotency",
+                "ripr continue",
+                true,
+                true,
+                RowResult::InstrumentFailure,
+                &error,
+                "repeat leaves one finished attempt and one receipt",
+                "repeat spawn failed",
+                &attempt_id,
+                &root_arg,
+            );
+        }
+    };
+    if attempt_ids(&fixture.root) != ids || !receipt.is_file() {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::NonterminalOrCycle,
+            "repeating continue duplicated the attempt or receipt",
+            "repeat leaves one finished attempt and one receipt",
+            "attempt set grew on repeat",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&repeated.stdout),
+        String::from_utf8_lossy(&repeated.stderr)
+    );
+    if repeated.status.success()
+        && (combined.contains("already complete")
+            || combined.contains("finished_current")
+            || combined.contains("is complete"))
+    {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::TerminalStateConfirmed,
+            "repeated continue confirmed the finished attempt without duplicating it or its receipt",
+            "repeat leaves one finished attempt and one receipt",
+            "repeat named the completed attempt; attempt set unchanged",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    row!(
+        "terminal_idempotency",
+        "terminal idempotency",
+        "ripr continue",
+        true,
+        true,
+        RowResult::CommandRefused,
+        &combined,
+        "repeat leaves one finished attempt and one receipt",
+        "repeat did not confirm the terminal state",
+        &attempt_id,
+        &root_arg,
+    )
+}
+
+/// Slice 4, discriminator 5 (artifact producer): deleting the attempt
+/// manifest must leave the consumer naming the missing artifact instead of
+/// fabricating state, and the governed action must refuse without creating
+/// a replacement attempt.
+pub fn control_missing_artifact(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "control_missing_artifact",
+            "control: artifact producer",
+            "ripr status --json",
+            true,
+            true,
+            result,
+            reason,
+            "missing manifest named; no state fabricated; continue refuses",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let repair = match run_ripr(&fixture.root, &["repair", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let ids = attempt_ids(&fixture.root);
+    if !repair.status.success() || ids.len() != 1 {
+        return fail(
+            RowResult::InstrumentFailure,
+            "repair did not create exactly one attempt for the artifact control",
+            "attempt setup failed",
+            "",
+        );
+    }
+    let attempt_id = ids[0].clone();
+    let manifest = fixture
+        .root
+        .join("target/ripr/repair-attempts")
+        .join(&attempt_id)
+        .join("attempt.json");
+    if std::fs::remove_file(&manifest).is_err() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "could not delete the attempt manifest for the artifact control",
+            "manifest delete failed",
+            &attempt_id,
+        );
+    }
+    let status = match run_ripr(
+        &fixture.root,
+        &[
+            "status",
+            "--root",
+            &root_arg,
+            "--attempt",
+            &attempt_id,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "status spawn failed",
+                &attempt_id,
+            );
+        }
+    };
+    if !status.status.success() {
+        return fail(
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&status.stderr),
+            "status refused the missing manifest",
+            &attempt_id,
+        );
+    }
+    let status_json = match parse_json_output(&status) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "status invalid",
+                &attempt_id,
+            );
+        }
+    };
+    let attempt = &status_json["attempt"];
+    if !attempt["state"].is_null() || !attempt["seam_id"].is_null() {
+        return fail(
+            RowResult::WrongSubject,
+            "status fabricated attempt state after its manifest was deleted",
+            "state fabricated without manifest",
+            &attempt_id,
+        );
+    }
+    let names_manifest = [
+        &attempt["unreadable_reason"],
+        &attempt["baseline_unavailable_reason"],
+    ]
+    .iter()
+    .any(|field| {
+        field
+            .as_str()
+            .is_some_and(|text| text.contains("attempt.json"))
+    });
+    if attempt["status_class"] != "corrupt_or_unavailable" || !names_manifest {
+        return fail(
+            RowResult::WrongSubject,
+            "status did not name the missing attempt manifest as corrupt_or_unavailable",
+            "missing manifest not named",
+            &attempt_id,
+        );
+    }
+    let continued = match run_ripr(&fixture.root, &["continue", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "continue spawn failed",
+                &attempt_id,
+            );
+        }
+    };
+    if continued.status.success() || attempt_ids(&fixture.root) != ids {
+        return fail(
+            RowResult::WrongSubject,
+            "continue advanced or replaced an attempt whose manifest was deleted",
+            "continue did not refuse the missing manifest",
+            &attempt_id,
+        );
+    }
+    row!(
+        "control_missing_artifact",
+        "control: artifact producer",
+        "ripr status --json",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "status named the missing attempt.json as corrupt_or_unavailable with no fabricated state; continue refused without creating an attempt",
+        "missing manifest named; no state fabricated; continue refuses",
+        "manifest named, continue refused, attempt set unchanged",
+        &attempt_id,
+        &root_arg,
+    )
+}
+
+/// Content-Length framed LSP driver for `ripr lsp --stdio` (#6307 slice 5).
+struct LspSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    messages: std::sync::mpsc::Receiver<Value>,
+    pending: std::collections::VecDeque<Value>,
+    next_id: u64,
+}
+
+impl LspSession {
+    fn spawn(fixture: &BoundaryFixture) -> Result<Self, String> {
+        use std::io::Read;
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&fixture.root)
+            .args(["lsp", "--stdio"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| format!("spawn ripr lsp: {error}"))?;
+        let stdin = child.stdin.take().ok_or("lsp stdin missing")?;
+        let mut stdout = child.stdout.take().ok_or("lsp stdout missing")?;
+        let (sender, messages) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stdout.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                }
+                while let Some(header_end) = find_subslice(&buffer, b"\r\n\r\n") {
+                    let header = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+                    let Some(length) = header.lines().find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    }) else {
+                        break;
+                    };
+                    let body_start = header_end + 4;
+                    if buffer.len() < body_start + length {
+                        break;
+                    }
+                    let body = buffer[body_start..body_start + length].to_vec();
+                    buffer.drain(..body_start + length);
+                    let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+                        continue;
+                    };
+                    if sender.send(value).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let mut session = Self {
+            child,
+            stdin,
+            messages,
+            pending: std::collections::VecDeque::new(),
+            next_id: 0,
+        };
+        // A Unix root already starts with `/`; a fourth slash is not a valid
+        // file URI, and the server then publishes nothing.
+        let root_path = fixture.root.to_string_lossy().replace('\\', "/");
+        let root_uri = format!("file:///{}", root_path.trim_start_matches('/'));
+        let init = session.request(
+            "initialize",
+            serde_json::json!({
+                "processId": null, "rootUri": root_uri,
+                "initializationOptions": {
+                    "baseRef": "HEAD", "checkMode": "instant", "diagnosticProfile": "full"
+                },
+                "capabilities": {
+                    "textDocument": {"publishDiagnostics": {"relatedInformation": true}}
+                },
+                "workspaceFolders": [{ "uri": root_uri, "name": "fixture" }]
+            }),
+        )?;
+        if init.get("error").is_some() {
+            return Err(format!("lsp initialize failed: {init}"));
+        }
+        session.notify("initialized", serde_json::json!({}))?;
+        // Initializing alone does not guarantee the server has run analysis;
+        // its own refresh command is the advertised route that does.
+        let refresh = session.request(
+            "workspace/executeCommand",
+            serde_json::json!({ "command": "ripr.refresh", "arguments": [] }),
+        )?;
+        if refresh.get("error").is_some() {
+            return Err(format!("lsp refresh failed: {refresh}"));
+        }
+        Ok(session)
+    }
+
+    fn send(&mut self, value: &Value) -> Result<(), String> {
+        use std::io::Write;
+        let body = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        let header = format!("Content-Length: {}\r\n\r\n", body.len());
+        self.stdin
+            .write_all(header.as_bytes())
+            .and_then(|()| self.stdin.write_all(&body))
+            .and_then(|()| self.stdin.flush())
+            .map_err(|error| format!("lsp write: {error}"))
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        self.send(&serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params}))
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(
+            &serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )?;
+        let deadline = std::time::Duration::from_secs(180);
+        loop {
+            let message = self
+                .messages
+                .recv_timeout(deadline)
+                .map_err(|error| format!("lsp reply timeout for {method}: {error}"))?;
+            if message.get("id") == Some(&serde_json::json!(id)) {
+                return Ok(message);
+            }
+            // Notifications that arrive while a response is in flight (for
+            // example diagnostics published by a refresh) belong to the
+            // caller's stream, not to this request; retain them.
+            self.pending.push_back(message);
+        }
+    }
+
+    fn next_message(
+        &mut self,
+        deadline: std::time::Duration,
+    ) -> Result<Value, std::sync::mpsc::RecvTimeoutError> {
+        if let Some(message) = self.pending.pop_front() {
+            return Ok(message);
+        }
+        self.messages.recv_timeout(deadline)
+    }
+
+    fn await_diagnostics(&mut self) -> Result<Vec<Value>, String> {
+        let deadline = std::time::Duration::from_secs(180);
+        let mut collected = Vec::new();
+        loop {
+            let message = self
+                .next_message(deadline)
+                .map_err(|error| format!("lsp diagnostics timeout: {error}"))?;
+            if message.get("method") == Some(&serde_json::json!("textDocument/publishDiagnostics"))
+                && let Some(diagnostics) = message
+                    .pointer("/params/diagnostics")
+                    .and_then(Value::as_array)
+            {
+                collected.extend(diagnostics.iter().cloned());
+            }
+            // Analysis first publishes delivery-limitation markers (pending,
+            // withdrawn) with no finding identity; only a diagnostic that
+            // carries a subject can satisfy this row.
+            if collected.iter().any(|diagnostic| {
+                let data = &diagnostic["data"];
+                !data["finding_id"].is_null()
+                    || !data["canonical_gap_id"].is_null()
+                    || !data["diagnostic_id"].is_null()
+            }) {
+                return Ok(collected);
+            }
+        }
+    }
+}
+
+impl Drop for LspSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Slice 5: the LSP surface must project the same finding subject the CLI
+/// check produced for the same fixture and diff source, as a diagnostic on
+/// the changed file.
+pub fn lsp_projection_parity(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "lsp_projection_parity",
+            "projection parity (LSP)",
+            "ripr lsp --stdio",
+            true,
+            true,
+            result,
+            reason,
+            "same finding subject via LSP diagnostic",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let check = match run_ripr(
+        &fixture.root,
+        &["check", "--root", &root_arg, "--worktree", "--json"],
+    ) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let report = match parse_json_output(&check) {
+        Ok(value) => value,
+        Err(reason) => return fail(RowResult::InstrumentFailure, &reason, "invalid json", ""),
+    };
+    let finding = report["findings"]
+        .as_array()
+        .and_then(|findings| findings.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let cli_id = finding["canonical_gap"]["id"]
+        .as_str()
+        .or_else(|| finding["id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let cli_probe = finding["id"].as_str().unwrap_or_default().to_string();
+    if cli_id.is_empty() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "check produced no finding to project through LSP",
+            "no cli finding",
+            "",
+        );
+    }
+    let mut session = match LspSession::spawn(fixture) {
+        Ok(session) => session,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "lsp spawn failed",
+                &cli_id,
+            );
+        }
+    };
+    let diagnostics = match session.await_diagnostics() {
+        Ok(diagnostics) => diagnostics,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "no diagnostics",
+                &cli_id,
+            );
+        }
+    };
+    let matched = diagnostics.iter().any(|diagnostic| {
+        let data = &diagnostic["data"];
+        data["finding_id"] == cli_probe
+            || data["finding_id"] == cli_id
+            || data["canonical_gap_id"] == cli_id
+            || data["diagnostic_id"] == cli_id
+    });
+    if !matched {
+        return fail(
+            RowResult::WrongSubject,
+            "lsp diagnostics did not carry the check finding subject",
+            "different subject via LSP",
+            &cli_id,
+        );
+    }
+    row!(
+        "lsp_projection_parity",
+        "projection parity (LSP)",
+        "ripr lsp --stdio",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "lsp published a diagnostic carrying the check finding subject",
+        "same finding subject via LSP diagnostic",
+        "diagnostic matched the check finding id",
+        &cli_id,
+        &root_arg,
+    )
+}
+
+/// Minimal JSON-RPC driver for `ripr mcp --stdio` (#6307 slice 2). One
+/// request is in flight at a time; replies are matched by `id`.
+struct McpSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl McpSession {
+    fn spawn(fixture: &BoundaryFixture) -> Result<Self, String> {
+        use std::io::{BufRead, BufReader};
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&fixture.root)
+            .args(["mcp", "--stdio", "--root", &fixture.root_arg()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| format!("spawn ripr mcp: {error}"))?;
+        let stdin = child.stdin.take().ok_or("mcp stdin missing")?;
+        let stdout = child.stdout.take().ok_or("mcp stdout missing")?;
+        let (sender, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut session = Self {
+            child,
+            stdin,
+            lines,
+        };
+        let init = session.call(
+            "init",
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "ripr-conformance", "version": "1" }
+            }),
+        )?;
+        if init.get("error").is_some() {
+            return Err(format!("mcp initialize failed: {init}"));
+        }
+        session.notify("notifications/initialized")?;
+        Ok(session)
+    }
+
+    fn send(&mut self, value: &Value) -> Result<(), String> {
+        use std::io::Write;
+        let mut bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
+        self.stdin
+            .write_all(&bytes)
+            .map_err(|error| format!("mcp write: {error}"))
+    }
+
+    fn notify(&mut self, method: &str) -> Result<(), String> {
+        self.send(&serde_json::json!({"jsonrpc": "2.0", "method": method}))
+    }
+
+    fn call(&mut self, id: &str, method: &str, params: Value) -> Result<Value, String> {
+        self.send(&serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": method, "params": params
+        }))?;
+        let deadline = std::time::Duration::from_secs(180);
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(deadline)
+                .map_err(|error| format!("mcp reply timeout for {id}: {error}"))?;
+            let value: Value =
+                serde_json::from_str(&line).map_err(|error| format!("mcp json: {error}"))?;
+            if value.get("id") == Some(&serde_json::json!(id)) {
+                return Ok(value);
+            }
+        }
+    }
+
+    fn call_tool(&mut self, id: &str, name: &str, arguments: Value) -> Result<Value, String> {
+        let reply = self.call(
+            id,
+            "tools/call",
+            serde_json::json!({ "name": name, "arguments": arguments }),
+        )?;
+        if reply.get("error").is_some() {
+            return Err(format!("{name} protocol error: {reply}"));
+        }
+        reply
+            .pointer("/result/structuredContent")
+            .cloned()
+            .ok_or_else(|| format!("{name} omitted structuredContent: {reply}"))
+    }
+}
+
+impl Drop for McpSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Slice 2: the MCP surface must project the same finding subject the CLI
+/// check produced for the same fixture and diff source.
+pub fn mcp_projection_parity(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "mcp_projection_parity",
+            "projection parity (MCP)",
+            "ripr mcp --stdio",
+            true,
+            true,
+            result,
+            reason,
+            "same finding subject via MCP",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let check = match run_ripr(
+        &fixture.root,
+        &["check", "--root", &root_arg, "--worktree", "--json"],
+    ) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let report = match parse_json_output(&check) {
+        Ok(value) => value,
+        Err(reason) => return fail(RowResult::InstrumentFailure, &reason, "invalid json", ""),
+    };
+    // The MCP list projects a finding under its canonical gap id when the
+    // producer assigned one, else the finding id (`canonical_id_of`), so
+    // parity accepts either spelling of the same subject.
+    let cli_id = report["findings"]
+        .as_array()
+        .and_then(|findings| findings.first())
+        .and_then(|finding| {
+            finding["canonical_gap"]["id"]
+                .as_str()
+                .or_else(|| finding["id"].as_str())
+        })
+        .unwrap_or_default()
+        .to_string();
+    if cli_id.is_empty() {
+        // Parity cannot be established without a CLI subject; the fixture
+        // setup failed to produce one, so the row must not pass.
+        return fail(
+            RowResult::InstrumentFailure,
+            "check produced no finding to project through MCP",
+            "no cli finding",
+            "",
+        );
+    }
+    let mut session = match McpSession::spawn(fixture) {
+        Ok(session) => session,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "mcp spawn failed",
+                &cli_id,
+            );
+        }
+    };
+    let refresh = match session.call_tool(
+        "refresh",
+        "ripr_refresh",
+        serde_json::json!({ "source": "worktree" }),
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "refresh failed",
+                &cli_id,
+            );
+        }
+    };
+    if refresh.pointer("/snapshot/analysis_status") == Some(&serde_json::json!("not_analyzed"))
+        || refresh
+            .pointer("/snapshot/total_items")
+            .and_then(Value::as_u64)
+            .is_none_or(|total| total == 0)
+    {
+        // The CLI subject exists, so an MCP surface that analyzed nothing
+        // has failed parity; it must not pass as a limitation.
+        return fail(
+            RowResult::WrongSubject,
+            "mcp refresh analyzed nothing on the worktree source",
+            "not_analyzed or zero items",
+            &cli_id,
+        );
+    }
+    let listed = match session.call_tool("list", "ripr_list_gaps", serde_json::json!({})) {
+        Ok(value) => value,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "list failed", &cli_id),
+    };
+    let matched = listed["items"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["canonical_id"].as_str() == Some(cli_id.as_str())
+                || item["id"].as_str() == Some(cli_id.as_str())
+        })
+    });
+    if !matched {
+        return fail(
+            RowResult::WrongSubject,
+            "mcp gap list did not carry the check finding id",
+            "different subject via MCP",
+            &cli_id,
+        );
+    }
+    row!(
+        "mcp_projection_parity",
+        "projection parity (MCP)",
+        "ripr mcp --stdio",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "mcp refresh and gap list projected the check finding subject",
+        "same finding subject via MCP",
+        "gap listed via MCP with the check finding id",
+        &cli_id,
+        &root_arg,
+    )
+}

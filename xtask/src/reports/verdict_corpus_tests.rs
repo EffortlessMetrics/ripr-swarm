@@ -901,6 +901,48 @@ fn checkout_module_path_oracle_is_described_as_same_file() -> Result<(), String>
 }
 
 #[test]
+fn case_row_carries_sorted_unique_stop_reasons_from_anchored_findings() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let corpus = load_corpus(&dir)?;
+    let case = corpus
+        .cases
+        .iter()
+        .find(|case| case.case_id == "checkout-daily-limit-imported-const")
+        .ok_or("missing checkout module-path boundary case")?;
+    let file = &case.anchor.file;
+    let finding = |line, reasons: &[&str]| {
+        json!({
+            "probe": {"file": file, "line": line},
+            "source_currentness": "candidate_current",
+            "classification": "static_unknown",
+            "stop_reasons": reasons,
+            "evidence": [],
+        })
+    };
+    let check = json!({"findings": [
+        finding(case.anchor.line, &["transitive_reach_unresolved", "static_probe_unknown", "transitive_reach_unresolved"]),
+        finding(case.anchor.line, &["fixture_opaque"]),
+        finding(case.anchor.line + 1, &["proc_macro_opaque"]),
+    ]});
+    let row = case_row(
+        case,
+        SubjectOrigin::Authored,
+        &check,
+        None,
+        &BTreeSet::new(),
+    )?;
+    assert_eq!(
+        row.stop_reasons,
+        [
+            "fixture_opaque",
+            "static_probe_unknown",
+            "transitive_reach_unresolved"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn expected_report_rows_agree_with_corpus_labels() -> Result<(), String> {
     let dir = repo_corpus_dir();
     let corpus = load_corpus(&dir)?;
@@ -3191,7 +3233,7 @@ fn abstention_row(
         "behavior_family": "f", "test_shape": "t", "hard_case": false,
         "truth": truth, "ideal_verdict": ideal, "observed_verdict": observed,
         "followed_retarget": false, "changed_since_labeling": false,
-        "observed_classifications": class, "outcome": outcome,
+        "observed_classifications": class, "stop_reasons": [], "outcome": outcome,
         "contradictions": [], "findings_scored": 1, "findings_contradicted": 0,
         "contradiction_counts": {},
     }))
@@ -3461,6 +3503,59 @@ fn avoidable_abstention_rate_leaves_out_only_abstained_rows_a_spec_asks_for() ->
     // The flag is omitted when false, so unflagged committed rows keep their bytes.
     let unflagged = serde_json::to_string(&report.rows[1]).map_err(|err| err.to_string())?;
     assert!(!unflagged.contains("abstention_expected"), "{unflagged}");
+    Ok(())
+}
+
+#[test]
+fn missed_credit_counts_only_discriminated_abstentions() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let read = |id: &str| -> Result<CaseRow, String> {
+        let path = dir.join(format!("expected/rows/{id}.json"));
+        let text = fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        serde_json::from_str(&text).map_err(|err| err.to_string())
+    };
+    let discriminated_abstained = read("spec-b-0163-computed-argument")?;
+    let discriminated_ideal = read("accounts-balance-add")?;
+    assert_eq!(discriminated_abstained.truth, TruthState::Discriminated);
+    assert_eq!(discriminated_abstained.outcome, Outcome::Abstained);
+    assert_eq!(discriminated_ideal.truth, TruthState::Discriminated);
+    let mut not_discriminated_abstained = discriminated_abstained.clone();
+    not_discriminated_abstained.case_id = "not-discriminated-abstained".to_string();
+    not_discriminated_abstained.truth = TruthState::NotDiscriminated;
+    let report = summarize(
+        String::new(),
+        Vec::new(),
+        vec![
+            discriminated_abstained,
+            discriminated_ideal,
+            not_discriminated_abstained,
+        ],
+    );
+    assert_eq!(
+        (
+            report.missed_credit_rate.numerator,
+            report.missed_credit_rate.denominator
+        ),
+        (1, 2),
+        "only the discriminated abstention counts, over discriminated rows alone"
+    );
+    assert_eq!(
+        (
+            report.abstention_rate.numerator,
+            report.abstention_rate.denominator
+        ),
+        (2, 3),
+        "the separate all-case abstention denominator is unchanged"
+    );
+    assert_eq!(
+        report
+            .by_origin
+            .get("authored")
+            .ok_or("authored origin rates missing")?
+            .missed_credit_rate
+            .numerator,
+        1
+    );
     Ok(())
 }
 

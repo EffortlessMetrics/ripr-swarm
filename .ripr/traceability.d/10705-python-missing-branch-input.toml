@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_missing_branch_input.rs::skipped_inputs_lead_the_explanation_and_repair",
+  "crates/ripr/tests/python_missing_branch_input.rs::entering_or_unread_calls_do_not_claim_every_input_skips_the_change",
+  "crates/ripr/tests/python_missing_branch_input.rs::an_impossible_guard_is_not_a_missing_input",
+  "crates/ripr/tests/python_missing_branch_input.rs::an_equivalent_fallback_is_not_a_missing_input",
+  "crates/ripr/src/output/human/tests.rs::python_missing_input_drives_why_and_card_without_losing_the_exception_matcher",
+]
