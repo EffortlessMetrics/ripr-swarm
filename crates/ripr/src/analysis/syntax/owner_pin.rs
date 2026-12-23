@@ -6424,6 +6424,8 @@ fn always_fails(operand: &ast::Expr) -> bool {
 
 /// #19595: whether `operand` is a name the test binds once, immutably, to an
 /// always-failing value (`let r: Result<(), &str> = Err("x"); r?;`).
+/// #19988: the binding may be an alias of another such name
+/// (`let s = r; s?;`), through any number of single immutable bindings.
 fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
     let ast::Expr::PathExpr(path) = operand else {
         return false;
@@ -6436,6 +6438,35 @@ fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
     else {
         return false;
     };
+    let mut seen = std::collections::BTreeSet::new();
+    name_bound_always_fails(&name, function, &mut seen)
+}
+
+/// Whether `name` is bound once, immutably, to an always-failing value or to
+/// another name that is (see [`bound_always_fails`]). A name bound twice, a
+/// mutable or `ref` binding, a `let else` or an alias cycle is not read. Nor
+/// is a name reached through an alias when a `const` / `static` item shares it:
+/// the pattern count does not see items, so an inner one could be the binding
+/// the alias actually reads.
+fn name_bound_always_fails(
+    name: &str,
+    function: &ast::Fn,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    let through_alias = !seen.is_empty();
+    if !seen.insert(name.to_string()) {
+        return false;
+    }
+    let item_competes = through_alias
+        && function.syntax().descendants().any(|node| {
+            ast::Const::cast(node.clone())
+                .is_some_and(|item| item.name().is_some_and(|bound| bound.text() == name))
+                || ast::Static::cast(node)
+                    .is_some_and(|item| item.name().is_some_and(|bound| bound.text() == name))
+        });
+    if item_competes {
+        return false;
+    }
     let patterns = function
         .syntax()
         .descendants()
@@ -6453,10 +6484,34 @@ fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
                         if pat.mut_token().is_none()
                             && pat.ref_token().is_none()
                             && pat.name().is_some_and(|bound| bound.text() == name))
-                    && binding
-                        .initializer()
-                        .is_some_and(|initializer| always_fails(&initializer))
+                    && binding.initializer().is_some_and(|initializer| {
+                        initializer_always_fails(&initializer, function, seen)
+                    })
             })
+}
+
+/// Whether a `let` initializer is an always-failing value or an alias of a
+/// name bound to one (see [`name_bound_always_fails`]).
+fn initializer_always_fails(
+    initializer: &ast::Expr,
+    function: &ast::Fn,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    if always_fails(initializer) {
+        return true;
+    }
+    match initializer {
+        ast::Expr::ParenExpr(inner) => inner
+            .expr()
+            .is_some_and(|inner| initializer_always_fails(&inner, function, seen)),
+        ast::Expr::PathExpr(path) => path
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment()?.name_ref())
+            .map(|name| name.text().to_string())
+            .is_some_and(|name| name_bound_always_fails(&name, function, seen)),
+        _ => false,
+    }
 }
 
 /// `true`, however many parentheses wrap it (`while (true) {}`).

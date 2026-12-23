@@ -2049,7 +2049,13 @@ its own name (`{ name }` or `{ name: name }`) or a distinct, static key
 (`{ publicKey: name }`, #17493). Only the exported key names a member call
 on the default import. The object may also be a file-local `const` used
 by `export default`, or the single object literal passed to
-`Object.assign` on a local function. The resulting callable and target may be called directly. An ambiguous
+`Object.assign` on a local function. The assign target may be declared as
+`export function` (#17493): that export exposes the function itself, and
+every other use of its name in the module still counts against the
+exclusive references; a specifier or variable export of the target name
+withholds the relation, as the sindresorhus/is shape
+(`const is = Object.assign(detect, { ... }); export default is`, with the
+target an exported function declaration) otherwise reads no path. The resulting callable and target may be called directly. An ambiguous
 target, rebound or escaped object, shadowed `Object`, or special function
 property withholds the relation. A spread, computed key, method, getter,
 explicit `__proto__` initializer or duplicate key leaves every owner unmarked, as does a
@@ -2236,6 +2242,20 @@ the other placement (`Class.total = ...` beside an instance method,
 an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
+
+A CommonJS prototype method (`Ctor.prototype.m = function () {...}`,
+#17565) is owned only when its source file reaches prototypes as
+`Name.prototype.KEY` (#18227). The file's methods stay unowned, with the
+`member-assigned function` disclosure, when it uses a computed key on any
+prototype (`module.exports.prototype[k] = ...`), takes a prototype from the
+export object, `this`, a call result or an index
+(`exports.Ctor.prototype`, `require('./ctor').prototype`), reads any
+`.constructor` (`Ctor.prototype.constructor.prototype = {...}`), calls
+`getPrototypeOf`, deletes a prototype member, or names `prototype` outside a
+member position (`var { prototype } = Ctor`): each can replace the method
+without a second `Ctor.prototype.m =` write. A plain prototype read of
+another object (`Array.prototype.slice`, `EE.EventEmitter.prototype.on`, a
+second constructor's `Other.prototype.go = ...`) keeps the methods owned.
 
 Rule 29 also covers a prototype write of the class's own source file that is
 no top-level `Class.prototype.NAME = ...` statement (#19460): a call whose
@@ -5389,6 +5409,14 @@ keys); do not take the next number.
   positives and negatives, and the honesty-corpus fixture
   `typescript_guard_skipped_beside_test_constants` refuses promotion
   independently.
+- #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
+  first nonblank line of the test file leaves the set of observed inputs
+  unchanged. Without a semicolon, the next line of code must start with
+  `const ` or `import ` so it cannot continue the string expression.
+  Check the original file before removing imports or test bodies. Other
+  expressions and calls outside the tests keep the existing restrictions.
+  The CommonJS JSON.parse fixtures pair a valid input that skips the
+  changed catch arm with an invalid input that exercises it.
 - #17977: the #8569 reader, the rounding-mode reader and the boundary-input
   miss read CommonJS spellings like their ES-module twins. In the test file, an
   unindented one-line `const name = require('<literal>')` or
