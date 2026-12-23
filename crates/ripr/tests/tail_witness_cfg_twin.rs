@@ -218,7 +218,7 @@ mod tests {
     use super::*;
     #[test]
     fn pins_map_tail() {
-        assert_eq!(ready(Ok(1)), Ok(3));
+        assert_eq!(ready(Ok(3)), Ok(6));
     }
 }
 ";
@@ -287,13 +287,12 @@ fn path_tail_cfg_twin_is_not_credited() -> Result<(), String> {
 
 #[test]
 fn result_map_tail_plain_control_keeps_credit() -> Result<(), String> {
-    let production =
-        "pub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(|v| v + 2)\n}";
-    assert_credited(production, MAP_TESTS, 2, "map", "1", "2")
+    let production = "pub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(double)\n}\n\nfn double(v: u32) -> u32 {\n    v * 2\n}\n\nfn triple(v: u32) -> u32 {\n    v * 3\n}";
+    assert_credited(production, MAP_TESTS, 2, "map", "triple", "double")
 }
 
 #[test]
 fn result_map_tail_cfg_twin_is_not_credited() -> Result<(), String> {
-    let production = "#[cfg(not(test))]\npub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(|v| v + 2)\n}\n\n#[cfg(test)]\npub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(|v| v + 2)\n}";
-    assert_not_credited(production, MAP_TESTS, 3, "map", "1", "2")
+    let production = "#[cfg(not(test))]\npub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(double)\n}\n\n#[cfg(test)]\npub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(double)\n}\n\nfn double(v: u32) -> u32 {\n    v * 2\n}\n\nfn triple(v: u32) -> u32 {\n    v * 3\n}";
+    assert_not_credited(production, MAP_TESTS, 3, "map", "triple", "double")
 }
