@@ -297,19 +297,21 @@ fn exact_assertion_text_omits_synthetic_guarded_match_oracle() {
         &[],
     );
     let summary = finding.test_evidence_summary();
-    let guarded = summary
+    let guarded: Vec<_> = summary
         .related_tests
         .iter()
-        .find(|entry| entry.test_name == "guarded")
-        .expect("guarded test entry");
-    let verbatim = summary
+        .filter(|entry| entry.test_name == "guarded")
+        .collect();
+    let verbatim: Vec<_> = summary
         .related_tests
         .iter()
-        .find(|entry| entry.test_name == "verbatim")
-        .expect("verbatim test entry");
-    assert_eq!(guarded.exact_assertion_text, None);
+        .filter(|entry| entry.test_name == "verbatim")
+        .collect();
+    assert_eq!(guarded.len(), 1, "guarded test entry");
+    assert_eq!(verbatim.len(), 1, "verbatim test entry");
+    assert_eq!(guarded[0].exact_assertion_text, None);
     assert_eq!(
-        verbatim.exact_assertion_text.as_deref(),
+        verbatim[0].exact_assertion_text.as_deref(),
         Some("assert_eq!(result, 42)")
     );
 }
@@ -329,13 +331,9 @@ fn exact_assertion_text_omits_err_return_guard_template_even_for_exact_value_kin
         )],
         &[],
     );
-    let entry = finding
-        .test_evidence_summary()
-        .related_tests
-        .into_iter()
-        .next()
-        .expect("err guard test entry");
-    assert_eq!(entry.exact_assertion_text, None);
+    let entries = finding.test_evidence_summary().related_tests;
+    assert_eq!(entries.len(), 1, "err guard test entry");
+    assert_eq!(entries[0].exact_assertion_text, None);
 }
 
 #[test]
