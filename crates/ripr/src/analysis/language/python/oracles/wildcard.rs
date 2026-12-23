@@ -57,7 +57,8 @@ pub(super) fn is_wildcard_only(expr: &Expr, bindings: &WildcardBindings) -> bool
 /// mock module.
 ///
 /// Only a module-level `import` or `from ... import` of `unittest.mock`
-/// counts. A top-level `mock` is not read: it may be the backport or a
+/// counts, plus a module-level assignment aliasing one of those bindings or
+/// a wildcard-only display of them. A top-level `mock` is not read: it may be the backport or a
 /// project module of that name (`tests/mock.py` on pytest's rootdir path),
 /// and this scan cannot tell them apart, so it keeps the exact reading.
 /// The bound name counts only while it is bound once
@@ -104,6 +105,22 @@ pub(super) fn scan(text: &str) -> WildcardBindings {
                 }
             }
             _ => {}
+        }
+    }
+    // An assignment alias of a wildcard-only expression (`anything =
+    // mock.ANY`) binds the same wildcard under another name (#17967). Only a
+    // module-level single-name assignment counts; the stability filter below
+    // drops any name bound again or bound inside a function or class body.
+    for stmt in &module.body {
+        let Stmt::Assign(assign) = stmt else { continue };
+        let [target] = assign.targets.as_slice() else {
+            continue;
+        };
+        let rustpython_parser::ast::Expr::Name(name) = target else {
+            continue;
+        };
+        if is_wildcard_only(&assign.value, &bindings) {
+            bindings.names.push(name.id.to_string());
         }
     }
     let stable = |spelled: &String| {

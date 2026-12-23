@@ -100,6 +100,61 @@ fn any_reached_through_an_import_alias_is_a_weak_relational_check() {
     }
 }
 
+/// An assignment alias of the wildcard binds the same wildcard (#17967).
+#[test]
+fn any_reached_through_an_assignment_alias_is_a_weak_relational_check() {
+    for (header, body) in [
+        (
+            "from unittest import mock\nanything = mock.ANY\n",
+            "        assert f(2) == anything\n",
+        ),
+        (
+            "from unittest.mock import ANY\nanything = ANY\n",
+            "        assert f(2) == {\"size\": anything}\n",
+        ),
+        (
+            "from unittest import mock\nanything = [mock.ANY]\n",
+            "        assert f(2) == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = mock.ANY\nother = anything\n",
+            "        assert f(2) == other\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![WEAK], "{header}{body}");
+    }
+}
+
+/// An assignment alias counts only while it is a single module-level binding
+/// of a wildcard-only expression.
+#[test]
+fn an_assignment_alias_that_may_not_be_the_wildcard_stays_exact() {
+    for (header, body) in [
+        // A literal right-hand side pins a value.
+        (
+            "from unittest import mock\nanything = 6\n",
+            "        assert f(2) == anything\n",
+        ),
+        // Rebound after the alias.
+        (
+            "from unittest import mock\nanything = mock.ANY\nanything = 6\n",
+            "        assert f(2) == anything\n",
+        ),
+        // Bound again inside a function body.
+        (
+            "from unittest import mock\nanything = mock.ANY\n\n\ndef helper():\n    anything = 6\n    return anything\n",
+            "        assert f(2) == anything\n",
+        ),
+        // A non-wildcard attribute of the mock module.
+        (
+            "from unittest import mock\nanything = mock.MagicMock\n",
+            "        assert f(2) == anything\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![EXACT], "{header}{body}");
+    }
+}
+
 /// A name `ANY` that is not the mock wildcard is an ordinary value, and the
 /// test pins it (#18267 review rows 1 to 5).
 #[test]
