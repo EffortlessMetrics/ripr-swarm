@@ -163,6 +163,42 @@ fn a_bare_input_that_is_no_variant_of_the_scrutinee_is_not_read_as_one() -> Resu
     Ok(())
 }
 
+/// #20056: a test-side constant spelled as a raw identifier (`const r#Beta`,
+/// at the file root or in the test body) binds `Beta` too and shadows the
+/// glob-imported variant.
+/// The control spells `r#Beta` only as a struct field, which
+/// leaves the test's `Beta` the variant, so the changed arm stays `exposed`.
+#[test]
+fn a_raw_identifier_test_side_constant_is_not_read_as_the_variant() -> Result<(), String> {
+    for (prelude, body) in [
+        (
+            "#[allow(non_upper_case_globals)]\nconst r#Beta: Kind = Kind::Alpha;\n",
+            "assert_eq!(pick(Beta), 1);",
+        ),
+        (
+            "",
+            "#[allow(non_upper_case_globals)]\n    const r#Beta: Kind = Kind::Alpha;\n    assert_eq!(pick(Beta), 1);",
+        ),
+    ] {
+        let test = kind_test(prelude, body);
+        let classes = changed_arm_classes(KIND_LIB, KIND_DIFF, 9, &test)?;
+        if classes.iter().any(|class| class == "exposed") {
+            return Err(format!("pick(Beta) credited the changed arm:\n{test}"));
+        }
+    }
+    let control = kind_test(
+        "#[allow(non_snake_case)]\nstruct Holder {\n    r#Beta: u32,\n}\n",
+        "assert_eq!(pick(Beta), 7);",
+    );
+    let classes = changed_arm_classes(KIND_LIB, KIND_DIFF, 9, &control)?;
+    if !classes.iter().any(|class| class == "exposed") {
+        return Err(format!(
+            "a raw field name dropped the variant reading: {classes:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// Controls: a real variant input keeps its reading. `None` and a
 /// glob-imported `Beta` select the changed arm and stay `exposed`;
 /// `Some(0)` selects another arm and stays below it.
@@ -676,6 +712,291 @@ fn a_variant_imported_by_an_inline_parent_keeps_its_reading() -> Result<(), Stri
     )
 }
 
+/// One inline `outer` module text holding `import`, its own `Kind`/`pick`
+/// and a mounted `mod tests;`, as a crate-root body.
+fn inline_outer_root(import: &str) -> String {
+    format!(
+        "pub mod consts;\npub mod outer {{\n    {import}\n    pub enum Kind {{\n        Alpha,\n        Beta,\n    }}\n    pub fn pick(k: Kind) -> u32 {{\n        match k {{\n            Kind::Alpha => 1,\n            Kind::Beta => 7,\n        }}\n    }}\n    #[cfg(test)]\n    mod tests;\n}}\n"
+    )
+}
+
+/// The changed arm's classes when both `src/lib.rs` and `src/main.rs`
+/// declare the inline `outer` layout above (so both name
+/// `src/outer/tests.rs`), with the given import in each root's `outer`.
+fn duplicate_inline_parent_classes(
+    lib_import: &str,
+    main_import: &str,
+    expected: u32,
+) -> Result<Vec<String>, String> {
+    let lib = inline_outer_root(lib_import);
+    let at = lib
+        .lines()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lib.lines().count();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lib.lines().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    // The other root declares the same layout and a binding for the name,
+    // but no second `pick`: the changed owner lives only in the library.
+    let main_kind = if main_import.contains("Kind") {
+        "    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n"
+    } else {
+        ""
+    };
+    let main = format!(
+        "pub mod consts;\npub mod outer {{\n    {main_import}\n{main_kind}    #[cfg(test)]\n    mod tests;\n}}\nfn main() {{}}\n"
+    );
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[
+            ("src/consts.rs", consts),
+            ("src/main.rs", &main),
+            ("src/outer/tests.rs", &tests),
+        ],
+    )
+}
+
+/// #20074: the same inline layout under both the `lib.rs` and `main.rs`
+/// roots, with differing parent scopes, establishes no single parent.
+/// A parent-bound constant in the library root must not read `exposed`
+/// through the other root's layout, and a constant in the other root
+/// must not be credited against a variant test in the library either:
+/// ambiguous duplicate layouts do not credit the bare input as the
+/// variant. On the base both shapes read `exposed`.
+#[test]
+fn a_duplicate_lib_main_inline_layout_does_not_credit_the_variant() -> Result<(), String> {
+    assert_not_exposed(
+        "duplicate lib/main, library parent binds the constant",
+        &duplicate_inline_parent_classes("use crate::consts::Beta;", "use self::Kind::*;", 1)?,
+    )?;
+    assert_not_exposed(
+        "duplicate lib/main, other root binds the constant",
+        &duplicate_inline_parent_classes("use self::Kind::*;", "use crate::consts::Beta;", 7)?,
+    )
+}
+
+/// #20074 control: the same duplicate layout whose immediate parent
+/// scopes agree keeps that parent's reading, and a single-root layout
+/// keeps `exposed` for a variant input (the existing inline-parent
+/// variant test covers the single-root case too).
+#[test]
+fn an_agreeing_duplicate_lib_main_inline_layout_keeps_its_reading() -> Result<(), String> {
+    assert_exposed(
+        "agreeing duplicate lib/main, variant parent",
+        &duplicate_inline_parent_classes("use self::Kind::*;", "use self::Kind::*;", 7)?,
+    )?;
+    assert_not_exposed(
+        "agreeing duplicate lib/main, constant parent",
+        &duplicate_inline_parent_classes(
+            "use crate::consts::Beta;",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+/// #20074 review probe: duplicate roots whose immediate `outer` scopes
+/// agree but whose crate-root scopes differ. `outer` globs `super::*`, so
+/// the root scope is on the binding chain; only the binary root binds
+/// `Beta` there. No single parent chain is established, so the bare input
+/// must not be credited as the variant.
+#[test]
+fn a_duplicate_layout_with_differing_ancestor_scopes_does_not_credit() -> Result<(), String> {
+    let outer = "    use super::*;\n    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n";
+    let lib = format!(
+        "pub mod consts;\npub mod outer {{\n{outer}    pub fn pick(k: Kind) -> u32 {{\n        match k {{\n            Kind::Alpha => 1,\n            Kind::Beta => 7,\n        }}\n    }}\n    #[cfg(test)]\n    mod tests;\n}}\n"
+    );
+    let at = lib
+        .lines()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lib.lines().count();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lib.lines().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let main = format!(
+        "use crate::consts::Beta;\npub mod consts;\npub mod outer {{\n{outer}    #[cfg(test)]\n    mod tests;\n}}\nfn main() {{}}\n"
+    );
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[
+            ("src/consts.rs", consts),
+            ("src/main.rs", &main),
+            ("src/outer/tests.rs", tests),
+        ],
+    )?;
+    assert_not_exposed("duplicate layout, differing ancestor scopes", &classes)
+}
+
+/// #20074: an inline parent whose mounted declaration is spelled in a way
+/// the old text scan missed. `decl` replaces the `mod tests;` line inside
+/// `pub mod outer`, and the test file is written at `test_path`.
+fn inline_mounted_classes(
+    decl: &[&str],
+    test_path: &str,
+    import: &str,
+    expected: u32,
+) -> Result<Vec<String>, String> {
+    let mut lines: Vec<String> = vec![
+        "pub mod consts;".into(),
+        "pub mod outer {".into(),
+        format!("    {import}"),
+        "    pub enum Kind {".into(),
+        "        Alpha,".into(),
+        "        Beta,".into(),
+        "    }".into(),
+        "    pub fn pick(k: Kind) -> u32 {".into(),
+        "        match k {".into(),
+        "            Kind::Alpha => 1,".into(),
+        "            Kind::Beta => 7,".into(),
+        "        }".into(),
+        "    }".into(),
+        "    #[cfg(test)]".into(),
+    ];
+    lines.extend(decl.iter().map(|line| format!("    {line}")));
+    lines.push("}".into());
+    let lib = lines.join("\n") + "\n";
+    let at = lines
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lines.len();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lines.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[("src/consts.rs", consts), (test_path, &tests)],
+    )
+}
+
+#[test]
+fn a_doc_comment_mentioning_path_does_not_hide_an_inline_parent() -> Result<(), String> {
+    assert_not_exposed(
+        "doc-comment path mention",
+        &inline_mounted_classes(
+            &["/// Mounted via #[path = \"zz.rs\"] in docs.", "mod tests;"],
+            "src/outer/tests.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn a_path_remapped_inline_parent_is_found_by_its_declaration_name() -> Result<(), String> {
+    assert_not_exposed(
+        "path-remapped tests file",
+        &inline_mounted_classes(
+            &["#[path = \"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )?;
+    // Control: the same remap with a variant import keeps `exposed`.
+    assert_exposed(
+        "path-remapped variant control",
+        &inline_mounted_classes(
+            &["#[path = \"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use self::Kind::*;",
+            7,
+        )?,
+    )
+}
+
+#[test]
+fn a_raw_named_inline_parent_declaration_is_found() -> Result<(), String> {
+    assert_not_exposed(
+        "raw-named tests declaration",
+        &inline_mounted_classes(
+            &["mod r#tests;"],
+            "src/outer/tests.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn a_raw_string_path_inline_parent_is_found() -> Result<(), String> {
+    assert_not_exposed(
+        "raw-string path remap",
+        &inline_mounted_classes(
+            &["#[path = r\"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn an_other_name_path_decoy_does_not_hide_the_own_parent() -> Result<(), String> {
+    // The real mount is `mod tests;` inside `outer`; an unrelated
+    // `#[path]` declaration of another name whose literal would name the
+    // same file from the declaring file's parent must not make it
+    // ambiguous.
+    let lib = "pub mod consts;\npub mod outer {\n    use crate::consts::Beta;\n    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n    pub fn pick(k: Kind) -> u32 {\n        match k {\n            Kind::Alpha => 1,\n            Kind::Beta => 7,\n        }\n    }\n    #[cfg(test)]\n    mod tests;\n}\nmod other {\n    #[path = \"outer/tests.rs\"]\n    mod helper;\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n         match k {\n            Kind::Alpha => 1,\n-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n        }\n    }\n";
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[
+            ("src/consts.rs", consts),
+            ("src/outer/tests.rs", tests),
+            ("src/other/outer/tests.rs", "pub fn h() {}\n"),
+        ],
+    )?;
+    assert_not_exposed("other-name path decoy", &classes)
+}
+
 /// #20074: the inline parent lives in a binary crate root
 /// (`src/bin/tool.rs`). Rust resolves its inline modules from `src/bin/`,
 /// not from a `tool/` stem directory, so the mounted test file is
@@ -754,16 +1075,33 @@ fn a_variant_imported_by_a_bin_root_inline_parent_keeps_its_reading() -> Result<
     )
 }
 
-/// Two binary roots in the same `src/bin/` directory declare the same
-/// inline layout, so the layout search cannot tell which crate's `outer`
-/// the shared test file names: it stands down and the discriminating
-/// test keeps its reading.
+/// Two binary roots in the same `src/bin/` directory declare the same inline
+/// layout, so the search cannot tell which root's `outer` the shared test
+/// file names. As for `lib.rs` and `main.rs`, differing parent scopes do not
+/// credit the bare input as the variant, and agreeing ones keep the reading.
 #[test]
-fn a_second_bin_root_with_the_same_inline_layout_stands_down() -> Result<(), String> {
-    let decoy = "pub mod outer {\n    use crate::consts::Beta;\n    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n    pub fn pick(k: Kind) -> u32 {\n        match k {\n            Kind::Alpha => 1,\n            Kind::Beta => 7,\n        }\n    }\n    #[cfg(test)]\n    mod tests;\n}\nfn main() {}\n";
+fn a_second_bin_root_with_the_same_inline_layout_follows_the_duplicate_rule() -> Result<(), String>
+{
+    let other_root = |import: &str| {
+        format!(
+            "pub mod outer {{\n    {import}\n    pub enum Kind {{\n        Alpha,\n        Beta,\n    }}\n    #[cfg(test)]\n    mod tests;\n}}\npub mod consts;\nfn main() {{}}\n"
+        )
+    };
+    assert_not_exposed(
+        "second bin root, differing parent scopes",
+        &bin_inline_parent_classes(
+            "use self::Kind::*;",
+            7,
+            Some(&other_root("use crate::consts::Beta;")),
+        )?,
+    )?;
     assert_exposed(
-        "bin root decoy",
-        &bin_inline_parent_classes("use self::Kind::*;", 7, Some(decoy))?,
+        "second bin root, agreeing parent scopes",
+        &bin_inline_parent_classes(
+            "use self::Kind::*;",
+            7,
+            Some(&other_root("use self::Kind::*;")),
+        )?,
     )
 }
 

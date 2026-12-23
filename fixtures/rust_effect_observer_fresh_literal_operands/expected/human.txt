@@ -28,15 +28,15 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Bag::add:call_deletion:call_deletion:self.items.push_x
   Changed behavior: self.items.push(x)
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
   Next step: The related test `compares_formatted_fields_of_a_fresh_literal` already asserts an
     exact value; the gap is not the assertion shape. Check whether the value that test asserts
     depends on the changed call. If it does, the assertion may already notice this change, which
     ripr could not confirm from the source. If it does not, assert the effect the call produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    - reach yes: Related tests appear to reach add: compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal
+    - reach yes: Related tests appear to reach add: compares_a_fresh_literal_through_a_same_file_helper, compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fr…
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 11 more detail line(s) in --format human-full
+    - 15 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

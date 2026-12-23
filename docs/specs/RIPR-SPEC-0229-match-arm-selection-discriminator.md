@@ -562,7 +562,8 @@ implies but does not spell out:
   scrutinee's variants (a variant of the enum the owner's file declares for
   it, or `Some`/`None` and `Ok`/`Err` for an `Option`/`Result` scrutinee)
   and no `const` or `static` of that name sits in the test's file or the
-  owner's file, which would shadow a glob-imported variant. Otherwise the
+  owner's file, which would shadow a glob-imported variant (a raw
+  `const r#Zero` counts as `Zero`, #20056). Otherwise the
   input is not provable, so with `const Zero: Option<u32> = Some(0);` in the
   test file `reason(Zero)` neither rules out the `Some(_)` arm nor selects a
   later one. When the scrutinee's variants are not known (another enum the
@@ -586,12 +587,23 @@ implies but does not spell out:
   inline module's own items are read, not the declaring file's root. A
   declaration inside an inline module records no provenance edge; then the
   parent is established only when exactly one indexed inline declaration's
-  default (or `#[path]`) file layout names the test file. A declaring file
-  directly under `src/bin/` is a binary crate root, so its inline modules
-  resolve from `src/bin/` itself rather than from a directory named after
-  the file, exactly as `lib.rs` and `main.rs` roots do; the stem-directory
-  layout is still tried for the same file's module role, and two
-  declarations naming the same test file still establish no parent. `super::super::*`
+  default (or `#[path]`) file layout names the test file. That layout reads
+  the `#[path]` literal and the module name from the parsed declaration
+  (#20074): a doc comment mentioning `#[path = ".."]` is not a path
+  attribute, `#[path = "tz.rs"] mod tests;` names `tz.rs` under the name
+  `tests` (not the file stem), and `mod r#tests;` binds `tests`. A
+  declaration whose name matches the file is preferred; a declaration
+  of another name is read only when no own-name declaration names the
+  file, and its `#[path]` is not resolved against the declaring file's
+  parent. Raw-string `#[path]` literals (`r".."`, `r#".."#`) read their
+  inner text. A declaring file directly under `src/bin/` is a binary crate
+  root, so its inline modules resolve from `src/bin/` itself rather than from
+  a directory named after the file, exactly as `lib.rs` and `main.rs` roots
+  do; the stem-directory layout is still tried for the same file's module
+  role. The same layout declared under more than one crate root (`lib.rs`,
+  `main.rs` or a `src/bin/` root) establishes a single parent only when every root's parent scope chain binds the
+  same names; differing scopes anywhere in the chain are ambiguous, and a
+  bare input is not read as the variant through them (#20074). `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
   that itself globs `super::*` is read up the chain (at most four modules).
   When the parent is not established, the earlier reading stands. A known variant name is then not

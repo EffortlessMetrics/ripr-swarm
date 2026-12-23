@@ -942,7 +942,7 @@ impl ArmSelector {
         });
         self.resolve_uncased_variants(declared);
         let mut imports = std::collections::BTreeMap::new();
-        let mut parent_cache = std::collections::BTreeMap::new();
+        let mut parent_cache = ParentCache::default();
         for file in test_files {
             if file != self.owner_file
                 && let Some(field) = &mut self.field_selector
@@ -2341,11 +2341,13 @@ pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
     may_rebind || parent_glob_may_rebind(source)
 }
 
-/// Whether the file declares a `const`/`static` item named `name`.
+/// Whether the file declares a `const`/`static` item named `name`, spelled
+/// plainly or as a raw identifier (`const r#Beta`, #20056).
 fn declares_constant(source: &str, name: &str) -> bool {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, name).into_iter().any(|offset| {
-        let before = masked[..offset].trim_end();
+        let before = &masked[..offset];
+        let before = before.strip_suffix("r#").unwrap_or(before).trim_end();
         let before = before.strip_suffix("mut").map_or(before, str::trim_end);
         before.ends_with("const") || before.ends_with("static")
     })
@@ -3117,6 +3119,32 @@ struct MountedModule {
     ancestors: Vec<ParentModule>,
 }
 
+/// Per-selector parent facts: the parent found for each mounted file, and
+/// each declaring file's root module and `mod name;` items, parsed once
+/// however many test files it mounts (#20074).
+#[derive(Default)]
+struct ParentCache {
+    parents: std::collections::BTreeMap<
+        std::path::PathBuf,
+        Option<(std::path::PathBuf, Vec<ParentModule>)>,
+    >,
+    declarations: std::collections::BTreeMap<std::path::PathBuf, FileDeclarations>,
+}
+
+/// A declaring file's root module and `mod name;` items; `None` inside when
+/// the file does not parse cleanly.
+type FileDeclarations = std::rc::Rc<Option<(ParentModule, Vec<parent_scope::MountedDeclaration>)>>;
+
+impl ParentCache {
+    fn declarations(&mut self, path: &std::path::Path, source: &str) -> FileDeclarations {
+        std::rc::Rc::clone(
+            self.declarations
+                .entry(path.to_path_buf())
+                .or_insert_with(|| std::rc::Rc::new(ParentModule::file_declarations(source))),
+        )
+    }
+}
+
 fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
     let mut normalized = std::path::PathBuf::new();
     for component in path.components() {
@@ -3138,12 +3166,9 @@ fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
 fn mounted_parent_by_search(
     index: &crate::analysis::rust_index::RustIndex,
     file: &std::path::Path,
-    cache: &mut std::collections::BTreeMap<
-        std::path::PathBuf,
-        Option<(std::path::PathBuf, Vec<ParentModule>)>,
-    >,
+    cache: &mut ParentCache,
 ) -> Option<MountedModule> {
-    if let Some(cached) = cache.get(file) {
+    if let Some(cached) = cache.parents.get(file) {
         let (parent_file, mut scopes) = cached.clone()?;
         if scopes.is_empty() {
             return None;
@@ -3155,20 +3180,35 @@ fn mounted_parent_by_search(
             ancestors: scopes,
         });
     }
-    let stem = file.file_stem()?.to_str()?;
-    let name = if stem == "mod" {
-        file.parent()?.file_name()?.to_str()?
-    } else {
-        stem
-    };
     let target = normalize_path(file);
-    let mut matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let own_name = {
+        let stem = file.file_stem().and_then(|stem| stem.to_str());
+        match stem {
+            Some("mod") => file
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str())
+                .map(str::to_string),
+            Some(stem) => Some(stem.to_string()),
+            None => None,
+        }
+    };
+    let mut own_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let mut other_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     for (candidate_path, facts) in index.files().iter() {
-        if candidate_path == file || !facts.source.contains(&format!("mod {name}")) {
+        // Cheap prefilter only: the declaration name comes from the parsed
+        // declaration below, not the test file's stem, so a
+        // `#[path = "tz.rs"] mod tests;` or `mod r#tests;` is not missed.
+        if candidate_path == file || !facts.source.contains("mod ") {
             continue;
         }
-        for declaration in ParentModule::mounted_declarations(&facts.source, name) {
-            if declaration.inline_names.is_empty() {
+        let declarations = cache.declarations(candidate_path, &facts.source);
+        let Some((_, declarations)) = declarations.as_ref() else {
+            continue;
+        };
+        for declaration in declarations {
+            let name = declaration.name.as_str();
+            if declaration.inline_names.is_empty() || !declaration.in_module_scope() {
                 continue;
             }
             let Some(base) = candidate_path.parent().map(std::path::Path::to_path_buf) else {
@@ -3184,8 +3224,8 @@ fn mounted_parent_by_search(
             // stem directory is kept as a second layout because the same
             // file can also be mounted as a module of another root; when
             // both layouts name different files each stands on its own,
-            // and when two declarations name the same file the caller's
-            // unique-match rule stands down.
+            // and when two declarations name the same file the
+            // duplicate-layout rule below decides.
             let is_bin_root = base.file_name().is_some_and(|dir| dir == "bin")
                 && base
                     .parent()
@@ -3205,11 +3245,15 @@ fn mounted_parent_by_search(
                     directory.push(inline);
                 }
             }
+            let is_own = own_name.as_deref() == Some(name);
             let mut children: Vec<std::path::PathBuf> = match &declaration.path_literal {
+                // A declaration of another name is only a fallback, and
+                // rustc does not resolve its `#[path]` against the
+                // declaring file's parent, so that location is not read.
                 Some(literal) => directories
                     .iter()
                     .map(|directory| normalize_path(&directory.join(literal)))
-                    .chain(std::iter::once(normalize_path(&base.join(literal))))
+                    .chain(is_own.then(|| normalize_path(&base.join(literal))))
                     .collect(),
                 None => directories
                     .iter()
@@ -3224,15 +3268,42 @@ fn mounted_parent_by_search(
             children.sort();
             children.dedup();
             if children.contains(&target) {
-                matches.push((candidate_path.clone(), declaration.scopes));
+                if is_own {
+                    own_matches.push((candidate_path.clone(), declaration.scopes()));
+                } else {
+                    other_matches.push((candidate_path.clone(), declaration.scopes()));
+                }
             }
         }
     }
-    let found = match matches.as_slice() {
-        [single] => Some(single.clone()),
-        _ => None,
+    // Own-name declarations win; another name is read only when no
+    // own-name declaration names this file, so an unrelated remap cannot
+    // make the real parent ambiguous.
+    let matches = if own_matches.is_empty() {
+        other_matches
+    } else {
+        own_matches
     };
-    cache.insert(file.to_path_buf(), found.clone());
+    // The same layout declared under more than one crate root (for
+    // example an inline `mod outer { mod tests; }` in both `lib.rs` and
+    // `main.rs`) names the same test file from each root. When every
+    // root's scope chain binds the same names, that chain is the parent
+    // whichever root compiled the test; when any scope in the chain
+    // differs (the immediate parent or an ancestor a `super` glob can
+    // climb to), no single parent is established and the layout must
+    // not credit a bare input as the variant (#20074).
+    let mut unique: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    for matched in matches {
+        if !unique.iter().any(|existing| existing.1 == matched.1) {
+            unique.push(matched);
+        }
+    }
+    let found = match unique.as_slice() {
+        [single] => Some(single.clone()),
+        [] => None,
+        [first, ..] => Some((first.0.clone(), vec![ParentModule::ambiguous_layout()])),
+    };
+    cache.parents.insert(file.to_path_buf(), found.clone());
     let (parent_file, mut scopes) = found?;
     if scopes.is_empty() {
         return None;
@@ -3248,10 +3319,7 @@ fn mounted_parent_by_search(
 fn mounted_parent_from_provenance(
     index: &crate::analysis::rust_index::RustIndex,
     file: &std::path::Path,
-    cache: &mut std::collections::BTreeMap<
-        std::path::PathBuf,
-        Option<(std::path::PathBuf, Vec<ParentModule>)>,
-    >,
+    cache: &mut ParentCache,
 ) -> Option<MountedModule> {
     use crate::analysis::facts::SourceRoleProvenanceEdgeKind;
     let provenance = &index.files().get(file)?.role_provenance;
@@ -3264,18 +3332,21 @@ fn mounted_parent_from_provenance(
         return None;
     }
     let edge = provenance.edges.last()?.clone();
-    let cached = cache
-        .entry(file.to_path_buf())
-        .or_insert_with(|| {
-            index.files().get(&edge.parent).and_then(|facts| {
-                ParentModule::declaring_scopes(&facts.source, &edge.declaration, edge.line)
-                    .or_else(|| {
-                        ParentModule::of_file_root(&facts.source).map(|module| vec![module])
-                    })
-                    .map(|scopes| (edge.parent.clone(), scopes))
-            })
-        })
-        .clone()?;
+    let cached = match cache.parents.get(file) {
+        Some(cached) => cached.clone(),
+        None => {
+            let found = index.files().get(&edge.parent).and_then(|facts| {
+                let declarations = cache.declarations(&edge.parent, &facts.source);
+                let (root, declarations) = declarations.as_ref().as_ref()?;
+                let scopes =
+                    ParentModule::declaring_scopes(declarations, &edge.declaration, edge.line)
+                        .unwrap_or_else(|| vec![root.clone()]);
+                Some((edge.parent.clone(), scopes))
+            });
+            cache.parents.insert(file.to_path_buf(), found.clone());
+            found
+        }
+    }?;
     let (parent_file, mut scopes) = cached;
     if scopes.is_empty() {
         return None;
@@ -3294,10 +3365,7 @@ fn mounted_parent_from_provenance(
 fn mounted_parent_of_file(
     index: &crate::analysis::rust_index::RustIndex,
     file: &std::path::Path,
-    cache: &mut std::collections::BTreeMap<
-        std::path::PathBuf,
-        Option<(std::path::PathBuf, Vec<ParentModule>)>,
-    >,
+    cache: &mut ParentCache,
 ) -> Option<MountedModule> {
     mounted_parent_from_provenance(index, file, cache)
         .or_else(|| mounted_parent_by_search(index, file, cache))
@@ -3306,10 +3374,7 @@ fn mounted_parent_of_file(
 fn mounted_parent_module(
     index: &crate::analysis::rust_index::RustIndex,
     current: &MountedModule,
-    cache: &mut std::collections::BTreeMap<
-        std::path::PathBuf,
-        Option<(std::path::PathBuf, Vec<ParentModule>)>,
-    >,
+    cache: &mut ParentCache,
 ) -> Option<MountedModule> {
     if let Some((module, rest)) = current.ancestors.split_first() {
         return Some(MountedModule {
@@ -3331,10 +3396,7 @@ fn mounted_modules(
     index: &crate::analysis::rust_index::RustIndex,
     file: &std::path::Path,
     depth: usize,
-    cache: &mut std::collections::BTreeMap<
-        std::path::PathBuf,
-        Option<(std::path::PathBuf, Vec<ParentModule>)>,
-    >,
+    cache: &mut ParentCache,
 ) -> Option<Vec<ParentModule>> {
     if depth == 0 {
         return None;
