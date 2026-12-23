@@ -113,6 +113,14 @@ fn a_parent_glob_brings_in_a_gated_sibling() -> Result<(), String> {
     };
     assert_eq!(find("use super::*;\nfn t() { row_tests::x(); }")?.len(), 1);
     assert_eq!(find("fn t() { row_tests::x(); }")?, Vec::<String>::new());
+    // A leading `::` names an external crate, and a name after `<T>::` a type's.
+    for body in [
+        "use super::*;\nfn t() { ::row_tests::x(); assert!(::row_tests::x()); }",
+        "use super::*;\nuse ::row_tests::x;",
+        "use super::*;\nfn t() { <Row>::row_tests::x(); }",
+    ] {
+        assert_eq!(find(body)?, Vec::<String>::new(), "{body}");
+    }
     assert_eq!(
         find("use super::*;\nmod row_tests { pub fn x() {} }\nfn t() { row_tests::x(); }")?,
         Vec::<String>::new()

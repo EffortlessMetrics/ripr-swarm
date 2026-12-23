@@ -105,8 +105,7 @@ pub(super) fn normalize(path: &str) -> String {
 /// yields its `#[path]` target or both default spellings; the caller keeps
 /// the ones that exist.
 pub(crate) fn declared_test_module_files(relative: &str, file: &SourceFile) -> Vec<Vec<String>> {
-    let directory = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let file_name = relative.rsplit('/').next().unwrap_or(relative);
+    let (directory, file_name) = relative.rsplit_once('/').unwrap_or(("", relative));
     let owns_directory = matches!(file_name, "mod.rs" | "lib.rs" | "main.rs");
     let child_dir = if owns_directory {
         directory.to_string()

@@ -91,8 +91,7 @@ fn is_segment(kind: SyntaxKind) -> bool {
 
 /// The modules and paths of the parsed file at `relative` (below `src`).
 pub(crate) fn file_uses(relative: &str, file: &SourceFile) -> FileUses {
-    let directory = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let file_name = relative.rsplit('/').next().unwrap_or(relative);
+    let (directory, file_name) = relative.rsplit_once('/').unwrap_or(("", relative));
     let child_dir = if matches!(file_name, "mod.rs" | "lib.rs" | "main.rs") {
         directory
     } else {
@@ -122,6 +121,8 @@ pub(crate) fn file_uses(relative: &str, file: &SourceFile) -> FileUses {
             uses.modules.push((inline, name, candidates));
         } else if let Some(item) = ast::Use::cast(node.clone())
             && let Some(tree) = item.use_tree()
+            // `use ::name::..` starts at an external crate.
+            && !tree.syntax().text().to_string().starts_with("::")
         {
             let inline = inline_path(&node);
             let mut paths = Vec::new();
@@ -171,6 +172,12 @@ fn collect_written_paths(file: &SourceFile, uses: &mut FileUses) {
         }
         if is_segment(kind) {
             if path.is_empty() {
+                // `::name::..` starts at an external crate, and a name after
+                // `Type::<T>::` or `<T>::` belongs to a type.
+                if separated {
+                    separated = false;
+                    continue;
+                }
                 let Some(parent) = token.parent() else {
                     continue;
                 };
