@@ -29,8 +29,8 @@ const SUITES: [&str; 6] = [
     "xdescribe",
     "ddescribe",
 ];
-const REGISTRATIONS: [&str; 10] = [
-    "test", "it", "specify", "fit", "xit", "xtest", "bench", "vi", "jest", "expect",
+const REGISTRATIONS: [&str; 9] = [
+    "test", "it", "specify", "fit", "xit", "xtest", "bench", "vi", "jest",
 ];
 
 /// Whether the assertion on file line `line` is a statement of the test
@@ -83,7 +83,8 @@ pub(super) fn only_renders_before(test: &TypeScriptTest, line: usize) -> bool {
 }
 
 /// Whether a hook, or a statement at module or suite scope, can run code
-/// that is not a known registration. Such code can write the page.
+/// that is not a known registration. Such code can write the page, as can a
+/// matcher `expect.extend(..)` defines.
 pub(crate) fn unknown_code_outside_tests(statements: &[Statement<'_>]) -> bool {
     statements.iter().any(|statement| {
         let expression = match statement {

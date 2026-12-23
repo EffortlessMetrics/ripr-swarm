@@ -2695,11 +2695,11 @@ vitest run that passes on the old source, the new source and a mutant of the cha
   built) or a declaration of a read, a render result or an uncalled function. An assignment, an
   unknown call, a function argument or any control flow withholds. So does the file when it names
   `document` outside an `expect(` line, runs an unknown call or statement at module, `describe` or
-  hook scope (hooks may only call `vi.`/`jest.`/`cleanup` or assign a mock or literal to a
+  hook scope (`expect.extend(..)` included; hooks may only call `vi.`/`jest.`/`cleanup` or assign a mock or literal to a
   variable), or mocks `react`, `react-dom` or a subpath.
 
 Limits: RIPR does not read the runner's setup files (`setupFiles`, `setupFilesAfterEnv`) or what an
-imported module does on load. One that writes the page or replaces `render` is not seen.
+imported module does on load (`import './h';`). One that writes the page or replaces `render` is not seen.
 
 A regex or function matcher, `{ exact: false }`, `queryBy*` (whose meaning depends on a negation the
 assertion record does not carry), `getAllBy*`, and a literal another arm renders keep their reading.

@@ -1030,6 +1030,10 @@ fn a_test_that_can_write_the_page_does_not_read_exposed() -> Result<(), String> 
         ),
         ("patch();", ExposureClass::WeaklyExposed),
         (
+            "expect.extend({ toBeOk: patch });",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
             "test(\"earlier\", () => { document.body.append('9' + '+'); });",
             ExposureClass::WeaklyExposed,
         ),
