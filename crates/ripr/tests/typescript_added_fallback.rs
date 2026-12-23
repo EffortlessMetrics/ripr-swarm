@@ -265,6 +265,36 @@ fn an_arrow_body_on_its_own_line_keeps_its_boundary() -> Result<(), String> {
     Ok(())
 }
 
+/// A method reaches itself through `this`, like a function through its name.
+#[test]
+fn a_method_calling_itself_through_this_is_recursion() -> Result<(), String> {
+    for (label, inner, names_missing) in [
+        ("method-recursion", "this.f(a - 2)", false),
+        ("other-method", "this.flat(a - 2)", true),
+    ] {
+        let owner = format!(
+            "export class Walk {{\n  flat(a: number): boolean {{\n    return a === 3;\n  }}\n  f(a: number): boolean {{\n    return a > 1 ? a < 3 || {inner} : false;\n  }}\n}}\n"
+        );
+        let old = format!("    return a >= 1 ? a < 3 || {inner} : false;");
+        let test = "import { expect, test } from 'vitest';\nimport { Walk } from '../src/lib';\ntest('walks', () => {\n  expect(new Walk().f(5)).toBe(true);\n});\n";
+        let found = owner_finding(
+            label,
+            &[("src/lib.ts", &owner), ("tests/lib.test.ts", test)],
+            "src/lib.ts",
+            (6, &old),
+            "f",
+        )?;
+        assert_eq!(found.class, "weakly_exposed", "{label}: {}", found.text);
+        assert_eq!(
+            found.text.contains("a == 1"),
+            names_missing,
+            "{label}: {}",
+            found.text
+        );
+    }
+    Ok(())
+}
+
 /// A property that shares the owner's name is not a recursive call, so the
 /// boundary input is still named.
 #[test]

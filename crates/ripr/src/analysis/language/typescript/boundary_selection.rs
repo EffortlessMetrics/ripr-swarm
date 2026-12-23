@@ -654,8 +654,13 @@ pub(crate) fn typescript_changed_boundary_text<'a>(
 }
 
 /// Whether an owner's masked body uses the owner's own name as a value, called
-/// or passed on (`rows.map(f)`). A property key (`{ size: a }`) is not a use.
+/// or passed on (`rows.map(f)`), or as a method through `this.f`. A
+/// property key (`{ size: a }`) is not a use.
 pub(super) fn names_itself(body: &str, name: &str) -> bool {
+    let through_this = format!("this.{name}");
+    if !super::mock_payload_guard::identifier_offsets(body, &through_this).is_empty() {
+        return true;
+    }
     super::mock_payload_guard::identifier_offsets(body, name)
         .into_iter()
         .any(|at| {
