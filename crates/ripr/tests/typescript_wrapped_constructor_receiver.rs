@@ -107,6 +107,8 @@ fn a_construction_passed_through_a_wrapper_does_not_expose_the_owner() -> Result
     for (import, receiver) in [
         (NAMED, "store.add(new Owner())"),
         (NAMESPACE, "store.add(new owners.Owner())"),
+        // `Object.assign` returns its first argument, not the construction.
+        (NAMED, "Object.assign(new Other(), new Owner())"),
     ] {
         let finding = Workspace::new(import, receiver)?.finding()?;
         assert_ne!(
@@ -135,6 +137,9 @@ fn a_direct_construction_still_exposes_the_owner() -> Result<(), String> {
         (NAMESPACE, "new owners.Owner()"),
         // A chained method that returns the instance.
         (NAMED, "new Owner().ready()"),
+        (NAMED, "Object.assign(new Owner(), { n: 2 })"),
+        (NAMED, "<Owner>new Owner()"),
+        (NAMED, "/* fresh */ new Owner()"),
     ] {
         let finding = Workspace::new(import, receiver)?.finding()?;
         assert_eq!(

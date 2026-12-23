@@ -6011,11 +6011,13 @@ fn constructed_receiver_declaration(
 /// that call returns, which is no evidence of the class (#18620). A call
 /// chained on the construction (`new C().with(3)`) runs a method of `C`, which
 /// often returns the instance, so the name stays a possible receiver; a
-/// property read off it (`new C().child`) does not. Arguments continued on a
+/// property read off it (`new C().child`) does not. `Object.assign`, `freeze`
+/// and `seal` return their first argument, so that argument is judged in
+/// their place. Arguments continued on a
 /// later line are still the construction: the statement split only sees this
 /// line's text.
 fn initializer_is_direct_construction(initializer: &str, constructor_name: &str) -> bool {
-    top_level_alternatives(initializer)
+    top_level_alternatives(skip_leading_block_comments(initializer))
         .into_iter()
         .any(|arm| arm_is_direct_construction(arm, constructor_name))
 }
@@ -6064,9 +6066,31 @@ fn top_level_alternatives(text: &str) -> Vec<&str> {
     arms
 }
 
+/// `text` without leading whitespace and `/* .. */` comments.
+fn skip_leading_block_comments(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some((_, after)) = rest
+        .strip_prefix("/*")
+        .and_then(|comment| comment.split_once("*/"))
+    {
+        rest = after.trim_start();
+    }
+    rest
+}
+
+/// The text after `(` when `text` calls an `Object` method that returns its
+/// first argument itself.
+fn object_identity_call_arguments(text: &str) -> Option<&str> {
+    let member = text.strip_prefix("Object.")?;
+    ["assign", "freeze", "seal"]
+        .into_iter()
+        .find_map(|name| member.strip_prefix(name)?.trim_start().strip_prefix('('))
+}
+
 fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool {
-    let mut rest = initializer.trim_start();
+    let mut rest = initializer;
     loop {
+        rest = skip_leading_block_comments(rest);
         if let Some(inner) = rest.strip_prefix('(') {
             let inner = inner.trim_start();
             let (group, tail) = super::classifier::balanced_close_offset(inner)
@@ -6083,7 +6107,19 @@ fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool
             .strip_prefix("await")
             .filter(|inner| inner.starts_with(char::is_whitespace))
         {
-            rest = inner.trim_start();
+            rest = inner;
+        } else if let Some(inner) = skip_type_arguments(rest).filter(|_| rest.starts_with('<')) {
+            // An angle-bracket cast (`<C>new C()`).
+            rest = inner;
+        } else if let Some(inner) = object_identity_call_arguments(rest) {
+            let (arguments, tail) = super::classifier::balanced_close_offset(inner)
+                .map_or((inner, ""), |close| (&inner[..close], &inner[close + 1..]));
+            return tail_keeps_constructed_value(tail)
+                && split_top_level_arguments(arguments)
+                    .first()
+                    .is_some_and(|first| {
+                        initializer_is_direct_construction(first, constructor_name)
+                    });
         } else {
             break;
         }
