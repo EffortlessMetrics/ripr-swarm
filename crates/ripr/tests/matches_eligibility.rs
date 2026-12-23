@@ -29,7 +29,7 @@ struct Case {
     matches: [ExposureClass; 2],
     equality: [ExposureClass; 2],
 }
-use ExposureClass::{Exposed, ReachableUnrevealed, StaticUnknown, WeaklyExposed};
+use ExposureClass::{Exposed, ReachableUnrevealed, StaticUnknown};
 const CASES: &[Case] = &[
     Case {
         name: "ordinary",
