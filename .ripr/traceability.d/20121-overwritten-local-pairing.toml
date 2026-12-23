@@ -1,0 +1,10 @@
+# Registers the destructuring-assignment and replacing-method voids of a bound boundary name (#20121) under RIPR-SPEC-0186.
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/overwritten_local_boundary_pairing.rs::a_local_overwritten_before_the_assertion_does_not_pair",
+  "crates/ripr/tests/overwritten_local_boundary_pairing.rs::a_local_that_still_holds_the_owner_result_keeps_its_pairing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/boundary_pairing.rs",
+]

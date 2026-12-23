@@ -20,6 +20,8 @@ Linked issues:
 - #6482 (an assertion borrowed from a test-local check helper pairs through
   the helper's call)
 - #7004 (post-`let` mutation voids a bound boundary name)
+- #20121 (a destructuring assignment, or `clone_from` on a `let mut` local,
+  voids it too)
 - #7042 item 4 (newline-split reassignment still voids)
 - #7042 items 1–3 (assertion-position liveness, whole-body comment mask,
   nested-block scope for voiding)
@@ -225,6 +227,29 @@ assignment (`got += 1`), or `&mut` borrow (`&mut got`) voids the binding
 fail-closed, so a later exact assertion on the name does not pair (#7004).
 `let mut` alone does not void, and a mutation before the boundary `let`
 does not void the fresh binding. Re-`let` shadowing is unchanged.
+
+Two more writes void the binding (#20121). A destructuring assignment that
+names it does: the left side is a parenthesised or bracketed pattern of plain
+names and `_`, possibly nested (`(got, _) = (true, 0)`, `[got, _] = pair`). A
+`let` is a binding and not an assignment, and a left side with a call, an
+index, a field, a deref or a struct pattern is not read, since `table[got] =
+1` only reads the name. On a `let mut` binding, a statement that starts with
+`got.clone_from(..)` does too. Neither is read when its right side or argument
+mentions the binding (`(got, n) = (got.clone(), 1)`,
+`got.clone_from(&got.clone())`), since the value may be kept. Every other
+method call is read past, because most keep the value or derive from it
+(`got.sort()`, `got.pop()`, `got.validate()`) and without receiver resolution
+a wider reading costs discriminating tests their pairing. Both forms are read
+as the plain assignment is: by text, so a write to a same-named closure
+parameter, a write in code that never runs, and a write of a value that itself
+comes from the owner void the pairing as `got = ..` does. Another overwriting
+method (`got.clear()`, a test type's `got.reset()`), a field or index write,
+and a write that is not at the start of a statement or whose right side holds
+a brace are known limits. The two forms take the boundary mark off the
+binding and leave it in scope, so it keeps hiding an outer binding of the same
+name and later writes land where they would have: beside the earlier forms
+they can remove a pairing and never add one. As for the earlier forms, a write
+after the assertion does not void it.
 
 A name bound by the pattern of a `for` over a constant-row table (RIPR-SPEC-0197,
 #5328) is also a boundary input, one value per row: `for (amount, want) in

@@ -1683,6 +1683,7 @@ fn boundary_bound_locals(
     // (#7042 item 3).
     let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
     let masked_lines: Vec<&str> = masked.lines().collect();
+    let mutable = mutable_let_names(&masked);
     let mut last: Vec<(String, u32, bool, bool)> = Vec::new();
     let mut depth = 0u32;
     let mut pending = String::new();
@@ -1738,7 +1739,7 @@ fn boundary_bound_locals(
             let mut statements: Vec<&str> = pending.split(';').collect();
             let incomplete = statements.pop().unwrap_or("");
             for statement in statements {
-                void_mutated_bound_names(statement, depth, &mut last);
+                void_mutated_bound_names(statement, depth, &mut last, &mutable);
             }
             pending = incomplete.to_string();
         }
@@ -1755,7 +1756,7 @@ fn boundary_bound_locals(
         }
     }
     if !pending.trim().is_empty() {
-        void_mutated_bound_names(&pending, depth, &mut last);
+        void_mutated_bound_names(&pending, depth, &mut last, &mutable);
     }
     visible_boundary_bindings(&last, depth)
 }
@@ -1785,9 +1786,14 @@ fn visible_boundary_bindings(last: &[(String, u32, bool, bool)], depth: u32) -> 
 /// Void live bindings that this `;` statement reassigns or mutably borrows.
 /// The defining `let name = ...` line is an assignment of the boundary
 /// result, not a later mutation, so it is skipped for that name.
-fn void_mutated_bound_names(statement: &str, depth: u32, last: &mut [(String, u32, bool, bool)]) {
+fn void_mutated_bound_names(
+    statement: &str,
+    depth: u32,
+    last: &mut [(String, u32, bool, bool)],
+    mutable: &std::collections::BTreeSet<String>,
+) {
     let defining = statement.lines().find_map(let_binding_name);
-    let mut mutated = Vec::new();
+    let mut mutated: Vec<(String, bool)> = Vec::new();
     for (tracked, _, _, alive) in last.iter() {
         if !*alive {
             continue;
@@ -1795,13 +1801,19 @@ fn void_mutated_bound_names(statement: &str, depth: u32, last: &mut [(String, u3
         if defining.as_deref() == Some(tracked.as_str()) {
             continue;
         }
-        if segment_mutates_bound_name(statement, tracked)
-            && !mutated.iter().any(|seen| seen == tracked)
+        if mutated.iter().any(|(seen, _)| seen == tracked) {
+            continue;
+        }
+        if segment_mutates_bound_name(statement, tracked) {
+            mutated.push((tracked.clone(), false));
+        } else if place_pattern_assigns_bound_name(statement, tracked)
+            || (mutable.contains(tracked) && statement_replaces_through_method(statement, tracked))
         {
-            mutated.push(tracked.clone());
+            mutated.push((tracked.clone(), true));
         }
     }
-    for name in mutated {
+    for (name, keeps_scope) in mutated {
+        // The binding the write lands on: the deepest live one in scope.
         let Some(target_depth) = last
             .iter()
             .filter(|(tracked, bind_depth, _, alive)| {
@@ -1812,12 +1824,146 @@ fn void_mutated_bound_names(statement: &str, depth: u32, last: &mut [(String, u3
         else {
             continue;
         };
-        for (tracked, bind_depth, _, alive) in last.iter_mut() {
+        for (tracked, bind_depth, is_boundary, alive) in last.iter_mut() {
             if tracked == &name && *bind_depth == target_depth {
-                *alive = false;
+                if keeps_scope {
+                    // #20121: a destructuring assignment or `clone_from`
+                    // only takes the boundary mark away. The binding stays
+                    // live, so it hides what it hid and later writes land
+                    // where they would have: next to the earlier forms
+                    // these two can remove a pairing and never add one.
+                    *is_boundary = false;
+                } else {
+                    *alive = false;
+                }
             }
         }
     }
+}
+
+/// The names some `let mut name` of the masked body declares.
+fn mutable_let_names(masked: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut rest = masked;
+    while let Some(at) = find_ident_at(rest, "let") {
+        rest = &rest[at + 3..];
+        let after = rest.trim_start();
+        let Some(after_mut) = after.strip_prefix("mut") else {
+            continue;
+        };
+        if !after_mut.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let name: String = after_mut
+            .trim_start()
+            .chars()
+            .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '#')
+            .collect();
+        if !name.is_empty() {
+            names.insert(name.trim_start_matches("r#").to_string());
+        }
+    }
+    names
+}
+
+/// The part of a masked `;` segment that is the last statement it holds:
+/// what follows the last brace, so a block opener or an earlier block does
+/// not count as part of the statement.
+fn last_statement(segment: &str) -> &str {
+    segment
+        .rfind(['{', '}'])
+        .map_or(segment, |at| &segment[at + 1..])
+        .trim()
+}
+
+/// #20121: whether the masked `;` segment is a statement that starts with
+/// `name.clone_from(..)` whose argument does not mention `name`
+/// (`got.clone_from(&true)`). On a `let mut` local the call leaves a value
+/// that no longer depends on what the owner returned;
+/// `got.clone_from(&got.clone())` keeps it. Every other method call is read
+/// past, whatever it does: most keep the value or derive from it
+/// (`got.sort()`, `got.pop()`, `got.validate()`), and without receiver
+/// resolution a wider reading costs discriminating tests their pairing.
+fn statement_replaces_through_method(segment: &str, name: &str) -> bool {
+    let statement = last_statement(segment);
+    let Some(rest) = statement.strip_prefix(name) else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix('.') else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix("clone_from") else {
+        return false;
+    };
+    let argument = rest.trim_start();
+    argument.starts_with('(') && !contains_ident(argument, name)
+}
+
+/// #20121: whether the masked `;` segment is a destructuring assignment that
+/// writes `name`: its left side is a tuple or slice pattern, parenthesised or
+/// bracketed, whose elements are plain names or `_`, possibly nested, and
+/// `name` is one of them (`(got, _) = (true, 0)`, `[got, _] = pair`). A
+/// `let` is a binding, not an assignment. A left side with a call, an index,
+/// a field, a deref or a struct pattern is not read here: `table[got] = 1`
+/// and `(rows[got], n) = ..` only read the name. A right side that mentions
+/// `name` is not read either.
+fn place_pattern_assigns_bound_name(segment: &str, name: &str) -> bool {
+    let statement = last_statement(segment);
+    if find_ident_at(statement, "let") == Some(0) {
+        return false;
+    }
+    let bytes = statement.as_bytes();
+    let Some(equals) = (0..bytes.len()).find(|&at| {
+        bytes.get(at) == Some(&b'=')
+            && bytes
+                .get(at + 1)
+                .is_none_or(|next| !matches!(next, b'=' | b'>'))
+            && at
+                .checked_sub(1)
+                .and_then(|before| bytes.get(before))
+                .is_none_or(|before| {
+                    !matches!(
+                        before,
+                        b'=' | b'!'
+                            | b'<'
+                            | b'>'
+                            | b'+'
+                            | b'-'
+                            | b'*'
+                            | b'/'
+                            | b'%'
+                            | b'&'
+                            | b'|'
+                            | b'^'
+                    )
+                })
+    }) else {
+        return false;
+    };
+    let left = statement.get(..equals).unwrap_or("").trim();
+    if !(left.starts_with('(') || left.starts_with('[')) {
+        return false;
+    }
+    // Names, `_`, commas and the grouping brackets only, and no name sits
+    // directly before an opening bracket (a call or an index).
+    let mut previous_is_name = false;
+    for ch in left.chars() {
+        let is_name = ch.is_alphanumeric() || ch == '_';
+        if !(is_name || ch.is_whitespace() || matches!(ch, ',' | '(' | ')' | '[' | ']')) {
+            return false;
+        }
+        if matches!(ch, '(' | '[') && previous_is_name {
+            return false;
+        }
+        if !ch.is_whitespace() {
+            previous_is_name = is_name;
+        }
+    }
+    // A right side that mentions the name (`(got, n) = (got.clone(), 1)`,
+    // a swap) may keep the owner's value; it is read past, as the
+    // `clone_from` argument is.
+    let right = statement.get(equals + 1..).unwrap_or("");
+    contains_ident(left, name) && !contains_ident(right, name)
 }
 
 fn let_binding_name(line: &str) -> Option<String> {
