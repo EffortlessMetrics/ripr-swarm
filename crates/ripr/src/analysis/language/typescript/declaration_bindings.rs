@@ -165,6 +165,24 @@ impl DeclarationBindings {
         self.value(expression) == Some(Value::Root(root, false))
     }
 
+    /// Whether `expression` names an active test runner by scope alone. Unlike
+    /// [`Self::active`], a file that hands the runner around, patches it or
+    /// holds code this index cannot read still answers yes: that is reason to
+    /// disclose a registration, never to credit or to silence one.
+    pub(super) fn names_test_runner(&self, expression: &Expression<'_>) -> bool {
+        Alias::of(expression).is_some_and(|path| {
+            self.resolve(&path, 32)
+                == Some(Value::Root(tests_extract::TestDeclarationRoot::Test, false))
+        })
+    }
+
+    /// [`Self::names_test_runner`] through a binding of this file (an import
+    /// or an alias), not a global that merely has a runner's name.
+    pub(super) fn binds_test_runner(&self, expression: &Expression<'_>) -> bool {
+        Alias::of(expression).is_some_and(|path| self.binding_scope(&path.name, path.at).is_some())
+            && self.names_test_runner(expression)
+    }
+
     pub(super) fn skipped_describe(&self, expression: &Expression<'_>) -> bool {
         self.value(expression)
             == Some(Value::Root(

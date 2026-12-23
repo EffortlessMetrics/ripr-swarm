@@ -889,6 +889,7 @@ impl PersistedPartialExtraction {
             "test.for registration",
             "test/it call in loop/callback/nested body",
             "runner registration kind mismatch",
+            "test runner passed to a callback",
         ]
         .into_iter()
         .find(|known| *known == gap.shape)?;
