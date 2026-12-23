@@ -53,7 +53,8 @@ pub(crate) use perl::{
 pub(crate) use perl::{PERL_PRODUCER_FAILURE_REASON_PREFIX, PerlAdapter};
 #[cfg(feature = "lang-python")]
 pub(crate) use python::{
-    PythonAdapter, PythonFileFactStore, detect_python_test_framework, detect_python_test_frameworks,
+    PythonAdapter, PythonDoctestInputs, PythonFileFactStore, detect_python_test_framework,
+    detect_python_test_frameworks,
 };
 #[cfg(all(test, feature = "lang-python"))]
 pub(crate) use python::{
@@ -74,7 +75,8 @@ pub(crate) use rust::{
     DIFF_CHANGED_RUST_LINE_LIMIT_ENV, DIFF_SCOPE_OVERSIZED_PREFIX, GeneratedRustSources,
     RustAdapter, changed_let_binding, diff_changed_rust_line_limit, diff_limit_env,
     is_diff_scope_oversized, is_generated_rust_file_with_patterns, mask_rust_char_literals,
-    mask_rust_comments_and_strings, positive_limit_from_env, select_partial_diff_scope,
+    mask_rust_comments, mask_rust_comments_and_strings, positive_limit_from_env,
+    select_partial_diff_scope,
 };
 pub use rust::{
     OverLimitFile, PARTIAL_DIFF_LANGUAGE_TIER_VERSION, PARTIAL_DIFF_SELECTION_VERSION,
@@ -84,8 +86,8 @@ pub use rust::{
 pub(crate) use typescript::TypeScriptAdapter;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    TsPackageConfidence, detect_framework_for_root, is_test_file, resolve_package_discovery,
-    verify_command_for_discovery,
+    TsPackageConfidence, detect_framework_for_root, file_has_node_test_registration, is_test_file,
+    resolve_package_discovery, verify_command_for_test_file,
 };
 
 #[cfg(test)]

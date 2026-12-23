@@ -51,17 +51,25 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
         lines.push(format!(
             "**{count} changed-behavior {noun} where the tests may not notice a wrong result.**"
         ));
-        let place = format!(
-            "{}:{}",
-            text(&row["seam"]["file"]),
-            row["seam"]["line"].as_u64().unwrap_or(0)
-        );
-        let owner = text(&row["owner"]);
-        lines.push(format!(
-            "- First: {} in {}",
-            code_span(&place),
-            code_span(&owner)
-        ));
+        let (file, line) = crate::output::review_comments::digest::row_location(row);
+        let place = format!("{}:{line}", clean(&file));
+        match row["owner"].as_str() {
+            Some(owner) => lines.push(format!(
+                "- First: {} in {}",
+                code_span(&place),
+                code_span(&clean(owner))
+            )),
+            // A gap-ledger card names no owner; its missing check below
+            // says what changed (#17926).
+            None if crate::output::review_comments::digest::gap_ledger_report(report) => {
+                lines.push(format!("- First: {}", code_span(&place)));
+            }
+            None => lines.push(format!(
+                "- First: {} in {}",
+                code_span(&place),
+                code_span("unknown")
+            )),
+        }
         if let Some(missing) = row["missing_discriminator"].as_str() {
             lines.push(format!("- Missing check: {}", code_span(&clean(missing))));
         }
@@ -71,7 +79,9 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
             .filter(|command| command.starts_with("ripr agent repair "))
             .filter(|command| is_plain_command(command))
         {
-            lines.push(format!("- Next step: {}", code_span(command)));
+            // #17620: the public `ripr repair` spelling `ripr check` prints.
+            let command = crate::output::evidence_record::displayed_repair_start(command);
+            lines.push(format!("- Next step: {}", code_span(&command)));
         }
     }
     let notes = digest.notes();
@@ -82,6 +92,8 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
     if digest.preview_unlisted {
         lines.extend(preview_lines(check));
     }
+    // Unchanged-code context comes last: it is not about this change (#17806).
+    lines.extend(digest.context_note());
     lines
 }
 

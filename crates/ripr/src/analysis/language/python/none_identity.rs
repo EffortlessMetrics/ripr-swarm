@@ -201,6 +201,7 @@ pub(super) fn witnesses(
                 continue;
             };
             let row = CallRow {
+                expansion: None,
                 file: test.file.clone(),
                 line: assertion.line,
                 text: assertion.text.clone(),

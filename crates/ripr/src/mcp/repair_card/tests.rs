@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 /// Closed gap: the card says "nothing to do" only when the caller's typed
 /// `GapItem::is_closed_gap` holds; the pinned `policy_omitted` code never
 /// changes and every other case keeps the policy wording.
@@ -59,6 +60,7 @@ use crate::analysis::test_grip_evidence::{RelatedTestGrip, TestGripEvidence, Tes
 use crate::analysis_outcome::{AnalysisOutcome, AnalysisOutcomeCounts, AnalysisOutcomeKind};
 use crate::domain::{Confidence, ExposureClass, FindingCanonicalGap, OracleKind, OracleStrength};
 use crate::mcp::workspace::CODE_ITEM_NOT_FOUND;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -115,6 +117,7 @@ fn weakly_gripped_entry() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     }
@@ -196,6 +199,7 @@ fn session_with_completeness(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -203,6 +207,7 @@ fn session_with_completeness(
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -226,6 +231,7 @@ fn session_with_finding_and_binding(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -233,6 +239,7 @@ fn session_with_finding_and_binding(
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -521,6 +528,61 @@ fn stale_snapshot_and_in_flight_read_fail_closed() -> Result<(), String> {
     Ok(())
 }
 
+/// #19222: the repair card re-reads the files the snapshot captured, to prove
+/// the card still describes the checkout. A checkout can hold a FIFO at a
+/// source path, so the custody read must refuse it — the typed
+/// `stale_snapshot` refusal — instead of blocking the adapter on `open`
+/// forever.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_captured_source_is_refused_instead_of_blocking() -> Result<(), String> {
+    let root = temp_root()?;
+    std::fs::create_dir_all(root.join("src")).map_err(|error| format!("create root: {error}"))?;
+    let made = std::process::Command::new("mkfifo")
+        .arg(root.join("src/foo.rs"))
+        .status()
+        .map_err(|error| format!("mkfifo: {error}"))?;
+    assert!(made.success(), "mkfifo failed");
+    let mut consumed_sources = crate::analysis::consumed_source::ConsumedRustSources::default();
+    consumed_sources.record(Path::new("src/foo.rs"), Some(b"pub fn f() {}\n"));
+    let finding = super::super::gaps::test_finding()?;
+    let snapshot = Snapshot::from_output(
+        &output(std::slice::from_ref(&finding))?,
+        Some("root:sha256:a"),
+    )
+    .map_err(|failure| failure.detail)?;
+    let producers = SnapshotCardProducers {
+        config: RiprConfig::default(),
+        consumed_sources,
+        repository_head: "abc123".to_string(),
+        bindings: Default::default(),
+        candidate_seams: Default::default(),
+        completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
+    };
+    let item = GapItem::from_finding(&finding, Path::new("."))?;
+    // Run on a thread so a regression fails instead of hanging the suite.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe = root.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(super::verify_consumed_paths(
+            &probe,
+            &snapshot,
+            &item,
+            &producers,
+            &[PathBuf::from("src/foo.rs")],
+            "the repair card",
+        ));
+    });
+    let refusal = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .map_err(|error| format!("the custody read blocked on the FIFO: {error}"))?;
+    match refusal {
+        Err(failure) if failure.code == CODE_STALE_SNAPSHOT => Ok(()),
+        Ok(()) => Err("a FIFO at a captured source must refuse the card".to_string()),
+        Err(failure) => Err(format!("unexpected code: {}", failure.code)),
+    }
+}
+
 #[test]
 fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     let entry = weakly_gripped_entry();
@@ -581,6 +643,12 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     let guidance = document
         .get("finding_guidance")
         .ok_or_else(|| format!("a not-ready card must carry finding_guidance: {document}"))?;
+    // A not-ready card names no repair start: ripr_prepare_repair would refuse.
+    if document.get("repair_route").is_some() {
+        return Err(format!(
+            "a not-ready card must not name repair_route: {document}"
+        ));
+    }
     if guidance.pointer("/gap_route/tool").and_then(Value::as_str) != Some("ripr_get_gap") {
         return Err(format!("guidance must route to ripr_get_gap: {guidance}"));
     }
@@ -1152,6 +1220,7 @@ fn live_shaped_entry_at(byte_offset: usize) -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     }

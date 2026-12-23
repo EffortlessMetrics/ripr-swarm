@@ -489,31 +489,65 @@ struct WorktreeOriginCacheEntry {
 /// re-resolves).
 const WORKTREE_ORIGIN_CACHE_MAX_ENTRIES: usize = 32;
 
+/// Cache-slot key: the workspace root plus the configured base argument (the
+/// LSP may carry a session-configured base; `None` means default-base
+/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
+/// would lossily collapse them); the stored entry, not the key, carries the
+/// identity shas, so a stale entry can only be served after its shas verify.
 type WorktreeOriginCache =
     std::collections::HashMap<(PathBuf, Option<String>), WorktreeOriginCacheEntry>;
 
 static WORKTREE_ORIGIN_CACHE: std::sync::Mutex<Option<WorktreeOriginCache>> =
     std::sync::Mutex::new(None);
 
-/// Cache-slot key: the workspace root plus the configured base argument (the
-/// LSP may carry a session-configured base; `None` means default-base
-/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
-/// would lossily collapse them); the stored entry, not the key, carries the
-/// identity shas, so a stale entry can only be served after its shas verify.
+/// Verified serves, counted per cache slot (the workspace root plus the
+/// configured base argument). The count is attributed to the slot, not to the
+/// process: a serve on another root must not move the number a test reads for
+/// its own root, because the suite runs the loader from many threads at once
+/// (#19232).
 #[cfg(test)]
-pub(crate) static WORKTREE_ORIGIN_CACHE_HITS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+type WorktreeOriginCacheHit = (PathBuf, Option<String>);
+
+/// The verified serves recorded for each cache slot.
+#[cfg(test)]
+type WorktreeOriginCacheHits = Vec<(WorktreeOriginCacheHit, usize)>;
 
 #[cfg(test)]
-pub(crate) fn worktree_origin_cache_hits() -> usize {
-    WORKTREE_ORIGIN_CACHE_HITS.load(std::sync::atomic::Ordering::SeqCst)
+static WORKTREE_ORIGIN_CACHE_HITS: std::sync::Mutex<WorktreeOriginCacheHits> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The verified serves recorded for one cache slot.
+#[cfg(test)]
+pub(crate) fn worktree_origin_cache_hits(root: &Path, base: Option<&str>) -> usize {
+    let key = (root.to_path_buf(), base.map(str::to_string));
+    WORKTREE_ORIGIN_CACHE_HITS
+        .lock()
+        .ok()
+        .and_then(|hits| {
+            hits.iter()
+                .find(|(slot, _)| slot == &key)
+                .map(|(_, count)| *count)
+        })
+        .unwrap_or(0)
+}
+
+/// Record one verified serve for a cache slot.
+#[cfg(test)]
+fn record_worktree_origin_cache_hit(key: &WorktreeOriginCacheHit) {
+    if let Ok(mut hits) = WORKTREE_ORIGIN_CACHE_HITS.lock() {
+        match hits.iter().position(|(slot, _)| slot == key) {
+            Some(index) => hits[index].1 += 1,
+            None => hits.push((key.clone(), 1)),
+        }
+    }
 }
 
 #[cfg(test)]
 static WORKTREE_ORIGIN_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Serializes the origin-cache tests: the hit counter is process-global, so
-/// concurrent cache tests would race each other's deltas.
+/// Serializes the origin-cache tests against each other: they share the
+/// process-global cache, so one test's store must not land inside another's
+/// assertion window.
 #[cfg(test)]
 pub(crate) fn worktree_origin_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
     WORKTREE_ORIGIN_CACHE_TEST_LOCK
@@ -572,19 +606,32 @@ fn cached_worktree_origin(
             head_sha == entry.head_sha && base_sha == entry.base_sha
         }
         None => {
-            // Re-derive the default-base selection from fresh candidate
-            // existence + commits; hit only when the selection (name AND
-            // commit) and HEAD all match what the entry was captured under.
-            let (selected, selected_sha) = probe_default_base_selection(root, git_timeout)?;
-            let head_sha = probe_head_commit_sha(root, git_timeout)?;
-            selected == entry.effective_base
-                && selected_sha == entry.base_sha
-                && head_sha == entry.head_sha
+            // A broken ripr.toml is a miss: the full path reports it.
+            let configured = crate::config::configured_base_ref(root).ok()?;
+            if let Some(configured) = configured {
+                // #17771: a configured `analysis.base_ref` replaces the
+                // candidate search, so the entry is valid only when it was
+                // captured under that ref and both identities still match.
+                let (head_sha, base_sha) =
+                    probe_worktree_identity_shas(root, &configured, git_timeout)?;
+                configured == entry.effective_base
+                    && head_sha == entry.head_sha
+                    && base_sha == entry.base_sha
+            } else {
+                // Re-derive the default-base selection from fresh candidate
+                // existence + commits; hit only when the selection (name AND
+                // commit) and HEAD all match what the entry was captured under.
+                let (selected, selected_sha) = probe_default_base_selection(root, git_timeout)?;
+                let head_sha = probe_head_commit_sha(root, git_timeout)?;
+                selected == entry.effective_base
+                    && selected_sha == entry.base_sha
+                    && head_sha == entry.head_sha
+            }
         }
     };
     if verified {
         #[cfg(test)]
-        WORKTREE_ORIGIN_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        record_worktree_origin_cache_hit(&key);
         Some(entry)
     } else {
         None
@@ -1549,6 +1596,20 @@ fn resolve_default_base_typed(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Result<String, CoreError> {
+    // #17771: `[analysis] base_ref` is the persistent choice of the repository
+    // and outranks the automatic search. It never falls through to it: a
+    // configured ref that does not resolve is refused with the key named.
+    if let Some(configured) =
+        crate::config::configured_base_ref(root).map_err(CoreError::base_unresolvable)?
+    {
+        if default_base_ref_exists(root, &format!("{configured}^{{commit}}"), git_timeout)? {
+            return Ok(configured);
+        }
+        return Err(CoreError::base_unresolvable(
+            configured_base_unresolved_message(root, &configured),
+        ));
+    }
+
     // Only advance past a higher-priority ref after its probe answers. A
     // deadline cannot establish that a different comparison base is correct.
     if let Some(output) = default_base_probe(
@@ -1576,11 +1637,51 @@ fn resolve_default_base_typed(
     // not run because there was no base to diff against.
     Err(CoreError::base_unresolvable(format!(
         "could not resolve a default base (no origin/main, origin/master, or local main/master \
-         found).{} Pass `--base <ref>` to diff against a specific ref, or run \
-         `{}` for whole-repository exploration.",
+         found).{} Pass `--base <ref>` to diff against a specific ref, set `analysis.base_ref` under \
+         `[analysis]` in ripr.toml to keep one, or run `{}` for whole-repository exploration.",
         default_base_failure_context(root, git_timeout),
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
     )))
+}
+
+/// The refusal for a configured `analysis.base_ref` that names no commit
+/// here (#17771). Names the key and file, and gives literal next steps. The
+/// fetch command is offered only for a plain branch spelling, so the advice
+/// never carries shell metacharacters.
+fn configured_base_unresolved_message(root: &Path, configured: &str) -> String {
+    let git = base_advice::git_in_root_prefix(root);
+    let qualified = configured.strip_prefix("origin/");
+    let branch = qualified.unwrap_or(configured);
+    let plain = !branch.is_empty()
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+    // A plain `git fetch origin <b>` only writes FETCH_HEAD in a single-branch
+    // clone, so every advised fetch names its destination explicitly.
+    let fetch = if !plain {
+        String::new()
+    } else if qualified.is_some() {
+        format!(
+            "Run `{git}fetch origin refs/heads/{branch}:refs/remotes/origin/{branch}` to fetch it, or "
+        )
+    } else if branch.contains('/') {
+        // `upstream/main` or `refs/heads/x` is not a branch on `origin`;
+        // a guessed fetch would be wrong advice.
+        String::new()
+    } else {
+        format!(
+            "Run `{git}fetch origin refs/heads/{branch}:refs/heads/{branch}` to create a local \
+             `{branch}` branch, or set `analysis.base_ref = \"origin/{branch}\"` after \
+             `{git}fetch origin refs/heads/{branch}:refs/remotes/origin/{branch}`, or "
+        )
+    };
+    format!(
+        "could not resolve `analysis.base_ref = \"{}\"` from ripr.toml to a commit \
+         (the analysis did not run). {fetch}correct `analysis.base_ref` in ripr.toml to a ref \
+         this repository has (`git branch --all` lists them), or remove the key. Pass \
+         `--base <ref>` to override it for one run.",
+        crate::terminal_text::terminal_safe(configured.to_string())
+    )
 }
 
 /// The check-time default-base failure, for doctor: `Some(message)` when a
@@ -3149,6 +3250,73 @@ pub fn probe_working_tree_tracked_changes_within(
     }
 }
 
+/// Whether the tracked working tree under `root` holds exactly the content of
+/// one commit (#19023).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WorktreeCommitMatch {
+    /// Every tracked path under `root` has the commit's content.
+    Matches,
+    /// At least one tracked path differs: an uncommitted edit, staged or not,
+    /// or a checkout of some other commit.
+    Differs,
+    /// The comparison did not run or did not answer. Never read as a match.
+    Unverified(String),
+}
+
+/// Compare the tracked working tree under `root` with `commit`.
+///
+/// A command that takes its diff from commits but reads evidence from files
+/// on disk uses this to say when the two are not the same subject. One
+/// `git diff --quiet <commit> -- .` answers for both an uncommitted tracked
+/// edit and a checkout that is not at `commit`. Untracked files are not
+/// compared, as in [`working_tree_has_tracked_changes`]. `commit` must be a
+/// resolved object id; anything else is `Unverified` without spawning git, so
+/// an unresolved revision can never be read as an option or as a match.
+pub(crate) fn worktree_tracked_content_matches_commit(
+    root: &Path,
+    commit: &str,
+    deadline: Option<Duration>,
+) -> WorktreeCommitMatch {
+    let is_object_id =
+        matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !is_object_id {
+        return WorktreeCommitMatch::Unverified(format!("`{commit}` is not a resolved commit id"));
+    }
+    let result = crate::git::run_git_output_with_deadline(
+        root,
+        &[
+            "diff",
+            "--quiet",
+            "--no-ext-diff",
+            crate::git::SUBMODULE_POINTERS_ONLY,
+            commit,
+            "--",
+            ".",
+        ],
+        deadline.or(Some(WORKING_TREE_PROBE_DEADLINE)),
+    );
+    match result {
+        Ok(out) => match out.status.code() {
+            Some(0) => WorktreeCommitMatch::Matches,
+            // `--quiet` prints nothing for a real difference. Outside a
+            // repository git falls back to its no-index mode and also exits
+            // 1, with an error on stderr; that is not an answer.
+            Some(1) if out.stderr.iter().all(u8::is_ascii_whitespace) => {
+                WorktreeCommitMatch::Differs
+            }
+            _ => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let detail = stderr.lines().next().unwrap_or("unknown git error");
+                WorktreeCommitMatch::Unverified(format!(
+                    "git diff exited with {}: {detail}",
+                    out.status
+                ))
+            }
+        },
+        Err(err) => WorktreeCommitMatch::Unverified(format!("git could not be run: {err}")),
+    }
+}
+
 /// The stderr warning for a failed working-tree probe (#2074). Pure so the
 /// exact phrasings ("git could not be run", "git status exited with") are
 /// unit-testable without capturing stderr.
@@ -3347,13 +3515,40 @@ impl GitOperation {
     }
 }
 
+/// The interrupted Git operation and its finish/abort commands, shared by the
+/// doctor advisory and the human `Start here` block so both name one next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GitOperationStep {
+    pub(crate) name: &'static str,
+    pub(crate) finish: &'static str,
+    pub(crate) abort: &'static str,
+}
+
+/// The operation in progress with its finish/abort commands, or `None` when
+/// none is in progress (or Git did not answer).
+pub(crate) fn git_operation_step(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Option<GitOperationStep> {
+    let operation = git_operation_in_progress(root, git_timeout)?;
+    let (name, finish, abort) = operation.name_and_commands();
+    Some(GitOperationStep {
+        name,
+        finish,
+        abort,
+    })
+}
+
 /// Doctor's advisory for an interrupted Git operation, or `None` when none is
 /// in progress (or Git did not answer). It shares the marker probe with the
 /// check-time warning so the two surfaces cannot disagree, and states the next
 /// step once: finish or abort the operation, then rerun.
 pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
-    let operation = git_operation_in_progress(root, git_timeout)?;
-    let (name, finish, abort) = operation.name_and_commands();
+    let GitOperationStep {
+        name,
+        finish,
+        abort,
+    } = git_operation_step(root, git_timeout)?;
     Some(format!(
         "this repository is mid-{name}: while conflict markers remain, `ripr check` does not read \
          their regions as changes and exits 2 (analysis incomplete); \
