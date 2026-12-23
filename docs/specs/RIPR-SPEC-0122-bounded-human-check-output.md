@@ -996,7 +996,13 @@ completeness, with the shared repair-packet validator as the only authority:
   `infection_unknown`, `propagation_unknown`, for example a Bun-bridge
   visibility limit); otherwise add or strengthen a test by hand. The routing
   and manual-step parts are never truncated. The renderer only reads
-  readiness; it never decides it.
+  readiness; it never decides it. When the Next step of a TypeScript or JavaScript
+  `no_static_path` finding asks for inspection of existing test calls first,
+  the `no repair start offered` line under it names that same step (and a new
+  test only when none observes the change) instead of summarising it as adding
+  or strengthening a test. A `no_static_path` finding whose Next step names
+  another action, such as a method or module-initializer owner, keeps the
+  general line (#18347).
 - A preview finding with no projected actionability (for example Perl, whose
   production findings do not yet carry the projected actionability evidence)
   keeps the generic line directing the operator to complete the missing
