@@ -2070,7 +2070,7 @@
         },
         {
           "type": "expected_class",
-          "class": "propagation_unknown"
+          "class": "no_static_path"
         }
       ]
     },
@@ -2094,7 +2094,7 @@
         },
         {
           "type": "expected_class",
-          "class": "propagation_unknown"
+          "class": "no_static_path"
         }
       ]
     },
