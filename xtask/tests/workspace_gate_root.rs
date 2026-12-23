@@ -20,19 +20,69 @@ fn invoke(cwd: &Path, gate: &str) -> Result<std::process::Output, String> {
     })
 }
 
+const UNFORMATTED: &str = "pub fn gate_probe( ) { }\n";
+const UNSORTED: &str = "zeta\nalpha\n";
+
+fn assert_gates_refused(
+    root: &Path,
+    cwd: &Path,
+    expected: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for gate in [
+        "check-fast",
+        "ci-fast",
+        "precommit",
+        "shape",
+        "fix-pr",
+        "check-pr",
+        "ci-full",
+    ] {
+        let output = invoke(cwd, gate)?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(output.status.code(), Some(1), "{gate}: {stderr}");
+        assert!(stderr.contains(expected), "{gate}: {stderr}");
+        assert!(output.stdout.is_empty(), "{gate} emitted gate output");
+        assert!(
+            !stderr.lines().any(|line| line.starts_with("$ ")),
+            "{gate} started a gate command: {stderr}"
+        );
+        for dir in [cwd, root] {
+            for artifact in ["target/ripr/reports", "target/tmp/check-pr"] {
+                assert!(
+                    !dir.join(artifact).exists(),
+                    "{gate} created {artifact} in {dir:?}"
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(dir.join("policy/probe.txt"))?,
+                UNSORTED,
+                "{gate}"
+            );
+        }
+        for member in ["xtask", "crates/ripr"] {
+            assert_eq!(
+                fs::read_to_string(root.join(member).join("src/lib.rs"))?,
+                UNFORMATTED,
+                "{gate}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn public_gates_refuse_nested_calls_before_touching_the_workspace()
 -> Result<(), Box<dyn std::error::Error>> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let root = std::env::temp_dir().join(format!("ripr-gates-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(std::env::temp_dir())?;
     fs::create_dir(&root)?;
     let fixture = Fixture(root.canonicalize()?);
-    let root = &fixture.0;
+    let root = fixture.0.as_path();
     fs::write(
         root.join("Cargo.toml"),
         "[workspace]\nmembers = [\"crates/ripr\", \"xtask\"]\nresolver = \"2\"\n",
     )?;
-    let unformatted = "pub fn gate_probe( ) { }\n";
     for (dir, name) in [("crates/ripr", "ripr"), ("xtask", "xtask")] {
         let member = root.join(dir);
         fs::create_dir_all(member.join("src"))?;
@@ -40,63 +90,54 @@ fn public_gates_refuse_nested_calls_before_touching_the_workspace()
             member.join("Cargo.toml"),
             format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
         )?;
-        fs::write(member.join("src/lib.rs"), unformatted)?;
+        fs::write(member.join("src/lib.rs"), UNFORMATTED)?;
     }
-    fs::create_dir(root.join("docs"))?;
+    for subdir in ["", "xtask", "docs"] {
+        let dir = root.join(subdir);
+        fs::create_dir_all(dir.join("policy"))?;
+        fs::write(dir.join("policy/probe.txt"), UNSORTED)?;
+    }
     for subdir in ["xtask", "docs"] {
         let cwd = root.join(subdir);
-        let allowlist = cwd.join("policy/probe.txt");
-        fs::create_dir(cwd.join("policy"))?;
-        fs::write(&allowlist, "zeta\nalpha\n")?;
-        for gate in ["check-fast", "ci-fast", "precommit", "shape"] {
-            let output = invoke(&cwd, gate)?;
-            let stderr = String::from_utf8(output.stderr)?;
-            let expected = format!(
-                "run from the RIPR workspace root {} (current directory: {})",
-                root.display(),
-                cwd.display()
-            );
-            assert_eq!(output.status.code(), Some(1), "{gate}: {stderr}");
-            assert!(stderr.contains(&expected), "{gate}: {stderr}");
-            assert!(output.stdout.is_empty(), "{gate} emitted gate output");
-            assert!(
-                !stderr.lines().any(|line| line.starts_with("$ ")),
-                "{gate} started a gate command: {stderr}"
-            );
-            assert!(
-                !cwd.join("target/ripr/reports").exists(),
-                "{gate} wrote a report directory"
-            );
-            assert!(
-                !root.join("target/ripr/reports").exists(),
-                "{gate} wrote reports in another directory"
-            );
-            assert_eq!(
-                fs::read_to_string(root.join("xtask/src/lib.rs"))?,
-                unformatted
-            );
-            assert_eq!(fs::read_to_string(&allowlist)?, "zeta\nalpha\n");
-        }
+        let expected = format!(
+            "run from the RIPR workspace root {} (current directory: {})",
+            root.display(),
+            cwd.display()
+        );
+        assert_gates_refused(root, &cwd, &expected)?;
     }
 
-    // The same binary must accept this workspace's root and reach the real
-    // formatting gate. Its intentionally unformatted input keeps the run bounded.
-    let output = invoke(root, "ci-fast")?;
-    assert!(!output.status.success());
-    assert!(String::from_utf8(output.stdout)?.contains("gate_probe"));
-
     // A foreign Cargo workspace with the same directory layout is not RIPR.
+    let manifest = root.join("crates/ripr/Cargo.toml");
+    let original = fs::read(&manifest)?;
     fs::write(
-        root.join("crates/ripr/Cargo.toml"),
+        &manifest,
         "[package]\nname = \"other\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     )?;
-    let output = invoke(root, "shape")?;
+    assert_gates_refused(
+        root,
+        root,
+        "is not the RIPR workspace: missing workspace member ripr at crates/ripr/Cargo.toml",
+    )?;
+    fs::write(manifest, original)?;
+
+    // Each public route must still reach the formatter at a valid root. Stop
+    // before compilation or PR summary generation even outside a Git checkout.
+    for gate in ["ci-fast", "check-pr", "ci-full"] {
+        let output = invoke(root, gate)?;
+        assert_eq!(output.status.code(), Some(1), "{gate}");
+        assert!(
+            String::from_utf8(output.stdout)?.contains("gate_probe"),
+            "{gate}"
+        );
+    }
+    fs::write(
+        root.join("xtask/src/lib.rs"),
+        "pub fn invalid_gate_probe(\n",
+    )?;
+    let output = invoke(root, "fix-pr")?;
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8(output.stderr)?.contains("is not the RIPR workspace"));
-    assert_eq!(
-        fs::read_to_string(root.join("xtask/src/lib.rs"))?,
-        unformatted
-    );
+    assert!(String::from_utf8(output.stderr)?.contains("invalid_gate_probe"));
     Ok(())
 }
 
