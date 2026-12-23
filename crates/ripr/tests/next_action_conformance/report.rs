@@ -74,7 +74,7 @@ impl ConformanceReport {
             acceptable_positive_count: 0,
             rows: Vec::new(),
             limitations: vec![
-                "Slice 6: MCP and LSP projection parity, attempt-identity, terminal-idempotency, missing-artifact, and attempt wrong-root rows are in the denominator; editor rows remain follow-ups."
+                "Slice 7: MCP and LSP projection parity, attempt-identity, terminal-idempotency, missing-artifact, attempt wrong-root, and shell-rendering rows are in the denominator; editor rows remain follow-ups."
                     .to_string(),
                 "Slice 1: formal/property journey extension rows from #10745 are not in denominator yet."
                     .to_string(),

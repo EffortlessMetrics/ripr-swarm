@@ -2379,3 +2379,151 @@ pub fn mcp_projection_parity(fixture: &BoundaryFixture) -> RowReport {
         &root_arg,
     )
 }
+
+/// Slice 7, discriminator 7 (shell): a root carrying U+201C, which PowerShell
+/// reads as a double quote, has no honest PowerShell rendering of the printed
+/// inspect route. The human surface must print the typed unavailable
+/// disclosure after the route instead of a copyable PowerShell form, while
+/// the primary printed route itself still follows to the same finding.
+pub fn shell_powershell_unavailable(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "shell_powershell_unavailable",
+            "shell rendering (PowerShell unavailable)",
+            "ripr check (human)",
+            true,
+            true,
+            result,
+            reason,
+            "typed unavailable disclosure; primary form still follows",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    if !root_arg.contains('\u{201c}') {
+        return fail(
+            RowResult::InstrumentFailure,
+            "fixture root carries no U+201C, so the shell row would be vacuous",
+            "fixture root lacks the smart-quote trigger",
+            "",
+        );
+    }
+    let human = match run_ripr(&fixture.root, &["check", "--root", &root_arg, "--worktree"]) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    if !human.status.success() {
+        return fail(
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&human.stderr),
+            "human check refused",
+            "",
+        );
+    }
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
+    let Some(explain_at) = lines
+        .iter()
+        .position(|line| line.starts_with("ripr explain "))
+    else {
+        return fail(
+            RowResult::InstrumentFailure,
+            "human check printed no explain route on the boundary fixture",
+            "no explain route",
+            "",
+        );
+    };
+    let explain_line = lines[explain_at];
+    match lines.get(explain_at + 1) {
+        Some(line)
+            if *line
+                == "(PowerShell) PowerShell form unavailable for unsupported or compound commands" =>
+        {
+            // The typed limitation is present; keep going to prove the
+            // primary form is still followable.
+        }
+        Some(line) if line.starts_with("(PowerShell)") => {
+            return fail(
+                RowResult::UnavailableRendering,
+                "a copyable PowerShell form was emitted for a root PowerShell cannot quote",
+                "bogus PowerShell form emitted",
+                explain_line,
+            );
+        }
+        _ => {
+            return fail(
+                RowResult::UnavailableRendering,
+                "no typed PowerShell unavailable disclosure followed the printed route",
+                "silent shell rendering",
+                explain_line,
+            );
+        }
+    }
+    let check = match run_ripr(
+        &fixture.root,
+        &["check", "--root", &root_arg, "--worktree", "--json"],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "json spawn failed",
+                "",
+            );
+        }
+    };
+    let report = match parse_json_output(&check) {
+        Ok(value) => value,
+        Err(reason) => return fail(RowResult::InstrumentFailure, &reason, "invalid json", ""),
+    };
+    let finding_id = report["findings"]
+        .as_array()
+        .and_then(|findings| findings.first())
+        .and_then(|finding| finding["id"].as_str())
+        .unwrap_or_default();
+    if finding_id.is_empty() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "check produced no finding behind the printed route",
+            "no finding id",
+            explain_line,
+        );
+    }
+    let explained = match follow_printed_from_foreign(fixture, explain_line) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "follow failed",
+                explain_line,
+            );
+        }
+    };
+    if !explained.status.success()
+        || !String::from_utf8_lossy(&explained.stdout).contains(&format!("id: {finding_id}"))
+    {
+        return fail(
+            RowResult::WrongSubject,
+            "the primary printed route did not reopen the check finding",
+            "primary form broken",
+            explain_line,
+        );
+    }
+    row!(
+        "shell_powershell_unavailable",
+        "shell rendering (PowerShell unavailable)",
+        "ripr check (human)",
+        true,
+        true,
+        RowResult::HonestLimitation,
+        "PowerShell form typed unavailable for the smart-quote root; the primary printed route still reopened the finding",
+        "typed unavailable disclosure; primary form still follows",
+        "disclosure printed and primary route followed",
+        explain_line,
+        &root_arg,
+    )
+}

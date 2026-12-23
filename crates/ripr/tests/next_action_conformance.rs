@@ -16,7 +16,8 @@ use rows::{
     control_attempt_wrong_root, control_committed_vs_worktree, control_missing_artifact,
     control_wrong_root_decoy, doctor_recovery_action, lsp_projection_parity, mcp_projection_parity,
     pilot_delegated_action, repair_card_to_repair, ripr_continue_advance,
-    ripr_repair_active_attempt, ripr_status_continue, terminal_idempotency,
+    ripr_repair_active_attempt, ripr_status_continue, shell_powershell_unavailable,
+    terminal_idempotency,
 };
 
 #[test]
@@ -36,6 +37,8 @@ fn first_hour_next_action_conformance_matrix() -> Result<(), String> {
     let terminal_fixture = fixture::BoundaryFixture::new("matrix-terminal")?;
     let artifact_fixture = fixture::BoundaryFixture::new("matrix-artifact")?;
     let root_fixture = fixture::BoundaryFixture::new("matrix-root")?;
+    let shell_fixture =
+        fixture::BoundaryFixture::new("matrix-shell\u{201c}")?.with_worktree_gap()?;
 
     report.push_row(check_result_to_inspect(&check_fixture));
     report.push_row(cli_projection_parity(&check_fixture));
@@ -53,6 +56,7 @@ fn first_hour_next_action_conformance_matrix() -> Result<(), String> {
     report.push_row(control_missing_artifact(&artifact_fixture));
     report.push_row(lsp_projection_parity(&check_fixture));
     report.push_row(control_attempt_wrong_root(&root_fixture, &decoy_fixture));
+    report.push_row(shell_powershell_unavailable(&shell_fixture));
 
     if std::env::var_os("RIPR_NEXT_ACTION_CONFORMANCE_WRITE").is_some() {
         let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
