@@ -1435,7 +1435,6 @@ fn refusals() -> Vec<Case> {
 fn controls() -> Vec<Case> {
     const BOTH: &[&str] = &["predicate", "return_value"];
     const RETURN_VALUE: &[&str] = &["return_value"];
-    const PREDICATE: &[&str] = &["predicate"];
     vec![
         control(
             "for table",
