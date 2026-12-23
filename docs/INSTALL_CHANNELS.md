@@ -244,10 +244,10 @@ one codegen unit with `CARGO_PROFILE_RELEASE_*` environment variables, so
 prebuilt archives keep the fully optimized build. `cargo xtask first-run --install-published`
 times the source route and the scoreboard records it as
 `first_run.install_seconds`. The nightly `first-run-install.yml` workflow runs
-that walk and ingests it, but the metric has no committed baseline sample yet,
-so nothing fails on a slower install until one is committed from that
-workflow's report. `cargo xtask first-run --install-archive VERSION` times the
-prebuilt route (download, checksum, extract) and walks the extracted
+that walk on Linux x86-64 and ARM64, macOS ARM64 and Intel, and Windows, and
+ingests each platform's rows. Timing regressions compare only with a baseline
+from the same runner class. `cargo xtask first-run --install-archive VERSION`
+times the prebuilt route (download, checksum, extract) and walks the extracted
 executable; its sample is kept apart from the source-install metric.
 
 ### Slim single-language source build (opt-in)

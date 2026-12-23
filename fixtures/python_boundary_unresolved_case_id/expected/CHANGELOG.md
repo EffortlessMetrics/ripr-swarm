@@ -69,3 +69,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_boundary_unresolved_case_id (7)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_boundary_unresolved_case_id --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

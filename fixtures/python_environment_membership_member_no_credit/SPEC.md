@@ -20,8 +20,7 @@ Analyze the committed change in `diff.patch`.
 
 The finding is `weakly_exposed` with the missing discriminator
 `value.casefold() == "y"`: the membership subject is read from the
-environment, whose test settings are not read as inputs, so no test input is
-placed on the removed member.
+environment, and no related test spells the removed member.
 
 ```expected-classes
 probe:pkg_core.py:python_preview:4dda3472 -> weakly_exposed

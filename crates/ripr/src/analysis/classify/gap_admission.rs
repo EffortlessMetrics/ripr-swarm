@@ -70,11 +70,11 @@ pub(in crate::analysis) fn withhold_unsupported_gap(finding: &mut Finding) -> bo
 
 /// #11767: a TypeScript finding that says no test reaches the change rests on
 /// the workspace walk having read the tests. When discovery stopped at its
-/// a limit (the candidate-source cap or the total directory-entry backstop),
+/// limit (the candidate-source cap or the total directory-entry backstop),
 /// the missing test may be one the walk never reached, so the finding is
 /// withheld as `static_unknown` under a limit that names both bounds.
-/// Findings that have a related test, and findings another limit already
-/// withheld, are untouched. Returns `true` when rewritten.
+/// A separate limit on a changed expression remains in the evidence. It
+/// cannot establish that the incomplete walk found every test.
 #[cfg(feature = "lang-typescript")]
 pub(in crate::analysis) fn withhold_truncated_discovery_gap(
     finding: &mut Finding,
@@ -82,15 +82,35 @@ pub(in crate::analysis) fn withhold_truncated_discovery_gap(
     entry_backstop: usize,
     cap_env: &str,
 ) -> bool {
-    if finding.class != ExposureClass::NoStaticPath || finding.static_limit_kind.is_some() {
+    if finding.class != ExposureClass::NoStaticPath {
         return false;
     }
     let first_unresolved_edge = format!(
         "whether a test past the workspace discovery limits ({source_cap} TypeScript/JavaScript source files, {entry_backstop} directory entries) reaches the changed code"
     );
     let next_step = format!(
-        "Workspace discovery stopped at its limit of {source_cap} TypeScript/JavaScript source files or {entry_backstop} directory entries in total, so tests past it were never read and ripr cannot say no test reaches this change. Raise {cap_env} (and RIPR_TS_MAX_WORKSPACE_READ_BYTES if the run then reports a read budget), or run ripr from a narrower root, then check again."
+        "Workspace discovery stopped at its limit of {source_cap} TypeScript/JavaScript source files or {entry_backstop} directory entries in total, so a test outside the scanned portion could still reach this change. Raise {cap_env} (and RIPR_TS_MAX_WORKSPACE_READ_BYTES if the run then reports a read budget), or run ripr from a narrower root, then check again."
     );
+    finding.ripr.reach = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "TypeScript workspace discovery stopped before it finished looking for tests (limit of {source_cap} source files or {entry_backstop} directory entries)"
+        ),
+    );
+    finding.ripr.reveal.observe = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        "Tests beyond the workspace scan limit may observe this change.",
+    );
+    finding.ripr.reveal.discriminate = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        "Tests beyond the workspace scan limit may distinguish the changed behavior.",
+    );
+    finding
+        .confidence_basis
+        .retain(|reason| *reason != ConfidenceCap::NoRelatedTest);
     withhold_gap(
         finding,
         StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated,
@@ -353,6 +373,7 @@ fn test_asserts_captured_log(
             FunctionContainer::TraitImpl {
                 trait_path,
                 self_ty,
+                ..
             } if matches!(trait_path.as_str(), "log::Log" | "Log") => Some(self_ty.as_str()),
             _ => None,
         })
@@ -487,6 +508,7 @@ pub(in crate::analysis) fn assertion_confirms_captured_log_exact_membership(
             FunctionContainer::TraitImpl {
                 trait_path,
                 self_ty,
+                ..
             } if matches!(trait_path.as_str(), "log::Log" | "Log") => Some(self_ty.as_str()),
             _ => None,
         })
@@ -1167,6 +1189,74 @@ pub(in crate::analysis) fn should_panic_tests_deciding_changed_panic<'a>(
         .collect()
 }
 
+/// #17462: the labels of the directly-calling, assertion-free, non-ignored
+/// `#[should_panic(expected = "..")]` tests among `direct_related` whose
+/// expected text was in a panicking macro's message on the changed line
+/// (`before`, the old text) and is in no string literal of the owner now.
+/// Such a test passed on the old message and cannot pass on the new one, so
+/// "no assertion" is not established. An empty `expected` matches every
+/// message and is left out.
+fn should_panic_tests_expecting_removed_message<'a>(
+    owner: &crate::analysis::facts::FunctionFact,
+    before: &str,
+    direct_related: impl IntoIterator<Item = (&'a str, &'a std::path::Path, usize)>,
+    index: &RustIndex,
+) -> Vec<String> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(before);
+    let removed: Vec<String> = panic_macro_arguments(&masked, 0)
+        .into_iter()
+        .filter_map(|arguments| before.get(arguments))
+        .flat_map(string_literal_contents)
+        .collect();
+    if removed.is_empty() {
+        return Vec::new();
+    }
+    let current = string_literal_contents(&owner.body);
+    direct_related
+        .into_iter()
+        .filter(|(name, file, line)| {
+            index.tests().iter().any(|test| {
+                test.name == *name
+                    && test.file == *file
+                    && test.start_line == *line
+                    && test.assertions.is_empty()
+                    && !is_ignored(test)
+                    && expected_panic_text(test).is_some_and(|expected| {
+                        !expected.is_empty()
+                            && removed.iter().any(|old| old.contains(expected.as_str()))
+                            && !current.iter().any(|now| now.contains(expected.as_str()))
+                    })
+            })
+        })
+        .map(|(name, file, line)| {
+            format!(
+                "`{name}` ({}:{line})",
+                file.display().to_string().replace('\\', "/")
+            )
+        })
+        .collect()
+}
+
+/// The text of a test's one `#[should_panic(expected = "..")]` attribute,
+/// read as in [`expects_owner_panic`]; `None` for any other shape.
+fn expected_panic_text(test: &TestFact) -> Option<String> {
+    let mut found = test.attrs.iter().filter_map(|attr| {
+        let compact: String = attr.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let arguments = compact
+            .strip_prefix("#[should_panic(expected=")
+            .and_then(|rest| rest.strip_suffix(")]"))?;
+        if !(arguments.starts_with('"') && arguments.ends_with('"')) {
+            return None;
+        }
+        match string_literal_contents(attr).as_slice() {
+            [expected] => Some(expected.clone()),
+            _ => None,
+        }
+    });
+    let expected = found.next()?;
+    found.next().is_none().then_some(expected)
+}
+
 /// RIPR-SPEC-0240: a `#[should_panic]` test with no assertion still has an
 /// oracle, the panic outcome. When such a test calls the owner directly and
 /// the owner can panic at or after the changed line, a changed guard may
@@ -1200,10 +1290,38 @@ pub(in crate::analysis) fn withhold_should_panic_gap(
         .iter()
         .filter(|related| related.relation_reason == Some(RelationReason::DirectOwnerCall))
         .map(|related| (related.name.as_str(), related.file.as_path(), related.line));
-    let panicking =
-        should_panic_tests_deciding_changed_panic(owner, changed_line, direct_related, index);
+    let direct_related: Vec<_> = direct_related.collect();
+    let panicking = should_panic_tests_deciding_changed_panic(
+        owner,
+        changed_line,
+        direct_related.iter().copied(),
+        index,
+    );
     if panicking.is_empty() {
-        return false;
+        // #17462: the edit rewrote the message of a panic on the changed
+        // line, and a test expects text only the old message held.
+        let expecting = finding
+            .probe
+            .before
+            .as_deref()
+            .map_or_else(Vec::new, |before| {
+                should_panic_tests_expecting_removed_message(owner, before, direct_related, index)
+            });
+        if expecting.is_empty() {
+            return false;
+        }
+        let next_step = format!(
+            "{} expects a panic message that this change removes, so it fails if its input still reaches this panic. ripr does not resolve which panic a test hits, so it does not report a gap. Run that test to confirm the new message is intended, then update its `expected` text.",
+            expecting.join(", ")
+        );
+        withhold_gap(
+            finding,
+            PANIC_LIMIT,
+            PANIC_FIRST_UNRESOLVED_EDGE,
+            next_step,
+            &expecting,
+        );
+        return true;
     }
     let next_step = format!(
         "{} calls this code and passes only if something panics, and ripr does not resolve whether the panic comes from the changed code or from an earlier call, so it does not report a gap. Check that the test's input reaches the changed check and that no earlier call can panic first; add a test only if either fails.",

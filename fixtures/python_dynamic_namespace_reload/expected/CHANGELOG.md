@@ -246,3 +246,27 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_dynamic_namespace_reload (20)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_dynamic_namespace_reload --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — python_dynamic_namespace_reload (21)
+
+Reason:
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
+
+Command:
+`cargo xtask goldens bless python_dynamic_namespace_reload --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

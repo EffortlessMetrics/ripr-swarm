@@ -143,7 +143,7 @@
             }
           ],
           "receipt_command": "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id ff4b3df9455ac6ce --json --out target/ripr/reports/agent-receipt.json",
-          "recommended_repair": "Add or strengthen `assert_eq!(is_adult(/* boundary input where age >= 18 */), /* expected */)` for `18 (equality boundary)` in `tests/t.rs` as `is_adult_boundary_discriminator`.",
+          "recommended_repair": "Add or strengthen `assert_eq!(is_adult(/* boundary input where age >= 18 */), /* expected */)` for `18 (equality boundary)` in `tests/t.rs` as `is_adult_boundary_test`.",
           "related_test": {
             "file": "tests/t.rs",
             "line": 4,
@@ -257,7 +257,7 @@
           "reason": "related tests reach the seam but still miss a concrete discriminator",
           "recommended_test": {
             "file": "tests/t.rs",
-            "name": "is_adult_boundary_discriminator",
+            "name": "is_adult_boundary_test",
             "reason": "place the new targeted test next to the producer-owned related test"
           },
           "verify_command": null
@@ -336,7 +336,7 @@
       },
       "recommended_test": {
         "file": "tests/t.rs",
-        "name": "is_adult_boundary_discriminator",
+        "name": "is_adult_boundary_test",
         "reason": "place the new targeted test next to the producer-owned related test"
       },
       "related_existing_tests": [
@@ -359,7 +359,7 @@
       "suggested_assertions": [
         "assert_eq!(is_adult(/* boundary input where age >= 18 */), /* expected */)"
       ],
-      "suggested_test_command": "cargo test is_adult_boundary_discriminator",
+      "suggested_test_command": "cargo test is_adult_boundary_test",
       "suggested_test_command_status": "runnable_after_the_suggested_test_exists",
       "task": "write_targeted_test"
     }

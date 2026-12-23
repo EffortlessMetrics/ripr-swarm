@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2405,7 +2406,7 @@ fn nested_cargo_toml_walk_under_the_cap_is_name_ordered() -> Result<(), String> 
     let mut workspaces = Vec::new();
     let mut packages = Vec::new();
     if built.is_ok() {
-        collect_nested_cargo_tomls(&root, &mut workspaces, &mut packages);
+        collect_nested_cargo_tomls(&root, &mut workspaces, &mut packages, &mut Vec::new());
     }
     let _ = std::fs::remove_dir_all(&root);
     built?;
@@ -3078,7 +3079,7 @@ fn doctor_cargo_toml_check_skips_for_an_unusable_root() -> Result<(), String> {
     Ok(())
 }
 
-/// `DOCTOR_FAILED_LINE` claims every `!` line names the check and its
+/// `DOCTOR_FAILED_LINE` claims every problem is on a `!` line with its
 /// fix (#5104). State-only evidence used to falsify that sentence.
 fn fail_evidence_names_its_fix(evidence: &str) -> bool {
     const ACTIONABLE: &[&str] = &[
@@ -3819,8 +3820,15 @@ fn shallow_checkout_without_a_base_branch_is_advised() -> Result<(), String> {
     ];
     let mut failure = None;
     for (dir, args) in steps {
-        let ran = crate::git::run_git_output_with_deadline(dir, args, Some(FIXTURE_GIT_DEADLINE));
-        if !ran.is_ok_and(|output| output.status.success()) {
+        // The local `fetch` goes through the trusted fixture runner, which
+        // allows the `file` transport ripr's own git calls refuse (#17489).
+        let ran = if args.first() == Some(&"fetch") {
+            crate::testing::fixture_git::fixture_git_ok(dir, args).is_ok()
+        } else {
+            crate::git::run_git_output_with_deadline(dir, args, Some(FIXTURE_GIT_DEADLINE))
+                .is_ok_and(|output| output.status.success())
+        };
+        if !ran {
             failure = Some(format!("fixture git {args:?} failed"));
             break;
         }
@@ -3979,6 +3987,45 @@ fn doctor_tool_nonzero_exit_names_the_tool_error() {
         result.evidence,
         "rustc --version failed (exit status: 1): error: toolchain 1.81.0 is not installed"
     );
+}
+
+/// A Python probe that dies with a traceback is named by the traceback's
+/// last line (the exception), not its uninformative first line.
+#[cfg(unix)]
+#[test]
+fn doctor_tool_traceback_names_the_exception_line() {
+    let mut command = doctor_tool_command("sh");
+    command.args([
+        "-c",
+        "printf 'Traceback (most recent call last):\\n  File \"<string>\", line 1, in <module>\\nModuleNotFoundError: No module named %spytest%s\\n' \"'\" \"'\" >&2; exit 1",
+    ]);
+    let result =
+        doctor_tool_check_with_command("python -m pytest", command, DOCTOR_TOOL_TIMEOUT, None);
+    assert_eq!(result.status, DoctorStatus::Fail);
+    assert_eq!(
+        result.evidence,
+        "python -m pytest --version failed (exit status: 1): ModuleNotFoundError: No module named 'pytest'"
+    );
+}
+
+/// A missing pytest module reads as "not installed" with the command it
+/// blocks; any other failure keeps the producer evidence.
+#[test]
+fn pytest_probe_failure_names_a_missing_module_plainly() {
+    for evidence in [
+        "python -m pytest --version failed (exit status: 1): ModuleNotFoundError: No module named 'pytest'",
+        "python -m pytest --version failed (exit status: 1): /usr/bin/python3: No module named pytest",
+    ] {
+        let plain = pytest_probe_failure_evidence(evidence.to_string());
+        assert!(
+            plain.starts_with("pytest is not installed for PATH `python`"),
+            "{plain}"
+        );
+        assert!(plain.contains("python -m pytest"), "{plain}");
+        assert!(!plain.contains("--version failed"), "{plain}");
+    }
+    let other = "python -m pytest timed out after 5s".to_string();
+    assert_eq!(pytest_probe_failure_evidence(other.clone()), other);
 }
 
 #[test]
@@ -4519,4 +4566,12 @@ fn outside_work_tree_evidence_withholds_pilot_for_only_unanalyzed_source() {
     );
     let rust = outside_work_tree_evidence(root, false, false);
     assert!(rust.contains("ripr pilot --root"), "{rust}");
+}
+
+#[test]
+fn failed_line_constant_is_the_untimed_failed_line() {
+    assert_eq!(
+        format!("{}\n", super::doctor_failed_line("")),
+        DOCTOR_FAILED_LINE
+    );
 }

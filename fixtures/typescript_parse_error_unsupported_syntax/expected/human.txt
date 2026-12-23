@@ -13,7 +13,7 @@ Analysis outcome: limitations below (analysis incomplete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting
+  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`
   File: src/broken.ts:2
   Language: typescript
   Language status: preview
@@ -21,9 +21,9 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: const next = ;
-  Analyzer limit: Static limit `unsupported_syntax`: malformed TypeScript/JavaScript prevented
-    syntax-first owner, test, and probe extraction for `src/broken.ts`. Repair route: fix or isolate
-    the unsupported syntax before relying on repair guidance
+  Analyzer limit: syntax ripr does not model; malformed TypeScript/JavaScript prevented syntax-first
+    owner, test, and probe extraction for `src/broken.ts`. Repair route: fix or isolate the
+    unsupported syntax before relying on repair guidance
   Next step — TypeScript preview advisory: static limit `unsupported_syntax`; Repair route: fix or
     isolate the unsupported syntax before relying on repair guidance; no actionable repair packet is
     emitted

@@ -20,8 +20,8 @@ Analyze the committed change in `diff.patch`.
 
 The finding is `weakly_exposed` with the missing discriminator
 `response.status_code == 500`: the membership subject is an attribute of a
-parameter, whose value comes from the object a test builds, which is not read
-as an input, so no test input is placed on the removed member.
+parameter, the tests build that object from `Response(<status>)`, and no
+related test spells the removed member.
 
 ```expected-classes
 probe:app_cache.py:python_preview:faf3b5d9 -> weakly_exposed

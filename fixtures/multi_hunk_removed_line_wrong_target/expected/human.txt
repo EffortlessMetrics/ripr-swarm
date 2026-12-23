@@ -8,17 +8,14 @@ Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 6 changed line(s), 4 candidate line(s), 5 changed behavior(s) checked, 5 finding(s)
 
 Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
+  State: ripr found no Rust tests in the analyzed workspace
+  Safe next action: write a first Rust test for `one`
   File: ./src/lib.rs:2
   Static exposure: no path (severity: warning, confidence 0.35)
   Why no path: no related test was found that reaches this change
   Gap ID (for scripts): gap:rust:src/lib.rs:one:static_unknown:static_unknown:let_y=x+1
   Changed behavior: let y = x + 1;
-  Next step: ripr found no static test path to this change — this is not a coverage assessment. A
-    test may already exercise it through macros, helper-call chains, or integration tests that
-    ripr's static model does not yet trace. If none does, add a co-located test that reaches and
-    observes the changed behavior so an assertion can notice if it is wrong
+  Next step: Add a Rust test with an input that reaches the changed line and assert the result or effect you expect
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No static test path found for the changed owner (unreferenced in workspace)
@@ -45,7 +42,7 @@ Next: drill into the top finding:
 
 Hidden:
   4 finding(s) omitted: 3 lower-priority, 1 base-side evidence (not candidate edit targets).
-    - ./src/lib.rs:2 (no path, base-side); kind: unclear; reason: No relevant oracle was detected
+    - ./src/lib.rs (old line 2) (no path, base-side); kind: unclear; reason: No relevant oracle was detected
     - ./src/lib.rs:3 (no path, lower-priority candidate); kind: unclear; reason: No relevant oracle was detected
     - ./src/lib.rs:4 (no path, lower-priority candidate); kind: return_value; reason: No relevant oracle was detected
     - ./src/lib.rs:8 (no path, lower-priority candidate); kind: predicate; reason: No detected boundary input for the changed predicate

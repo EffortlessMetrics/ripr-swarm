@@ -21,6 +21,9 @@ tokio::task_local! {
     /// [`super::transport::BesideRunningRefresh`] mark. Unset outside
     /// `call_tool` (direct handler calls in tests), which reads as `false`.
     static BESIDE_RUNNING_REFRESH: bool;
+    /// The JSON-RPC id of the tool call being dispatched, which keys the
+    /// refresh attempt's cancellation (#18022). Unset outside `call_tool`.
+    static TOOL_CALL_REQUEST_ID: RequestId;
 }
 
 /// Application adapter only. The SDK owns RPC dispatch and lifecycle, except
@@ -41,13 +44,24 @@ pub(super) struct McpServer {
     /// returns. The transport reads it when it admits a repeated refresh
     /// (#15983); the session's own `in_flight` sits behind an async lock.
     attempt_running: Arc<AtomicBool>,
+    /// The running attempt's cancellation token (#18022). The transport
+    /// cancels it on `notifications/cancelled` for the refresh and on stdin
+    /// EOF, the same bounded path a termination signal takes.
+    attempt_cancel: super::transport::AttemptCancel,
 }
 
-/// Clears the transport-visible attempt flag on every exit of `refresh_tool`,
-/// unwind and dropped handler included.
-struct AttemptRunning(Arc<AtomicBool>);
+/// Clears the transport-visible attempt flag and cancellation token on every
+/// exit of `refresh_tool`, unwind and dropped handler included.
+struct AttemptRunning(
+    Arc<AtomicBool>,
+    super::transport::AttemptCancel,
+    Option<RequestId>,
+);
 impl Drop for AttemptRunning {
     fn drop(&mut self) {
+        if let Ok(mut state) = self.1.lock() {
+            state.clear(self.2.as_ref());
+        }
         self.0.store(false, Ordering::SeqCst);
     }
 }
@@ -63,7 +77,7 @@ impl McpServer {
         // discloses a language gate the analysis does not have.
         let profile = workspace::SessionProfile::resolve(analysis_root.as_deref());
         let session = workspace::WorkspaceSession {
-            workspace_failure: workspace::available_root(analysis_root.as_deref()).err(),
+            workspace_failure: workspace::available_root(analysis_root.as_deref(), &status).err(),
             ..Default::default()
         };
         let mut server = Self {
@@ -79,6 +93,7 @@ impl McpServer {
             status,
             session: Arc::new(Mutex::new(session)),
             attempt_running: Arc::new(AtomicBool::new(false)),
+            attempt_cancel: Default::default(),
         };
         // Domain JSON carries status/catalog data, not version-dependent SDK
         // result metadata. SDK constructors supply current result fields and
@@ -152,7 +167,7 @@ impl McpServer {
                 })),
             ));
         }
-        let root = match workspace::available_root(self.analysis_root.as_deref()) {
+        let root = match workspace::available_root(self.analysis_root.as_deref(), &self.status) {
             Ok(root) => root.to_path_buf(),
             Err(failure) => {
                 return self.typed_failure(failure, workspace::REFRESH_SCHEMA_VERSION);
@@ -160,6 +175,8 @@ impl McpServer {
         };
         let root_identity = self.root_identity.clone();
         let session = self.session.clone();
+        let attempt_token = workspace::new_attempt_token();
+        let request_id = TOOL_CALL_REQUEST_ID.try_with(Clone::clone).ok();
         {
             let mut session = session.lock().await;
             // A refresh the transport admitted beside a running one is
@@ -177,6 +194,14 @@ impl McpServer {
                 return self.typed_failure(failure, workspace::REFRESH_SCHEMA_VERSION);
             }
             session.in_flight = true;
+            // Published before the default-source probe so a cancellation
+            // that arrives during it still stops the attempt, and before the
+            // running flag so a transport that sees the flag finds the token.
+            // A cancel or EOF recorded for this request while it was
+            // admitted but not yet running applies here.
+            if let Ok(mut state) = self.attempt_cancel.lock() {
+                state.publish(request_id.clone(), attempt_token.clone());
+            }
             self.attempt_running.store(true, Ordering::SeqCst);
             session.desired_base = base.clone();
             // Expose a worktree source only once requested or selected. Clear
@@ -184,7 +209,11 @@ impl McpServer {
             session.desired_source = source.unwrap_or_default();
             session.desired_source_defaulted = source.is_none();
         }
-        let _attempt_running = AttemptRunning(self.attempt_running.clone());
+        let _attempt_running = AttemptRunning(
+            self.attempt_running.clone(),
+            self.attempt_cancel.clone(),
+            request_id,
+        );
         let mut attempt = workspace::InFlightAttempt::new(session.clone());
         // #13096: an omitted `source` takes `ripr check`'s default through the
         // one shared selection owner, so an agent that just edited a tracked
@@ -209,8 +238,15 @@ impl McpServer {
             self.analysis_root.as_deref(),
             protocol::REFRESH_TOOL_NAME,
         );
+        let request_base = base.clone();
         let worker = tokio::task::spawn_blocking(move || {
-            workspace::run_check(&root, root_identity.as_deref(), base.as_deref(), source)
+            workspace::run_check_cancellable(
+                &root,
+                root_identity.as_deref(),
+                base.as_deref(),
+                source,
+                Some(&attempt_token),
+            )
         });
         let outcome = match worker.await {
             Ok(outcome) => outcome,
@@ -227,12 +263,18 @@ impl McpServer {
             match outcome {
                 Ok(snapshot) => {
                     session.last_failure = None;
+                    session.last_failure_base = None;
+                    session.previous_good = session
+                        .last_good
+                        .as_deref()
+                        .map(workspace::SnapshotDigest::of);
                     session.last_good = Some(Arc::new(snapshot));
                 }
                 Err(failure) => {
                     // A failed attempt never replaces the last-known-good
                     // snapshot and never commits a partial one.
                     session.last_failure = Some(failure);
+                    session.last_failure_base = request_base;
                 }
             }
             (
@@ -370,7 +412,18 @@ impl McpServer {
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
         let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
-        match session.get_gap_with_recovery(&canonical_id, requested.as_deref()) {
+        let root = self.analysis_root.as_deref();
+        match session
+            .get_gap_with_recovery(&canonical_id, requested.as_deref())
+            .and_then(|read| {
+                session.require_item_sources_unchanged(
+                    root,
+                    &canonical_id,
+                    requested.as_deref(),
+                    "gap evidence",
+                )?;
+                Ok(read)
+            }) {
             Ok((document, recovery)) => self.bounded_tool_result(
                 document,
                 gaps::GAP_SCHEMA_VERSION,
@@ -391,8 +444,18 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let session = self.session.lock().await;
-        let result =
-            resource_id_document(canonical_id, |id| session.get_gap_with_recovery(id, None));
+        let root = self.analysis_root.as_deref();
+        // The drift check runs on the id the lookup resolved, after the
+        // percent-decoding ambiguity check, so it cannot mask an ambiguity.
+        let result = resource_id_document(canonical_id, |id| {
+            session
+                .get_gap_with_recovery(id, None)
+                .map(|read| (id.to_owned(), read))
+        })
+        .and_then(|(id, read)| {
+            session.require_item_sources_unchanged(root, &id, None, "gap evidence")?;
+            Ok(read)
+        });
         match result {
             Ok((document, recovery)) => {
                 self.resource_result(document, uri, &recovery, max_envelope_bytes)
@@ -410,7 +473,18 @@ impl McpServer {
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
         let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
-        match session.get_limitation(&canonical_id, requested.as_deref()) {
+        let root = self.analysis_root.as_deref();
+        match session
+            .get_limitation(&canonical_id, requested.as_deref())
+            .and_then(|document| {
+                session.require_item_sources_unchanged(
+                    root,
+                    &canonical_id,
+                    requested.as_deref(),
+                    "gap limitation",
+                )?;
+                Ok(document)
+            }) {
             Ok(document) => self.bounded_tool_result(
                 document,
                 gaps::LIMITATION_SCHEMA_VERSION,
@@ -430,7 +504,16 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let session = self.session.lock().await;
-        let result = resource_id_document(canonical_id, |id| session.get_limitation(id, None));
+        let root = self.analysis_root.as_deref();
+        let result = resource_id_document(canonical_id, |id| {
+            session
+                .get_limitation(id, None)
+                .map(|document| (id.to_owned(), document))
+        })
+        .and_then(|(id, document)| {
+            session.require_item_sources_unchanged(root, &id, None, "gap limitation")?;
+            Ok(document)
+        });
         match result {
             Ok(document) => self.resource_result(
                 document,
@@ -569,8 +652,24 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["attempt_id"])?;
-        let attempt_id = required_string_argument(&arguments, "attempt_id")?;
-        match self.repair_read_document(&attempt_id, false).await {
+        let attempt_wire = required_string_argument(&arguments, "attempt_id")?;
+        let attempt_id =
+            match crate::app::repair_attempt::RepairAttemptId::parse(attempt_wire.clone()) {
+                Ok(id) => id,
+                Err(_) => {
+                    return self.typed_failure(
+                        repair::unknown_attempt_identity(
+                            &attempt_wire,
+                            self.analysis_root.is_some(),
+                        ),
+                        repair::REPAIR_ATTEMPT_SCHEMA_VERSION,
+                    );
+                }
+            };
+        match self
+            .repair_read_document(repair::RepairDurableReadId::Attempt(attempt_id.as_str()))
+            .await
+        {
             Ok(document) => self.bounded_tool_result(
                 document,
                 repair::REPAIR_ATTEMPT_SCHEMA_VERSION,
@@ -588,8 +687,20 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["receipt_id"])?;
-        let receipt_id = required_string_argument(&arguments, "receipt_id")?;
-        match self.repair_read_document(&receipt_id, true).await {
+        let receipt_wire = required_string_argument(&arguments, "receipt_id")?;
+        let receipt_id = match crate::domain::ReceiptId::parse(&receipt_wire) {
+            Ok(id) => id,
+            Err(_) => {
+                return self.typed_failure(
+                    repair::unknown_attempt_identity(&receipt_wire, self.analysis_root.is_some()),
+                    repair::RECEIPT_STATUS_SCHEMA_VERSION,
+                );
+            }
+        };
+        match self
+            .repair_read_document(repair::RepairDurableReadId::Receipt(&receipt_id))
+            .await
+        {
             Ok(document) => self.bounded_tool_result(
                 document,
                 repair::RECEIPT_STATUS_SCHEMA_VERSION,
@@ -609,17 +720,16 @@ impl McpServer {
     /// flush; a queued refresh cannot enter while this read is outstanding.
     async fn repair_read_document(
         &self,
-        id: &str,
-        receipt: bool,
+        target: repair::RepairDurableReadId<'_>,
     ) -> Result<Value, workspace::AttemptFailure> {
         let root = self.analysis_root.clone();
         let root_identity = self.root_identity.clone();
-        let durable_id = id.to_string();
-        self.repair_read_document_with(id, receipt, move || {
+        let owned = repair::OwnedRepairDurableRead::from_read_id(target);
+        let worker_owned = owned.clone();
+        self.repair_read_document_with(owned, move || {
             repair_document_from_session(
                 &workspace::WorkspaceSession::default(),
-                &durable_id,
-                receipt,
+                worker_owned.as_read_id(),
                 root.as_deref(),
                 root_identity.as_deref(),
             )
@@ -629,21 +739,20 @@ impl McpServer {
 
     async fn repair_read_document_with(
         &self,
-        id: &str,
-        receipt: bool,
+        owned: repair::OwnedRepairDurableRead,
         durable_read: impl FnOnce() -> Result<Value, workspace::AttemptFailure> + Send + 'static,
     ) -> Result<Value, workspace::AttemptFailure> {
+        let key = owned.storage_key();
         {
             let session = self.session.lock().await;
             if session.in_flight
-                || session.repairs.contains_key(id)
-                || session.superseded_attempts.contains_key(id)
+                || session.repairs.contains_key(key)
+                || session.superseded_attempts.contains_key(key)
                 || self.analysis_root.is_none()
             {
                 return repair_document_from_session(
                     &session,
-                    id,
-                    receipt,
+                    owned.as_read_id(),
                     self.analysis_root.as_deref(),
                     self.root_identity.as_deref(),
                 );
@@ -1526,15 +1635,17 @@ fn typed<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, ErrorData> 
 
 fn repair_document_from_session(
     session: &workspace::WorkspaceSession,
-    id: &str,
-    receipt: bool,
+    target: repair::RepairDurableReadId<'_>,
     root: Option<&std::path::Path>,
     root_identity: Option<&str>,
 ) -> Result<Value, workspace::AttemptFailure> {
-    if receipt {
-        session.receipt_status_document(id, root, root_identity)
-    } else {
-        session.repair_attempt_document(id, root, root_identity)
+    match target {
+        repair::RepairDurableReadId::Receipt(receipt_id) => {
+            session.receipt_status_document(receipt_id, root, root_identity)
+        }
+        repair::RepairDurableReadId::Attempt(attempt_id) => {
+            session.repair_attempt_document(attempt_id, root, root_identity)
+        }
     }
 }
 
@@ -1694,7 +1805,10 @@ impl ServerHandler for McpServer {
         BESIDE_RUNNING_REFRESH
             .scope(
                 beside_running,
-                self.call_tool_contained(request, max_envelope_bytes),
+                TOOL_CALL_REQUEST_ID.scope(
+                    context.id.clone(),
+                    self.call_tool_contained(request, max_envelope_bytes),
+                ),
             )
             .await
     }
@@ -1711,6 +1825,29 @@ impl ServerHandler for McpServer {
             self.analysis_root.as_deref(),
             "resources/read",
         );
+        self.dispatch_resource_read(&request, max_envelope_bytes)
+            .await
+    }
+}
+
+impl McpServer {
+    #[cfg(test)]
+    pub(super) async fn read_resource_uri_for_test(
+        &self,
+        uri: &str,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.dispatch_resource_read(
+            &ReadResourceRequestParams::new(uri),
+            super::MAX_RESPONSE_BYTES,
+        )
+        .await
+    }
+
+    async fn dispatch_resource_read(
+        &self,
+        request: &ReadResourceRequestParams,
+        max_envelope_bytes: usize,
+    ) -> Result<ReadResourceResponse, ErrorData> {
         // The well-known status resource gets the same one-trailing-slash
         // tolerance the id routes normalize (#9895); the id parsers trim
         // their own captures, so `uri` is used only for this exact match.
@@ -1780,7 +1917,10 @@ impl ServerHandler for McpServer {
                 .await;
         }
         if let Some(attempt_id) = repair::repair_attempt_resource_id(&request.uri) {
-            return match self.repair_read_document(attempt_id, false).await {
+            return match self
+                .repair_read_document(repair::RepairDurableReadId::Attempt(attempt_id))
+                .await
+            {
                 Ok(document) => self.resource_result(
                     document,
                     &request.uri,
@@ -1790,8 +1930,24 @@ impl ServerHandler for McpServer {
                 Err(failure) => Err(resource_failure("repair-attempt", &failure, None)),
             };
         }
-        if let Some(receipt_id) = repair::receipt_resource_id(&request.uri) {
-            return match self.repair_read_document(receipt_id, true).await {
+        if let Some(receipt_wire) = repair::receipt_resource_wire(&request.uri) {
+            let receipt_id = match crate::domain::ReceiptId::parse(receipt_wire) {
+                Ok(id) => id,
+                Err(_) => {
+                    return Err(resource_failure(
+                        "receipt",
+                        &repair::unknown_attempt_identity(
+                            receipt_wire,
+                            self.analysis_root.is_some(),
+                        ),
+                        None,
+                    ));
+                }
+            };
+            return match self
+                .repair_read_document(repair::RepairDurableReadId::Receipt(&receipt_id))
+                .await
+            {
                 Ok(document) => self.resource_result(
                     document,
                     &request.uri,
@@ -1837,9 +1993,7 @@ impl ServerHandler for McpServer {
             })),
         ))
     }
-}
 
-impl McpServer {
     fn resource_result(
         &self,
         document: Value,
@@ -1958,6 +2112,10 @@ impl InitializeSessionService {
     /// The flag the transport reads when it admits a repeated refresh.
     pub(super) fn attempt_running(&self) -> Arc<AtomicBool> {
         self.inner.attempt_running.clone()
+    }
+    /// The slot the transport cancels the running attempt through (#18022).
+    pub(super) fn attempt_cancel(&self) -> super::transport::AttemptCancel {
+        self.inner.attempt_cancel.clone()
     }
 }
 
@@ -2102,3 +2260,7 @@ mod worktree_custody_tests;
 #[cfg(test)]
 #[path = "owner_opt_out_tests.rs"]
 mod owner_opt_out_tests;
+
+#[cfg(test)]
+#[path = "stale_marker_tests.rs"]
+mod stale_marker_tests;

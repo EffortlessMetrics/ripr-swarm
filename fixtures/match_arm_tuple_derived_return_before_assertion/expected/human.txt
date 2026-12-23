@@ -27,7 +27,7 @@ Start here:
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach terminalize_proof: request_only_projection_observes_join
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 13 more detail line(s) in --format human-full
+    - 10 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
@@ -51,7 +51,7 @@ Write a test for it:
 
 Hidden:
   All 1 omitted finding(s) are base-side evidence, not candidate edit targets.
-    - ./src/lib.rs:27 (weak); kind: match_arm; reason: No assertion was tied to the changed value
+    - ./src/lib.rs (old line 27) (weak); kind: match_arm; reason: No assertion was tied to the changed value
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

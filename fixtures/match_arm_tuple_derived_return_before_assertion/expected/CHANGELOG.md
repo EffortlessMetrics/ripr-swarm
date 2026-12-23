@@ -691,3 +691,27 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_tuple_derived_return_before_assertion (54)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_derived_return_before_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — match_arm_tuple_derived_return_before_assertion (55)
+
+Reason:
+RIPR-SPEC-0197: an assertion after a root return is not listed as an observed value (#19595)
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_derived_return_before_assertion --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

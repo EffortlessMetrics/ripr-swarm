@@ -27,6 +27,13 @@ struct OmissionCount {
 /// the artifacts take well under a second of the rest.
 const SECOND_STAGE_RESERVE: std::time::Duration = std::time::Duration::from_mins(1);
 
+/// Warning for a streamed selection that dropped retained seams before their
+/// twins folded. PR guidance reads it to keep its cap disclosure
+/// conservative (#17806).
+pub(crate) const RETENTION_OVERFLOW_WARNING: &str = "streamed selection dropped seams past its retention bound before \
+     return_value twins folded; lower-ranked visible seams may be missing \
+     from this brief";
+
 pub(crate) struct BoundedAgentBrief<'a> {
     working_set: &'a AgentBriefResolvedWorkingSet,
     normalized: NormalizedAgentBriefWorkingSet<'a>,
@@ -110,6 +117,14 @@ impl<'a> BoundedAgentBrief<'a> {
             first_stage: None,
             second_stage_stopped: None,
         })
+    }
+
+    /// Whether any observed seam matched the working set. Until one does the
+    /// candidates are repo-actionable fallback picks drawn only from what the
+    /// scoped inventory evaluated, so a caller wanting the repo-wide fallback
+    /// must select over the complete inventory instead (#17504).
+    pub(crate) fn matched_scope(&self) -> bool {
+        self.matched_scope
     }
 
     /// Seams classified and handed to this consumer so far, whether retained,
@@ -439,12 +454,7 @@ impl<'a> BoundedAgentBrief<'a> {
         if let Some(warning) = folded_twin_warning(self.folded_twins) {
             warnings.push(warning);
             if self.retention_overflow {
-                warnings.push(
-                    "streamed selection dropped seams past its retention bound before \
-                     return_value twins folded; lower-ranked visible seams may be missing \
-                     from this brief"
-                        .to_string(),
-                );
+                warnings.push(RETENTION_OVERFLOW_WARNING.to_string());
             }
         }
         let omitted = self
@@ -481,6 +491,12 @@ impl<'a> BoundedAgentBrief<'a> {
                 .omission_counts
                 .iter()
                 .filter(|item| item.kind.is_static_limited())
+                .map(|item| item.count)
+                .sum(),
+            omitted_strongly_gripped: self
+                .omission_counts
+                .iter()
+                .filter(|item| item.kind.is_strongly_gripped())
                 .map(|item| item.count)
                 .sum(),
         })

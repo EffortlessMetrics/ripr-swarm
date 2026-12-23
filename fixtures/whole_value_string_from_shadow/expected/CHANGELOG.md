@@ -475,3 +475,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — whole_value_string_from_shadow (37)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless whole_value_string_from_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

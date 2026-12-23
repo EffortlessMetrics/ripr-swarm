@@ -207,3 +207,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_dataclass_default_unknown_method_decorator (18)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_dataclass_default_unknown_method_decorator --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

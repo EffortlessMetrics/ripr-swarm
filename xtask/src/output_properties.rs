@@ -10,17 +10,22 @@
 //!    words owned by `check-static-language`;
 //! 2. finding ids are unique within a run and stable under reordering the diff
 //!    and under unrelated line shifts;
-//! 3. JSON output validates against the committed `check.schema.json`, and
-//!    SARIF output validates against both the normative OASIS SARIF 2.1.0
-//!    schema retained at `xtask/tests/fixtures/sarif-2.1.0/` and the GitHub
-//!    code-scanning envelope subset below, all checked by the same repository
-//!    validator.
+//! 3. JSON and json-terse output validate against the committed
+//!    `check.schema.json` and the finding shape pins below, and `sarif`,
+//!    `sarif-compact`, `repo-sarif` and `repo-sarif-compact` output validates
+//!    against both the normative OASIS SARIF 2.1.0 schema retained at
+//!    `xtask/tests/fixtures/sarif-2.1.0/` and the GitHub code-scanning
+//!    envelope subset below, all checked by the same repository validator.
 //!
-//! Coverage is per renderer: JSON and SARIF get the word scan, the class
-//! vocabulary check and a schema check; human, full human, GitHub and the
-//! context packet get only the forbidden-word scan (no schema is asserted for
-//! them). The envelope subset does not set `additionalProperties: false`; the
-//! OASIS schema does, so unexpected extra SARIF fields are rejected there.
+//! Coverage is per renderer: JSON and SARIF get the word scan and a schema
+//! check, and the class vocabulary check reads `json` and `sarif`; human,
+//! full human, GitHub and the context packet get only the forbidden-word scan
+//! (no schema is asserted for them). SARIF refusal documents and documents
+//! cut by `RIPR_SARIF_RESULTS_BYTES` are not rendered from the generated
+//! workspaces; the real binary produces them in
+//! `refusal_and_byte_bounded_sarif_validate_against_oasis_schema`. The envelope
+//! subset does not set `additionalProperties: false`; the OASIS schema does,
+//! so unexpected extra SARIF fields are rejected there.
 //! Every committed `fixtures/*/expected/sarif.json` golden is also validated
 //! against the OASIS schema.
 //!
@@ -215,6 +220,10 @@ fn analyze(workspace: &Workspace, order: &[usize]) -> Result<Rendered, String> {
         ("json", OutputFormat::Json),
         ("github", OutputFormat::Github),
         ("sarif", OutputFormat::Sarif),
+        ("sarif_compact", OutputFormat::SarifCompact),
+        ("repo_sarif", OutputFormat::RepoSarif),
+        ("repo_sarif_compact", OutputFormat::RepoSarifCompact),
+        ("json_terse", OutputFormat::JsonTerse),
     ] {
         by_format.push((name, render_check(&output, &format)?));
     }
@@ -410,14 +419,178 @@ fn check_schemas(rendered: &Rendered) -> Result<(), String> {
     let bytes =
         std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
     let check_schema = exact_schema_json::parse(&bytes)?;
-    validate(rendered_text(rendered, "json")?, &check_schema)
-        .map_err(|error| format!("JSON does not match check.schema.json:\n{error}"))?;
-    let sarif = rendered_text(rendered, "sarif")?;
-    validate(sarif, &oasis_sarif_schema()?)
-        .map_err(|error| format!("SARIF does not match the OASIS 2.1.0 schema:\n{error}"))?;
+    let pins = exact_schema_json::parse(FINDING_SHAPE_PINS.as_bytes())?;
+    for format in ["json", "json_terse"] {
+        let text = rendered_text(rendered, format)?;
+        validate(text, &check_schema)
+            .map_err(|error| format!("{format} does not match check.schema.json:\n{error}"))?;
+        validate(text, &pins).map_err(|error| {
+            format!("{format} drifted from the pinned finding sub-object shapes:\n{error}")
+        })?;
+    }
+    let oasis = oasis_sarif_schema()?;
     let sarif_schema = exact_schema_json::parse(SARIF_ENVELOPE_SCHEMA.as_bytes())?;
-    validate(sarif, &sarif_schema)
-        .map_err(|error| format!("SARIF does not match the 2.1.0 envelope:\n{error}"))
+    for format in ["sarif", "sarif_compact", "repo_sarif", "repo_sarif_compact"] {
+        let sarif = rendered_text(rendered, format)?;
+        validate(sarif, &oasis)
+            .map_err(|error| format!("{format} does not match the OASIS 2.1.0 schema:\n{error}"))?;
+        validate(sarif, &sarif_schema)
+            .map_err(|error| format!("{format} does not match the 2.1.0 envelope:\n{error}"))?;
+    }
+    Ok(())
+}
+
+/// Producer-side shape pins for the finding sub-objects that the published
+/// `check.schema.json` (schema `0.2`) still declares as open objects:
+/// `related_tests` rows (including the json-terse `table_row` form and the
+/// `related_test_table` cores), `canonical_gap`, `flow_sinks`,
+/// `missing_discriminators[].flow_sink` and `assertion_texts` (#17426).
+///
+/// Closing them in the published schema is a breaking edit that
+/// `check-verification-contracts` only accepts with a `schema_version` bump,
+/// so the published contract stays as it is until that bump. These pins hold
+/// the producer to the shapes `docs/OUTPUT_SCHEMA.md` documents, so a renamed
+/// or retyped field fails here instead of reaching consumers unnoticed. They
+/// mirror `related_test_json`, `canonical_gap_json` and `flow_sink_json` in
+/// `crates/ripr/src/output/json/report.rs`. `canonical_gap.owner` may be
+/// empty: the Perl preview projection emits `""` for an unnamed owner.
+const FINDING_SHAPE_PINS: &str = r##"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "related_test_table": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "file": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 },
+          "oracle": { "type": "string" },
+          "oracle_kind": { "type": "string", "minLength": 1 },
+          "oracle_strength": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "properties": {
+        "related_tests": { "type": "array", "items": { "$ref": "#/$defs/related_test" } },
+        "canonical_gap": { "$ref": "#/$defs/canonical_gap" },
+        "flow_sinks": { "type": "array", "items": { "$ref": "#/$defs/flow_sink" } },
+        "assertion_texts": { "type": "object", "additionalProperties": { "type": "string" } },
+        "missing_discriminators": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/missing_discriminator" }
+        },
+        "activation": {
+          "type": "object",
+          "properties": {
+            "missing_discriminators": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/missing_discriminator" }
+            }
+          }
+        }
+      }
+    },
+    "missing_discriminator": {
+      "type": "object",
+      "properties": {
+        "flow_sink": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/flow_sink" }] }
+      }
+    },
+    "related_test": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["name", "file", "line", "oracle", "oracle_kind", "oracle_strength"] },
+        { "required": ["table_row"] }
+      ],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "minLength": 1 },
+        "line": { "type": "integer", "minimum": 1 },
+        "oracle": { "type": "string" },
+        "oracle_kind": { "type": "string", "minLength": 1 },
+        "oracle_strength": { "type": "string", "minLength": 1 },
+        "relation_reason": { "type": "string", "minLength": 1 },
+        "relation_confidence": { "type": "string", "minLength": 1 },
+        "miss": { "type": "string", "minLength": 1 },
+        "why": { "type": "string", "minLength": 1 },
+        "table_row": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "canonical_gap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "language", "file", "owner", "behavior_kind", "probe_kind", "normalized_discriminator"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "language": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "minLength": 1 },
+        "owner": { "type": "string" },
+        "behavior_kind": { "type": "string", "minLength": 1 },
+        "probe_kind": { "type": "string", "minLength": 1 },
+        "normalized_discriminator": { "type": "string", "minLength": 1 }
+      }
+    },
+    "flow_sink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text", "line"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "text": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}"##;
+
+/// Every committed `ripr check` JSON golden must also meet the finding shape
+/// pins, so a golden re-bless cannot carry a renamed finding field past them.
+#[test]
+fn committed_check_goldens_meet_the_finding_shape_pins() -> Result<(), String> {
+    let pins = exact_schema_json::parse(FINDING_SHAPE_PINS.as_bytes())?;
+    let fixtures = repo_path("fixtures");
+    let entries = std::fs::read_dir(&fixtures)
+        .map_err(|error| format!("read {}: {error}", fixtures.display()))?;
+    let (mut checked, mut related_rows) = (0usize, 0usize);
+    let mut failures = Vec::new();
+    for entry in entries {
+        let golden = entry
+            .map_err(|error| format!("read {}: {error}", fixtures.display()))?
+            .path()
+            .join("expected")
+            .join("check.json");
+        if !golden.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&golden)
+            .map_err(|error| format!("read {}: {error}", golden.display()))?;
+        checked += 1;
+        related_rows += text.matches("\"oracle_strength\"").count();
+        if let Err(error) = validate(&text, &pins) {
+            failures.push(format!("{}:\n{error}", golden.display()));
+        }
+    }
+    // A vacuous pass over an empty or row-free corpus proves nothing.
+    if checked < 100 || related_rows == 0 {
+        return Err(format!(
+            "only {checked} check goldens with {related_rows} related-test rows under {}",
+            fixtures.display()
+        ));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }
 
 /// Every committed SARIF golden must be a valid OASIS SARIF 2.1.0 log and
@@ -707,6 +880,140 @@ fn terse_multibyte_legend_round_trips_and_validates_check_schema() -> Result<(),
     Ok(())
 }
 
+/// A scratch copy of a fixture's `input/` tree without its `target/`
+/// cache, so a run never writes into the committed fixture.
+fn copy_fixture_input(fixture: &Path) -> Result<Scratch, String> {
+    fn copy(from: &Path, to: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
+        let entries =
+            std::fs::read_dir(from).map_err(|error| format!("read {}: {error}", from.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let path = entry.path();
+            let target = to.join(entry.file_name());
+            if path.is_dir() {
+                if entry.file_name() != "target" {
+                    copy(&path, &target)?;
+                }
+            } else {
+                std::fs::copy(&path, &target)
+                    .map_err(|error| format!("copy {}: {error}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+    let scratch = Scratch::create()?;
+    copy(&fixture.join("input"), &scratch.0)?;
+    Ok(scratch)
+}
+
+/// Runs the built `ripr` binary with `args` in `cwd` and returns stdout,
+/// failing on a spawn error or an empty document.
+fn ripr_sarif_stdout(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
+    let binary = crate::reports::ripr_fixture_binary()?;
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    let output =
+        crate::run::capture_output_in_dir_with_envs(&binary, &args, cwd, "ripr check", envs, &[])?;
+    if output.stdout.trim().is_empty() {
+        return Err(format!(
+            "ripr {} wrote no document (status {}):\n{}",
+            args.join(" "),
+            output.status,
+            output.stderr
+        ));
+    }
+    Ok(output.stdout)
+}
+
+/// #17458 row 4: the SARIF documents the generated workspaces never reach
+/// (a refusal and a results array cut by `RIPR_SARIF_RESULTS_BYTES`) are
+/// produced by the real binary and validated against the OASIS 2.1.0 schema
+/// and the code-scanning envelope, after a control confirms each document is
+/// the intended subject. The seam-evidence-failed notification stays covered
+/// by the producer's field tests only: no CLI input forces that pass to fail.
+#[test]
+fn refusal_and_byte_bounded_sarif_validate_against_oasis_schema() -> Result<(), String> {
+    let oasis = oasis_sarif_schema()?;
+    let envelope = exact_schema_json::parse(SARIF_ENVELOPE_SCHEMA.as_bytes())?;
+    // A diff with two findings (the one-byte budget keeps the first) and a
+    // repository with three seams.
+    let diff_fixture = repo_path("fixtures/typescript_rejects_literal_equality");
+    let repo_fixture = repo_path("fixtures/all_no_path_disclosure");
+    let diff_root = copy_fixture_input(&diff_fixture)?;
+    let repo_root = copy_fixture_input(&repo_fixture)?;
+    let diff = diff_fixture
+        .join("diff.patch")
+        .to_string_lossy()
+        .into_owned();
+    let diff_root_text = diff_root.0.to_string_lossy().into_owned();
+    let repo_root_text = repo_root.0.to_string_lossy().into_owned();
+    let missing = repo_root
+        .0
+        .join("missing-root")
+        .to_string_lossy()
+        .into_owned();
+    let mut documents: Vec<(String, String, &str)> = Vec::new();
+    for format in ["sarif", "sarif-compact", "repo-sarif", "repo-sarif-compact"] {
+        let text = ripr_sarif_stdout(
+            &repo_root.0,
+            &["check", "--root", &missing, "--format", format],
+            &[],
+        )?;
+        documents.push((format!("{format} refusal"), text, "refused"));
+    }
+    for (format, root, scope_args) in [
+        (
+            "sarif",
+            &diff_root_text,
+            vec!["--diff", diff.as_str(), "--mode", "draft"],
+        ),
+        (
+            "sarif-compact",
+            &diff_root_text,
+            vec!["--diff", diff.as_str(), "--mode", "draft"],
+        ),
+        ("repo-sarif", &repo_root_text, Vec::new()),
+        ("repo-sarif-compact", &repo_root_text, Vec::new()),
+    ] {
+        let mut args = vec!["check", "--root", root.as_str(), "--format", format];
+        args.extend(scope_args);
+        let text = ripr_sarif_stdout(
+            Path::new(root.as_str()),
+            &args,
+            &[("RIPR_SARIF_RESULTS_BYTES", "1")],
+        )?;
+        documents.push((format!("{format} bounded"), text, "bounded"));
+    }
+    let mut failures = Vec::new();
+    for (label, text, kind) in &documents {
+        // Control: the document is the intended subject, not a clean run.
+        let parsed: Value = serde_json::from_str(text)
+            .map_err(|error| format!("{label} is not JSON: {error}\n{text}"))?;
+        let properties = &parsed["runs"][0]["properties"];
+        let subject = match *kind {
+            "refused" => properties["run_status"] == "refused",
+            _ => properties["document_complete"] == false,
+        };
+        if !subject {
+            failures.push(format!("{label} is not a {kind} document: {properties}"));
+            continue;
+        }
+        for (name, schema) in [
+            ("OASIS 2.1.0 schema", &oasis),
+            ("2.1.0 envelope", &envelope),
+        ] {
+            if let Err(error) = validate(text, schema) {
+                failures.push(format!("{label} does not match the {name}:\n{error}"));
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 12, max_shrink_iters: 24, .. ProptestConfig::default() })]
 
@@ -887,6 +1194,138 @@ mod negative {
         }
         if check_schemas(&rendered).is_ok() {
             return Err("drifted SARIF was accepted".to_string());
+        }
+        Ok(())
+    }
+
+    /// The published schema admits these renames and retypes inside its open
+    /// finding sub-objects; the shape pins must reject each one (#17426).
+    #[test]
+    fn finding_shape_pins_reject_drift_the_published_schema_admits() -> Result<(), String> {
+        let rendered = one_fn_sample()?;
+        let json: Value = serde_json::from_str(rendered_text(&rendered, "json")?)
+            .map_err(|error| error.to_string())?;
+        let path = repo_path("schemas/ripr/check.schema.json");
+        let bytes =
+            std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
+        let published = exact_schema_json::parse(&bytes)?;
+        let pins = exact_schema_json::parse(FINDING_SHAPE_PINS.as_bytes())?;
+        let rename =
+            |value: &mut Value, pointer: &str, from: &str, to: &str| -> Result<(), String> {
+                let object = value
+                    .pointer_mut(pointer)
+                    .and_then(Value::as_object_mut)
+                    .ok_or_else(|| format!("sample has no object at {pointer}"))?;
+                let moved = object
+                    .remove(from)
+                    .ok_or_else(|| format!("sample has no `{from}` at {pointer}"))?;
+                object.insert(to.to_string(), moved);
+                Ok(())
+            };
+        let set = |value: &mut Value, pointer: &str, replacement: Value| -> Result<(), String> {
+            *value
+                .pointer_mut(pointer)
+                .ok_or_else(|| format!("sample has no value at {pointer}"))? = replacement;
+            Ok(())
+        };
+        type Mutation = Box<dyn Fn(&mut Value) -> Result<(), String>>;
+        let mutations: Vec<(&str, Mutation)> = vec![
+            (
+                "related test oracle_strength renamed",
+                Box::new(move |v: &mut Value| {
+                    rename(
+                        v,
+                        "/findings/0/related_tests/0",
+                        "oracle_strength",
+                        "oracleStrength",
+                    )
+                }),
+            ),
+            (
+                "related test file renamed",
+                Box::new(move |v: &mut Value| {
+                    rename(v, "/findings/0/related_tests/0", "file", "path")
+                }),
+            ),
+            (
+                "related test line retyped",
+                Box::new(move |v: &mut Value| {
+                    set(v, "/findings/0/related_tests/0/line", Value::from("7"))
+                }),
+            ),
+            (
+                "canonical gap id renamed",
+                Box::new(move |v: &mut Value| {
+                    rename(v, "/findings/0/canonical_gap", "id", "gap_id")
+                }),
+            ),
+            (
+                "flow sink line zero",
+                Box::new(move |v: &mut Value| {
+                    set(v, "/findings/0/flow_sinks/0/line", Value::from(0))
+                }),
+            ),
+            (
+                "assertion text retyped",
+                Box::new(move |v: &mut Value| {
+                    let texts = v
+                        .pointer_mut("/findings/0/assertion_texts")
+                        .and_then(Value::as_object_mut)
+                        .ok_or("sample has no assertion_texts")?;
+                    texts.insert("1".to_string(), Value::from(1));
+                    Ok(())
+                }),
+            ),
+        ];
+        for (name, mutate) in mutations {
+            let mut drifted = json.clone();
+            mutate(&mut drifted)?;
+            let text = serde_json::to_string(&drifted).map_err(|error| error.to_string())?;
+            validate(&text, &published).map_err(|error| {
+                format!("{name}: the published schema already rejects it, so this control is stale: {error}")
+            })?;
+            if validate(&text, &pins).is_ok() {
+                return Err(format!("{name}: the finding shape pins accepted the drift"));
+            }
+        }
+        Ok(())
+    }
+
+    /// `check_schemas` itself must apply the pins to both JSON renders, so a
+    /// drifted related-test row in either fails the property run.
+    #[test]
+    fn schema_check_applies_the_finding_shape_pins_to_json_and_terse() -> Result<(), String> {
+        for format in ["json", "json_terse"] {
+            let mut rendered = one_fn_sample()?;
+            check_schemas(&rendered)?;
+            let entry = rendered
+                .by_format
+                .iter_mut()
+                .find(|(name, _)| *name == format)
+                .ok_or_else(|| format!("no {format} render"))?;
+            let mut value: Value =
+                serde_json::from_str(&entry.1).map_err(|error| error.to_string())?;
+            let row = value
+                .pointer_mut("/findings/0/related_tests/0")
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| format!("{format} sample has no related-test row"))?;
+            // A full row renames `oracle_strength`; a terse `table_row`
+            // reference is retyped, since its core fields live in the table.
+            if let Some(strength) = row.remove("oracle_strength") {
+                row.insert("oracleStrength".to_string(), strength);
+            } else if row.contains_key("table_row") {
+                row.insert("table_row".to_string(), Value::from("0"));
+            } else {
+                return Err(format!("{format} row has neither form: {row:?}"));
+            }
+            entry.1 = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+            match check_schemas(&rendered) {
+                Ok(()) => return Err(format!("{format}: drifted row was accepted")),
+                Err(error) if error.contains("pinned finding sub-object shapes") => {}
+                Err(error) => {
+                    return Err(format!("{format}: rejected for another reason: {error}"));
+                }
+            }
         }
         Ok(())
     }

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 /// #11023: the hint beside "candidate value: 5 (equality boundary)" must
@@ -62,6 +63,7 @@ use crate::domain::{
     StageEvidence, StageState, ValueContext, ValueFact,
 };
 use crate::repair_guidance::{GuidanceReason, GuidanceRecovery};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 #[test]
@@ -428,6 +430,7 @@ fn classified_with(
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class,
     }
@@ -534,6 +537,7 @@ fn weakly_gripped_classified() -> ClassifiedSeam {
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     ClassifiedSeam {
@@ -558,6 +562,7 @@ fn ungripped_classified() -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -581,6 +586,7 @@ fn strongly_gripped_classified() -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -976,7 +982,7 @@ fn packet_v2_carries_recommended_test_candidate_values_assertion_shape_and_confi
 -> Result<(), String> {
     let json = render_agent_seam_packets_json(&[weakly_gripped_classified()], None);
     for needle in [
-        "\"recommended_test\": {\"name\": \"discounted_total_boundary_discriminator\"",
+        "\"recommended_test\": {\"name\": \"discounted_total_boundary_test\"",
         "\"file\": \"tests/pricing.rs\"",
         "\"nearest_strong_test_to_imitate\": {\"name\": \"below_threshold_has_no_discount\"",
         "\"candidate_values\": [",
@@ -1134,9 +1140,7 @@ fn packet_carries_shared_evidence_record_projection() -> Result<(), String> {
         "expected record assertion shape in: {json}"
     );
     assert!(
-        json.contains(
-            "\"recommended_test\": {\"name\": \"discounted_total_boundary_discriminator\"",
-        ),
+        json.contains("\"recommended_test\": {\"name\": \"discounted_total_boundary_test\"",),
         "top-level packet fields should remain present: {json}"
     );
     Ok(())
@@ -2704,7 +2708,7 @@ fn targeted_test_brief_carries_plain_text_work_order() -> Result<(), String> {
         "- Missing discriminator: discount_threshold (equality boundary) (observed values do not include the equality-boundary case)",
         "Add a targeted test:",
         "- Suggested file: tests/pricing.rs",
-        "- Suggested name: discounted_total_boundary_discriminator",
+        "- Suggested name: discounted_total_boundary_test",
         "- Candidate value: discount_threshold (equality boundary)",
         "- Assertion guidance: assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)",
         "Imitate:",
@@ -2913,6 +2917,128 @@ fn recommended_test_name_avoids_existing_test_in_target_file() {
         format!("{expected_base}_3"),
         "must skip every taken spelling in the target file"
     );
+}
+
+#[test]
+fn recommended_test_name_suffixes_when_unrelated_function_occupies_base() {
+    let mut entry = weakly_gripped_classified();
+    let base = recommended_test_for(&entry).name;
+    entry.evidence.repair_target_spelled_function_names.insert(
+        PathBuf::from("tests/pricing.rs"),
+        BTreeSet::from([base.clone()]),
+    );
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        format!("{base}_2"),
+        "unrelated existing function names must reserve the base spelling"
+    );
+}
+
+#[test]
+fn recommended_test_name_keeps_base_when_target_file_has_no_collision() {
+    let mut entry = weakly_gripped_classified();
+    let base = recommended_test_for(&entry).name;
+    entry.evidence.repair_target_spelled_function_names.insert(
+        PathBuf::from("tests/pricing.rs"),
+        BTreeSet::from(["unrelated_helper".to_string()]),
+    );
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        base,
+        "a free base name must stay unchanged"
+    );
+}
+
+#[test]
+fn recommended_test_name_skips_second_and_third_suffixes_from_target_file_names() {
+    let mut entry = weakly_gripped_classified();
+    let base = recommended_test_for(&entry).name;
+    entry.evidence.repair_target_spelled_function_names.insert(
+        PathBuf::from("tests/pricing.rs"),
+        BTreeSet::from([
+            base.clone(),
+            format!("{base}_2"),
+            "another_helper".to_string(),
+        ]),
+    );
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        format!("{base}_3"),
+        "must walk _2, _3 while unrelated names do not occupy the suffixes"
+    );
+}
+
+/// #19135: suffixing must use producer-built `repair_target_spelled_function_names`,
+/// not hand-populated packet fixtures alone.
+#[test]
+fn recommended_test_name_suffixes_from_producer_indexed_target_file_names() -> Result<(), String> {
+    use crate::analysis::repair_route::is_safe_for_repair_packet;
+    use crate::analysis::test_grip_evidence::evidence_for_seam;
+    use crate::analysis::{ClassifiedSeam, classify_seam, inventory_seams_from_index};
+
+    let prod = PathBuf::from("src/pricing.rs");
+    let prod_src = r#"
+pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
+    if amount >= threshold { amount - 10 } else { amount }
+}
+"#;
+    let tests = PathBuf::from("tests/pricing.rs");
+    let tests_src = r#"
+fn discounted_total_boundary_test() {}
+
+#[test]
+fn below_threshold_has_no_discount() {
+    assert_eq!(discounted_total(50, 100), 50);
+}
+
+#[test]
+fn far_above_threshold_discounts() {
+    assert_eq!(discounted_total(10_000, 100), 9_990);
+}
+"#;
+    let workspace = crate::analysis::test_grip_evidence::tests::workspace_index_from_files(&[
+        (prod.clone(), prod_src),
+        (tests.clone(), tests_src),
+    ])?;
+    let index = &*workspace;
+    let seam = inventory_seams_from_index(std::slice::from_ref(&prod), index)
+        .into_iter()
+        .find(|candidate| candidate.kind() == SeamKind::PredicateBoundary)
+        .ok_or_else(|| "expected predicate boundary seam".to_string())?;
+    let evidence = evidence_for_seam(&seam, index);
+    assert!(
+        evidence
+            .repair_target_spelled_function_names
+            .get(&tests)
+            .is_some_and(|names| names.contains("discounted_total_boundary_test")),
+        "producer must carry unrelated helper spelling"
+    );
+    let class = classify_seam(&seam, &evidence);
+    let entry = ClassifiedSeam {
+        seam,
+        evidence,
+        class,
+    };
+    if !is_safe_for_repair_packet(&entry) {
+        return Err("expected weak boundary fixture to be repair-packet ready".to_string());
+    }
+    let base = "discounted_total_boundary_test";
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        format!("{base}_2"),
+        "packet must suffix using producer-owned target-file names"
+    );
+    let mut stripped = entry;
+    stripped
+        .evidence
+        .repair_target_spelled_function_names
+        .clear();
+    assert_eq!(
+        recommended_test_for(&stripped).name,
+        base,
+        "without producer map uniquify regresses to related-test-only names"
+    );
+    Ok(())
 }
 
 #[test]
@@ -3241,6 +3367,125 @@ fn packet_v2_carries_exact_error_variant_guidance_for_error_seams() -> Result<()
         }
     }
     Ok(())
+}
+
+#[test]
+fn error_variant_pattern_spells_tuple_unit_and_struct_shapes() {
+    // Tuple: the bare path alone is not a valid pattern (#17116).
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::TooManyItems",
+            "return Err(CartError::TooManyItems(self.items.len()))"
+        ),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    // Unit: the bare path is the complete pattern.
+    assert_eq!(
+        error_variant_pattern_for("CartError::Empty", "return Err(CartError::Empty)"),
+        Some("CartError::Empty".to_string())
+    );
+    // Struct: the pattern needs the field wildcard.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::BadLine",
+            "return Err(CartError::BadLine { line: 3 })"
+        ),
+        Some("CartError::BadLine { .. }".to_string())
+    );
+    // Ambiguous occurrences disagree about the shape, so the concrete
+    // pattern is withheld rather than guessed from the first hit.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::BadLine",
+            "if retry { return Err(CartError::BadLine { line: 1 }); } Err(CartError::BadLine(2))"
+        ),
+        None
+    );
+    // No direct `Err(...)` construction: the shape is unknown, so the
+    // pattern uses `{ .. }`, valid for unit, tuple and struct variants.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::Empty",
+            "match e { CartError::Empty => 0, _ => handle(CartError::Empty(1)) }"
+        ),
+        Some("CartError::Empty { .. }".to_string())
+    );
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::Wrapped",
+            "parse(raw).map_err(CartError::Wrapped)"
+        ),
+        Some("CartError::Wrapped { .. }".to_string())
+    );
+    // A same-named string payload or another enum's same-named variant is
+    // not a second construction shape (review finding on #17181).
+    assert_eq!(
+        error_variant_pattern_for(
+            "ParseError::BadLine",
+            r#"return Err(ParseError::BadLine("BadLine"))"#
+        ),
+        Some("ParseError::BadLine(..)".to_string())
+    );
+    assert_eq!(
+        error_variant_pattern_for(
+            "ParseError::BadLine",
+            "return Err(ParseError::BadLine(OtherError::BadLine))"
+        ),
+        Some("ParseError::BadLine(..)".to_string())
+    );
+    // A seam expression that is the constructor itself is direct.
+    assert_eq!(
+        error_variant_pattern_for("AuthError::RevokedToken", "AuthError::RevokedToken"),
+        Some("AuthError::RevokedToken".to_string())
+    );
+    assert_eq!(
+        error_variant_pattern_for("CartError::TooManyItems", "CartError::TooManyItems(3)"),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    // `Self::` spells the same owner.
+    assert_eq!(
+        error_variant_pattern_for("CartError::Empty", "return Err(Self::Empty)"),
+        Some("CartError::Empty".to_string())
+    );
+    // A converted construction is not the value `expect_err` returns.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::Wrapped",
+            "return Err(CartError::Wrapped(e).into())"
+        ),
+        None
+    );
+    assert_eq!(
+        error_variant_pattern_for("CartError::Empty", "Err(CartError::Empty.into())"),
+        None
+    );
+    // Repeated constructions of one shape still establish it.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::TooManyItems",
+            "Err(CartError::TooManyItems(1)).or(Err(CartError::TooManyItems(2)))"
+        ),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    // An identity that spells its own payload carries the shape itself.
+    assert_eq!(
+        error_variant_payload_pattern("CartError::TooManyItems(self.items.len())"),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    assert_eq!(
+        error_variant_payload_pattern("CartError::BadLine { line }"),
+        Some("CartError::BadLine { .. }".to_string())
+    );
+    // A constructor followed by a conversion does not occupy the whole
+    // payload, so no pattern for the unconverted value is offered.
+    assert_eq!(
+        error_variant_payload_pattern("Err(ParseError { line }.into())"),
+        None
+    );
+    assert_eq!(
+        error_variant_payload_pattern("Err(ParseError { line })"),
+        Some("ParseError { .. }".to_string())
+    );
 }
 
 #[test]
@@ -3769,6 +4014,7 @@ fn pilot_packets_withhold_repairs_beside_an_unreadable_skipped_path() -> Result<
         &[],
         None,
         &[limitation],
+        None,
     );
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     assert_eq!(doc["run_status"], "limited_seam_evidence", "{text}");
@@ -4615,6 +4861,7 @@ fn diff_packet_copies_complete_zero_outcome_and_digest() -> Result<(), String> {
         None,
         Some(&outcome),
         true,
+        None,
     ))?;
     assert_eq!(value["analysis_outcome_status"], "complete");
     assert_eq!(value["analysis_outcome"]["analysis_complete"], true);
@@ -4639,6 +4886,7 @@ fn diff_packet_preserves_unsupported_outcome_as_incomplete() -> Result<(), Strin
         None,
         Some(&outcome),
         true,
+        None,
     ))?;
     assert_eq!(value["analysis_outcome_status"], "incomplete");
     assert_eq!(value["analysis_outcome"]["analysis_complete"], false);
@@ -4661,6 +4909,7 @@ fn diff_packet_marks_missing_producer_outcome_incomplete() -> Result<(), String>
         None,
         None,
         true,
+        None,
     ))?;
     assert_eq!(value["analysis_outcome_status"], "missing");
     assert_eq!(value["analysis_outcome"], Value::Null);
@@ -5176,8 +5425,10 @@ fn field_write_assertion_templates(borrows: Option<bool>) -> Vec<String> {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         crate::analysis::field_write_read(&seam),
+        seam.expression(),
     )
 }
 
@@ -5232,6 +5483,7 @@ fn struct_field_construction_suggested_assertion_unchanged_without_field_write()
         Some(entry.seam.required_discriminator()),
         &entry.evidence,
         crate::analysis::field_write_read(&entry.seam),
+        entry.seam.expression(),
     );
     assert_eq!(
         templates,

@@ -777,3 +777,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_property_based_limit (40)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_property_based_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`
