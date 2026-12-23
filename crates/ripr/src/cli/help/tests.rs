@@ -934,6 +934,8 @@ const REVIEW_COMMENTS_PARSER_RS: &str = include_str!("../commands/review_comment
 const CAPABILITIES_PARSER_RS: &str = include_str!("../commands/capabilities.rs");
 const COMPLETIONS_PARSER_RS: &str = include_str!("../commands/completions.rs");
 const CONTEXT_PARSER_RS: &str = include_str!("../commands/context.rs");
+const DIFF_PARSER_RS: &str = include_str!("../commands/diff.rs");
+const EXPLAIN_PARSER_RS: &str = include_str!("../commands/explain.rs");
 const CONFIG_PARSER_RS: &str = include_str!("../commands/config.rs");
 const DOCTOR_PARSER_RS: &str = include_str!("../commands/doctor.rs");
 const GATE_PARSER_RS: &str = include_str!("../commands/gate.rs");
@@ -1083,14 +1085,14 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
         CLI_COMMANDS_RS,
         &["parse_coverage_grip_frontier_options"],
     ),
-    ("diff", CLI_COMMANDS_RS, &["parse_diff_options"]),
+    ("diff", DIFF_PARSER_RS, &["parse_diff_options"]),
     ("doctor", DOCTOR_PARSER_RS, &["doctor"]),
     (
         "evidence-health",
         CLI_COMMANDS_RS,
         &["parse_evidence_health_options"],
     ),
-    ("explain", CLI_COMMANDS_RS, &["explain"]),
+    ("explain", EXPLAIN_PARSER_RS, &["explain"]),
     (
         "feedback export",
         FEEDBACK_PARSER_RS,
