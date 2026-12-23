@@ -128,6 +128,11 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// literal-only assertion (#14968).
     pub(in crate::analysis) closed_constant_call:
         &'a dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
+    /// #20124: the changed arm's old and new float results, when the arm
+    /// is the owner's only change and its match the owner's returned tail.
+    /// An exact pin of the owner call against a float equal to neither
+    /// cannot confirm the arm, whatever input selects it.
+    pub(in crate::analysis) arm_float_change: Option<&'a super::ArmFloatChange>,
     /// Names the changed owner's signature binds. A test can never hold
     /// the owner's parameter, so for a value probe a shared parameter name
     /// confirms observation only in an assertion that calls the owner
@@ -297,6 +302,7 @@ fn reveal_evidence_closed_constant(
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -360,6 +366,7 @@ fn reveal_evidence_with_exit(
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -443,6 +450,7 @@ fn reveal_evidence_proximity_reach_pinning(
             assertion_pins_other_function,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -4820,6 +4828,7 @@ fn analyze_related_assertions(
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
             && matches!(probe.family, ProbeFamily::MatchArm),
+        arm_float_change: return_admission.arm_float_change,
         arm_inputs_readable: false,
         arm_pattern_pinned: false,
         arm_lent_selected: false,
@@ -6784,6 +6793,8 @@ struct RevealMatchContext<'a> {
     /// not returned bare) before it is the owner's return value, so no
     /// assertion about the owner's result confirms this arm (#12143).
     arm_result_remapped: bool,
+    /// #20124: see [`ReturnOracleAdmission::arm_float_change`].
+    arm_float_change: Option<&'a super::ArmFloatChange>,
     /// Probe tokens that name a binding only the owner holds (a parameter
     /// or `let` local) on a value probe. They confirm observation only in
     /// an assertion that calls the owner; anywhere else the shared name is
@@ -8040,6 +8051,7 @@ fn assertion_matches_probe_detail_with_literals(
         arm_pattern_pinned,
         arm_lent_selected,
         arm_result_remapped,
+        arm_float_change,
         owner_scoped_tokens,
         operand_literal_tokens,
         owner_shadowed,
@@ -8185,7 +8197,14 @@ fn assertion_matches_probe_detail_with_literals(
     // (parameter names, the callee name, `Into::into`, a message string) is
     // token coincidence by construction, so observation stays unverified and
     // the seam cannot read `exposed` from lexical heuristics.
-    let has_token_match = if arm_result_remapped && matches!(family, ProbeFamily::MatchArm) {
+    let has_token_match = if matches!(family, ProbeFamily::MatchArm)
+        && arm_float_change.is_some_and(|change| change.pin_cannot_notice(&assertion.text))
+    {
+        // #20124: the pin fails on both versions when the call takes the
+        // changed arm and passes on both when it takes another, so neither
+        // a selection nor a token of this assertion observes the arm.
+        false
+    } else if arm_result_remapped && matches!(family, ProbeFamily::MatchArm) {
         // #12143: a consumer of the match value (`.map_err(..)`, a `let`
         // read later) can make the changed and original arm results equal, so
         // neither a selection nor a variant token observes this arm.
@@ -8369,6 +8388,7 @@ fn assertion_matches_probe_detail(
             arm_pattern_pinned: false,
             arm_lent_selected: false,
             arm_result_remapped: false,
+            arm_float_change: None,
             owner_scoped_tokens: &[],
             operand_literal_tokens: &[],
             owner_shadowed: false,

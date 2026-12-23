@@ -1,0 +1,15 @@
+# Registers the float neither-version pin withhold (#20124) under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/float_neither_version_pin.rs::a_pin_of_a_float_neither_version_returns_is_not_exposed",
+  "crates/ripr/tests/float_neither_version_pin.rs::a_pin_of_the_new_returned_float_stays_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/float_tail.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]
+fixtures = [
+  "fixtures/rust_float_neither_version_pin_not_credited",
+]

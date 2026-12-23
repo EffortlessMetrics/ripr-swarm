@@ -54,6 +54,7 @@ mod expected_binding;
 mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
+pub(super) mod float_tail;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -191,6 +192,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// every such operand at its chain's identity value runs both versions
     /// to the same result, so it withholds the credit.
     guard_operands: Option<short_circuit::GuardOperandChange>,
+    /// #20124: the changed tail is the owner's only exit and one float
+    /// literal in both versions, so a pinned float equal to neither returned
+    /// value fails on both versions.
+    float_tail: Option<float_tail::FloatTailChange>,
     /// #13005: set only while [`Self::literal_check_withholds`] asks whether
     /// the current-owner literal check is the one gate refusing an assertion.
     skip_current_literal_check: Cell<bool>,
@@ -6717,6 +6722,18 @@ impl OwnerReturnPin {
                     before,
                 )
             });
+        // #20124: read only for the one-exit tail, where the changed float is
+        // every call's returned value.
+        let float_tail = matches!(path, ReturnPathGate::Any)
+            .then(|| {
+                float_tail::FloatTailChange::read(
+                    probe,
+                    owner,
+                    declared_return_type(&owner.body).as_deref(),
+                    owner_file_changed_lines,
+                )
+            })
+            .flatten();
         Some(Self {
             name: name.to_string(),
             call,
@@ -6757,6 +6774,7 @@ impl OwnerReturnPin {
             identity,
             closed_owner,
             guard_operands,
+            float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
         })
@@ -6874,6 +6892,7 @@ impl OwnerReturnPin {
             tuple_change: None,
             closed_owner: None,
             guard_operands: None,
+            float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
             awaited: declares_async(owner, index),
@@ -7016,6 +7035,7 @@ impl OwnerReturnPin {
             tuple_change: None,
             closed_owner: None,
             guard_operands: None,
+            float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
             awaited: declares_async(owner, index),
@@ -7124,6 +7144,7 @@ impl OwnerReturnPin {
             tuple_change: None,
             closed_owner: None,
             guard_operands: None,
+            float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
             awaited: declares_async(owner, index),
@@ -8433,6 +8454,24 @@ impl OwnerReturnPin {
                 self.closed_call_text(&call).trim_end_matches(".await"),
                 expected,
             )
+        {
+            return false;
+        }
+        // #20124: the same for a one-exit float literal tail, which the closed
+        // subset does not read: every call returns the old or the new literal,
+        // so an exact pin of a float equal to neither fails on both versions.
+        if helper.is_none()
+            && substituted.is_none()
+            && !unwrapped
+            && !renders
+            && !indexes
+            && !tuple_projected
+            && tolerance_reading.is_none()
+            && call_text.is_some()
+            && self
+                .float_tail
+                .as_ref()
+                .is_some_and(|tail| tail.pin_cannot_notice(expected))
         {
             return false;
         }

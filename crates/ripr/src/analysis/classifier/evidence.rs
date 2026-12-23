@@ -1964,6 +1964,13 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #20124: read only where the probe's line is the owner's sole change.
+        let arm_float_change = context
+            .owner_fn
+            .zip(context.owner_sole_change.as_deref())
+            .and_then(|(owner, old_line)| {
+                crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
+            });
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2130,6 +2137,7 @@ impl ClassifiedProbeEvidence {
                             .assertion_calls_closed_constant(owner, test, assertion, path)
                     })
                 },
+                arm_float_change: arm_float_change.as_ref(),
                 owner_parameters: &owner_parameters,
                 owner_value_helper_ignores_argument: &|test, name| {
                     context.index.files().get(&test.file).is_some_and(|facts| {
