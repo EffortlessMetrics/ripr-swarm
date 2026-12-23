@@ -183,6 +183,18 @@ supplying reach. An operand that can exit the example, an invocation in
 an uncalled closure, an inert token argument, and a different macro with
 the same final name supply no reach through this rule.
 
+The same resolution supplies input rows (#19478). A call that reaches the
+owner under this rule, `halver::half(4)` or a bare `half(4)` bound by `use
+halver::half;`, is an owner call row for the activation and boundary
+readings, as the same call in an integration test is. The example's name
+scopes come from its own source, and `crate::`, a bare call with no `use`,
+another crate's name and a `mod` of the library's name in the example supply
+no row. The library's import names come from the manifest snapshot that
+admitted the example, so a committed-history run reads the committed
+`[lib] name`, not the checkout's. An argument is folded only from the
+example's own source: a same-named constant in the file that holds the comment
+is never read, and an argument the example does not settle stays unresolved.
+
 ### Decisions
 
 1. **The example is its own crate.** Adopted: scopes, macro bindings and
@@ -334,6 +346,7 @@ still register.
 
 - `crates/ripr/src/analysis/facts/doctests/tests.rs`: rule 1 and the enclosing cfg gates (#12453).
 - `crates/ripr/tests/doctest_owner_pins.rs`: rules 2 and 3, examples 1 to 6.
+- `crates/ripr/tests/doctest_owner_rows.rs`: rule 3 input rows (#19478).
 - `crates/ripr/src/analysis/classify/related_tests/doctest_method/tests.rs`
   and `fixtures/rust_method_own_doctest`,
   `fixtures/rust_method_doctest_local_type`: the inherent-method reach

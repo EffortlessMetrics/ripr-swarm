@@ -213,6 +213,13 @@ fn test_calling_the_reaching_property_relates_the_helper() -> Result<(), String>
                 .replace("util.dbl(", "u.dbl("),
         ),
         (
+            "sibling property also read",
+            TEST.replace(
+                "  expect(util.dbl(2)).toBe(4);",
+                "  const inc = util.inc;\n  expect(util.dbl(2)).toBe(4);\n  expect(inc(1)).toBe(2);",
+            ),
+        ),
+        (
             "sibling property also called",
             TEST.replace(
                 "expect(util.dbl(2)).toBe(4);",
@@ -404,6 +411,14 @@ fn other_call_spellings_withhold_the_entry() -> Result<(), String> {
                 "  expect(util.dbl(2)).toBe(4);",
                 "  const util = { dbl: (n: number) => n * 2 };\n  expect(util.dbl(2)).toBe(4);",
             ),
+        ),
+        (
+            "enclosing describe shadow",
+            TEST.replace("import { test, expect }", "import { describe, test, expect }")
+                .replace(
+                    "test('dbl', () => {\n  expect(util.dbl(2)).toBe(4);\n});\n",
+                    "describe('d', () => {\n  const util = { dbl: (n: number) => n * 2 };\n  test('dbl', () => {\n    expect(util.dbl(2)).toBe(4);\n  });\n});\n",
+                ),
         ),
         (
             "namespace import",

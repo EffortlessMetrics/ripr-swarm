@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 #[test]
@@ -15,9 +16,14 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // them would keep withholding that reach. "16" adds CommonJS export
     // writes as module entries and their `commonjs_whole` flag (#16369).
     // "18" retains the selected assertion argument offset for repair binding.
-    // "19" adds object property entries and member-call-only named imports
-    // (#18333).
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "19");
+    // "19" records the default object's property names for each owner.
+    // "20" records whether the test file rebinds `require`.
+    // "21" records body-level NestJS testing-module receivers.
+    // "22" adds module entries through exported class members and their
+    // `exported_class` field (#17560).
+    // "23" adds mock call sites on test-file mock registrations (#17574).
+    // "25" adds object property entries (#18333).
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "25");
     // Use the previous generation's field layout with a valid digest, the
     // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;

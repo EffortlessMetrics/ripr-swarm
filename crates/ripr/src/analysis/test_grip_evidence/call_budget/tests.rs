@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 use crate::analysis::extract::extract_call_facts;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
@@ -61,6 +62,7 @@ fn evidence(states: [StageState; 5], missing: usize) -> TestGripEvidence {
             .collect(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: std::collections::BTreeMap::new(),
     }
 }
 

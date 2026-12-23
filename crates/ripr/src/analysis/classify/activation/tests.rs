@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::activation"))]
 /// #14726: `x == A` to `x == A || x == B` reads the added `x == B`; every
 /// other two-comparison shape keeps no boundary reading (RIPR-SPEC-0158).
 #[test]
@@ -934,16 +935,25 @@ fn boolean_extraction_requires_identifier_boundaries() {
 }
 
 // #3295 review N4: a local that re-binds a parameter name wins over
-// the raw call argument.
+// the raw call argument. The owner is `score`, the function the test calls
+// (`function` names its summary `score`, #20013).
 #[test]
 fn shadowing_local_wins_over_the_parameter_argument() -> Result<(), String> {
     let owner = function(
-        "pub fn split_after(input: &str) -> bool {
+        "pub fn score(input: &str) -> bool {
     let input = input.strip_prefix(\"x\").map_or(\"none\", |s| s);
     input == \"y\"
 }",
     );
+    assert_eq!(
+        owner.name, "score",
+        "premise: the owner is the called function"
+    );
     let test = test_with_call("boundary", "score(\"xy\");");
+    assert!(
+        test.calls.iter().any(|call| call.name == owner.name),
+        "premise: the test calls the owner"
+    );
     let mut probe = probe(ProbeFamily::Predicate, "input == \"y\"");
     probe.location = SourceLocation::new("src/lib.rs", 3, 1);
 
@@ -3531,6 +3541,19 @@ fn explicit_return_normalises_only_a_top_level_comparison() {
     assert_eq!(view("f(x > 100)", "f(x > 101)"), None);
     assert_eq!(view("v[x > 1]", "v[x > 2]"), None);
     assert_eq!(view("x.parse::<i32>() > 5", "x.parse::<i32>() > 6"), None);
+    // #16114: a macro's `!` is no `!=`, so a `<` inside its string literal
+    // never makes `write!(..)` a returned comparison.
+    assert_eq!(
+        view(
+            r#"write!(f, "{:{<3}C", self.0)"#,
+            r#"write!(f, "{:{<3}F", self.0)"#
+        ),
+        None
+    );
+    assert_eq!(
+        view("x != 100", "x != 101").map(|v| v.0),
+        Some("x != 101".to_string())
+    );
 }
 
 /// #9145 keyword boundary: `return` is stripped before any whitespace, never
@@ -6826,4 +6849,62 @@ fn rebound_memo_keeps_binding_detection_behavior() {
     assert_eq!(index.call_identity_memos.rebound_scan_count(), 1);
     assert!(!macro_names_rebound(&index, &["assert"]));
     assert_eq!(index.call_identity_memos.rebound_scan_count(), 1);
+}
+
+#[test]
+fn single_comparison_reads_one_operator_and_its_operands() {
+    // #18641: the operator-edit reader takes exactly one comparison; a
+    // chain, a shift, an arrow or a second comparison is not one.
+    assert_eq!(
+        single_comparison("left <= right"),
+        Some(("<=", "left".to_string(), "right".to_string()))
+    );
+    assert_eq!(
+        single_comparison("x == 10"),
+        Some(("==", "x".to_string(), "10".to_string()))
+    );
+    assert_eq!(single_comparison("a < b && b < c"), None);
+    assert_eq!(single_comparison("a == b || a == c"), None);
+    assert_eq!(single_comparison("a << 2 == b"), None);
+    assert_eq!(single_comparison("a < b < c"), None);
+    assert_eq!(single_comparison("left + right"), None);
+}
+
+#[test]
+fn operator_edit_rows_at_equality_needs_a_row_off_equality() {
+    // #18641: `left == right` to `left <= right` differs only where
+    // `left < right`. Inputs at equality leave it unseparated; one row off
+    // equality separates; a path-qualified call is not read as a row.
+    let owner = function("pub fn score(left: u32, right: u32) -> bool {\n    left <= right\n}");
+    let mut view = probe(ProbeFamily::Predicate, "left <= right");
+    view.before = Some("left == right".to_string());
+    let read = |calls: &[(usize, &str)]| {
+        let body = calls
+            .iter()
+            .map(|(_, text)| format!("    assert!({text});"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let test = test_with_body_calls(&format!("fn t() {{\n{body}\n}}"), calls);
+        operator_edit_rows_at_equality(&view, &owner, &[&test])
+    };
+    assert_eq!(
+        read(&[(11, "score(2, 2)"), (12, "score(7, 7)")]),
+        Some(OperatorEditRows::Unseparated)
+    );
+    assert!(matches!(
+        read(&[(11, "score(2, 2)"), (12, "score(1, 2)")]),
+        Some(OperatorEditRows::Separates(_))
+    ));
+    assert_eq!(read(&[(11, "mylib::score(1, 2)")]), None);
+    // `<` to `<=` disagrees at equality, so this reader has nothing to say.
+    let mut strict = view.clone();
+    strict.before = Some("left < right".to_string());
+    let test = test_with_body_calls(
+        "fn t() {\n    assert!(score(2, 2));\n}",
+        &[(11, "score(2, 2)")],
+    );
+    assert_eq!(
+        operator_edit_rows_at_equality(&strict, &owner, &[&test]),
+        None
+    );
 }
