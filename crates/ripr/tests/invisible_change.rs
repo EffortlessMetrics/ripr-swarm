@@ -277,6 +277,8 @@ pub fn fee(a: Money, b: Money) -> Money {
     let inline = format!("mod macros {{ {hidden} }}\n");
     let declared = "#[macro_use]\nmod macros;\n";
     let module = [("src/macros.rs", hidden)];
+    // The literals spell a file name here, so the base side is read another way.
+    let spelled = "mod macros { include!(concat!(env!(\"HIDDEN\"), \"/generated.rs\")); }\n";
     for (owner, line, old, agrees, separates) in owners {
         let classes = |prelude: &str, body: &str, modules: &[(&str, &str)]| {
             let lib = format!(
@@ -297,7 +299,11 @@ pub fn fee(a: Money, b: Money) -> Money {
                 .any(|(_, class)| *class == ExposureClass::Exposed),
             "{separates}: {plain:?}"
         );
-        for (prelude, modules) in [(inline.as_str(), &[][..]), (declared, &module[..])] {
+        for (prelude, modules) in [
+            (inline.as_str(), &[][..]),
+            (spelled, &[][..]),
+            (declared, &module[..]),
+        ] {
             assert_eq!(classes(prelude, separates, modules)?, plain, "{separates}");
             let agreeing = classes(prelude, agrees, modules)?;
             assert!(

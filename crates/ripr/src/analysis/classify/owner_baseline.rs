@@ -95,8 +95,26 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
     } else {
         return None;
     };
-    base_item_is_the_restored_owner(owner, changed, index, modules, line, &current, &old)
-        .then_some(agreement)
+    base_item_is_the_restored_owner(
+        owner,
+        changed,
+        index,
+        modules,
+        line,
+        (&current, &old),
+        unread_items(index, tests),
+    )
+    .then_some(agreement)
+}
+
+/// #16197: an agreement only withholds credit, so it looks past the unread
+/// `include!` the owner-value pin looks past.
+fn unread_items(index: &RustIndex, tests: &[&TestSummary]) -> UnreadItems {
+    if unread_expansion_looked_past(index, tests) {
+        UnreadItems::LookPast
+    } else {
+        UnreadItems::Refuse
+    }
 }
 
 /// A custom count without the implicit prelude can select a different range
@@ -234,14 +252,7 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         }
     };
     // Last, since it scans the index: the bare call must name this owner.
-    // The answer only withholds credit, so it looks past the unread `include!`
-    // the owner-value pin looks past (#16197).
-    let unread = if unread_expansion_looked_past(index, tests) {
-        UnreadItems::LookPast
-    } else {
-        UnreadItems::Refuse
-    };
-    if another_definition_may_answer_the_name(owner, index, unread) {
+    if another_definition_may_answer_the_name(owner, index, unread_items(index, tests)) {
         return None;
     }
     Some(StageEvidence::new(

@@ -105,8 +105,8 @@ pub(in crate::analysis) fn literal_condition_change(
         index,
         modules,
         line,
-        &current_line,
-        &old_line,
+        (&current_line, &old_line),
+        UnreadItems::Refuse,
     ) || another_definition_may_answer_the_name(owner, index, UnreadItems::Refuse)
     {
         return None;

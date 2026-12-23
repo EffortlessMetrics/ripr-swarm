@@ -103,8 +103,8 @@ pub(in crate::analysis) fn unary_tail_change(
         index,
         modules,
         line,
-        &current_line,
-        &old_line,
+        (&current_line, &old_line),
+        UnreadItems::Refuse,
     ) {
         return None;
     }
@@ -220,14 +220,18 @@ pub(super) fn sole_replaced_line(
 /// since a test may run a twin compiled in its place. The verified base item
 /// must then be exactly the current item with the one replaced tail line
 /// restored.
+///
+/// #16197: with [`UnreadItems::LookPast`] an `include!` whose file its tokens
+/// do not spell is no such gate, as in
+/// [`another_definition_may_answer_the_name`].
 pub(super) fn base_item_is_the_restored_owner(
     owner: &FunctionSummary,
     changed: &ChangedFile,
     index: &RustIndex,
     modules: &ModuleDeclarations,
     line: usize,
-    current_line: &str,
-    old_line: &str,
+    (current_line, old_line): (&str, &str),
+    unread: UnreadItems,
 ) -> bool {
     let Some(facts) = crate::analysis::rust_index::find_file_facts(index, &owner.file) else {
         return false;
@@ -243,7 +247,7 @@ pub(super) fn base_item_is_the_restored_owner(
     ) else {
         return false;
     };
-    if base.cfg_gated {
+    if base.cfg_gated && !(unread == UnreadItems::LookPast && base.gated_by_unread_include_alone) {
         return false;
     }
     let Some(offset) = line.checked_sub(base.new_first_line) else {
