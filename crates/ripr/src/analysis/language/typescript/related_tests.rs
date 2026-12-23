@@ -7157,22 +7157,54 @@ fn destructure_patterns_naming(masked: &str, name: &str) -> usize {
 }
 
 /// Whether a body-local destructuring declaration (`const { cost } = h`,
-/// `const { a: cost } = h`, `let [cost] = fns`) names `local` anywhere in
+/// `const { a: cost } = h`, `let [cost] = fns`) binds `local` anywhere in
 /// its pattern, read from the opening bracket to its match so a pattern
 /// spread over several lines or holding a default initializer
 /// (`const { cost = fallback } = h`) is read whole, in every declarator of
-/// the statement. Any mention counts as a shadow: a renamed import local
-/// (`import { owner as local }`, `import local from`) has no destructuring
-/// that could re-anchor it to the owner, so this reads more widely than the
-/// owner-name check and fails closed.
+/// the statement. Where the value comes from is not read: a renamed import
+/// local (`import { owner as local }`, `import local from`) has no
+/// destructuring that could re-anchor it to the owner, so this fails closed.
 fn local_destructured_in_test_body(body: &str, local: &str) -> bool {
     let masked = ts_mask_literals_and_comments(body);
     ["const", "let", "var"].into_iter().any(|keyword| {
         identifier_offsets(&masked, keyword).into_iter().any(|at| {
             declarator_patterns(&masked[at + keyword.len()..])
-                .any(|pattern| ts_references_identifier(pattern, local))
+                .any(|pattern| pattern_binds_name(pattern, local))
         })
     })
+}
+
+/// Whether a destructuring pattern, with literals and comments masked, binds
+/// `name`. A property key (`{ name: copy }`) and a default value
+/// (`{ other = name }`) only mention it. A computed key counts as a binding.
+fn pattern_binds_name(pattern: &str, name: &str) -> bool {
+    // A rest element (`...name`) binds the name; it is not a member access.
+    let pattern = pattern.replace("...", "   ");
+    let mentions = super::mock_payload_guard::identifier_offsets(&pattern, name);
+    let mut depth = 0usize;
+    // The bracket depth of the element whose default value is being read.
+    let mut default_at: Option<usize> = None;
+    for (offset, c) in pattern.char_indices() {
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => {
+                if default_at == Some(depth) {
+                    default_at = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            ',' if default_at == Some(depth) => default_at = None,
+            '=' if default_at.is_none() => default_at = Some(depth),
+            _ if default_at.is_none() && mentions.contains(&offset) => {
+                let after = pattern[offset + name.len()..].trim_start();
+                if !after.starts_with(':') {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The destructuring patterns of one declaration statement, read from the

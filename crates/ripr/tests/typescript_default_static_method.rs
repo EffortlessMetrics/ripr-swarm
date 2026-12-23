@@ -260,6 +260,8 @@ fn a_destructured_body_local_does_not_reach_the_import() -> Result<(), Box<dyn E
             format!("const [Local] = [{FAKE}];"),
             format!("const {{\n    Local = {FAKE},\n  }} = {{}};"),
             format!("const o = {{ Local: {FAKE} }}, {{ Local }} = o;"),
+            format!("const {{ a: {{ b = 1, Local }} }} = {{ a: {{ Local: {FAKE} }} }};"),
+            format!("const {{ ...Local }} = {FAKE};"),
         ] {
             let body = format!("{pattern}\n  const str");
             for test in [
@@ -276,6 +278,13 @@ fn a_destructured_body_local_does_not_reach_the_import() -> Result<(), Box<dyn E
         );
         for test in [
             test.replace("const str", "const { other } = { other: 1 };\n  const str"),
+            // A key and a default value mention the name without binding it.
+            test.replace(
+                "const str",
+                "const { Local: copy } = { Local: 1 };\n  const str",
+            ),
+            test.replace("const str", "const { other = Local } = {};\n  const str"),
+            test.replace("const str", "const [other = [Local, 1]] = [];\n  const str"),
             sibling,
         ] {
             let finding = check(class, &test)?;

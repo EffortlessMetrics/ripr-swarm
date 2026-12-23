@@ -9,4 +9,6 @@ tests = [
   "crates/ripr/tests/typescript_default_static_method.rs::an_export_under_another_name_is_the_default_class",
   "crates/ripr/tests/typescript_default_static_method.rs::a_same_named_local_in_a_sibling_test_does_not_drop_the_import",
   "crates/ripr/tests/typescript_default_static_method.rs::a_destructured_body_local_does_not_reach_the_import",
+  "fixtures/typescript_spread_call_shadow",
+  "fixtures/typescript_spread_call_shadow_control",
 ]
