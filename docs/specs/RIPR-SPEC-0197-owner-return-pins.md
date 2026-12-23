@@ -573,7 +573,30 @@ wrong credits.
    in that position (`run(halt_u)`, a cast or qualified spelling included), ends the
    run before any later invocation; a wrapper that never calls that position, calls
    it on one branch only, or receives a quiet helper keeps the credit, and every
-   same-named definition must agree on the position (#19988). An asserted operand that discards the owner's value (`*
+   same-named definition must agree on the position (#19988). A hand-off through a
+   lazy iterator adaptor is read by whether the iterator is driven: an exiting
+   helper inside the closure or fn item of a lazy adaptor (`map`, `filter`, and
+   their chained kin, spelled `|x| finish(*x)` or `map(finish)`) ends the run only
+   once the built iterator is consumed (a `collect`, `count`, `for_each`, `any`,
+   or sibling terminal in the chain, a `for` loop over it, or a later drive of
+   the bound name), while an adaptor whose result is discarded, bound to `_`,
+   bound to a name that is never driven (a later `drop(name)` drops it without
+   iterating), or held by a helper whose body only builds it keeps the following
+   pins' credit. An eager `Option` / `Result` combinator is not lazy: `Some(..)`
+   / `Ok(..)` run the closure or fn item of `map` and `and_then` at once and
+   `None` / `Err` never do.
+   `map`, `filter` and `inspect` are also eager methods of `Option`, `Result`,
+   arrays and user types, so the lazy reading needs a receiver that visibly is
+   an iterator: a chain of lazy adaptors over a range, over `iter`, `iter_mut`
+   or `into_iter` on an array or `vec![..]`, or over `chars`, `bytes` or `lines`
+   on a string literal, where the value is spelled in place or bound once by a
+   `let`. A type of any other file may give those names an eager result
+   (`library_value.iter()` returning an `Option`), so its calls are not read.
+   Every other receiver (`opt().map(..)`, `v.first().map(..)`, a bare name)
+   keeps the exit live, as does a combinator that calls its argument on
+   `None` / `Err` (`or_else`,
+   `unwrap_or_else`, `map_err`) and any adaptor whose consumption ripr cannot
+   see (#19988). An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
    on the call or a name bound to it) is no boundary observation. A
    subtraction whose two operands hold the same owner-derived value

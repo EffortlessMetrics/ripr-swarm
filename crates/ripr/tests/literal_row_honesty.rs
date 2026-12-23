@@ -96,6 +96,17 @@ const OTHER_TOP: &str =
 
 const FINISH: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n";
 
+/// The exiting helper beside functions that return an `Option` and a
+/// `Result`, whose `map` runs its closure at once.
+const OPTIONAL_EXIT: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    fn opt() -> Option<u32> {\n        Some(1)\n    }\n    fn res() -> Result<u32, u32> {\n        Ok(1)\n    }\n";
+
+/// The exiting helper beside a type whose own `iter` and `map` are eager.
+const OWN_MAP_EXIT: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    struct W;\n    impl W {\n        fn new() -> W {\n            W\n        }\n        fn iter(&self) -> W {\n            W\n        }\n        fn map(&self, f: impl Fn(u32) -> bool) -> bool {\n            f(1)\n        }\n    }\n";
+
+/// A library type whose `iter` returns an `Option` and whose `bytes` returns
+/// an array, so `map` and `filter` run their closure at once.
+const LIBRARY_ITER: &str = "\npub struct Library;\nimpl Library {\n    pub fn iter(&self) -> Option<u32> {\n        Some(1)\n    }\n    pub fn bytes(&self) -> [u32; 1] {\n        [1]\n    }\n}\n";
+
 /// The exiting helper declared in the parent module of the tests.
 const FINISH_TOP: &str = "\nfn finish(_: u32) -> bool {\n    std::process::exit(0)\n}\n";
 
@@ -661,6 +672,238 @@ fn residual_refusals() -> Vec<Case> {
             MAPPED_EXIT,
             "Some(1).map(f);",
         ),
+        // #19988: the same adaptor ends the run once the iterator is
+        // consumed, and an eager combinator runs its closure at once.
+        after_halt(
+            "c: lazy map closure consumed by collect",
+            FINISH,
+            "let _v: Vec<bool> = vec![1u32].into_iter().map(|x| finish(x)).collect();",
+        ),
+        after_halt(
+            "c: lazy map closure consumed by count",
+            FINISH,
+            "let _n = vec![1u32].into_iter().map(|x| finish(x)).count();",
+        ),
+        after_halt(
+            "c: lazy map closure consumed by a for loop",
+            FINISH,
+            "for _x in vec![1u32].into_iter().map(|x| finish(x)) {}",
+        ),
+        after_halt(
+            "c: lazy map binding consumed by a later count",
+            FINISH,
+            "let it = vec![1u32].into_iter().map(|x| finish(x));\n        let _n = it.count();",
+        ),
+        after_halt(
+            "c: lazy map closure consumed by for_each",
+            FINISH,
+            "let _ = vec![1u32].into_iter().map(|x| finish(x)).for_each(|_| {});",
+        ),
+        case(
+            "c: assertions inside a discarded lazy map closure",
+            &OVER,
+            "",
+            "        let _ = [(10, true), (9, false)].into_iter().map(|(q, e)| assert_eq!(over(q), e));",
+        ),
+        after_halt(
+            "c: exiting helper in an eager Option map closure",
+            FINISH,
+            "let _ = Some(1u32).map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exiting helper in an eager Result map closure",
+            FINISH,
+            "let _ = Ok::<u32, ()>(1).map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exiting helper in a for_each closure",
+            FINISH,
+            "vec![1u32].into_iter().for_each(|x| { finish(x); });",
+        ),
+        after_halt(
+            "c: exiting helper in an any closure",
+            FINISH,
+            "let _b = [1u32].iter().any(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: chained helper in a consumed lazy map closure",
+            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    fn halt(x: u32) -> bool {\n        finish(x)\n    }\n",
+            "let _v: Vec<bool> = vec![1u32].into_iter().map(|x| halt(x)).collect();",
+        ),
+        after_halt(
+            "c: exiting unit method in a consumed lazy map closure",
+            UNIT_METHOD_EXIT,
+            "let _v: Vec<()> = vec![1u32].into_iter().map(|_| S.finish()).collect();",
+        ),
+        after_halt(
+            "c: plain closure called after its binding",
+            FINISH,
+            "let _g = || finish(0);\n        _g();",
+        ),
+        after_halt(
+            "c: exiting fn item through a consumed collect",
+            MAPPED_EXIT,
+            "let _v: Vec<u32> = vec![1u32].into_iter().map(f).collect();",
+        ),
+        after_halt(
+            "c: exiting helper as fn item through a consumed collect",
+            FINISH,
+            "let _v: Vec<bool> = vec![1u32].into_iter().map(finish).collect();",
+        ),
+        after_halt(
+            "c: exiting fn item through a consumed count",
+            MAPPED_EXIT,
+            "let _n = vec![1u32].into_iter().map(f).count();",
+        ),
+        after_halt(
+            "c: exiting fn item through a consumed for loop",
+            MAPPED_EXIT,
+            "for _x in vec![1u32].into_iter().map(f) {}",
+        ),
+        after_halt(
+            "c: exiting fn item binding consumed by a later count",
+            MAPPED_EXIT,
+            "let it = vec![1u32].into_iter().map(f);\n        let _n = it.count();",
+        ),
+        // #19988 review: `map`, `filter` and `inspect` are eager on an
+        // `Option`, a `Result`, an array and a type with its own method.
+        after_halt(
+            "c: exit in the map closure of a first element",
+            FINISH,
+            "let _ = [1u32].first().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of an indexed element",
+            FINISH,
+            "let _ = [1u32].get(0).map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of the next element",
+            FINISH,
+            "let _ = [1u32].iter().next().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of the last element",
+            FINISH,
+            "let _ = [1u32].iter().last().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of the largest element",
+            FINISH,
+            "let _ = [1u32].iter().max().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a returned Option",
+            OPTIONAL_EXIT,
+            "let _ = opt().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a returned Option statement",
+            OPTIONAL_EXIT,
+            "opt().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the filter closure of a returned Option",
+            OPTIONAL_EXIT,
+            "let _ = opt().filter(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the inspect closure of a returned Option",
+            OPTIONAL_EXIT,
+            "let _ = opt().inspect(|x| { finish(*x); });",
+        ),
+        after_halt(
+            "c: exit in the map closure of a returned Result",
+            OPTIONAL_EXIT,
+            "let _ = res().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of an environment read",
+            FINISH,
+            "let _ = std::env::var(\"PATH\").map(|_| finish(0));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a type with its own map",
+            OWN_MAP_EXIT,
+            "let _ = W::new().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a type with its own iter",
+            OWN_MAP_EXIT,
+            "let _ = W::new().iter().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a parenthesised array",
+            FINISH,
+            "let _ = ([1u32]).map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exiting fn item handed to the map of a first element",
+            FINISH,
+            "let _ = [1u32].first().copied().map(finish);",
+        ),
+        after_halt(
+            "c: exit in the fallback closure of a None",
+            FINISH,
+            "let _ = None::<bool>.unwrap_or_else(|| finish(0));",
+        ),
+        after_halt(
+            "c: exit in the or_else closure of an Err",
+            FINISH,
+            "let _ = Err::<bool, u32>(1).or_else(|x| Err::<bool, bool>(finish(x)));",
+        ),
+        after_halt(
+            "c: exit in the map_err closure of an Err",
+            FINISH,
+            "let _ = Err::<bool, u32>(1).map_err(|x| finish(x));",
+        ),
+        // A library type's own `iter` and `bytes` are eager; the test file
+        // that imports it does not show them.
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the bytes of a library type",
+                &OVER,
+                FINISH,
+                "        let l = Library;\n        let _ = l.bytes().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the bytes of a library value in place",
+                &OVER,
+                FINISH,
+                "        let _ = Library.bytes().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the iter of a library type",
+                &OVER,
+                FINISH,
+                "        let l = Library;\n        let _ = l.iter().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the filter over the iter of a library type",
+                &OVER,
+                FINISH,
+                "        let l = Library;\n        let _ = l.iter().filter(|x| finish(*x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the iter of a name rebound to a library type",
+                &OVER,
+                FINISH,
+                "        let l = [1u32];\n        let _ = l;\n        let l = Library;\n        let _ = l.iter().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
         after_halt("c: associated function helper", ASSOC_EXIT, "H::f();"),
         after_halt(
             "c: exiting method of a unit struct",
@@ -1098,6 +1341,119 @@ fn residual_controls() -> Vec<Case> {
             MAPPED_EXIT,
             "let _lazy = vec![1u32].into_iter().map(f);",
         ),
+        // #19988: an exiting helper inside a lazy iterator adaptor runs
+        // only when the iterator is consumed; an unconsumed adaptor keeps
+        // the pins' credit, for the closure and the fn-item spelling.
+        after_halt(
+            "exiting helper in a discarded lazy map closure",
+            FINISH,
+            "let _ = [1u32].iter().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "exiting helper in a bound lazy map closure never consumed",
+            FINISH,
+            "let _lazy = vec![1u32].into_iter().map(|x| finish(x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy adaptor chain never consumed",
+            FINISH,
+            "let _ = vec![1u32].into_iter().map(|x| finish(x)).filter(|_| true);",
+        ),
+        after_halt(
+            "exiting helper in a bare lazy map statement",
+            FINISH,
+            "vec![1u32].into_iter().map(|x| finish(x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy filter closure never consumed",
+            FINISH,
+            "let _ = [1u32].iter().filter(|x| finish(**x));",
+        ),
+        after_halt(
+            "exiting helper in the second adaptor of a lazy chain",
+            FINISH,
+            "let _ = vec![1u32].into_iter().map(|x| x + 1).map(|x| finish(x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy map over a bound vec",
+            FINISH,
+            "let v = vec![1u32];\n        let _ = v.iter().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "process exit in a discarded lazy map closure",
+            "",
+            "let _ = [1u32].iter().map(|_| std::process::exit(0));",
+        ),
+        after_halt(
+            "helper whose body only builds a lazy map",
+            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _ = vec![1u32].into_iter().map(|x| finish(x));\n    }\n",
+            "halt();",
+        ),
+        after_halt(
+            "exiting helper in a None map closure",
+            FINISH,
+            "let _ = None::<u32>.map(|x| finish(x));",
+        ),
+        after_halt(
+            "chained helper in a lazy map closure never consumed",
+            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    fn halt(x: u32) -> bool {\n        finish(x)\n    }\n",
+            "let _ = vec![1u32].into_iter().map(|x| halt(x));",
+        ),
+        after_halt(
+            "exiting unit method in a lazy map closure never consumed",
+            UNIT_METHOD_EXIT,
+            "let _ = [1u32].iter().map(|_| S.finish());",
+        ),
+        after_halt(
+            "lazy map binding dropped without iteration",
+            FINISH,
+            "let _it = [1u32].iter().map(|x| finish(*x));\n        drop(_it);",
+        ),
+        after_halt(
+            "exiting fn item handed to a lazy map never consumed",
+            FINISH,
+            "let _ = vec![1u32].into_iter().map(finish);",
+        ),
+        after_halt(
+            "exiting fn item in the second adaptor of a lazy chain",
+            MAPPED_EXIT,
+            "let _ = vec![1u32].into_iter().map(|x| x + 1).map(f);",
+        ),
+        after_halt(
+            "exiting helper in a lazy map over a range",
+            FINISH,
+            "let _ = (0u32..3).map(|x| finish(x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy map beside a type with its own map",
+            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    struct W;\n    impl W {\n        fn map(&self, f: impl Fn(u32) -> bool) -> bool {\n            f(1)\n        }\n    }\n",
+            "let _ = [1u32].iter().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy map over chars",
+            FINISH,
+            "let _ = \"ab\".chars().rev().map(|_| finish(0));",
+        ),
+        after_halt(
+            "exiting helper in a block-bodied lazy map closure",
+            FINISH,
+            "let _ = [1u32].iter().map(|x| { finish(*x) });",
+        ),
+        after_halt(
+            "exiting helper in a move lazy map closure",
+            FINISH,
+            "let _ = [1u32].iter().map(move |x| finish(*x));",
+        ),
+        Case {
+            top: FINISH_TOP,
+            ..control(
+                "exiting top-level helper in a discarded lazy map closure",
+                &OVER,
+                BOTH,
+                "",
+                "        let _ = [1u32].iter().map(|x| finish(*x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
         after_halt(
             "associated function that does not exit here",
             ASSOC_GUARDED,
