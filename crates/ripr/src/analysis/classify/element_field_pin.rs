@@ -275,12 +275,12 @@ fn closed_field_workspace(index: &RustIndex, methods: &[&str], manifest: bool) -
             if let Some(call) = ast::MacroCall::cast(node.clone()) {
                 return call.path().is_some_and(|path| {
                     path.segment().is_some_and(|last| {
-                        !matches!(
-                            last.name_ref()
-                                .map(|name| name.text().trim_start_matches("r#").to_string())
-                                .as_deref(),
-                            Some("include" | "include_bytes" | "include_str")
-                        )
+                        last.name_ref().is_none_or(|name| {
+                            !matches!(
+                                name.text().trim_start_matches("r#"),
+                                "include" | "include_bytes" | "include_str"
+                            )
+                        })
                     }) && path_root(&path)
                         .is_some_and(|(root, qualified)| !qualified || allowed(&root))
                 });
