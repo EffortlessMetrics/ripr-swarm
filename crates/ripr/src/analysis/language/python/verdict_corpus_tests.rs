@@ -1621,6 +1621,12 @@ fn a_membership_check_python_itself_may_pass_is_no_pin() -> Result<(), String> {
             "f(0)",
         ),
         (
+            "decoding under a test it does not pass",
+            handler("x.decode()", "AttributeError", "TypeError"),
+            "TypeError",
+            "f(3)",
+        ),
+        (
             "both arms bind",
             guarded("x", both_arms, "    return y\n"),
             value,
@@ -1658,6 +1664,12 @@ fn a_membership_check_python_itself_may_pass_is_no_pin() -> Result<(), String> {
             handler("x.read()", value, "AttributeError"),
             "Exception",
             "f(None)",
+        ),
+        (
+            "decoding under a test a UnicodeError passes",
+            handler("x.decode()", "AttributeError", value),
+            value,
+            "f(b\"z\")",
         ),
         (
             "method that takes an argument",

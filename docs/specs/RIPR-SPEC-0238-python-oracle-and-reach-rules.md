@@ -1811,7 +1811,8 @@ the rule; ripr still reports only what the static shape shows.
     `try` whose handler holds the changed raise is exempt when that handler
     takes every class the test expects; otherwise, when the test expects no
     class an `AttributeError` is, it may call a method without arguments on
-    `None`, or a plain read or text method on another value built from
+    `None`, or a plain read, text or (where a `UnicodeError` would not pass
+    either) codec method on another value built from
     literals. A name also refuses unless every path so far binds it, one
     top-level statement of the module binds it, or it is a builtin; so do a
     call that does not fit the signature, an `isinstance` whose class name

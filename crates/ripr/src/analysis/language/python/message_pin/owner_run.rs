@@ -65,6 +65,18 @@ enum Value {
 
 type Locals = BTreeMap<String, Value>;
 
+/// The methods a statement may call without arguments on a value built from
+/// literals, because an `AttributeError` is all they raise that matters.
+type Methods = &'static [&'static str];
+
+const NONE_CAUGHT: Methods = &[];
+const READS: Methods = &["read", "readline", "readlines", "getvalue"];
+const TEXT: Methods = &["strip", "lstrip", "rstrip", "lower", "upper", "split"];
+/// `TEXT` and the two that may also raise a `UnicodeError`.
+const TEXT_AND_CODEC: Methods = &[
+    "strip", "lstrip", "rstrip", "lower", "upper", "split", "encode", "decode",
+];
+
 /// How control leaves a run of statements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
@@ -173,7 +185,7 @@ impl OwnerRun {
         expected: &[String],
     ) -> bool {
         self.bind(call).is_some_and(|mut locals| {
-            self.block(&self.function.body, &mut locals, expected, false) != Flow::MayRaise
+            self.block(&self.function.body, &mut locals, expected, NONE_CAUGHT) != Flow::MayRaise
         })
     }
 
@@ -221,7 +233,13 @@ impl OwnerRun {
         (locals.len() == parameters.len()).then_some(locals)
     }
 
-    fn block(&self, body: &[Stmt], locals: &mut Locals, expected: &[String], caught: bool) -> Flow {
+    fn block(
+        &self,
+        body: &[Stmt],
+        locals: &mut Locals,
+        expected: &[String],
+        caught: Methods,
+    ) -> Flow {
         for stmt in body {
             match self.statement(stmt, locals, expected, caught) {
                 Flow::Continues => {}
@@ -231,14 +249,14 @@ impl OwnerRun {
         Flow::Continues
     }
 
-    /// `caught` holds in the body of the `try` whose handler holds the raise,
-    /// under a test an `AttributeError` does not pass.
+    /// `caught` lists methods only in the body of the `try` whose handler holds
+    /// the raise, under a test an `AttributeError` does not pass.
     fn statement(
         &self,
         stmt: &Stmt,
         locals: &mut Locals,
         expected: &[String],
-        caught: bool,
+        caught: Methods,
     ) -> Flow {
         let quiet =
             |value: &Expr, locals: &Locals, flow: Flow| match self.value(value, locals, caught) {
@@ -296,7 +314,7 @@ impl OwnerRun {
         arms: &[&[Stmt]],
         locals: &mut Locals,
         expected: &[String],
-        caught: bool,
+        caught: Methods,
     ) -> Flow {
         let mut after = Vec::new();
         for arm in arms {
@@ -365,15 +383,20 @@ impl OwnerRun {
                 }
             }
         } else {
-            let caught = handler.is_some()
-                && !expected.is_empty()
-                && !expected
-                    .iter()
-                    .any(|class| takes_attribute_error(class.as_str()));
+            let passes_on = |raised: &str| {
+                expected.is_empty() || expected.iter().any(|class| takes(class, raised))
+            };
+            let caught = if handler.is_none() || passes_on("AttributeError") {
+                NONE_CAUGHT
+            } else if passes_on("UnicodeEncodeError") || passes_on("UnicodeDecodeError") {
+                TEXT
+            } else {
+                TEXT_AND_CODEC
+            };
             flow = self.block(&statement.body, &mut done, expected, caught);
         }
         if flow == Flow::Continues {
-            flow = self.block(&statement.orelse, &mut done, expected, false);
+            flow = self.block(&statement.orelse, &mut done, expected, NONE_CAUGHT);
         }
         let mut after = Vec::new();
         match flow {
@@ -387,7 +410,7 @@ impl OwnerRun {
             if let Some(name) = &handler.name {
                 values.insert(name.to_string(), Value::Caught);
             }
-            let flow = self.block(&handler.body, &mut values, expected, false);
+            let flow = self.block(&handler.body, &mut values, expected, NONE_CAUGHT);
             last = interrupted(&handler.body, &last);
             // Leaving the handler unbinds its name.
             if let Some(name) = &handler.name {
@@ -400,7 +423,7 @@ impl OwnerRun {
                 Flow::Ends => {}
             }
         }
-        let finally = self.block(&statement.finalbody, &mut last, expected, false);
+        let finally = self.block(&statement.finalbody, &mut last, expected, NONE_CAUGHT);
         if finally != Flow::Continues {
             return finally;
         }
@@ -458,7 +481,7 @@ impl OwnerRun {
     }
 
     /// The value of an expression that cannot raise, or `None`.
-    fn value(&self, expr: &Expr, locals: &Locals, caught: bool) -> Option<Value> {
+    fn value(&self, expr: &Expr, locals: &Locals, caught: Methods) -> Option<Value> {
         let quiet = |expr: &Expr| self.value(expr, locals, caught).is_some();
         match expr {
             Expr::Constant(_) => Some(literal(expr)),
@@ -508,20 +531,15 @@ impl OwnerRun {
                         return None;
                     };
                     let method = attribute.attr.as_str();
-                    let reads = matches!(method, "read" | "readline" | "readlines" | "getvalue");
-                    // Each raises nothing but an `AttributeError`.
-                    let quiet = reads
-                        || matches!(
-                            method,
-                            "strip" | "lstrip" | "rstrip" | "lower" | "upper" | "split"
-                        );
                     match locals.get(receiver.id.as_str())? {
                         Value::Unknown | Value::Caught => None,
-                        Value::Stream if reads => Some(Value::Builtin),
+                        Value::Stream if READS.contains(&method) => Some(Value::Builtin),
                         Value::Nothing if !method.starts_with("__") => {
-                            caught.then_some(Value::Builtin)
+                            (!caught.is_empty()).then_some(Value::Builtin)
                         }
-                        _ => (caught && quiet).then_some(Value::Builtin),
+                        _ => (caught.contains(&method)
+                            || !caught.is_empty() && READS.contains(&method))
+                        .then_some(Value::Builtin),
                     }
                 }
                 Expr::Name(function)
@@ -571,11 +589,11 @@ impl OwnerRun {
                 else {
                     return None;
                 };
-                let left = self.value(&compare.left, locals, false)?;
-                let right = self.value(right, locals, false)?;
+                let left = self.value(&compare.left, locals, NONE_CAUGHT)?;
+                let right = self.value(right, locals, NONE_CAUGHT)?;
                 compared(&left, *op, &right)
             }
-            _ => match self.value(test, locals, false)? {
+            _ => match self.value(test, locals, NONE_CAUGHT)? {
                 Value::Int(number) => Some(number != 0),
                 Value::Text(text) => Some(!text.is_empty()),
                 Value::Nothing => Some(false),
@@ -670,13 +688,13 @@ fn name_of(expr: &Expr) -> Option<String> {
     }
 }
 
-/// Whether a test that expects `class` may pass on an `AttributeError`. A
+/// Whether a test that expects `class` may pass on the builtin `raised`. A
 /// class that is no builtin exception counts as one it may.
-fn takes_attribute_error(class: &str) -> bool {
+fn takes(class: &str, raised: &str) -> bool {
     if class != "BaseException" && builtin_exception_parent(class).is_none() {
         return true;
     }
-    let mut raised = Some("AttributeError");
+    let mut raised = Some(raised);
     while let Some(name) = raised {
         if name == class {
             return true;
