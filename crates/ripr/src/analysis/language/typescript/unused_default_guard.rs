@@ -30,6 +30,14 @@ pub(crate) struct ChangedDefault {
     pub(crate) earlier_bindings_complete: bool,
 }
 
+/// Default initializer text for every parameter, before and after the edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChangedDefaultBinding {
+    pub(crate) change: ChangedDefault,
+    pub(crate) old_defaults: Vec<Option<String>>,
+    pub(crate) new_defaults: Vec<Option<String>>,
+}
+
 /// `Some` when the old and new owner sources (the changed 0-based line
 /// `changed`, whose whole file line is `new_line`, replaced by `old_line`) differ only in the default value of one
 /// parameter of the owner's own signature, and the changed line lies inside
@@ -42,6 +50,19 @@ pub(crate) fn changed_default_parameter(
     new_line: &str,
     old_line: &str,
 ) -> Option<ChangedDefault> {
+    changed_default_binding(file, owner_source, changed, new_line, old_line)
+        .map(|binding| binding.change)
+}
+
+/// Like [`changed_default_parameter`], but also returns each parameter's old
+/// and new default value text when present.
+pub(crate) fn changed_default_binding(
+    file: &Path,
+    owner_source: &str,
+    changed: usize,
+    new_line: &str,
+    old_line: &str,
+) -> Option<ChangedDefaultBinding> {
     if old_line.contains('\n') {
         return None;
     }
@@ -100,10 +121,22 @@ pub(crate) fn changed_default_parameter(
                 .as_deref()
                 .is_none_or(default_evaluation_completes)
     });
-    Some(ChangedDefault {
-        index,
-        name: param.binding.clone(),
-        earlier_bindings_complete,
+    Some(ChangedDefaultBinding {
+        change: ChangedDefault {
+            index,
+            name: param.binding.clone(),
+            earlier_bindings_complete,
+        },
+        old_defaults: old_params
+            .params
+            .iter()
+            .map(|param| param.default.clone())
+            .collect(),
+        new_defaults: new_params
+            .params
+            .iter()
+            .map(|param| param.default.clone())
+            .collect(),
     })
 }
 

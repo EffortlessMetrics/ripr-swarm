@@ -19,8 +19,13 @@
 //!   of the caller's module, and no import, alias, generic parameter or
 //!   local declaration may rebind a bare first segment;
 //! - the resolved module path equals the callee's module path.
+//!
+//! A caller whose whole tail is exactly that qualified call (`pub fn
+//! is_big(v: u32) -> bool { eval::big(v) }`) forwards the callee's result like
+//! a bare-name direct hop (#5330, `own_module_qualifier`); any other tail
+//! keeps the hop reach-only for propagation.
 
-use super::{HelperHop, split_call_arguments_at_paren};
+use super::HelperHop;
 use crate::analysis::classify::{call_identity, related_tests};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex};
 use std::collections::BTreeSet;
@@ -65,7 +70,7 @@ pub(super) fn qualified_free_hop(
     if resolved != callee_module {
         return None;
     }
-    let arguments = split_call_arguments_at_paren(&call.text, paren)?;
+    let arguments = super::call_arguments(caller, call, paren)?;
     Some(HelperHop {
         caller: caller.clone(),
         call_text: call.text.to_string(),
@@ -79,6 +84,29 @@ pub(super) fn qualified_free_hop(
         verified_macro_roots: super::audited_macro_roots::verified_macro_roots(caller, index),
         diverging_handlers: Vec::new(),
     })
+}
+
+/// The qualifier this route resolved for `hop`, spelled as the caller wrote
+/// it (`eval`, `crate::eval`, `self::eval`), or `None` when `hop` did not come
+/// from this route. Read again from the recorded call text rather than kept
+/// on the hop, so no other `HelperHop` literal has to carry it (#5330).
+///
+/// Two routes build a module-qualified hop with no crate qualifier: this one,
+/// whose caller is a root-library item, and the #8387 integration-test helper
+/// hop, whose caller lives under `tests/` and stays reach only. The caller's
+/// file tells them apart.
+pub(super) fn own_module_qualifier(hop: &HelperHop, callee: &str) -> Option<String> {
+    if !hop.module_qualified
+        || hop.crate_qualifier.is_some()
+        || hop.receiver.is_some()
+        || hop.reach_only()
+        || call_identity::under_tests_dir(&hop.caller.file)
+    {
+        return None;
+    }
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(&hop.call_text);
+    let (qualifier, _) = sole_qualified_call(&masked, callee)?;
+    Some(qualifier.join("::"))
 }
 
 /// Whether `function` is an item of the root package's library: a `src/`
@@ -95,7 +123,7 @@ fn in_root_library(index: &RustIndex, function: &FunctionSummary) -> bool {
 /// the only mention of `callee` in `masked`, when that mention is a path
 /// qualified call (`a::b::callee(`). `None` for a bare, method, generic or
 /// repeated mention.
-fn sole_qualified_call(masked: &str, callee: &str) -> Option<(Vec<String>, usize)> {
+pub(super) fn sole_qualified_call(masked: &str, callee: &str) -> Option<(Vec<String>, usize)> {
     let is_word = |ch: char| ch.is_alphanumeric() || ch == '_' || !ch.is_ascii();
     let mut found = None;
     for (at, _) in masked.match_indices(callee) {
