@@ -32,7 +32,7 @@ impl FloatTailChange {
         declared_return: Option<&str>,
         owner_file_changed_lines: Option<&[usize]>,
     ) -> Option<Self> {
-        if probe.family != ProbeFamily::ReturnValue || !inert_attributes(owner) {
+        if probe.family != ProbeFamily::ReturnValue {
             return None;
         }
         let width = match declared_return? {
@@ -110,10 +110,7 @@ impl ArmFloatChange {
             AstNode,
             ast::{self, HasName},
         };
-        if probe.family != ProbeFamily::MatchArm
-            || probe.owner.as_ref() != Some(&owner.id)
-            || !inert_attributes(owner)
-        {
+        if probe.family != ProbeFamily::MatchArm || probe.owner.as_ref() != Some(&owner.id) {
             return None;
         }
         let parse = crate::analysis::syntax::parse_clean_source_file(&owner.body)?;
@@ -281,11 +278,15 @@ impl ArmFloatChange {
 }
 
 /// #20124 review: an attribute macro may rewrite the owner's body or
-/// result (`#[scale::double]`), so its text no longer is what a call
-/// returns. Only attributes that change no behavior are admitted, on the
-/// owner and on its `impl` block.
-fn inert_attributes(owner: &FunctionSummary) -> bool {
-    const INERT: [&str; 10] = [
+/// result (`#[scale::double]` on the owner, its `impl` block or an enclosing
+/// inline module), so its text no longer is what a call returns. Whether
+/// every attribute in `text` (an owner file's source, or a line the diff
+/// removes from it) is one that rewrites no function body. A proc-macro
+/// attribute on a non-inline `mod m;` or a crate-level custom inner
+/// attribute is unstable, so the owner file holds every attribute that can
+/// reach the owner.
+pub(in crate::analysis) fn attributes_inert(text: &str) -> bool {
+    const INERT: [&str; 19] = [
         "inline",
         "must_use",
         "doc",
@@ -296,29 +297,36 @@ fn inert_attributes(owner: &FunctionSummary) -> bool {
         "expect",
         "cold",
         "track_caller",
+        "derive",
+        "test",
+        "cfg",
+        "should_panic",
+        "ignore",
+        "repr",
+        "non_exhaustive",
+        "deprecated",
+        "automatically_derived",
     ];
-    owner
-        .attrs
-        .iter()
-        .chain(owner.impl_attrs.iter())
-        .all(|attr| {
-            let attr = attr.trim();
-            if attr.starts_with("///") || attr.starts_with("//!") {
-                return true;
-            }
-            let Some(inner) = attr
-                .strip_prefix("#[")
-                .and_then(|inner| inner.strip_suffix(']'))
-            else {
-                return false;
-            };
-            let name_end = inner
-                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                .unwrap_or(inner.len());
-            let rest = inner[name_end..].trim_start();
-            INERT.contains(&&inner[..name_end])
-                && (rest.is_empty() || rest.starts_with('(') || rest.starts_with('='))
-        })
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let mut rest = masked.as_str();
+    while let Some(at) = rest.find('#') {
+        let after = rest[at + 1..].trim_start();
+        let after = after.strip_prefix('!').map_or(after, str::trim_start);
+        rest = &rest[at + 1..];
+        let Some(inner) = after.strip_prefix('[') else {
+            continue;
+        };
+        let inner = inner.trim_start();
+        let name_end = inner
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(inner.len());
+        let follows = inner[name_end..].trim_start();
+        let path = follows.starts_with("::");
+        if path || !INERT.contains(&&inner[..name_end]) {
+            return false;
+        }
+    }
+    true
 }
 
 /// The pattern (with any guard) and result text of a one-line arm
@@ -480,6 +488,29 @@ mod tests {
             "assert_eq!(rate(0), 7);",
         ] {
             assert!(!change.pin_cannot_notice(kept), "{kept}");
+        }
+    }
+
+    #[test]
+    fn reads_only_attributes_that_rewrite_no_body_as_inert() {
+        use super::attributes_inert;
+        assert!(attributes_inert(
+            "#[inline]\n#[must_use = \"x\"]\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n#![allow(dead_code)]\n#[derive(Clone)]\nstruct S;"
+        ));
+        // A comment or string that spells an attribute is not one.
+        assert!(attributes_inert(
+            "// #[scale::double]\nlet s = \"#[double]\";"
+        ));
+        for rewriting in [
+            "#[scale::double]\npub mod m {}",
+            "#[double]\nfn rate() -> f64 { 1.0 }",
+            "#[cfg_attr(test, double)]\nfn rate() -> f64 { 1.0 }",
+            "#[ inline ] #[tokio::main]",
+            "# [double]",
+            "#![double]",
+            "#[allow(unused)] #[double]",
+        ] {
+            assert!(!attributes_inert(rewriting), "{rewriting}");
         }
     }
 }

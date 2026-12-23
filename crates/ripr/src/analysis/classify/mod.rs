@@ -233,7 +233,7 @@ pub(in crate::analysis) use owner_baseline::{
 };
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
-pub(in crate::analysis) use owner_pin::float_tail::ArmFloatChange;
+pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,

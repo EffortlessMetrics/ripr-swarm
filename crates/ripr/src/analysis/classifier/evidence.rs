@@ -1334,7 +1334,12 @@ impl ClassifiedProbeEvidence {
                     old,
                     context.owner_file_changed_lines.as_deref(),
                 )?
-                .with_float_tail_sole_change(context.owner_sole_change.as_deref());
+                .with_float_tail_sole_change(
+                    context
+                        .owner_sole_change
+                        .as_deref()
+                        .filter(|_| context.owner_file_attributes_inert),
+                );
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(
@@ -1972,6 +1977,7 @@ impl ClassifiedProbeEvidence {
         let arm_float_change = context
             .owner_fn
             .zip(context.owner_sole_change.as_deref())
+            .filter(|_| context.owner_file_attributes_inert)
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });

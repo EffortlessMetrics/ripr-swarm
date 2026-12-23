@@ -751,9 +751,11 @@ exit (the whole tail, with no other return and no `?`) or the result of an
 arm of the `match` that is the owner's whole body (the same pattern and
 guard in both versions, and only literals, paths and negated literals in
 the match, so no call or operator can reach the owner again through
-another arm). The owner and its `impl` block carry only attributes that
-change no behavior (`inline`, `must_use`, lint levels, docs), since an
-attribute macro may rewrite the result. Then an `assert_eq!` of the bare
+another arm). The owner file, and every line the diff removes from it,
+holds only attributes that rewrite no function body (`inline`, `must_use`,
+lint levels, docs, `derive`, `cfg`, `test`), since an attribute macro on the
+owner, its `impl` block or an enclosing inline module may rewrite the
+result. Then an `assert_eq!` of the bare
 owner call against a float literal equal, at the owner's width, to neither
 the old nor the new literal fails on both versions, or passes on both when
 the call takes another arm. For the arm, the call must be spelled bare
