@@ -2075,7 +2075,11 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
-        collection_config::apply_collection_config(&mut all_tests, &options.root);
+        collection_config::apply_collection_config(
+            &mut all_tests,
+            &workspace_read.sources,
+            &options.root,
+        );
         // Project-relative names (#13675) are indexed before the re-export
         // pass so a nested project's initializer may name its modules by them
         // (`from pkg.core import limit`, #13737).

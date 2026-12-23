@@ -10,12 +10,15 @@
 //!
 //! Named limits: a member bound under an `if` in the class body, a class
 //! defined inside another class or function, `setattr`, and a base outside the
-//! module keep the prior reading. Setup hooks that skip are #17964. A test
+//! module keep the prior reading. So do `self.assertEqual = ...` or
+//! `self.fail = ...` in a method, `failureException = unittest.SkipTest`,
+//! `__getattribute__`, and a `run` that patches the changed function around
+//! `super().run(result)`. Setup hooks that skip are #17964. A test
 //! inherited from another module is read by `mixin_run_hooks.rs`.
 
 use super::admission::UNITTEST_MEMBERS;
 use super::expr_full_name;
-use super::module_constants::visit_statements;
+use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::owners_tests::names_unittest_case_base;
 use rustpython_parser::ast::{self, Expr, Stmt};
 
@@ -189,7 +192,12 @@ fn deciding_arguments(name: &str) -> usize {
 }
 
 fn read_definition(function: &ast::StmtFunctionDef, name: &str) -> Definition {
-    if !function.decorator_list.is_empty() {
+    // A generator's body does not run when the test calls it.
+    let mut yields = false;
+    visit_exprs_in_statements(&function.body, &mut |expr| {
+        yields |= matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_));
+    });
+    if yields || !function.decorator_list.is_empty() {
         return Definition::Unread;
     }
     let mut parameters: Vec<&str> = function
@@ -235,6 +243,10 @@ impl Given<'_> {
                         .and_then(|value| self.hands_on(value));
                 }
                 Stmt::Assert(assert) => self.asserts_equal(&assert.test),
+                Stmt::Raise(raise) if self.name == "fail" && self.fails(raise) => {
+                    Some(Definition::Checks)
+                }
+                Stmt::If(guard) if self.raises_when_unequal(guard) => Some(Definition::Checks),
                 // A `with` block may swallow an assertion's error, but the
                 // runner has recorded the failure by the time `run` returns.
                 Stmt::With(with) if matches!(self.name, "run" | "__call__") => {
@@ -321,18 +333,40 @@ impl Given<'_> {
         passed.len() == deciding
     }
 
+    /// `raise AssertionError(msg)` or `raise self.failureException(msg)`.
+    fn fails(&self, raise: &ast::StmtRaise) -> bool {
+        let raised = match raise.exc.as_deref() {
+            Some(Expr::Call(call)) => expr_full_name(&call.func),
+            Some(other) => expr_full_name(other),
+            None => None,
+        };
+        raised.is_some_and(|name| {
+            name == "AssertionError" || name == format!("{}.failureException", self.receiver)
+        })
+    }
+
+    /// `if first != second: raise AssertionError(msg)` in a replaced
+    /// `assertEqual`.
+    fn raises_when_unequal(&self, guard: &ast::StmtIf) -> bool {
+        self.name == "assertEqual"
+            && matches!(guard.body.as_slice(), [Stmt::Raise(raise)] if self.fails(raise))
+            && self.compares_both(&guard.test, ast::CmpOp::NotEq)
+    }
+
     /// `assert first == second` in a replaced `assertEqual`.
     fn asserts_equal(&self, test: &Expr) -> Option<Definition> {
-        let Expr::Compare(compare) = test else {
-            return None;
-        };
-        let ([ast::CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
-        else {
-            return None;
-        };
-        let sides = [compare.left.as_ref().clone(), right.clone()];
-        (self.name == "assertEqual" && self.passes_them_all(&sides, &[]))
+        (self.name == "assertEqual" && self.compares_both(test, ast::CmpOp::Eq))
             .then_some(Definition::Checks)
+    }
+
+    fn compares_both(&self, test: &Expr, op: ast::CmpOp) -> bool {
+        let Expr::Compare(compare) = test else {
+            return false;
+        };
+        let ([found], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
+            return false;
+        };
+        *found == op && self.passes_them_all(&[compare.left.as_ref().clone(), right.clone()], &[])
     }
 
     /// Whether `stmt` may end the method or change an argument. `if result is
@@ -356,8 +390,16 @@ impl Given<'_> {
         leaves(std::slice::from_ref(stmt)) || rebinds(std::slice::from_ref(stmt), &self.received())
     }
 
+    /// The names that carry the deciding arguments: a message may change.
     fn received(&self) -> Vec<&str> {
-        self.parameters.iter().copied().chain(self.rest).collect()
+        let deciding = deciding_arguments(self.name);
+        let rest = self.rest.filter(|_| self.parameters.len() < deciding);
+        self.parameters
+            .iter()
+            .copied()
+            .take(deciding)
+            .chain(rest)
+            .collect()
     }
 }
 
@@ -382,6 +424,10 @@ fn rebinds(body: &[Stmt], names: &[&str]) -> bool {
             bound.push(name.id.as_str());
         }
         found |= bound.iter().any(|name| names.contains(name));
+    });
+    visit_exprs_in_statements(body, &mut |expr| {
+        found |= matches!(expr, Expr::NamedExpr(named)
+            if matches!(named.target.as_ref(), Expr::Name(name) if names.contains(&name.id.as_str())));
     });
     found
 }

@@ -2906,6 +2906,35 @@ pub(super) fn apply_replaced_checks(source: &str, statements: &[Stmt], tests: &m
     }
 }
 
+/// The top-level classes whose bases, through every class they lead to, are
+/// `object` or classes of the same scope: no runner reads one as a unittest
+/// case. A decorator or class keyword can return or build another class.
+pub(super) fn plain_class_names(statements: &[Stmt]) -> BTreeSet<String> {
+    let scope = ScopeClasses::of(statements);
+    scope
+        .defs
+        .keys()
+        .filter(|name| {
+            !scope.redefined.contains(**name)
+                && scope.ancestors_or_self(name).iter().all(|ancestor| {
+                    scope.defs.get(ancestor).is_some_and(|(_, class)| {
+                        class.keywords.is_empty()
+                            && class.decorator_list.is_empty()
+                            && class
+                                .bases
+                                .iter()
+                                .all(|base| expr_full_name(base).is_some())
+                            && scope
+                                .bases_and_case(ancestor)
+                                .iter()
+                                .all(|base| matches!(base, MroEntry::Local(_)))
+                    })
+                })
+        })
+        .map(|name| name.to_string())
+        .collect()
+}
+
 /// Whether a local class of `mro` is one of `names`.
 fn names_a_local_class(mro: &[MroEntry<'_>], names: &[String]) -> bool {
     mro.iter()

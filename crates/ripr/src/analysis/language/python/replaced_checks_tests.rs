@@ -52,6 +52,30 @@ fn a_test_in_a_module_no_runner_selects_earns_no_credit() -> Result<(), String> 
         ("case", vec![("tests/size_cases.py", CASE)]),
         ("function", vec![("tests/size_cases.py", FUNCTION)]),
         ("plain class", vec![("tests/size_cases.py", PLAIN_CLASS)]),
+        // unittest reads these modules, but this class is no `TestCase`.
+        (
+            "plain class in tests",
+            vec![("tests/tests.py", PLAIN_CLASS)],
+        ),
+        (
+            "plain class in init",
+            vec![("tests/__init__.py", PLAIN_CLASS)],
+        ),
+        (
+            "plain class in testsizes",
+            vec![("tests/testsizes.py", PLAIN_CLASS)],
+        ),
+        // A star import of another module does not load this one.
+        (
+            "unrelated star import",
+            vec![
+                ("tests/size_cases.py", CASE),
+                (
+                    "tests/test_all.py",
+                    "import tests.size_cases\nfrom os.path import *\n",
+                ),
+            ],
+        ),
         // A script run is not a test run the project's runners make.
         (
             "main guard",
@@ -93,6 +117,41 @@ fn a_module_a_runner_selects_or_another_file_loads_keeps_its_credit() -> Result<
         ("case in init", vec![("tests/__init__.py", CASE)]),
         ("case in tests", vec![("tests/tests.py", CASE)]),
         ("suffix", vec![("tests/size_test.py", CASE)]),
+        (
+            "base in a parent directory",
+            vec![
+                ("tests/base.py", CASE),
+                ("tests/unit/__init__.py", ""),
+                (
+                    "tests/unit/test_sizes.py",
+                    "from tests.base import SizeTest\n\n\nclass UnitTest(SizeTest):\n    pass\n",
+                ),
+            ],
+        ),
+        (
+            "import from a parent directory",
+            vec![
+                ("tests/cases/__init__.py", ""),
+                ("tests/cases/size_cases.py", CASE),
+                (
+                    "tests/test_all.py",
+                    "from tests.cases.size_cases import SizeTest\n",
+                ),
+            ],
+        ),
+        (
+            "case base from another module",
+            vec![
+                (
+                    "tests/support.py",
+                    "import unittest\n\n\nclass Case(unittest.TestCase):\n    pass\n",
+                ),
+                (
+                    "tests/tests.py",
+                    "from tests.support import Case\n\nfrom pkg.sizes import size\n\n\nclass TestSize(Case):\n    def test_one(self):\n        assert size(1) == \"1 Byte\"\n",
+                ),
+            ],
+        ),
         (
             "star import",
             vec![
@@ -179,6 +238,18 @@ fn a_replaced_check_or_run_method_earns_no_credit() -> Result<(), String> {
             "    def assertEqual(self, first, second):\n        super().assertEqual(first, first)\n",
         ),
         (
+            "walrus",
+            "    def assertEqual(self, first, second):\n        print(first := second)\n        super().assertEqual(first, second)\n",
+        ),
+        (
+            "generator",
+            "    def assertEqual(self, first, second):\n        super().assertEqual(first, second)\n        yield\n",
+        ),
+        (
+            "returns when unequal",
+            "    def assertEqual(self, first, second):\n        if first != second:\n            return\n        super().assertEqual(first, second)\n",
+        ),
+        (
             "multi line",
             "    def assertMultiLineEqual(self, first, second, msg=None):\n        pass\n",
         ),
@@ -260,6 +331,18 @@ fn a_replacement_that_hands_the_values_on_keeps_the_credit() -> Result<(), Strin
         (
             "own assert",
             "    def assertEqual(self, first, second):\n        assert first == second\n",
+        ),
+        (
+            "rebound message",
+            "    def assertEqual(self, first, second, msg=None):\n        msg = msg or \"x\"\n        super().assertEqual(first, second, msg)\n",
+        ),
+        (
+            "raises when unequal",
+            "    def assertEqual(self, first, second, msg=None):\n        if first != second:\n            raise AssertionError(msg)\n",
+        ),
+        (
+            "fail that raises",
+            "    def fail(self, msg=None):\n        raise self.failureException(msg)\n",
         ),
         (
             "unused member",
