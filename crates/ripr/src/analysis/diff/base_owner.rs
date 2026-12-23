@@ -242,8 +242,10 @@ pub(crate) fn owner_may_be_swapped(
 
 /// Whether `source` holds another function with the attribute-free path of
 /// the innermost function `name` spanning these lines (#15198): the `cfg`
-/// twin a test may run in its place, visible in the file itself. An
-/// unparsable source or no such function answers false.
+/// twin a test may run in its place, visible in the file itself. A header is
+/// compared without path qualifiers, so `impl From<A> for B` and
+/// `impl From<crate::A> for B` are twins. An unparsable source or no such
+/// function answers false.
 pub(crate) fn owner_has_same_path_twin(
     source: &str,
     name: &str,
@@ -255,13 +257,39 @@ pub(crate) fn owner_has_same_path_twin(
         return false;
     };
     let root = parse.tree().syntax().clone();
-    named_functions(&root, name)
-        .rfind(|function| {
-            node_lines(source, function.syntax())
-                .is_some_and(|(first, last)| first <= start_line && end_line <= last)
-        })
-        .and_then(|function| bare_path(source, &function))
-        .is_some_and(|bare| !unique_under(source, &root, name, &bare))
+    let path = |function: &ast::Fn| -> Option<Vec<String>> {
+        let bare = bare_path(source, function)?;
+        Some(
+            bare.iter()
+                .map(|header| without_qualifiers(header))
+                .collect(),
+        )
+    };
+    let Some(owner) = named_functions(&root, name).rfind(|function| {
+        node_lines(source, function.syntax())
+            .is_some_and(|(first, last)| first <= start_line && end_line <= last)
+    }) else {
+        return false;
+    };
+    let Some(owner_path) = path(&owner) else {
+        return false;
+    };
+    named_functions(&root, name).any(|function| {
+        function.syntax() != owner.syntax() && path(&function).as_ref() == Some(&owner_path)
+    })
+}
+
+/// `text` with every `name::` qualifier dropped (`From<crate::A>` reads
+/// `From<A>`).
+fn without_qualifiers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("::") {
+        out.push_str(rest[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'));
+        rest = &rest[at + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// #17464: with `on` true, whether every `cfg` on the innermost function

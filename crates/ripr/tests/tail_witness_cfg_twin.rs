@@ -328,3 +328,21 @@ fn computed_tail_without_a_same_path_twin_keeps_credit() -> Result<(), String> {
     let production = "#[cfg(unix)]\npub fn ready(x: u32) -> u32 {\n    x + 2\n}\n\npub mod other {\n    pub fn ready(x: u32) -> u32 {\n        x + 9\n    }\n}";
     assert_credited(production, COMPUTED_TESTS, 3, "x + 2", "x + 1", "x + 2")
 }
+
+/// `From<A>` and `From<crate::A>` are one path: the twin impl is found
+/// although its header is spelled differently.
+#[test]
+fn computed_tail_in_a_differently_spelled_twin_impl_is_not_credited() -> Result<(), String> {
+    let production = "pub struct A(pub u32);\n#[cfg(not(test))]\nimpl From<A> for u32 {\n    fn from(x: A) -> u32 {\n        x.0 + 2\n    }\n}\n#[cfg(test)]\nimpl From<crate::A> for u32 {\n    fn from(x: crate::A) -> u32 {\n        x.0 + 2\n    }\n}";
+    let tests = "
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn converts() {
+        assert_eq!(u32::from(A(3)), 5);
+    }
+}
+";
+    assert_not_credited(production, tests, 5, "x.0 + 2", "x.0 + 1", "x.0 + 2")
+}
