@@ -626,6 +626,26 @@ fn residual_refusals() -> Vec<Case> {
             UNIT_METHOD_EXIT,
             "S.finish();",
         ),
+        after_halt(
+            "c: exiting method on a let-bound unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        s.finish();",
+        ),
+        after_halt(
+            "c: exiting method on a type-annotated unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s: S = S;\n        s.finish();",
+        ),
+        after_halt(
+            "c: exiting method on an aliased unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        let t = s;\n        t.finish();",
+        ),
+        after_halt(
+            "c: exiting method on a borrowed unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s = &S;\n        s.finish();",
+        ),
         after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
         after_halt(
             "c: helper reached through a module chain",
@@ -1006,6 +1026,26 @@ fn residual_controls() -> Vec<Case> {
             "unit struct method that exits on a branch",
             UNIT_METHOD_GUARDED,
             "S.finish(0);",
+        ),
+        after_halt(
+            "quiet method on a let-bound value of another unit struct",
+            OTHER_UNIT_METHOD,
+            "let t = T;\n        t.finish();",
+        ),
+        after_halt(
+            "quiet method on a let-bound unit struct value",
+            UNIT_METHOD_QUIET,
+            "let s = S;\n        s.quiet();",
+        ),
+        after_halt(
+            "branch-guarded method on a let-bound unit struct value",
+            UNIT_METHOD_GUARDED,
+            "let s = S;\n        s.finish(0);",
+        ),
+        after_halt(
+            "let-bound unit struct value shadowed by a quiet type",
+            OTHER_UNIT_METHOD,
+            "let s = S;\n        let s = T;\n        s.finish();",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
         after_halt(

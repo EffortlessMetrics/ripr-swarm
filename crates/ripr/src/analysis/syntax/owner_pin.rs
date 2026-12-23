@@ -5552,6 +5552,24 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
     // (`finish(..)`, `(finish)(..)`, `m::finish::<T>(..)`): a local variable
     // or a value named like the helper does not call it.
     let exiting = exiting_helpers_of(process.exiting_functions(), function.syntax());
+    let bound_method_statement = (!exiting.is_empty())
+        .then(|| {
+            statements
+                .syntax()
+                .children()
+                .filter(|statement| {
+                    statement
+                        .descendants()
+                        .filter_map(ast::MethodCallExpr::cast)
+                        .any(|call| {
+                            method_call_on_exiting_type(&call, function, &exiting)
+                                && runs_whenever_entered(call.syntax(), statements.syntax())
+                        })
+                })
+                .map(|statement| statement.text_range().start())
+                .min()
+        })
+        .flatten();
     let exiting_statement = (!exiting.is_empty())
         .then(|| {
             statements
@@ -5580,7 +5598,10 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
                 .min()
         })
         .flatten();
-    [diverging, exiting_statement].into_iter().flatten().min()
+    [diverging, exiting_statement, bound_method_statement]
+        .into_iter()
+        .flatten()
+        .min()
 }
 
 /// The start of the first root statement of `function` that never completes
@@ -6870,6 +6891,133 @@ fn calls_exiting_unit_method(
         }
         ident_at(at + 2).is_some_and(|method| exiting.contains(&format!("{receiver}::{method}")))
     })
+}
+
+/// #19988: whether `call` is a method call whose receiver's type is read
+/// from the test itself: a unit struct spelled by name (`S.finish()`), or a
+/// value the test binds before the call (`let s = S; s.finish();`,
+/// `let s: S = S;`, `let t = s;`, `let s = &S;`), where the inherent method
+/// of that type exits on every path. A binding the reader cannot resolve to
+/// one type name, a later binding of another type, and a receiver that is
+/// neither a type name nor a bound name are not read, so a quiet method of
+/// another type keeps its credit.
+fn method_call_on_exiting_type(
+    call: &ast::MethodCallExpr,
+    function: &ast::Fn,
+    exiting: &BTreeSet<String>,
+) -> bool {
+    let Some(method) = call.name_ref().map(|name| name.text().to_string()) else {
+        return false;
+    };
+    let Some(receiver_type) = receiver_type_name(call, function) else {
+        return false;
+    };
+    exiting.contains(&format!("{receiver_type}::{method}"))
+}
+
+/// The one type name a method call's receiver is read as, when the test
+/// spells or binds it plainly enough for the token-level reading to trust.
+fn receiver_type_name(call: &ast::MethodCallExpr, function: &ast::Fn) -> Option<String> {
+    let mut receiver = call.receiver()?;
+    loop {
+        match receiver {
+            ast::Expr::ParenExpr(paren) => receiver = paren.expr()?,
+            ast::Expr::RefExpr(reference) => receiver = reference.expr()?,
+            other => {
+                receiver = other;
+                break;
+            }
+        }
+    }
+    let ast::Expr::PathExpr(path) = &receiver else {
+        return None;
+    };
+    let path = path.path()?;
+    if path.qualifier().is_some() {
+        return None;
+    }
+    let name = path.segment()?.name_ref()?.text().to_string();
+    if name.starts_with(|first: char| first.is_ascii_uppercase()) {
+        return Some(name);
+    }
+    bound_receiver_types(function, call).and_then(|types| types.get(&name).cloned().flatten())
+}
+
+/// The receiver types the root `let` statements before `call` establish, in
+/// statement order so a later binding of the same name replaces the earlier
+/// one. A binding resolves only from a type annotation spelled as one name,
+/// a value spelled as a type name or a record of one, a borrow of one, or
+/// another bound name; anything else binds the name to no read type.
+fn bound_receiver_types(
+    function: &ast::Fn,
+    call: &ast::MethodCallExpr,
+) -> Option<BTreeMap<String, Option<String>>> {
+    let statements = function.body()?.stmt_list()?;
+    let call_start = call.syntax().text_range().start();
+    let mut types: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for statement in statements.statements() {
+        if statement.syntax().text_range().start() >= call_start {
+            break;
+        }
+        let ast::Stmt::LetStmt(binding) = statement else {
+            continue;
+        };
+        let Some(ast::Pat::IdentPat(pat)) = binding.pat() else {
+            continue;
+        };
+        let Some(name) = pat.name().map(|bound| bound.text().to_string()) else {
+            continue;
+        };
+        let annotated = binding.ty().and_then(|ty| match ty {
+            ast::Type::PathType(path_type) => {
+                let path = path_type.path()?;
+                (path.qualifier().is_none()).then_some(()).and_then(|()| {
+                    path.segment()?
+                        .name_ref()
+                        .map(|name| name.text().to_string())
+                })
+            }
+            _ => None,
+        });
+        let resolved = annotated.or_else(|| {
+            let mut value = binding.initializer()?;
+            loop {
+                match value {
+                    ast::Expr::ParenExpr(paren) => value = paren.expr()?,
+                    ast::Expr::RefExpr(reference) => value = reference.expr()?,
+                    other => {
+                        value = other;
+                        break;
+                    }
+                }
+            }
+            match &value {
+                ast::Expr::PathExpr(path) => {
+                    let path = path.path()?;
+                    if path.qualifier().is_some() {
+                        return None;
+                    }
+                    let target = path.segment()?.name_ref()?.text().to_string();
+                    if target.starts_with(|first: char| first.is_ascii_uppercase()) {
+                        Some(target)
+                    } else {
+                        types.get(&target).cloned().flatten()
+                    }
+                }
+                ast::Expr::RecordExpr(record) => {
+                    let path = record.path()?;
+                    (path.qualifier().is_none()).then_some(()).and_then(|()| {
+                        path.segment()?
+                            .name_ref()
+                            .map(|name| name.text().to_string())
+                    })
+                }
+                _ => None,
+            }
+        });
+        types.insert(name, resolved);
+    }
+    Some(types)
 }
 
 thread_local! {
