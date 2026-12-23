@@ -1,0 +1,1 @@
+crates/ripr/tests/next_action_conformance/rows.rs|Command::new|1|next-action-conformance-mcp|#6307 slice 2: spawns the built ripr binary's `mcp --stdio` server against the owned boundary fixture to project the check finding through the production MCP transport; no network or credential operation.

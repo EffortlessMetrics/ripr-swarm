@@ -1692,7 +1692,33 @@ values defined in RIPR-SPEC-0026:
   repair shape; `functools.lru_cache` (bare or called with arguments), and
   bare `functools.cache` / `functools.cached_property`, including the same
   names qualified as `functools.*`, are not this limit when they bind from
-  `functools`). A deleted decorator line of a function or method that lives
+  `functools`; Django template-library registrations `register.filter`,
+  `register.simple_tag`, `register.simple_block_tag` and `register.tag`, bare
+  or called, and `register.inclusion_tag(...)` in its call form only (bare
+  `@register.inclusion_tag` takes the function as the template name and binds
+  Django's inner decorator), are not this limit on a module-level function
+  bound once whose own `def` carries the registration with only literal call
+  arguments (a function argument such as `@register.filter(replace)` returns
+  that function, which wraps the owner), when `register` is bound once to `template.Library()` from
+  `from django import template` or to `Library()` from
+  `from django.template import Library`, because they return the function
+  unchanged (#18099). A pydantic validator (`field_validator`,
+  `model_validator`, `validator`, `root_validator` on a method of a top-level
+  class, the decorator bound once by an unaliased `from pydantic import` /
+  `from pydantic.v1 import` or spelled `pydantic.<name>` after `import
+  pydantic`, and the class deriving from pydantic's `BaseModel` directly or
+  through at most four same-module classes) keeps the limit, is reached by a
+  test that builds that exact model (`Model(...)` or a validating class method
+  such as `Model.model_validate(...)`) as `constructor_call` reach evidence,
+  and names the model-construction next step; a lookalike decorator or a
+  model of unestablished ancestry gets neither, and construction of a subclass
+  that inherits the validator is not yet read as reach; a view or permission decorator (`login_required`, `*_required`,
+  `require_*`, `csrf_protect`, `authorize`, `admins_only` and similar) keeps
+  the limit and names a request-client next step with an allowed and a
+  rejected caller, and an exemption decorator (`csrf_exempt`,
+  `login_not_required`, `*_exempt`, `*_not_required`) keeps the limit and
+  names a request that the relaxed check would otherwise reject, instead of
+  calling the undecorated function). A deleted decorator line of a function or method that lives
   on is a base-side (`base_deleted`) record on that owner and always takes
   this limit, whatever decorators the owner keeps and whatever its tests
   assert; it earns no exposure credit. Its multi-line continuation lines are
@@ -1907,7 +1933,10 @@ only undecorated, non-dunder methods with no defaults or computed
 annotations that nothing else in the module spells, a body that replaces the input, a factory, subclass or setup-side build), the
 finding fails closed the same way and says the inputs of those builds could
 not be read (#19864; before, it kept the oracle verdict, and a test whose
-inputs never reached the boundary read `exposed`). One rebinding is read
+inputs never reached the boundary read `exposed`). A dataclass field that
+the class body binds again only to literals keeps its place among the
+inputs with an unknown default: a build that passes it is read, and one
+that leaves it out is an unread input (#19864 option 2). One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong
 call binds it to a numeric literal the conversion leaves equal (integers for
@@ -2752,8 +2781,9 @@ local name; and no top-level `def` or `class` of the caller's file may share
 it. A module-level assignment, or a second import inside a `try`/`if` block,
 that rebinds a name a top-level import already binds is not seen, so that
 top-level binding can still make an edge; that only moves `no_static_path` to
-`static_unknown`. A binding that exists only inside a function or a `try`/`if`
-block makes no edge. A star import, a parameter or
+`static_unknown`. A binding that exists only inside a module-level `try`/`if`
+block makes no edge; one inside the calling function's own body is read as
+below (#19926). A star import, a parameter or
 local rebinding, a binding passed as a value rather than called, and a
 same-named function of another module make no edge. When more than 32
 top-level functions of other modules call the helper, none of them is followed; with no
@@ -2774,6 +2804,24 @@ statement may rebind; a longer dotted receiver (`pkg.matrix.helper(`) makes
 no edge. The calls are a persisted per-file fact.
 Pinned by `python_module_qualified_helper_caller` and
 `python_module_qualified_helper_param_receiver`.
+
+An import in the calling function's own body is an edge too (#19926). When a
+top-level function of another module binds the helper with `from <helper
+module> import <name>` (aliased or not) in its own scope, including inside an
+`if`, `try`, `with`, `match` or loop block of that scope, and calls that local bare in
+its own scope or in a scope nested in it (`cached` importing `_wrapper` and
+calling it from its inner `decorator`), the first hop enters as for a
+module-level import and the finding reads the same `static_unknown`. The
+import's module must be the helper's module under the same provenance rules.
+The local must be bound exactly once in that scope, by that import; it must
+not be a parameter of the function (`*args` and `**kwargs` included), be
+declared `global`, or be bound in any nested scope (a parameter or type
+parameter of a nested `def`, `class` or `lambda`, a nested function or class
+local, a `nonlocal`, a comprehension target). An import inside a nested scope only, a
+call in the function's own decorators or parameter defaults, a routed
+handler, and a method make no edge. Module-level bindings of the same name do
+not matter, because the local shadows them. Pinned by
+`python_helper_imported_in_caller_body`.
 
 ## Bracketed String Argument Amendment (2026-11-16, #13875)
 

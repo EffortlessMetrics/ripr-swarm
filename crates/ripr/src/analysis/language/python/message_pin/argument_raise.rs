@@ -129,6 +129,7 @@ pub(in crate::analysis::language::python) fn python_argument_raise_gap(
             "every strong related error assertion expects a literal message pattern ({names}) that none of the messages `{}` raises matches, and its body passes another call's result as an argument, which is evaluated first and can raise the expected error itself, so the assertion is not established to observe this function",
             owner.name
         ),
+        matches_neither_only: false,
     })
 }
 

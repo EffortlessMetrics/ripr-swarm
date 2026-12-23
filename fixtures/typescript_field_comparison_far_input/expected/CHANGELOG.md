@@ -49,3 +49,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_field_comparison_far_input (5)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_field_comparison_far_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

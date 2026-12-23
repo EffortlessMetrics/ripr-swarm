@@ -134,15 +134,21 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     // stage and the activation rows (single authority, single scan).
     // Empty-hop chains stay off the relation/activation path (fail closed)
     // but the uniqueness stop is kept so #7080 can abstain as unknown.
-    let resolved_chain = owner_fn
-        .map(|owner| super::classify::resolve_chain(&owner.name, index, workspace_complete, &[]));
+    let (mut resolved_chain, private_rule_fired) = match owner_fn {
+        Some(owner) => {
+            let (chain, fired) = super::classify::resolve_chain_noting_private_rule(
+                &owner.name,
+                index,
+                workspace_complete,
+            );
+            (Some(chain), fired)
+        }
+        None => (None, false),
+    };
     // An `async fn` hop is not executed by a test that only constructs its
     // future (#7415, #11151): the chain is cut at the first non-synchronous
     // hop unless the test provably polls it (`hop_polling`).
-    let super::classify::PolledHops {
-        related: mut related_tests,
-        chain: helper_chain,
-    } = super::classify::related_through_polled_hops(
+    let mut polled = super::classify::related_through_polled_hops(
         probe,
         owner_fn,
         index,
@@ -151,6 +157,33 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         dependency_edges,
         candidate_index,
     );
+    // #15932 / #5334: ignoring an integration test's call of a lone private
+    // production function's name may let the chain progress to a real
+    // relation. When it relates no test, the finding is the reading without
+    // the rule, so the rule never turns an honest abstention into a verdict.
+    if private_rule_fired
+        && polled.related.is_empty()
+        && let Some(owner) = owner_fn
+    {
+        resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
+            &owner.name,
+            index,
+            workspace_complete,
+        ));
+        polled = super::classify::related_through_polled_hops(
+            probe,
+            owner_fn,
+            index,
+            workspace_complete,
+            resolved_chain.clone(),
+            dependency_edges,
+            candidate_index,
+        );
+    }
+    let super::classify::PolledHops {
+        related: mut related_tests,
+        chain: helper_chain,
+    } = polled;
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing

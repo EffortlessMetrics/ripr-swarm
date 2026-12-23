@@ -29,7 +29,8 @@
 //!
 //! Everything else stays unread: a factory function, a chained call on
 //! another call's result, an attribute of the result, a dunder, coroutine or
-//! decorated owner, and a test that rebinds or patches the method.
+//! decorated owner, and a test that rebinds or patches the method, in its
+//! body or in a helper it calls (#19495).
 
 use super::bool_oracle::count_bindings;
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
@@ -356,6 +357,9 @@ impl MethodResultReads {
                 .decorators
                 .iter()
                 .any(|decorator| decorator.contains("patch"))
+            // The bound-receiver guard's reading: also a keyword or call-form
+            // write and a replacement inside a helper the test calls (#19495).
+            || super::bound_receiver_guard::test_replaces_method(test, method)
         {
             return None;
         }

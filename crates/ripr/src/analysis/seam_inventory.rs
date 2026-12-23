@@ -91,6 +91,10 @@ pub(crate) const DEFAULT_PILOT_SEAM_BUDGET: usize = 2_000;
 /// Default inventory cap while a pilot run is active; `0` means no pilot run.
 static PILOT_INVENTORY_DEFAULT: AtomicUsize = AtomicUsize::new(0);
 
+/// While true, canonical snapshot materialization bypasses the pilot inventory
+/// cap, repo-exposure seam cap, and pilot seam budget (#18668).
+static CANONICAL_SNAPSHOT_UNBOUNDED: AtomicBool = AtomicBool::new(false);
+
 /// Scopes the built-in inventory cap of one `ripr pilot` run to the pilot
 /// artifact budget (#10726). Pilot ranks and writes at most
 /// `DEFAULT_PILOT_SEAM_BUDGET` seams, so classifying the other
@@ -178,6 +182,44 @@ impl PilotInventoryDefault {
 impl Drop for PilotInventoryDefault {
     fn drop(&mut self) {
         PILOT_INVENTORY_DEFAULT.store(self.previous, Ordering::Relaxed);
+    }
+}
+
+/// Unbounded seam limits for `ripr pilot` snapshot materialization used by
+/// `ripr pr-evidence --canonical-delta` (#18668). Matches
+/// `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0` and `RIPR_PILOT_SEAM_BUDGET=0` without
+/// inheriting the interactive pilot defaults or an explicit operator budget.
+#[must_use = "canonical snapshot unbounded seam limits last only while the guard is held"]
+pub(crate) struct PilotCanonicalSnapshotSeamLimits {
+    previous_inventory_default: usize,
+    _exclusive: std::sync::MutexGuard<'static, ()>,
+}
+
+impl PilotCanonicalSnapshotSeamLimits {
+    pub(crate) fn enter() -> Result<Self, String> {
+        let exclusive = PILOT_CAP_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Validate configured limits before the inventory walk, same as pilot.
+        let _ = pilot_seam_budget()?;
+        let _ = seam_limit_from_env(
+            REPO_EXPOSURE_SEAM_LIMIT_ENV,
+            DEFAULT_REPO_EXPOSURE_SEAM_LIMIT,
+            std::env::var(REPO_EXPOSURE_SEAM_LIMIT_ENV),
+        )?;
+        let previous_inventory_default = PILOT_INVENTORY_DEFAULT.swap(0, Ordering::Relaxed);
+        CANONICAL_SNAPSHOT_UNBOUNDED.store(true, Ordering::SeqCst);
+        Ok(Self {
+            previous_inventory_default,
+            _exclusive: exclusive,
+        })
+    }
+}
+
+impl Drop for PilotCanonicalSnapshotSeamLimits {
+    fn drop(&mut self) {
+        CANONICAL_SNAPSHOT_UNBOUNDED.store(false, Ordering::SeqCst);
+        PILOT_INVENTORY_DEFAULT.store(self.previous_inventory_default, Ordering::Relaxed);
     }
 }
 
@@ -4241,6 +4283,9 @@ fn normalize_scope_key_bytes(bytes: &[u8]) -> Vec<u8> {
 /// - Anything else → `Err` naming the variable (#4529). Only an explicit `0`
 ///   removes the cap, so a typo never turns the memory guard off.
 pub(crate) fn repo_exposure_seam_limit() -> Result<Option<(usize, SeamLimitSource)>, String> {
+    if CANONICAL_SNAPSHOT_UNBOUNDED.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     let pilot_default = PILOT_INVENTORY_DEFAULT.load(Ordering::Relaxed);
     seam_limit_from_env(
         REPO_EXPOSURE_SEAM_LIMIT_ENV,
@@ -4384,6 +4429,9 @@ pub(crate) fn apply_pilot_seam_budget_inner(
 /// - Env var = N > 0 → `Some((N, Configured))`.
 /// - Anything else → `Err` naming the variable (#4529).
 pub(crate) fn pilot_seam_budget() -> Result<Option<(usize, SeamLimitSource)>, String> {
+    if CANONICAL_SNAPSHOT_UNBOUNDED.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     seam_limit_from_env(
         PILOT_SEAM_BUDGET_ENV,
         DEFAULT_PILOT_SEAM_BUDGET,
