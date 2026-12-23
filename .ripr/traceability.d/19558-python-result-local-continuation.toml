@@ -1,0 +1,21 @@
+# Registers continued condition headers and continuation-line store reads (#19558 items 2–3).
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = [
+  "fixtures/python_method_result_local_continued_condition_exposed",
+  "fixtures/python_method_result_local_continued_condition_sibling_weak",
+  "fixtures/python_method_result_local_continued_store_exposed",
+  "fixtures/python_method_result_local_continued_store_fixed_weak",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/method_result_local/tests.rs::a_continued_condition_header_selects_its_branch_stores",
+  "crates/ripr/src/analysis/language/python/method_result_local/tests.rs::a_continued_store_value_reads_the_changed_name",
+  "crates/ripr/src/analysis/language/python/method_result_local/tests.rs::a_continued_store_does_not_read_a_later_plain_name",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_method_result_local_continued_condition_sibling_weak",
+  "fixtures/python_method_result_local_continued_store_fixed_weak",
+]

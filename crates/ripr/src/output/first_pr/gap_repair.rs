@@ -3,13 +3,14 @@
 use super::ledger_commands::{regenerate_gap_ledger_command, static_recheck_command};
 use super::options::FirstPrOptions;
 use super::{
-    TopGapSelection, command_like_path, first_pr_receipt_path, first_string_array_item,
-    is_receipt_write_command, selected_receipt_path, string_from_sources, string_path,
-    u64_from_sources,
+    TopGapSelection, command_like_path, first_string_array_item, is_receipt_write_command,
+    selected_receipt_path, string_from_sources, string_path, u64_from_sources,
 };
 use crate::agent::loop_commands::shell_arg;
+use crate::app::receipt::receipt_path_in;
 use crate::domain::EvidenceState;
 use crate::output::gap_decision_ledger::projection_eligible_from_value;
+use crate::output::path::human_path;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state;
 use crate::output::receipt_write::receipt_write_command;
 use serde_json::Value;
@@ -73,13 +74,18 @@ pub(super) fn top_gap_from_record(
             ledger_receipt_or_path_command
                 .map(|command| (command, "gap_ledger.receipt_command_or_path"))
         });
+    let canonical_gap_id_for_receipt =
+        string_path(record, &["canonical_gap_id"]).unwrap_or_else(|| gap_id.clone());
     let receipt_path = selected_receipt_path(
         record,
         ledger_command.as_ref().map(|(command, _)| command.as_str()),
     )
-    .unwrap_or_else(|| first_pr_receipt_path(&options.receipts_dir, &gap_id));
-    let canonical_gap_id_for_receipt =
-        string_path(record, &["canonical_gap_id"]).unwrap_or_else(|| gap_id.clone());
+    .unwrap_or_else(|| {
+        human_path(&receipt_path_in(
+            Path::new(&options.receipts_dir),
+            &canonical_gap_id_for_receipt,
+        ))
+    });
     let (receipt_command, receipt_command_source) = match ledger_command {
         Some((command, source)) => (command, source.to_string()),
         None => (

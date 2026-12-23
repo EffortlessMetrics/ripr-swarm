@@ -442,6 +442,10 @@ affinity.
 
 ## Test Mapping
 
+- `xtask/src/tests.rs::evidence_quality_benchmark_corpus_is_valid`
+- `xtask/src/tests.rs::evidence_quality_benchmark_reports_contract_drift`
+- `xtask/src/tests.rs::evidence_quality_benchmark_keeps_runtime_only_signal_nonstatic`
+
 - `analysis::classify::reveal::cap_contract::tests::self_computed_cap_matches_every_literal_case`
   checks all strength/Boolean pairs against literal expected variants.
 - `analysis::classify::reveal::cap_contract::tests::self_computed_none_mutant_passes_rank_laws_but_fails_exact_contract`
@@ -589,11 +593,9 @@ affinity.
 - `fixtures/evidence-quality-benchmark/corpus.json` contains benchmark cases.
 - `fixtures/evidence-quality-benchmark/README.md` explains corpus scope,
   evidence classes, and must-not-claim rules.
-- `xtask/src/main.rs` validates the corpus through
+- `xtask/src/fixture_contracts/general_validators.rs` validates the corpus through
   `check-fixture-contracts`.
-- The future Lane 1 Evidence Quality Leadership tracker records the benchmark
-  corpus as the fixture foundation for later analyzer and calibration work when
-  that tracker lands.
+- `xtask/src/tests.rs` checks the benchmark inputs and rejects contract drift.
 
 ## Metrics
 

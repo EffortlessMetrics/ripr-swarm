@@ -1,0 +1,17 @@
+# Registers the beyond-the-hop-bound module entry test and fixtures (#17562) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::a_call_chain_past_the_hop_bound_is_a_marked_entry_up_to_the_outer_bound",
+]
+fixtures = [
+  "fixtures/typescript_module_entry_beyond_call_bound",
+  "fixtures/typescript_module_entry_unreached_export",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_module_entry_beyond_call_bound",
+  "fixtures/typescript_module_entry_unreached_export",
+]
