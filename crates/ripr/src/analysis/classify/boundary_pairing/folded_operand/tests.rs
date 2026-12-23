@@ -452,6 +452,8 @@ fn a_closed_literal_fold_is_the_constant_it_folds_to() {
         "(over(q) as u32).clamp(1 - 1, 5)",
         "(over(q) as u8).checked_shl(8 - 1)",
         "over(q) as f64 * (1.0 - 1.0)",
+        "over(q) as u64 * ((-1i32 as u32) as u64 + 1)",
+        "over(q) as u32 * (256 as u8)",
     ] {
         assert!(!collapses_owner_call(operand, "over", &none), "{operand}");
     }

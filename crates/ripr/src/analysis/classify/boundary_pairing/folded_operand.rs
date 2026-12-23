@@ -609,7 +609,30 @@ fn const_int_value(expr: &ast::Expr) -> Option<i128> {
                 return None;
             }
             let name = path.segment()?.name_ref()?.text().to_string();
-            is_integer_type_name(&name).then(|| const_int_value(&cast.expr()?))?
+            if !is_integer_type_name(&name) {
+                return None;
+            }
+            let value = const_int_value(&cast.expr()?)?;
+            // A cast that wraps or truncates changes the value (`-1i32 as
+            // u32` is not -1): fold only when the cast is the identity for
+            // this value. Pointer-width types use their guaranteed minimum
+            // width, so the reading holds on every target.
+            let (min, max): (i128, i128) = match name.as_str() {
+                "i8" => (i128::from(i8::MIN), i128::from(i8::MAX)),
+                "i16" => (i128::from(i16::MIN), i128::from(i16::MAX)),
+                "i32" => (i128::from(i32::MIN), i128::from(i32::MAX)),
+                "i64" => (i128::from(i64::MIN), i128::from(i64::MAX)),
+                "i128" => (i128::MIN, i128::MAX),
+                "u8" => (0, i128::from(u8::MAX)),
+                "u16" => (0, i128::from(u16::MAX)),
+                "u32" => (0, i128::from(u32::MAX)),
+                "u64" => (0, i128::from(u64::MAX)),
+                "u128" => (0, i128::MAX),
+                "isize" => (i128::from(i16::MIN), i128::from(i16::MAX)),
+                "usize" => (0, i128::from(u16::MAX)),
+                _ => return None,
+            };
+            (min..=max).contains(&value).then_some(value)
         }
         ast::Expr::BinExpr(binary) => {
             let lhs = const_int_value(&binary.lhs()?)?;
