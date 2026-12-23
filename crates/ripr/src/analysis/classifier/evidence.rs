@@ -1846,21 +1846,32 @@ impl ClassifiedProbeEvidence {
             })
         };
         let reached_tail_pin = |test: &TestSummary, assertion: &OracleFact| {
-            let tail_reach = |owner: &FunctionSummary, seam_expression: &str| {
-                let qualified_owner_path =
-                    crate::analysis::classify::own_crate_qualified_owner_path(
-                        context.index,
-                        test,
-                        owner,
-                    );
-                crate::analysis::test_grip_evidence::return_seam_tail_reached_by_call(
-                    owner,
-                    seam_expression,
-                    context.probe.location.line,
-                    &assertion.text,
-                    qualified_owner_path.as_deref(),
-                    test,
-                    &|name| {
+            let tuple_text = tuple_tail_sink_text.filter(|_| {
+                context.owner_fn.is_some_and(|owner| {
+                    owner_has_reachable_return_before_line(Some(owner), context.probe.location.line)
+                })
+            });
+            (matches!(context.probe.family, ProbeFamily::ReturnValue) || tuple_text.is_some())
+                && owner_name_unique
+                && owner_types_are_primitive()
+                && bool_field_pin_admitted(test, assertion)
+                && context.owner_fn.is_some_and(|owner| {
+                    // An integration test may pin the owner through its own
+                    // library path with no `use` (`pkg::owner(..)`). The fold
+                    // reads a bare owner call only, so the established path
+                    // is read as that call; any other qualified spelling
+                    // stays unevaluated.
+                    let qualified_owner_path =
+                        crate::analysis::classify::own_crate_qualified_owner_path(
+                            context.index,
+                            test,
+                            owner,
+                        );
+                    let constant = |name: &str| {
+                        // Only a top-level owner reads the file's
+                        // top-level constants by bare name; a nested
+                        // module resolves the name through its own
+                        // imports (#14950 review).
                         owner_constants
                             .as_deref()
                             .filter(|source| {
@@ -1871,30 +1882,34 @@ impl ClassifiedProbeEvidence {
                                     .is_some_and(|line| !line.starts_with(char::is_whitespace))
                             })
                             .and_then(|source| top_level_constant(source, name))
-                    },
-                )
-            };
-            if matches!(context.probe.family, ProbeFamily::ReturnValue)
-                && owner_name_unique
-                && owner_types_are_primitive()
-                && bool_field_pin_admitted(test, assertion)
-                && context
-                    .owner_fn
-                    .is_some_and(|owner| tail_reach(owner, &context.probe.expression))
-            {
-                return true;
-            }
-            pairing_tuple_component.is_some()
-                && tuple_tail_sink_text.is_some_and(|text| {
-                    owner_name_unique
-                        && owner_types_are_primitive()
-                        && bool_field_pin_admitted(test, assertion)
-                        && context.owner_fn.is_some_and(|owner| {
-                            owner_has_reachable_return_before_line(
-                                Some(owner),
+                    };
+                    // #16006: a returned tuple tail behind an earlier
+                    // `return` is read by the tuple reader; every other seam
+                    // is one branch of an `if` tail.
+                    match tuple_text {
+                        Some(text) => {
+                            crate::analysis::test_grip_evidence::returned_tuple_tail_reached_by_call(
+                                owner,
+                                text,
                                 context.probe.location.line,
-                            ) && tail_reach(owner, text)
-                        })
+                                &assertion.text,
+                                qualified_owner_path.as_deref(),
+                                test,
+                                &constant,
+                            )
+                        }
+                        None => {
+                            crate::analysis::test_grip_evidence::return_seam_tail_reached_by_call(
+                                owner,
+                                &context.probe.expression,
+                                context.probe.location.line,
+                                &assertion.text,
+                                qualified_owner_path.as_deref(),
+                                test,
+                                &constant,
+                            )
+                        }
+                    }
                 })
         };
         // #16968: an integration test pins the owner through the package's

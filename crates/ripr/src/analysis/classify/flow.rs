@@ -1180,13 +1180,21 @@ fn predicate_as_owner_tail(
     })
 }
 
+/// The returned tuple one of whose components is the changed comparison.
+struct ReturnedTuplePredicate {
+    /// The whole tuple, which is the sink a related test observes.
+    tuple: LocalTextFact,
+    /// 0-based position of the changed comparison in the tuple.
+    component_index: usize,
+}
+
 /// A comparison that is one component of the owner's returned tuple tail, or
 /// of a same-line `return (.., ..)` tuple. The sink is the whole tuple, which
 /// is what a related `assert_eq!(owner(..), (..))` observes (#16006 item 1).
-fn predicate_in_returned_tuple_tail(
+fn returned_tuple_holding_predicate(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
-) -> Option<LocalTextFact> {
+) -> Option<ReturnedTuplePredicate> {
     use crate::analysis::syntax::parse_clean_source_file;
     use ra_ap_syntax::{
         AstNode,
@@ -1237,59 +1245,29 @@ fn predicate_in_returned_tuple_tail(
     if tuple_text.contains('\n') {
         return None;
     }
-    let _ = component_index;
-    Some(LocalTextFact {
-        line,
-        text: tuple_text,
+    Some(ReturnedTuplePredicate {
+        tuple: LocalTextFact {
+            line,
+            text: tuple_text,
+        },
+        component_index,
     })
 }
 
-/// Tuple component index (0-based) of the changed comparison in a returned
-/// tuple tail, when [`predicate_in_returned_tuple_tail`] would establish a sink.
+fn predicate_in_returned_tuple_tail(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+) -> Option<LocalTextFact> {
+    returned_tuple_holding_predicate(probe, owner_fn).map(|returned| returned.tuple)
+}
+
+/// Tuple component index (0-based) of the changed comparison, established
+/// exactly when [`predicate_in_returned_tuple_tail`] establishes a sink.
 pub(in crate::analysis) fn predicate_returned_tuple_component_index(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
 ) -> Option<usize> {
-    use crate::analysis::syntax::parse_clean_source_file;
-    use ra_ap_syntax::{
-        AstNode,
-        ast::{self, HasName},
-    };
-
-    let owner = owner_fn?;
-    if probe.owner.as_ref() != Some(&owner.id) || !probe.location.file.ends_with(&owner.file) {
-        return None;
-    }
-    let code = |text: &str| {
-        crate::analysis::language::mask_rust_comments_and_strings(text)
-            .trim()
-            .to_string()
-    };
-    let expression = code(&probe.expression);
-    if expression.is_empty()
-        || probe.after.as_deref().map(code).as_deref() != Some(expression.as_str())
-    {
-        return None;
-    }
-    let parse = parse_clean_source_file(&owner.body)?;
-    let tree = parse.tree();
-    let mut items = tree.syntax().children().filter_map(ast::Item::cast);
-    let Some(ast::Item::Fn(function)) = items.next() else {
-        return None;
-    };
-    let ret_type = function.ret_type()?.ty()?;
-    if items.next().is_some()
-        || function.name()?.text() != owner.name
-        || code(&ret_type.syntax().text().to_string()) == "()"
-    {
-        return None;
-    }
-    let ast::Type::TupleType(_) = ret_type else {
-        return None;
-    };
-    let (_, _, component_index) =
-        returned_tuple_component_on_probe_line(&function, owner, probe, &expression, &code)?;
-    Some(component_index)
+    returned_tuple_holding_predicate(probe, owner_fn).map(|returned| returned.component_index)
 }
 
 /// `Some(true)` when the owner body may `return` on a line strictly before

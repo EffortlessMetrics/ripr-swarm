@@ -926,6 +926,39 @@ fn a_tuple_tail_predicate_reaches_the_returned_tuple() -> Result<(), String> {
 }
 
 #[test]
+fn a_tuple_tail_behind_an_early_return_is_credited_only_where_a_call_reaches_it()
+-> Result<(), String> {
+    // #16006 review: `pair(0)` passes the guard and separates `>` from `>=`
+    // in the tuple. `pair(-1)` leaves through the guard, and an expected value
+    // the test computes is no pin.
+    let lib = "pub fn pair(a: i32) -> (i32, bool) {\n    if a < 0 { return (a, false); }\n    (a, a >= 0)\n}\n\npub fn tail() {}\n";
+    let class = |asserts: &str| -> Result<ExposureClass, String> {
+        let found = findings_at(
+            lib,
+            3,
+            PAIR_OLD,
+            &format!(
+                "use invisible::pair;\n\nfn made() -> (i32, bool) {{\n    pair(0)\n}}\n\n#[test]\nfn pinned() {{\n{asserts}\n}}\n"
+            ),
+        )?;
+        Ok(of_family(&found, "predicate")?.class.clone())
+    };
+    assert_eq!(
+        class("    assert_eq!(pair(0), (0, true));")?,
+        ExposureClass::Exposed
+    );
+    for asserts in [
+        "    assert_eq!(pair(-1), (-1, false));",
+        "    assert_eq!(pair(5), (5, true));",
+        "    let _ = pair(0);\n    assert_eq!(pair(-1), (-1, false));",
+        "    assert_eq!(pair(0), made());",
+    ] {
+        assert_ne!(class(asserts)?, ExposureClass::Exposed, "{asserts}");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_equivalent_boundary_rewrite_is_not_sent_after_a_missing_input() -> Result<(), String> {
     // `if x > 50 { 50 } else { x }` and `if x >= 50 { 50 } else { x }` agree
     // at every input, so no test could separate them. Saying "no test input

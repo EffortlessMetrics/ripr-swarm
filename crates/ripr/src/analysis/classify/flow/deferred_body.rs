@@ -128,9 +128,20 @@ fn error_probe_line_byte_anchor(owner: &FunctionSummary, probe: &Probe) -> Optio
         .split('\n')
         .next()
         .unwrap_or_default();
+    // Anchor on the `Err` construction (`let f = || Err(..)` starts in the
+    // owner but builds the value in the closure), then on the changed
+    // expression (a diff probe may carry only `E::X` of `.map_err(|_| E::X)`);
+    // a payload line of a split `return Err(\n ..\n)` anchors on its first
+    // character.
+    let expression = probe.expression.trim();
     let anchor = line
         .find("Err(")
         .or_else(|| line.find("Err::<"))
+        .or_else(|| {
+            (!expression.is_empty())
+                .then(|| line.find(expression))
+                .flatten()
+        })
         .or_else(|| line.find(|ch: char| !ch.is_whitespace()))?;
     let byte = line_start.checked_add(anchor)?;
     u32::try_from(byte).ok().map(TextSize::from)
