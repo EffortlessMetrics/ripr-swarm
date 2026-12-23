@@ -25,3 +25,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_none_identity_validator_returns (3)
+
+Reason:
+RIPR-SPEC-0028: current wording of the no-repair-card sentence after merging main
+
+Command:
+`cargo xtask goldens bless python_none_identity_validator_returns --reason "..."`
+
+Updated:
+- `expected/human.txt`
