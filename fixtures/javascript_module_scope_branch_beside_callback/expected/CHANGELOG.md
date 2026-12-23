@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_module_scope_branch_beside_callback (2)
+
+Reason:
+RIPR-SPEC-0243: an untraceable owner shape's recovery says to run the covering tests (#17565)
+
+Command:
+`cargo xtask goldens bless javascript_module_scope_branch_beside_callback --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

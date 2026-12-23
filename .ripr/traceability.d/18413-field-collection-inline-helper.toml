@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0228"
+fixtures = ["fixtures/rust_field_collection_inline_helper"]
+tests = ["crates/ripr/src/analysis/classify/reveal/tests.rs::whole_field_compares_helpers_in_both_operand_orders"]

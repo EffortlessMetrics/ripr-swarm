@@ -112,7 +112,7 @@ fn a_named_field_snapshot_limit_alone_withholds_pilot_brief_and_repair() -> Resu
         }
         let entries = [entry];
         assert_eq!(
-            top_actionable_seams(&entries, 5, None).len(),
+            top_actionable_seams(&entries, 5, None, None).len(),
             usize::from(!withheld)
         );
         assert_eq!(withheld_static_limitations(&entries), usize::from(withheld));
@@ -196,7 +196,10 @@ fn source_mentions_in_other_stages_do_not_create_framework_limitations() -> Resu
             repair_packet_eligibility(&ordinary).ineligibility,
             Some(RepairPacketIneligibility::NamedStaticLimitation)
         );
-        assert_eq!(top_actionable_seams(&[ordinary.clone()], 5, None).len(), 1);
+        assert_eq!(
+            top_actionable_seams(&[ordinary.clone()], 5, None, None).len(),
+            1
+        );
     }
     ordinary.evidence.discriminate.summary = format!("source identifier `{}`", LIMIT.as_str());
     assert!(!ordinary.evidence.names_static_limit(LIMIT));

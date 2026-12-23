@@ -27,7 +27,7 @@ With the variable unset the test passes before and after the edit.
 ripr reads the guard as the body form of a conditional skip (#17881): nothing
 in the test sets the condition, and every assertion comes after the guarded
 `return`. With no other active test, the finding is `static_unknown` with the
-`decorator_indirection` limit, and names the guard's line and condition.
+`test_activation_unresolved` limit, and names the guard's line and condition.
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):

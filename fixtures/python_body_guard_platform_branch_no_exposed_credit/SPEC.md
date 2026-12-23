@@ -27,7 +27,7 @@ the edit.
 ripr reads the branch as the body form of a conditional skip (#17881): the
 condition names nothing the test supplies, and no assertion sits outside it.
 With no other active test, the finding is `static_unknown` with the
-`decorator_indirection` limit, and names the guard's line and condition.
+`test_activation_unresolved` limit, and names the guard's line and condition.
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
