@@ -463,9 +463,9 @@ impl<'a> CompactGripContext<'a> {
         call_name: &str,
         call_line: usize,
     ) -> bool {
-        // A `const` or `static` item is visible throughout its block, so one
-        // anywhere in the test body may be what the call reads (#14508
-        // review).
+        // A `const`, `static` or tuple `struct` item is visible throughout its
+        // block, so one anywhere in the test body may be what the call reads
+        // (#14508 review).
         if body_declares_value_item(&test.test.body, call_name) {
             return true;
         }
@@ -2703,10 +2703,12 @@ fn body_import_may_rebind(masked: &str, line: usize, name: &str) -> bool {
         })
 }
 
-/// Whether `body` declares a `const` or `static` item named `name`
-/// (`const dt: fn(i32) -> i32 = fake;`). Items are scoped to their whole
-/// block rather than from their line, so any one in the body is read as
-/// shadowing; that can only withhold credit.
+/// Whether `body` declares a `const`, `static` or `struct` item named `name`
+/// (`const dt: fn(i32) -> i32 = fake;`, `struct dt(i32);`). With `fn`, which
+/// the parser facts carry, these are all the item kinds a bare call can name.
+/// A braced `struct` binds no value but is read the same way. Items are
+/// scoped to their whole block rather than from their line, so any one in the
+/// body is read as shadowing; that can only withhold credit.
 fn body_declares_value_item(body: &str, name: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let mut words = masked
@@ -2714,7 +2716,7 @@ fn body_declares_value_item(body: &str, name: &str) -> bool {
         .filter(|word| !word.is_empty())
         .peekable();
     while let Some(word) = words.next() {
-        if word != "const" && word != "static" {
+        if !matches!(word, "const" | "static" | "struct") {
             continue;
         }
         let mut next = words.peek().copied();

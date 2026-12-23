@@ -38,7 +38,7 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_the_test_function_parameter_shadows_it_then_owner_gets_no_related_test",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_cfg_gated_module_has_two_paths_then_owner_gets_no_related_test",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_external_import_names_a_path_redirected_owner_then_owner_gets_direct_call",
-  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_const_or_static_item_shadows_it_then_owner_gets_no_related_test",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_const_static_or_struct_item_shadows_it_then_owner_gets_no_related_test",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_an_inner_import_is_cfg_gated_then_only_a_compiled_import_binds",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_qualified_same_name_call_shares_its_line_then_only_the_alias_lends_values",
 ]

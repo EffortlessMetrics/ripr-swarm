@@ -25020,7 +25020,7 @@ fn given_direct_owner_alias_when_external_import_names_a_path_redirected_owner_t
 }
 
 #[test]
-fn given_direct_owner_alias_when_a_const_or_static_item_shadows_it_then_owner_gets_no_related_test()
+fn given_direct_owner_alias_when_a_const_static_or_struct_item_shadows_it_then_owner_gets_no_related_test()
 -> Result<(), String> {
     // #14508 review: a `const` or `static` item is visible in its whole
     // block, so `dt(7)` reads `fake`, not the imported owner, even when the
@@ -25031,6 +25031,9 @@ fn given_direct_owner_alias_when_a_const_or_static_item_shadows_it_then_owner_ge
         "const dt: fn(i32) -> i32 = fake;",
         "static dt: fn(i32) -> i32 = fake;",
         "static mut dt: fn(i32) -> i32 = fake;",
+        "#[derive(Debug, PartialEq)] struct dt(i32);",
+        "struct dt<T>(T);",
+        "{ struct dt(i32); let _ = dt(100); }",
     ] {
         for (before, after) in [(item, ""), ("", item)] {
             let tests_src = format!(

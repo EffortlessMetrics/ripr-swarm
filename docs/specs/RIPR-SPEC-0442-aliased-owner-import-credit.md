@@ -44,7 +44,7 @@ A direct import of the owner's function under an alias credits the owner as
 2. The call's spelling binds to that import at the call line: no nearer
    lexical `use`, local function, `let`, closure parameter,
    `for`/match-arm/`if let`/`while let` pattern, nested-`fn` parameter, or
-   `const`/`static` item anywhere in the test body, of the same spelling is
+   `const`/`static`/`struct` item anywhere in the test body, of the same spelling is
    in scope.
 
 An import counts only when it compiles. A `use` under a constant-false
@@ -116,7 +116,7 @@ the seam-grip and repo-exposure paths and adds no reach edge by itself.
 - A free alias of the owner's name lends no argument to a same-named
   associated owner; the associated owner keeps only its own calls' values.
 - A disabled inner import leaves the outer binding in force, an enabled one
-  binds, and a feature-gated one withholds; a `const`/`static` item of the
+  binds, and a feature-gated one withholds; a `const`/`static`/`struct` item of the
   alias's name withholds wherever it sits in the body; an external alias of
   a `#[path]`-redirected module credits the owner in the redirected file;
   a same-line qualified call never lends the owner its arguments.
