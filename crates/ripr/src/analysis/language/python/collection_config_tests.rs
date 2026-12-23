@@ -912,6 +912,13 @@ fn collection_item_filter_reaches_siblings_and_preserves_other_basenames() -> Re
 const SLOW_FILTER: &str = "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if 'slow' not in i.keywords]\n";
 const NAME_FILTER: &str = "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if i.path.name != 'test_calc.py']\n";
 
+/// Markers a test module may import, under several shapes.
+const MARKS: &str = "import pytest\nfrom types import SimpleNamespace\n\
+    light = pytest.mark.light\nheavy = pytest.mark.slow\n\
+    BAG = SimpleNamespace(heavy=heavy)\nTABLE = {'heavy': heavy}\n\n\n\
+    class Marks:\n    light = pytest.mark.light\n    heavy = pytest.mark.slow\n\n\n\
+    def wrap(test):\n    return heavy(test)\n";
+
 /// #18521 review: the filter names its keyword, so only a test the project
 /// gives a sign for can be removed.
 #[test]
@@ -921,6 +928,7 @@ fn collection_item_keyword_filter_withholds_only_tests_that_may_carry_it() -> Re
             .replacen("def test", &format!("{decorator}def test"), 1)
             .replacen("", before, 1)
     };
+    let after = |line: &str| format!("import pytest\n{TEST_BODY}\n\n{line}\n");
     for (name, body) in [
         ("mark", marked("import pytest\n", "@pytest.mark.slow\n")),
         (
@@ -933,14 +941,7 @@ fn collection_item_keyword_filter_withholds_only_tests_that_may_carry_it() -> Re
         ),
         (
             "mark-alias",
-            marked(
-                "import pytest\nfrom types import SimpleNamespace\n\
-                 heavy = pytest.mark.slow\nBAG = SimpleNamespace(heavy=heavy)\n\
-                 TABLE = {'heavy': heavy}\n\n\n\
-                 class Marks:\n    heavy = pytest.mark.slow\n\n\n\
-                 def wrap(test):\n    return heavy(test)\n",
-                "@heavy\n",
-            ),
+            marked("import pytest\nheavy = pytest.mark.slow\n", "@heavy\n"),
         ),
         (
             "mark-getattr",
@@ -971,6 +972,52 @@ fn collection_item_keyword_filter_withholds_only_tests_that_may_carry_it() -> Re
             marked("from tests.marks import wrap\n", "@wrap\n"),
         ),
         (
+            "mark-star",
+            marked("from tests.marks import *\n", "@heavy\n"),
+        ),
+        (
+            "mark-star-unbound",
+            marked("from tests.marks import *\n", "@absent\n"),
+        ),
+        (
+            "pytestmark-star",
+            marked("from tests.package_mark import *\n", ""),
+        ),
+        ("mark-called", after("pytest.mark.slow(test_price)")),
+        (
+            "mark-rebound",
+            after("test_price = pytest.mark.slow(test_price)"),
+        ),
+        (
+            "mark-loop",
+            after("for test in [test_price]:\n    pytest.mark.slow(test)"),
+        ),
+        (
+            "mark-stored",
+            after("test_price.pytestmark = [pytest.mark.slow]"),
+        ),
+        (
+            "row-id",
+            marked(
+                "import pytest\n",
+                "@pytest.mark.parametrize('n', [1], ids=['slow'])\n",
+            ),
+        ),
+        (
+            "row-value",
+            marked(
+                "import pytest\n",
+                "@pytest.mark.parametrize('n', ['slow'])\n",
+            ),
+        ),
+        (
+            "fixture-value",
+            marked(
+                "import pytest\n@pytest.fixture(params=['slow'])\ndef n(request):\n    return request.param\n",
+                "",
+            ),
+        ),
+        (
             "mark-row",
             marked(
                 "import pytest\n",
@@ -987,9 +1034,10 @@ fn collection_item_keyword_filter_withholds_only_tests_that_may_carry_it() -> Re
     ] {
         let files = [
             ("tests/conftest.py", SLOW_FILTER),
+            ("tests/marks.py", MARKS),
             (
-                "tests/marks.py",
-                "import pytest\nheavy = pytest.mark.slow\n",
+                "tests/package_mark.py",
+                "import pytest\npytestmark = pytest.mark.slow\n",
             ),
             ("tests/test_calc.py", body.as_str()),
         ];
@@ -1024,16 +1072,29 @@ fn collection_item_keyword_filter_withholds_only_tests_that_may_carry_it() -> Re
             marked("from tests.marks import light\n", "@light\n"),
         ),
         (
+            "star-other-mark",
+            marked("from tests.marks import *\n", "@light\n"),
+        ),
+        ("other-mark-called", after("pytest.mark.fast(test_price)")),
+        (
+            "other-class-member",
+            marked("from tests.marks import Marks\n", "@Marks.light\n"),
+        ),
+        (
+            "other-row-id",
+            marked(
+                "import pytest\n",
+                "@pytest.mark.parametrize('slow', [1], ids=['fast'])\n",
+            ),
+        ),
+        (
             "marked-neighbour",
             format!("import pytest\n{TEST_BODY}\n@pytest.mark.slow\ndef other():\n    pass\n"),
         ),
     ] {
         let files = [
             ("tests/conftest.py", SLOW_FILTER),
-            (
-                "tests/marks.py",
-                "import pytest\nlight = pytest.mark.light\nheavy = pytest.mark.slow\n",
-            ),
+            ("tests/marks.py", MARKS),
             ("tests/test_calc.py", body.as_str()),
         ];
         assert_credited(name, &files)?;

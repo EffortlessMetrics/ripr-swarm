@@ -2412,14 +2412,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     with `i.path.name != 'file.py'` or `'mark' not in i.keywords`. The
     first form withholds only matching basenames. The second withholds
     only a test that may carry the keyword: a mark on the test, its class,
-    a base class or its module, a marked parametrize row, a marker or base
-    class from a project module that has the keyword or that this read
-    cannot follow, the test's, class's, file's or a folder's own name, or a
-    conftest or project plugin whose `add_marker` may add it. A filter applies only to tests under
-    the same pytest configuration folder, and only when `testpaths`,
-    `norecursedirs` and `--ignore` let pytest load its conftest. Keywords an
-    installed plugin or a third-party decorator adds, marks on rows of an
-    imported parametrize table, and a star-imported `pytestmark` are not read.
+    a base class or its module, a mark called on the test after its
+    definition, a marked parametrize row or one whose id is the keyword, a
+    marker or base class from a project module, also star-imported, that has
+    the keyword or that this read cannot follow, the test's, class's, file's
+    or a folder's own name, or a conftest or project plugin whose
+    `add_marker` may add it. A filter applies only to tests under the same
+    pytest configuration folder, and only when `testpaths`, `norecursedirs`
+    and `--ignore` let pytest load its conftest. A test folder with its own
+    configuration file is therefore not covered by a filter above it, though
+    pytest run from the outer folder does apply that filter. Keywords an
+    installed plugin or a third-party decorator adds, marks and ids on rows
+    of an imported parametrize table, and parameter ids of a conftest
+    fixture are not read.
     Reordering the list or notifying `pytest_deselected` alone leaves
     credit intact. Other mutations and dynamic hook registration are
     outside this read (#15635). The read is

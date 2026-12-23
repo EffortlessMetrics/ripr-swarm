@@ -7,8 +7,8 @@
 //! follow inside the project counts as a sign.
 //!
 //! Named limits: keywords an installed plugin or a third-party decorator adds,
-//! marks on rows of an imported parametrize table, and a `pytestmark` a star
-//! import brings in.
+//! marks and ids on rows of an imported parametrize table, and parameter ids of
+//! a conftest fixture.
 
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
@@ -64,6 +64,7 @@ impl Carriers {
             followed: &followed,
             source: &source,
             bindings: BTreeMap::new(),
+            stars: Vec::new(),
         };
         reader.bind(&module.body);
         if reader.body_marks(&module.body, 0) {
@@ -178,6 +179,8 @@ struct Reader<'a> {
     followed: &'a Cell<usize>,
     source: &'a str,
     bindings: BTreeMap<&'a str, Vec<Binding<'a>>>,
+    /// The project modules a star import reads, with their leading dots.
+    stars: Vec<String>,
 }
 
 impl<'a> Reader<'a> {
@@ -203,6 +206,13 @@ impl<'a> Reader<'a> {
                     let module = node.module.as_ref().map_or("", |module| module.as_str());
                     for alias in &node.names {
                         let member = alias.name.as_str();
+                        if member == "*" {
+                            let module = format!("{}{module}", ".".repeat(dots));
+                            if project_module(self.root, self.file, &module).is_some() {
+                                self.stars.push(module);
+                            }
+                            continue;
+                        }
                         let name = alias.asname.as_ref().map_or(member, |name| name.as_str());
                         self.add(
                             name,
@@ -245,16 +255,18 @@ impl<'a> Reader<'a> {
         self.bindings.entry(name).or_default().push(binding);
     }
 
-    /// Whether a module or class body sets the keyword on every test in it:
-    /// `pytestmark`, an imported `pytestmark`, or an attribute of the
-    /// keyword's name stored on a function (pytest copies those).
+    /// Whether a module or class body may set the keyword on tests in it
+    /// without a decorator: `pytestmark`, also imported or stored on a function
+    /// or class, a mark called on a test, a fixture parameter's id, or an
+    /// attribute of the keyword's name stored on a function (pytest copies
+    /// those).
     fn body_marks(&self, body: &[Stmt], depth: usize) -> bool {
         body.iter().any(|stmt| {
             match stmt {
             Stmt::Assign(node) => {
                 node.targets.iter().any(|target| {
                     matches!(target, Expr::Attribute(node) if node.attr.as_str() == self.keyword)
-                }) || (node.targets.iter().any(is_pytestmark)
+                }) || ((node.targets.iter().any(is_pytestmark) || self.takes_definition(&node.value))
                     && self.may_mark(&node.value, depth))
             }
             Stmt::AnnAssign(node) => {
@@ -268,21 +280,56 @@ impl<'a> Reader<'a> {
                 is_pytestmark(&node.target) && self.may_mark(&node.value, depth)
             }
             Stmt::Expr(node) => match &*node.value {
-                // `pytestmark.append(pytest.mark.slow)`
-                Expr::Call(call) => {
-                    matches!(&*call.func, Expr::Attribute(node) if is_pytestmark(&node.value))
-                        && call.args.iter().any(|value| self.may_mark(value, depth))
-                }
+                // `pytestmark.append(pytest.mark.slow)`, `pytest.mark.slow(test_a)`
+                Expr::Call(_) => self.may_mark(&node.value, depth),
                 _ => false,
             },
             Stmt::ImportFrom(node) => node.names.iter().any(|alias| {
                 let bound = alias.asname.as_ref().unwrap_or(&alias.name);
                 bound.as_str() == "pytestmark"
+                    || (alias.name.as_str() == "*"
+                        && self
+                            .stars
+                            .iter()
+                            .any(|module| self.lookup(module, None, Some("pytestmark"), depth + 1) == Some(true)))
             }),
+            Stmt::FunctionDef(node) => self.fixture_ids(&node.decorator_list, depth),
+            Stmt::AsyncFunctionDef(node) => self.fixture_ids(&node.decorator_list, depth),
             _ => nested_blocks(stmt)
                 .into_iter()
                 .any(|inner| self.body_marks(inner, depth)),
         }
+        })
+    }
+
+    /// Whether `expr` is a call that is handed a function or class of this file,
+    /// as in `test_a = pytest.mark.slow(test_a)`.
+    fn takes_definition(&self, expr: &Expr) -> bool {
+        let Expr::Call(call) = expr else {
+            return false;
+        };
+        call.args.iter().any(|value| {
+            matches!(value, Expr::Name(node) if self
+                .bindings
+                .get(node.id.as_str())
+                .is_some_and(|bindings| bindings
+                    .iter()
+                    .any(|binding| matches!(binding, Binding::Function(_) | Binding::Class(_)))))
+        })
+    }
+
+    /// Whether `@fixture(params=.., ids=..)` may name a parameter after the
+    /// keyword: pytest adds each parameter's id to the keywords.
+    fn fixture_ids(&self, decorators: &[Expr], depth: usize) -> bool {
+        decorators.iter().any(|decorator| match decorator {
+            Expr::Call(call) => call.keywords.iter().any(|keyword| {
+                keyword
+                    .arg
+                    .as_ref()
+                    .is_some_and(|name| matches!(name.as_str(), "params" | "ids"))
+                    && self.rows_mark(&keyword.value, depth + 1)
+            }),
+            _ => false,
         })
     }
 
@@ -379,8 +426,20 @@ impl<'a> Reader<'a> {
             .iter()
             .chain(call.keywords.iter().map(|keyword| &keyword.value));
         if marker {
-            // A row can carry its own mark:
+            // A row can carry its own mark or be named after the keyword:
             // `parametrize("n", [pytest.param(1, marks=pytest.mark.slow)])`.
+            let names = call.args.len().min(1);
+            let values = call.args.iter().skip(names).chain(
+                call.keywords
+                    .iter()
+                    .filter(|keyword| {
+                        keyword
+                            .arg
+                            .as_ref()
+                            .is_none_or(|name| name.as_str() != "argnames")
+                    })
+                    .map(|keyword| &keyword.value),
+            );
             return self.may_mark(&call.func, depth + 1)
                 || (is_parametrize(&call.func)
                     && values
@@ -394,7 +453,8 @@ impl<'a> Reader<'a> {
             })
     }
 
-    /// Whether a parametrize argument holds a row marked with the keyword.
+    /// Whether a parametrize argument holds a row marked with the keyword or
+    /// named after it: a string value is its own id.
     fn rows_mark(&self, expr: &Expr, depth: usize) -> bool {
         if depth > MAX_DEPTH {
             return true;
@@ -421,36 +481,47 @@ impl<'a> Reader<'a> {
                     keyword
                         .arg
                         .as_ref()
-                        .is_none_or(|name| name.as_str() == "marks")
-                        && self.may_mark(&keyword.value, depth + 1)
+                        .is_none_or(|name| matches!(name.as_str(), "marks" | "id"))
+                        && (self.may_mark(&keyword.value, depth + 1)
+                            || string_literal(&keyword.value) == Some(self.keyword))
                 }) || any(&call.args)
             }
-            Expr::Constant(_) => false,
+            Expr::Constant(_) => string_literal(expr) == Some(self.keyword),
             _ => self.text_marks(expr.range(), depth + 1),
         }
     }
 
     /// Whether `name`, or `name.member`, may put the keyword on a test.
     fn name_marks(&self, name: &str, member: Option<&str>, depth: usize) -> bool {
-        self.bindings
-            .get(name)
-            .into_iter()
-            .flatten()
-            .any(|binding| match binding {
-                Binding::Import {
-                    module,
-                    member: imported,
-                } => self.import_marks(module, *imported, member, depth + 1),
-                Binding::Value(value) => match member {
-                    Some(member) => self.member_marks(value, member, depth + 1),
-                    None => self.may_mark(value, depth + 1),
-                },
-                Binding::Function(range) => self.text_marks(*range, depth + 1),
-                Binding::Class(class) => match member {
-                    Some(member) => self.class_member_marks(class, member, depth + 1),
-                    None => self.class_marks(class, depth + 1),
-                },
-            })
+        let Some(bindings) = self.bindings.get(name) else {
+            return self
+                .star_marks(name, member, depth + 1)
+                .unwrap_or(!self.stars.is_empty());
+        };
+        bindings.iter().any(|binding| match binding {
+            Binding::Import {
+                module,
+                member: imported,
+            } => self.import_marks(module, *imported, member, depth + 1),
+            Binding::Value(value) => match member {
+                Some(member) => self.member_marks(value, member, depth + 1),
+                None => self.may_mark(value, depth + 1),
+            },
+            Binding::Function(range) => self.text_marks(*range, depth + 1),
+            Binding::Class(class) => match member {
+                Some(member) => self.class_member_marks(class, member, depth + 1),
+                None => self.class_marks(class, depth + 1),
+            },
+        })
+    }
+
+    /// Whether `name`, which a star import may bring in, may put the keyword on a
+    /// test, or `None` when no star-imported module visibly binds it.
+    fn star_marks(&self, name: &str, member: Option<&str>, depth: usize) -> Option<bool> {
+        self.stars
+            .iter()
+            .filter_map(|module| self.lookup(module, member, Some(name), depth))
+            .reduce(|one, other| one || other)
     }
 
     /// Whether the text of a project function or of another expression holds the
@@ -463,6 +534,14 @@ impl<'a> Reader<'a> {
         let names: BTreeSet<&str> = text
             .split(|char: char| !(char.is_alphanumeric() || char == '_'))
             .collect();
+        if !self.stars.is_empty()
+            && names
+                .iter()
+                .filter(|name| !self.bindings.contains_key(*name))
+                .any(|name| self.star_marks(name, None, depth + 1) == Some(true))
+        {
+            return true;
+        }
         self.bindings
             .iter()
             .filter(|(name, _)| names.contains(*name))
@@ -542,7 +621,7 @@ impl<'a> Reader<'a> {
 
     /// Whether an imported marker or base class of the project may carry the
     /// keyword: `imported` from `module`, then its `attribute`. A module outside
-    /// the project gives no sign.
+    /// the project gives no sign, and a name that is not found counts as one.
     fn import_marks(
         &self,
         module: &str,
@@ -550,27 +629,44 @@ impl<'a> Reader<'a> {
         attribute: Option<&str>,
         depth: usize,
     ) -> bool {
-        let submodule =
-            imported.and_then(|name| project_module(self.root, self.file, &joined(module, name)));
-        let (path, name, member) = match submodule {
-            Some(path) => (path, attribute, None),
-            None => match project_module(self.root, self.file, module) {
-                Some(path) if imported.is_some() => (path, imported, attribute),
-                Some(path) => (path, attribute, None),
-                None => return false,
-            },
-        };
-        if depth > MAX_DEPTH || !self.follow() {
-            return true;
+        if let Some(name) = imported {
+            let submodule = joined(module, name);
+            if project_module(self.root, self.file, &submodule).is_some() {
+                return self
+                    .lookup(&submodule, None, attribute, depth)
+                    .unwrap_or(true);
+            }
         }
+        if project_module(self.root, self.file, module).is_none() {
+            return false;
+        }
+        let member = imported.and(attribute);
+        self.lookup(module, member, imported.or(attribute), depth)
+            .unwrap_or(true)
+    }
+
+    /// Whether `name`, or its `member`, in the project's `module` may put the
+    /// keyword on a test. `None` when the module does not bind the name.
+    fn lookup(
+        &self,
+        module: &str,
+        member: Option<&str>,
+        name: Option<&str>,
+        depth: usize,
+    ) -> Option<bool> {
+        let (path, name) = (project_module(self.root, self.file, module)?, name?);
         let Ok(source) = std::fs::read_to_string(self.root.join(&path)) else {
-            return true;
+            return Some(true);
         };
-        let (Some(name), Ok(ast::Mod::Module(module))) = (
-            name,
-            super::source_facts::parse_module_result(&path, &source),
-        ) else {
-            return true;
+        if !source.contains(name) && !source.contains("import *") {
+            return None;
+        }
+        if depth > MAX_DEPTH || !self.follow() {
+            return Some(true);
+        }
+        let Ok(ast::Mod::Module(module)) = super::source_facts::parse_module_result(&path, &source)
+        else {
+            return Some(true);
         };
         let mut reader = Reader {
             root: self.root,
@@ -579,10 +675,13 @@ impl<'a> Reader<'a> {
             followed: self.followed,
             source: &source,
             bindings: BTreeMap::new(),
+            stars: Vec::new(),
         };
         reader.bind(&module.body);
-        // A name this module does not visibly bind (a star import) is not read.
-        !reader.bindings.contains_key(name) || reader.name_marks(name, member, depth)
+        if reader.bindings.contains_key(name) {
+            return Some(reader.name_marks(name, member, depth));
+        }
+        reader.star_marks(name, member, depth + 1)
     }
 }
 
@@ -622,7 +721,11 @@ pub(super) fn project_module(root: &Path, file: &Path, module: &str) -> Option<P
 }
 
 fn is_pytestmark(expr: &Expr) -> bool {
-    matches!(expr, Expr::Name(node) if node.id.as_str() == "pytestmark")
+    match expr {
+        Expr::Name(node) => node.id.as_str() == "pytestmark",
+        Expr::Attribute(node) => node.attr.as_str() == "pytestmark",
+        _ => false,
+    }
 }
 
 fn is_parametrize(func: &Expr) -> bool {
