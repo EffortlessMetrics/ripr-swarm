@@ -1,7 +1,8 @@
 use super::super::rust_index::{FunctionSummary, TestSummary, extract_literals};
 use super::activation::{
-    boundary_constant_operand_name, comparison_operands, has_observed_boundary_equality,
-    is_computed_value_expression, list_or_unknown, owner_input_values, returned_comparison_view,
+    OperatorEditRows, boundary_constant_operand_name, comparison_operands,
+    has_observed_boundary_equality, is_computed_value_expression, list_or_unknown,
+    operator_edit_rows_at_equality, owner_input_values, returned_comparison_view,
 };
 use super::owner_pin::short_circuit::ShortCircuitTail;
 use crate::analysis::extract::mask_comments_and_strings;
@@ -13,6 +14,17 @@ use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use ra_ap_syntax::{AstNode, ast};
 use std::collections::BTreeMap;
+
+/// The phrase that marks the infection summary of an operator edit whose two
+/// operators agree at equality and that no related input row tells apart
+/// (#18641); [`is_operator_edit_agreeing_at_equality`] reads it back.
+const AGREES_AT_EQUALITY: &str = "agree when their operands are equal, so a test input at that boundary does not reach this edit";
+
+/// Whether an infection stage is the #18641 operator-edit reading, which
+/// the literal-input baseline check may still sharpen to a weak gap.
+pub(in crate::analysis) fn is_operator_edit_agreeing_at_equality(stage: &StageEvidence) -> bool {
+    stage.state == StageState::Unknown && stage.summary.contains(AGREES_AT_EQUALITY)
+}
 
 /// #7970: whether ripr can show that no related test input evaluates the
 /// changed operands of a pure `&&`/`||` predicate. Each run is the literal
@@ -1202,6 +1214,27 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         probe.expression.trim()
                     ),
                 )
+            } else if let Some(OperatorEditRows::Unseparated) = owner
+                .filter(|_| {
+                    changed_operands.is_none()
+                        && (has_observed_boundary_equality(activation)
+                            || !boundary_input_literals.is_empty())
+                })
+                .and_then(|owner| operator_edit_rows_at_equality(probe, owner, related_tests))
+            {
+                // #18641: `==` to `<=` (or `<` to `!=`, ...) gives the same
+                // result when the operands are equal, so an input at the
+                // boundary does not reach the edit. Only a row on which the
+                // two comparisons differ would; none is read.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "`{}` and `{}` {AGREES_AT_EQUALITY}, and ripr reads no related test input on which they differ; activation/infection is unknown",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim()
+                    ),
+                )
             } else if changed_operands.is_none() && has_observed_boundary_equality(activation) {
                 StageEvidence::new(
                     StageState::Yes,
@@ -1403,9 +1436,10 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         crate::analysis::test_grip_evidence::ReceiverReadings {
                             discriminants: receiver_discriminants,
                             constructors: receiver_constructors,
+                            helpers: fold_helpers,
                         },
-                        fold_helpers,
                         !integer_names_rebound,
+                        Some(index),
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer
@@ -1413,12 +1447,12 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         let file = owner_file_source?;
                         crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
                             owner,
-                            before,
-                            &probe.expression,
+                            (before, &probe.expression),
                             related_tests,
                             || file.source(),
                             file.changed_lines,
                             !integer_names_rebound,
+                            Some(index),
                         )
                     })
                 })
@@ -1439,6 +1473,9 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             Confidence::Medium,
                             "Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference",
                         )
+                    }
+                    crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput { every_input_zero } => {
+                        crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(every_input_zero)
                     }
                     crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
                         StageEvidence::new(

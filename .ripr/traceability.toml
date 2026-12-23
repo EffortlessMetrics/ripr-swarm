@@ -15441,6 +15441,8 @@ name = "Same-test pairing for boundary-class probes"
 spec = "docs/specs/RIPR-SPEC-0186-same-test-boundary-oracle-pairing.md"
 tests = [
   "crates/ripr/src/analysis/classify/activation/tests.rs::a_constant_row_table_feeds_one_input_row_per_table_row",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::single_comparison_reads_one_operator_and_its_operands",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::operator_edit_rows_at_equality_needs_a_row_off_equality",
   "crates/ripr/src/analysis/classify/activation/tests.rs::rstest_case_by_table_expansion_past_its_budget_contributes_no_rows",
   "crates/ripr/tests/owner_pin_execution/case_table_budget.rs::case_by_table_past_its_budget_reads_unknown_not_a_missing_boundary",
   "crates/ripr/tests/owner_pin_execution/case_table_budget.rs::helper_entry_past_its_budget_keeps_infection_unknown",

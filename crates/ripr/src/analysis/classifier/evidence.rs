@@ -896,11 +896,15 @@ impl ClassifiedProbeEvidence {
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
             (Some(owner), Some(baseline))
-                if matches!(infect.state, StageState::Yes)
+                if (matches!(infect.state, StageState::Yes)
                     && (!assertion_rebinding.after_module_resolution
                         || matches!(
                             baseline,
                             crate::analysis::classify::OwnerBaseline::EquivalentRangeCount
+                        )))
+                    || (!assertion_rebinding.after_module_resolution
+                        && crate::analysis::classify::is_operator_edit_agreeing_at_equality(
+                            &infect,
                         )) =>
             {
                 // An identical range is independent of how a related test
@@ -2184,9 +2188,10 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
-                    effect_carrier
-                        .as_ref()
-                        .is_none_or(|carrier| carrier.admits(test, assertion))
+                    effect_carrier.as_ref().map_or(
+                        crate::analysis::classify::EffectObservation::Possible,
+                        |carrier| carrier.observation(test, assertion, context.index, pin_syntax),
+                    )
                 },
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
@@ -4259,6 +4264,7 @@ fn forwarding_wrapper_invisibility(
         test_summaries,
         fold_helpers,
         !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
+        Some(index),
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
             Some(StageEvidence::new(
@@ -4270,6 +4276,13 @@ fn forwarding_wrapper_invisibility(
                 ),
             ))
         }
+        crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput {
+            every_input_zero,
+        } => Some(
+            crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(
+                every_input_zero,
+            ),
+        ),
         crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
             Some(StageEvidence::new(
                 StageState::Weak,

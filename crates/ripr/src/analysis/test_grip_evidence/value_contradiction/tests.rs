@@ -959,7 +959,7 @@ fn invisible_reason(
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_to_every_assertion(
-        owner, before, after, &tests, None, true,
+        owner, before, after, &tests, None, true, None,
     ))
 }
 
@@ -1910,12 +1910,12 @@ fn invisible_with_constants_changing(
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_with_module_constants(
         function,
-        before,
-        after,
+        (before, after),
         &tests,
         || Some(source.as_str()),
         changed_new_lines,
         true,
+        None,
     ))
 }
 
@@ -1952,7 +1952,8 @@ fn a_module_const_clamp_no_asserted_input_reaches_reads_invisible() -> Result<()
             CLAMP_AFTER,
             &tests,
             None,
-            true
+            true,
+            None
         ),
         None
     );
