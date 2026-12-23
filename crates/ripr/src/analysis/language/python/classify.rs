@@ -26,6 +26,7 @@ use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::handler_entry;
 use super::imported_call_operator::imported_call_credits;
+use super::loop_entry;
 use super::message_pin;
 use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
 use super::no_behavior::{
@@ -1004,6 +1005,7 @@ fn classify_change_for_owner_inner<'a>(
                 .iter()
                 .filter(|candidate| candidate.relation.uses_oracle())
                 .find(|candidate| verify_command_for_test(candidate.test).is_some())
+                .filter(|candidate| candidate.test.collected_from.is_none())
                 .and_then(|candidate| {
                     module_constant
                         .weak_reads
@@ -2048,6 +2050,17 @@ fn classify_change_for_owner_inner<'a>(
                     // #17965: an `except` handler or `try ... else` clause
                     // that provably no observed input enters.
                     handler_entry::python_unentered_try_clause_gap(
+                        owner,
+                        source,
+                        statement_line,
+                        related_candidates,
+                        &focus,
+                    )
+                })
+                .or_else(|| {
+                    // #17965: the fall-through `return` of a search loop
+                    // that provably every observed input returns inside.
+                    loop_entry::python_unentered_loop_fallthrough_gap(
                         owner,
                         source,
                         statement_line,

@@ -2668,10 +2668,11 @@ pub(super) fn root_library_member_module_path(
     if module.is_empty() {
         return Some(module);
     }
-    if package_remaps_module_paths(index, None)
-        || module
-            .iter()
-            .any(|segment| module_declaration_is_ambiguous(index, segment, false))
+    let package = package_key_in(index, &function.file);
+    if package_remaps_module_paths(index, package.as_deref())
+        || module.iter().any(|segment| {
+            module_declaration_is_ambiguous(index, segment, false, package.as_deref())
+        })
     {
         return None;
     }
@@ -2707,12 +2708,13 @@ fn entry_type_identity(
     member: EntryMember,
 ) -> Option<OwnerCallIdentity> {
     let (self_ty, module) = inherent_type_declaration(index, owner, member)?;
+    let owner_package = package_key_in(index, &owner.file);
     Some(OwnerCallIdentity {
         name: self_ty.to_owned(),
         owner_crate: Some("lib".to_string()),
-        layout: CrateLayout::new(index, None),
+        layout: CrateLayout::new(index, owner_package.as_deref()),
         owner_file: owner.file.clone(),
-        owner_package: None,
+        owner_package,
         definitions: vec![Some(module)],
         memo: Mutex::new(BTreeMap::new()),
     })
@@ -2843,11 +2845,11 @@ fn inherent_type_declaration<'a>(
     {
         return None;
     }
+    let owner_package = package_key_in(index, &owner.file);
     if !super::helper_transfer::is_identifier(self_ty)
-        || package_key_in(index, &owner.file).is_some()
-        || package_remaps_module_paths(index, None)
+        || package_remaps_module_paths(index, owner_package.as_deref())
         || super::owner_pin::target_root(&owner.file, index, &BTreeSet::new())?
-            != Path::new("src/lib.rs")
+            != library_root_path(owner_package.as_deref())
     {
         return None;
     }
@@ -3722,14 +3724,24 @@ pub(super) fn root_library_item_module_path(
     if module.is_empty() {
         return Some(module);
     }
-    if package_remaps_module_paths(index, None)
-        || module
-            .iter()
-            .any(|segment| module_declaration_is_ambiguous(index, segment, false))
+    let package = package_key_in(index, &function.file);
+    if package_remaps_module_paths(index, package.as_deref())
+        || module.iter().any(|segment| {
+            module_declaration_is_ambiguous(index, segment, false, package.as_deref())
+        })
     {
         return None;
     }
     Some(module)
+}
+
+/// The default library root of the package `package` (`src/lib.rs` of the
+/// root package, `<member>/src/lib.rs` of a workspace member, #20001).
+pub(super) fn library_root_path(package: Option<&str>) -> PathBuf {
+    match package {
+        Some(package) => PathBuf::from(format!("{package}src/lib.rs")),
+        None => PathBuf::from("src/lib.rs"),
+    }
 }
 
 /// Whether `source` may splice or generate items this scan does not read: it
@@ -3792,9 +3804,10 @@ pub(super) fn library_module_path_is_bound(
     function: &FunctionSummary,
     module: &[String],
 ) -> bool {
+    let package = package_key_in(index, &function.file);
     module
         .iter()
-        .all(|segment| !module_declaration_is_ambiguous(index, segment, true))
+        .all(|segment| !module_declaration_is_ambiguous(index, segment, true, package.as_deref()))
         && library_declaration_chain_reaches_file(index, &function.file, false)
 }
 
@@ -4003,9 +4016,10 @@ fn library_declaration_chain_reaches_file(
     file: &Path,
     unit_test_module: bool,
 ) -> bool {
+    let package = package_key_in(index, file);
     declaration_chain_reaches_file(
         index,
-        Path::new("src/lib.rs"),
+        &library_root_path(package.as_deref()),
         file,
         unit_test_module,
         false,
@@ -4125,37 +4139,45 @@ fn declaration_chain_reaches_file(
 /// `include!`). Read from parsed module items, so an attribute hidden from a
 /// text scan by a comment or string is still seen; an unparsable file
 /// refuses.
-fn module_declaration_is_ambiguous(index: &RustIndex, segment: &str, library_only: bool) -> bool {
+fn module_declaration_is_ambiguous(
+    index: &RustIndex,
+    segment: &str,
+    library_only: bool,
+    package: Option<&str>,
+) -> bool {
     // A pure function of the index sources that reads and parses every
     // indexed file: asked once per (segment, form) per index, not once per
     // test call of a hop's caller (#5334 measurement: the module-helper hop
     // multiplied the asks by every test that calls the helper).
-    index
-        .call_identity_memos
-        .memo_flag(format!("module_ambiguous:{library_only}:{segment}"), || {
-            module_declaration_is_ambiguous_uncached(index, segment, library_only)
-        })
+    index.call_identity_memos.memo_flag(
+        format!("module_ambiguous:{library_only}:{segment}:{package:?}"),
+        || module_declaration_is_ambiguous_uncached(index, segment, library_only, package),
+    )
 }
 
 fn module_declaration_is_ambiguous_uncached(
     index: &RustIndex,
     segment: &str,
     library_only: bool,
+    package: Option<&str>,
 ) -> bool {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     let mut declarations = 0usize;
-    // #19134: a root-package file outside `src/` (a bench, an example, a fuzz
+    // #19134: a package file outside `src/` (a bench, an example, a fuzz
     // target, the build script) is its own crate. It can declare a module of
     // the library or binary only through a `#[path]` remap or an `include!`,
     // so without either its item-position macros (`criterion_group!`,
     // `fuzz_target!`) and its own `mod` items cannot touch these modules.
-    let shape = call_identity_shape(index, None);
+    // #20001: only the function's own package counts, so a same-named module
+    // declared in another workspace member neither satisfies nor ambiguates
+    // this package's path.
+    let shape = call_identity_shape(index, package);
     let src_confined = !(shape.remaps_module_paths
         || shape.remaps_test_modules
         || shape.includes_source
         || shape.mounts_outside_directory);
     for (path, facts) in index.files().iter() {
-        if package_key_in(index, path).is_some() || under_tests_dir(path) {
+        if package_key_in(index, path).as_deref() != package || under_tests_dir(path) {
             continue;
         }
         // The library-only form (an imported entry) ignores binary roots: a
