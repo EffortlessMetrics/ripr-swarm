@@ -3666,6 +3666,9 @@ enum Value {
     Bool(bool),
 }
 
+type TailReachFold<'fold> =
+    dyn Fn(&str, &BTreeMap<String, i128>, &BTreeMap<String, bool>) -> Option<Value> + 'fold;
+
 struct Parser<'a> {
     tokens: &'a [Token],
     position: usize,
@@ -4624,7 +4627,7 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
 
 fn fold_body_let(
     let_stmt: &ast::LetStmt,
-    fold: &dyn Fn(&str, &BTreeMap<String, i128>, &BTreeMap<String, bool>) -> Option<Value>,
+    fold: &TailReachFold<'_>,
     ints: &mut BTreeMap<String, i128>,
     bools: &mut BTreeMap<String, bool>,
 ) -> Option<()> {
@@ -4723,7 +4726,7 @@ fn match_arm_return_tuple_reached(
     target: &str,
     seam_body_line: usize,
     body: &str,
-    fold: &dyn Fn(&str, &BTreeMap<String, i128>, &BTreeMap<String, bool>) -> Option<Value>,
+    fold: &TailReachFold<'_>,
     ints: &BTreeMap<String, i128>,
     bools: &BTreeMap<String, bool>,
 ) -> Option<bool> {
@@ -4760,7 +4763,7 @@ fn statement_returned_tuple_reach(
     target: &str,
     seam_body_line: usize,
     body: &str,
-    fold: &dyn Fn(&str, &BTreeMap<String, i128>, &BTreeMap<String, bool>) -> Option<Value>,
+    fold: &TailReachFold<'_>,
     ints: &mut BTreeMap<String, i128>,
     bools: &mut BTreeMap<String, bool>,
 ) -> Option<bool> {
@@ -4772,7 +4775,7 @@ fn statement_returned_tuple_reach(
                     if let Some(condition) =
                         if_then_return_tuple_on_seam(&guard, target, seam_body_line, body)
                     {
-                        return Some(bool_value(fold(&condition, ints, bools)?)?);
+                        return bool_value(fold(&condition, ints, bools)?);
                     }
                     if guard.else_branch().is_some() {
                         return None;
