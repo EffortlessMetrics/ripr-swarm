@@ -2684,7 +2684,7 @@ pub(super) fn module_helpers_wired(source: &str, statements: &[Stmt]) -> bool {
 /// Non-dunder members of `unittest.TestCase` and `IsolatedAsyncioTestCase`
 /// that a subclass method can override, setup and teardown hooks aside,
 /// including the runner internals of Python 3.8 to 3.10.
-const UNITTEST_MEMBERS: &[&str] = &[
+pub(super) const UNITTEST_MEMBERS: &[&str] = &[
     "_addDuration",
     "_addExpectedFailure",
     "_addSkip",

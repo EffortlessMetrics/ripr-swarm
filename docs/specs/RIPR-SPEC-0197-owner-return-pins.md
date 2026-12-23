@@ -26,6 +26,7 @@ Linked issues:
 - #6692 (a hand-written `Clone` field pinned by `assert_eq!(recv.clone(), recv)` through derived equality)
 - #19467 (step 1: an inert nested `fn` in the test body does not refuse the
   binding gate)
+- #20115 (the always-failing reading through a `pretty_assertions` import)
 - #6957 (the owner's own enclosing module is not a shadow: nested
   production declarations keep their pin)
 - #6950 (an out-of-line parent module declaring the receiver shadows it:
@@ -2735,6 +2736,44 @@ versions and refuses, as `assert_eq!(weight(0), 0)` does; a separating input
 literals the fold reads, or an owner it cannot fold, keeps the pin: the check
 only withholds credit.
 
+Discarded and nested owner calls (#19069). The same-value fold of #8659
+(`change_is_invisible_to_every_assertion`) and its pin form
+(`PointerReturnChange::is_invisible_at_call`) read two more shapes. Both are
+withhold-only and apply to a receiver-less owner whose return type and every
+parameter type is a fixed-width integer the fold enforces the range of (`u8`,
+`u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i64`, written bare). An alias
+(`type N = i32`), a path-qualified primitive (`std::primitive::i32`), `usize`,
+`isize`, 128-bit or any other type leaves the fold on exact arithmetic, where an
+overflow looks like a completed scalar, so neither shape is read and the
+owner keeps its credit (a remaining false `exposed` for such owners).
+
+- Discarded call. A top-level statement `let _ = owner(lits);`, `let _name =
+  owner(lits);` with `_name` mentioned nowhere else, or `owner(lits);` holds a
+  value no assertion reads. It is skipped when the call is exactly one bare or
+  path-qualified owner call whose literal arguments fold to a scalar on both
+  versions (an overflow or unread shape may panic on one version and keeps the
+  owner mention counted). Any other second call (bound and read, passed to a
+  helper, stored in a vec or struct) keeps its credit.
+- Nested call. `owner(owner(0))` folds the inner call through each version's
+  own body, then the outer: the reading is invisible only when both versions
+  complete and agree, so `owner(owner(1))` (4 against 9) stays `exposed`. Each
+  argument of a nested owner call is, after trimming, either free of the owner's
+  name (a literal the fold reads) or exactly one owner call, spelled with the
+  outer call's own path (`owner(owner(0))`, `crate::owner(crate::owner(0))`),
+  whose closing parenthesis is the argument's last character. Any other path
+  on the inner call (`dep::owner(0)`, `u32::count_zeros(0)` under an owner
+  named `count_zeros`) is not resolved and may name another function, so it
+  is not established and keeps the pin. Text after the inner call
+  (`owner(0) + 1`, `owner(0).max(4)`, `owner(0) as i32`), a wrapper around it
+  (`inc(owner(0))`), a negation or a parenthesis is not established and keeps
+  the pin. The infection fold and the derived-pin fold share this rule
+  (`nested_argument`). A wrapper around the whole outer call
+  (`wrapper(owner(owner(0)))`) is read as transparent, as every top-level
+  wrapper already is.
+
+Float arguments are not folded (the fold is integer-only), so `owner(0.0)` is
+unchanged.
+
 ### Early error-variant pins (#7063)
 
 Rule 3 pins a changed early `return Err(..);` only when it is the body's one
@@ -3815,6 +3854,23 @@ spans lines is not compared. A function in another file that never returns
 without failing (`fn stop() -> ! { std::process::exit(0) }` behind an import)
 is not visible to the scan; that shape still reads the always-failing refusal
 and is a known boundary.
+
+`pretty_assertions::assert_eq!` and `assert_ne!` fail on the same operands as
+the standard macros, so they do not switch this reading off (#20115). An
+unrenamed import whose whole path is `pretty_assertions::assert_eq` or
+`pretty_assertions::assert_ne` (with or without a leading `::`, alone or in a
+list) is not counted as an import that binds a read name, and the same two
+macros spelled through that path are read as the standard ones are. An import
+renamed to anything but its own name, a longer or differently rooted path, any
+other crate, and a file that declares a module or alias named
+`pretty_assertions` (`mod`, `use .. as`, `extern crate .. as`) or imports that
+name through a longer path (`use helpers::pretty_assertions;`) keep the second
+guard above. Whether the name resolves
+to the registry package is the macro-binding question, and it is answered
+first: when an assertion macro the test invokes may be rebound (a dependency
+key renamed onto another package, a foreign glob), the refusal names that
+binding and not the statement, because the statement may not fail under the
+other macro.
 
 The next step for this refusal names a test defect, not a placement problem:
 remove or fix the statement that fails on every run so the test can pass when
