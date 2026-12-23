@@ -25124,20 +25124,18 @@ fn given_direct_owner_alias_when_an_inner_import_is_cfg_gated_then_only_a_compil
 }
 
 #[test]
-fn given_direct_owner_alias_when_a_qualified_same_name_call_shares_its_line_then_the_line_is_withheld()
+fn given_direct_owner_alias_when_a_qualified_same_name_call_shares_its_line_then_only_the_alias_lends_values()
 -> Result<(), String> {
-    // #14508 review: `CallFact.text` is the whole line, so the bare alias call
-    // and `rival::dt(..)` beside it cannot be told apart by argument. The line
-    // is withheld rather than risk lending the rival's arguments (RIPR-SPEC-0442
-    // Behavior); the same calls on separate lines still credit the owner.
+    // #14508 review: `CallFact.text` is the whole line. A settled alias is
+    // written as the owner's path (#14558), so its call reads apart from
+    // `rival::dt(..)` beside it, and the rival's arguments stay out of the
+    // owner's values (RIPR-SPEC-0442 Behavior).
     let prod_src = "pub mod rival;\n\npub fn discounted_total(amount: i32, threshold: i32) -> i32 { if amount >= threshold { amount - 10 } else { amount } }\n";
     let rival_src = "pub fn dt(_amount: i32, _threshold: i32) -> i32 { 777 }\n";
-    for (body, credited) in [
-        ("    assert_eq!(dt(100, 100), rival::dt(7, 7));\n", false),
-        (
-            "    let owner = dt(100, 100);\n    assert_eq!(owner, rival::dt(7, 7));\n",
-            true,
-        ),
+    for body in [
+        "    assert_eq!(dt(100, 100), rival::dt(7, 7));\n",
+        "    assert_eq!(rival::dt(7, 7), dt(100, 100));\n",
+        "    let owner = dt(100, 100);\n    assert_eq!(owner, rival::dt(7, 7));\n",
     ] {
         let tests_src = format!(
             "use lib_proptest::discounted_total as dt;\nuse lib_proptest::rival;\n\n#[test]\nfn mixed() {{\n{body}}}\n"
@@ -25152,11 +25150,7 @@ fn given_direct_owner_alias_when_a_qualified_same_name_call_shares_its_line_then
         )?;
         let files = ["src/lib.rs", "src/rival.rs", "tests/boundary.rs"].map(PathBuf::from);
         let evidence = evidence_for_alias_seam(&root, &files, "src/lib.rs")?;
-        assert_eq!(
-            direct_owner_call_tests(&evidence),
-            if credited { vec!["mixed"] } else { vec![] },
-            "{body}"
-        );
+        assert_eq!(direct_owner_call_tests(&evidence), vec!["mixed"], "{body}");
         assert!(
             evidence
                 .observed_values

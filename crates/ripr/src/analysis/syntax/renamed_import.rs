@@ -196,6 +196,86 @@ fn names_a_fn_item(before: &str) -> bool {
     })
 }
 
+/// Drop every alias a macro input in `text` may bind to something else
+/// (#14508). The scope read sees the patterns the parser builds; a macro's
+/// input is a token tree, so `assert_eq!((|dt: fn(i32) -> i32| dt(100))(f), 0)`
+/// declares a parameter no pattern node shows. Inside a macro input only a
+/// call (`dt(..)`), a method or field name and a path segment are known not to
+/// bind. Any other mention may be a parameter, a `let` or a match arm.
+pub(crate) fn drop_aliases_macro_input_may_bind(aliases: &mut Vec<Alias>, text: &str) {
+    if aliases.is_empty() || !text.contains('!') {
+        return;
+    }
+    let masked = mask_comments_and_strings(text);
+    let inputs = macro_inputs(&masked);
+    aliases.retain(|alias| {
+        !inputs
+            .iter()
+            .any(|input| macro_input_may_bind(input, &alias.bound))
+    });
+}
+
+/// The delimited input of each outermost macro call in `masked`.
+fn macro_inputs(masked: &str) -> Vec<&str> {
+    let bytes = masked.as_bytes();
+    let mut inputs = Vec::new();
+    let mut at = 0;
+    while let Some(found) = masked[at..].find('!') {
+        let bang = at + found;
+        at = bang + 1;
+        let named = masked[..bang]
+            .trim_end()
+            .bytes()
+            .last()
+            .is_some_and(is_ident_char);
+        let open = at + (masked[at..].len() - masked[at..].trim_start().len());
+        if !named || !matches!(bytes.get(open), Some(b'(' | b'[' | b'{')) {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut close = masked.len();
+        for (offset, byte) in masked[open..].bytes().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = open + offset;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        inputs.push(&masked[open + 1..close]);
+        at = close;
+    }
+    inputs
+}
+
+/// Whether `input` mentions `name` other than as a call, a method or field
+/// after `.`, a segment of a path, or a macro's own name.
+fn macro_input_may_bind(input: &str, name: &str) -> bool {
+    let bytes = input.as_bytes();
+    input.match_indices(name).any(|(start, _)| {
+        let end = start + name.len();
+        if (start > 0 && is_ident_char(bytes[start - 1]))
+            || bytes.get(end).is_some_and(|byte| is_ident_char(*byte))
+        {
+            return false;
+        }
+        let before = input[..start].trim_end();
+        let after = input[end..].trim_start();
+        let member = before.ends_with('.') && !before.ends_with("..");
+        let macro_name = after.starts_with('!') && !after.starts_with("!=");
+        !(member
+            || macro_name
+            || before.ends_with("::")
+            || after.starts_with("::")
+            || after.starts_with('('))
+    })
+}
+
 /// Whether `text` holds a bare call of `alias` that [`rewrite_alias_calls`]
 /// would rewrite.
 pub(crate) fn spells_a_bare_call_of(text: &str, alias: &Alias) -> bool {
@@ -255,7 +335,12 @@ pub(crate) fn aliases_of_fn(
     lines: &super::ra::LineIndex,
     index: &super::name_scope::TreeScopeIndex,
 ) -> Vec<Alias> {
-    unambiguous_aliases(&index.scopes_of_fn(function, lines))
+    let mut aliases = unambiguous_aliases(&index.scopes_of_fn(function, lines));
+    if !aliases.is_empty() {
+        use ra_ap_syntax::AstNode;
+        drop_aliases_macro_input_may_bind(&mut aliases, &function.syntax().text().to_string());
+    }
+    aliases
 }
 
 #[cfg(test)]

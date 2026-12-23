@@ -21,6 +21,7 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_scoped_binding_shadows_it_then_owner_takes_no_value_from_it",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_free_and_an_associated_owner_share_the_name_then_associated_takes_no_value",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_qualified_call_shares_the_alias_then_owner_takes_no_value_from_it",
+  "crates/ripr/src/analysis/syntax/renamed_import/tests.rs::a_macro_input_that_may_bind_the_alias_drops_it",
   "crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs::scoped_shadow_table_covers_each_scanned_form",
   "crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs::scoped_shadow_ignores_a_genuine_call_in_the_last_match_arm",
   "crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs::scoped_shadow_keeps_a_real_match_arm_binding",
@@ -38,7 +39,7 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_external_import_names_a_path_redirected_owner_then_owner_gets_direct_call",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_const_or_static_item_shadows_it_then_owner_gets_no_related_test",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_an_inner_import_is_cfg_gated_then_only_a_compiled_import_binds",
-  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_qualified_same_name_call_shares_its_line_then_the_line_is_withheld",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_qualified_same_name_call_shares_its_line_then_only_the_alias_lends_values",
 ]
 fixtures = [
   "fixtures/evidence-promotion-honesty-corpus/corpus.json",
@@ -49,6 +50,7 @@ code = [
   "crates/ripr/src/analysis/classify/const_flow.rs",
   "crates/ripr/src/analysis/extract/shadow.rs",
   "crates/ripr/src/analysis/syntax/ra.rs",
+  "crates/ripr/src/analysis/syntax/renamed_import.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0442-aliased-owner-import-credit.md",

@@ -4402,6 +4402,20 @@ fn call_sites(body: &str, name: &str, with_methods: bool) -> Vec<(Option<Vec<Str
         .collect()
 }
 
+/// Whether `text` calls `name` only as a function of a module
+/// (`crate::pricing::name(..)`), so no call on it can run an associated
+/// function or a method of that name (#14508).
+pub(in crate::analysis) fn calls_only_a_module_function(text: &str, name: &str) -> bool {
+    let sites = call_sites(text, name, true);
+    !sites.is_empty()
+        && sites.iter().all(|(qualifier, is_method)| {
+            !is_method
+                && qualifier
+                    .as_ref()
+                    .is_some_and(|segments| !segments.is_empty() && !names_a_type(segments))
+        })
+}
+
 /// The type each call of `name` in `body` is path-qualified to (#19631):
 /// the last segment of `T::name(..)` / `a::T::name(..)`, one per call site.
 /// `None` when any site is a bare call, a method call (`x.name(..)`), or a

@@ -72,11 +72,16 @@ The alias does not credit the owner when:
   compilation unit than the owner's.
 - In a binary target root, the alias chain's first segment is declared with a
   non-default `#[path]` or is not declared at all.
-- A qualified call of the same name (`rival::dt(..)`) shares the alias
-  call's source line. Call facts carry the whole line, so the reader cannot
-  tell which call's arguments are the owner's, and the line is withheld
-  rather than risk lending the rival's arguments. The same calls on separate
-  lines credit the owner.
+- A qualified call of the same name (`rival::dt(..)`) shares the source line
+  of an alias call that keeps its spelling. Call facts carry the whole line,
+  so the reader cannot tell which call's arguments are the owner's, and the
+  line is withheld. An alias whose path settles on one function is written as
+  that path first (#14558), so its call reads apart from the rival's on the
+  same line and still credits the owner.
+- A macro input may bind the name. The input is a token tree, so
+  `assert_eq!((|dt: fn(i32) -> i32| dt(100))(fake), 0)` shows no parameter
+  node. Any mention there other than a call, a member after `.` or a path
+  segment keeps the alias unread for the whole test.
 - A local function of the alias's name is declared in the import's own
   module or a nested module (at least as deep as the import) and in the
   call's module chain, or a lexical binding of the name is in scope at the
@@ -111,7 +116,9 @@ the seam-grip and repo-exposure paths and adds no reach edge by itself.
   binds, and a feature-gated one withholds; a `const`/`static` item of the
   alias's name withholds wherever it sits in the body; an external alias of
   a `#[path]`-redirected module credits the owner in the redirected file;
-  a same-line qualified call withholds the line.
+  a same-line qualified call never lends the owner its arguments.
+- A closure parameter, match arm or `let` inside a macro input withholds the
+  alias, while a plain `assert_eq!(dt(100), 90)` keeps it.
 - An alias of another function drops the same-named owner's direct row only
   where the macro around the call is settled (#16277 sibling-mount control).
 
@@ -148,6 +155,8 @@ the seam-grip and repo-exposure paths and adds no reach edge by itself.
   `direct_owner_import_aliases`, `normalize_direct_owner_module_path`, `local_function_shadows_call`, `alias_binding_shadows_call`, `alias_spelling_binds_other_owner`, `local_module_shadows_alias`.
 - `crates/ripr/src/analysis/classify/const_flow.rs`:
   `ModuleScopes::declaration_shadows_import`.
+- `crates/ripr/src/analysis/syntax/renamed_import.rs`:
+  `drop_aliases_macro_input_may_bind`.
 
 ## Metrics
 
