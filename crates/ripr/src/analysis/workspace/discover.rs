@@ -463,7 +463,7 @@ pub(crate) struct UnlinkedPythonTests {
 
 /// Directories holding installed third-party Python packages or tool caches,
 /// whose files are not the repository's own source. Skipped by
-/// [`discover_python_test_files`] and [`discover_unanalyzed_source_files`].
+/// [`discover_python_test_files`] and [`discover_unanalyzed_source_files_bounded`].
 const PYTHON_VENDOR_DIRS: &[&str] = &[
     ".venv",
     "venv",
@@ -594,10 +594,11 @@ pub(crate) fn discover_python_test_files(
 /// `.venv`'s `activate.ps1` is not repository source). Pilot uses it so a
 /// repository written in such a language gets a named non-claim instead of an
 /// empty "complete" ranking.
-/// Unanalyzed source files with a visited-entry budget shared
-/// with language detection (#16387). The second return value is `true` when
-/// the walk stopped at the budget, so callers can disclose that the counts
-/// are a lower bound instead of presenting a partial scan as complete.
+///
+/// The walk shares a visited-entry budget with language detection (#16387).
+/// The second return value is `true` when the walk stopped at the budget, so
+/// callers can disclose that the counts are a lower bound instead of
+/// presenting a partial scan as complete.
 pub(crate) fn discover_unanalyzed_source_files_bounded(
     root: &Path,
     max_entries: usize,
@@ -659,7 +660,7 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
 /// discovery walks; only regular files count, so a dangling link or FIFO
 /// named like a source file does not make a root look inspectable (#9922).
 /// Inside virtualenv and tool-cache directories an unanalyzed-language file
-/// does not count, matching [`discover_unanalyzed_source_files`] (#15283); a
+/// does not count, matching [`discover_unanalyzed_source_files_bounded`] (#15283); a
 /// Rust or preview-language file there still counts, as routed discovery
 /// still reads it.
 pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {

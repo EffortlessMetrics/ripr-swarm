@@ -279,7 +279,7 @@ pub(crate) fn workspace_preview_language_files(
 }
 
 /// Source files in languages no ripr adapter reads, counted per language
-/// name in stable name order; see `workspace::discover_unanalyzed_source_files`.
+/// name in stable name order; see `workspace::discover_unanalyzed_source_files_bounded`.
 pub(crate) fn workspace_unanalyzed_source_languages(root: &Path) -> Vec<(&'static str, usize)> {
     workspace_unanalyzed_source_languages_bounded(root, usize::MAX).0
 }
