@@ -64,6 +64,7 @@ mod receiver_shape_tests;
 mod receiver_value;
 #[cfg(test)]
 mod rival_method_tests;
+mod type_name;
 pub(in crate::analysis) use receiver_value::single_tuple_field_type;
 pub(in crate::analysis::classify) use receiver_value::{
     integer_max, is_receiver_cell, project_receiver_field, receiver_cell_value,
@@ -1131,13 +1132,21 @@ fn literal_receiver_type(
         return None;
     }
     // A generic parameter named like a workspace type (`fn top<P: Maker>`)
-    // is not that type: `P { .. }` or `P::make(..)` there is unknown.
+    // is not that type: `P { .. }` or `P::make(..)` there is unknown. Nor is a
+    // name an alias, import or binding may give another meaning.
     let resolve = |name: &str| -> Option<String> {
         if name == "Self" {
             impl_self_type(caller)
         } else if crate::analysis::test_grip_evidence::generic_parameter_may_shadow(
             caller, name, index,
-        ) {
+        ) || type_name::type_name_may_be_ambiguous(name, index)
+            || type_name::caller_may_rebind_type_name(
+                caller,
+                name,
+                close == ')' && !token.contains("::"),
+                index,
+            )
+        {
             None
         } else {
             Some(name.to_string())
@@ -1754,7 +1763,9 @@ fn rival_method_type(callee: &FunctionSummary, index: &RustIndex) -> Option<Stri
                 && impl_self_type(function).as_deref() == Some(callee_type.as_str())
         })
         .count();
-    (same_pair == 1).then_some(callee_type)
+    // `impl P` below a `type P = Q;` is an impl of `Q`.
+    (same_pair == 1 && !type_name::type_name_may_be_ambiguous(&callee_type, index))
+        .then_some(callee_type)
 }
 
 /// The chain above an inherent method that other types' methods share a
@@ -1781,16 +1792,15 @@ fn resolve_rival_method_chain(
     }
     let mut bound: Vec<&FunctionSummary> = Vec::new();
     for caller in direct_callers(callee_name, index) {
+        // A test is never a hop of the chain, whatever its receiver is.
+        if caller.source_role.is_evidence_role() {
+            continue;
+        }
         let mut binds = false;
         for call in caller.calls.iter().filter(|call| call.name == callee_name) {
             let receiver = rival_aware_site(caller, call, callee_name, Some(callee), index)
                 .map(|(_, receiver)| receiver);
-            let Some(receiver) = receiver else {
-                if caller.source_role.is_evidence_role() {
-                    continue;
-                }
-                return None;
-            };
+            let receiver = receiver?;
             if receiver_binds_to_type(caller, &receiver, &callee_type) {
                 binds = true;
                 continue;
@@ -1802,11 +1812,11 @@ fn resolve_rival_method_chain(
                         receiver_binds_to_type(caller, &receiver, &rival_type)
                     })
             });
-            if !rival_receiver && !caller.source_role.is_evidence_role() {
+            if !rival_receiver {
                 return None;
             }
         }
-        if binds && !caller.source_role.is_evidence_role() {
+        if binds {
             bound.push(caller);
         }
     }

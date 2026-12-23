@@ -610,3 +610,59 @@ fn a_generic_parameter_named_like_the_type_does_not_type_its_path_call() -> Resu
     assert!(!reaches(&finding, "top_exact"), "{finding:?}");
     Ok(())
 }
+
+/// A lib whose `top` is `top`, with `P` and `Q` above it (`DIFF_P` fits).
+fn lib_with_top(top: &str) -> String {
+    format!(
+        "pub struct P {{\n    s: u64,\n}}\n\nimpl P {{\n    pub fn make(s: u64) -> Self {{\n        P {{ s }}\n    }}\n\n    // The changed owner.\n    //\n    fn unit(&self) -> u64 {{\n        self.s * 2 + 1\n    }}\n}}\n\npub struct Q {{\n    s: u64,\n}}\n\nimpl Q {{\n    pub fn make(s: u64) -> Self {{\n        Q {{ s }}\n    }}\n\n    fn unit(&self) -> u64 {{\n        self.s * 3\n    }}\n}}\n\n{top}\n"
+    )
+}
+
+const DIFF_P_BARE: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,6 +10,6 @@\n     // The changed owner.\n     //\n     fn unit(&self) -> u64 {\n-        self.s * 2 + 1\n+        self.s * 2 + 2\n     }\n }\n";
+
+/// The caller's `P` means `Q` (#18010 review): each `top(2)` runs only
+/// `Q::unit`, so an exact pin on it says nothing about `P::unit`.
+#[test]
+fn a_type_name_the_caller_may_rebind_does_not_type_its_receiver() -> Result<(), String> {
+    for top in [
+        "pub fn top(n: u64) -> u64 {\n    type P = Q;\n    P { s: n }.unit()\n}",
+        "pub fn top(n: u64) -> u64 {\n    type P = Q;\n    P::make(n).unit()\n}",
+        "mod h {\n    pub type P = super::Q;\n}\n\npub fn top(n: u64) -> u64 {\n    use h::*;\n    P::make(n).unit()\n}",
+        "mod h {\n    pub use super::Q as P;\n}\n\npub fn top(n: u64) -> u64 {\n    use h::*;\n    P::make(n).unit()\n}",
+        "pub use api::top;\n\nmod api {\n    type P = super::Q;\n\n    pub fn top(n: u64) -> u64 {\n        P::make(n).unit()\n    }\n}",
+        "pub fn top(n: u64) -> u64 {\n    let P = Q::make;\n    P(n).unit()\n}",
+        "const P: fn(u64) -> Q = Q::make;\n\npub fn top(n: u64) -> u64 {\n    P(n).unit()\n}",
+        "fn with(P: fn(u64) -> Q, n: u64) -> u64 {\n    P(n).unit()\n}\n\npub fn top(n: u64) -> u64 {\n    with(Q::make, n)\n}",
+    ] {
+        let finding = Fixture::with_lib(
+            &lib_with_top(top),
+            &TESTS_TOP.replace("5", "6"),
+            DIFF_P_BARE,
+            ("* 2 + 1", "* 2 + 2"),
+        )?
+        .owner_finding()?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{top}: {finding:?}");
+        assert!(!reaches(&finding, "top_exact"), "{top}: {finding:?}");
+    }
+    Ok(())
+}
+
+/// The positive control: the same lib without the rebinding keeps the link.
+#[test]
+fn an_unambiguous_type_name_still_types_its_receiver() -> Result<(), String> {
+    for top in [
+        "pub fn top(n: u64) -> u64 {\n    P { s: n }.unit()\n}",
+        "pub fn top(n: u64) -> u64 {\n    P::make(n).unit()\n}",
+        "pub use api::top;\n\nmod api {\n    use super::*;\n\n    pub fn top(n: u64) -> u64 {\n        P::make(n).unit()\n    }\n}",
+    ] {
+        let finding = Fixture::with_lib(
+            &lib_with_top(top),
+            &TESTS_TOP.replace("5", "6"),
+            DIFF_P_BARE,
+            ("* 2 + 1", "* 2 + 2"),
+        )?
+        .owner_finding()?;
+        assert!(reaches(&finding, "top_exact"), "{top}: {finding:?}");
+    }
+    Ok(())
+}
