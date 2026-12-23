@@ -6542,7 +6542,7 @@ struct UnextractedTestFinder<'a> {
     /// Stored function values stay dormant throughout an invoked argument body.
     evaluated_only: bool,
     /// Inside a suite whose callee names a skipped suite, in a file that hands
-    /// the runner around so the skip is not proven. A runner found by scope
+    /// the runner around so the skip is not established. A runner found by scope
     /// alone raises nothing here (#20184).
     named_skip: bool,
     gap: Option<(usize, &'static str, String)>,
