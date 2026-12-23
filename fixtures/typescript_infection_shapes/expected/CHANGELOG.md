@@ -398,3 +398,17 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_infection_shapes (34)
+
+Reason:
+RIPR-SPEC-0246 rule 5: a changed nullish property fallback names the omitted option as the input to try (#10705)
+
+Command:
+`cargo xtask goldens bless typescript_infection_shapes --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
