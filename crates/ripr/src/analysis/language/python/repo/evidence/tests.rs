@@ -680,7 +680,16 @@ fn build_behavior_item_matches_check_mode_subscript_alignment() -> Result<(), St
         Vec::new(),
         crate::analysis::language::python::sink_alignment::owner_global_names(SOURCE, owner),
     );
-    let item = build_behavior_item(path, owner, 3, after, SOURCE, &tests, &owner_bundle);
+    let item = build_behavior_item(
+        path,
+        owner,
+        3,
+        after,
+        SOURCE,
+        &tests,
+        &owner_bundle,
+        &owners,
+    );
     assert_eq!(check.class, ExposureClass::Exposed);
     assert_eq!(item.oracle_alignment, "direct");
     Ok(())
