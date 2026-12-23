@@ -2166,3 +2166,109 @@ fn a_feature_gated_factory_is_read_by_a_test_under_the_same_feature() -> Result<
     assert!(credited(&lib, "")?);
     Ok(())
 }
+
+/// Rust skips an inherent method the call site cannot access and runs a
+/// trait's method of the same name. A private `writer(&self) -> Writer` beside
+/// an imported blanket `writer(&self) -> Limit` therefore gives an integration
+/// test a `Limit`, while a test inside the declaring module still gets the
+/// writer. Checked with `cargo test`: the integration row stays green when
+/// `impl StoreAll for Writer<BytesMut>` is broken, and its `pub` twin fails.
+#[test]
+fn an_inherent_factory_wins_its_step_only_where_the_test_can_call_it() -> Result<(), String> {
+    let lib = concrete_store_all_fixture().replacen(
+        "fn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n",
+        "",
+        1,
+    );
+    assert_ne!(lib, concrete_store_all_fixture());
+    let with = |visibility: &str| {
+        format!(
+            "{lib}pub trait Alt {{\n    fn writer(&self) -> Limit;\n}}\n\
+            impl<T> Alt for T {{\n    fn writer(&self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n\
+            impl BytesMut {{\n    {visibility}fn writer(&self) -> Writer<BytesMut> {{ Writer {{ buf: BytesMut::new() }} }}\n}}\n\
+            impl StoreAll for Limit {{\n    fn store_all(&mut self, src: &[u8]) {{ let _ = src; }}\n}}\n"
+        )
+    };
+    let test = integration_test("use bytes::{Alt, BytesMut, StoreAll};");
+    for (visibility, across_crates) in [
+        ("pub ", true),
+        ("", false),
+        ("pub(crate) ", false),
+        ("pub(super) ", false),
+        ("pub(in crate) ", false),
+    ] {
+        let production = with(visibility);
+        let integration = parsed_package(
+            &[("src/lib.rs", &production), ("tests/test_writer.rs", &test)],
+            "bytes",
+        )?;
+        assert_eq!(
+            direct_in(&integration, CONCRETE_STORE_OWNER)?,
+            across_crates,
+            "integration test, `{visibility}fn writer`"
+        );
+        assert!(
+            direct(&production, CONCRETE_STORE_OWNER, STORE_BODY)?,
+            "unit test, `{visibility}fn writer`"
+        );
+    }
+
+    // Beside the module that holds a private factory, not inside it: the
+    // test cannot call it either. `pub(crate)` covers the whole file.
+    for (visibility, credited) in [("", false), ("pub(crate) ", true)] {
+        let production = with("").replacen(
+            "impl BytesMut {\n    fn writer(&self) -> Writer<BytesMut> { Writer { buf: BytesMut::new() } }\n}\n",
+            &format!(
+                "mod inner {{\n    use super::{{BytesMut, Writer}};\n    impl BytesMut {{\n        {visibility}fn writer(&self) -> Writer<BytesMut> {{ Writer {{ buf: BytesMut::new() }} }}\n    }}\n}}\n"
+            ),
+            1,
+        );
+        assert_ne!(production, with(""));
+        assert_eq!(
+            direct(&production, CONCRETE_STORE_OWNER, STORE_BODY)?,
+            credited,
+            "sibling module, `{visibility}fn writer`"
+        );
+    }
+    Ok(())
+}
+
+/// A leading `::` starts at the extern prelude, on the path or on the group
+/// around it. `pub use ::{std::io::Write};` re-exports the standard trait,
+/// never the namesake a local `std::io` module declares.
+#[test]
+fn an_absolute_grouped_reexport_never_names_a_local_module() -> Result<(), String> {
+    let lib = concrete_store_all_fixture();
+    let trait_decl = "pub trait BufMut {\nfn advance_mut(&mut self, cnt: usize);\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n}\n";
+    let bufmut_impl = "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n";
+    let moved = lib.replacen(trait_decl, "", 1).replacen(bufmut_impl, "", 1);
+    assert_eq!(
+        moved.len() + trait_decl.len() + bufmut_impl.len(),
+        lib.len()
+    );
+    let by_path = moved.replace("BufMut", "exports::buf::BufMut");
+    let test = integration_test("use bytes::exports::BufMut;\nuse bytes::{BytesMut, StoreAll};");
+    for (reexport, credited) in [
+        ("pub use self::{buf::BufMut};", true),
+        ("pub use {self::buf::BufMut};", true),
+        ("pub use ::{buf::BufMut};", false),
+        ("pub use ::buf::BufMut;", false),
+        ("pub use ::{{buf::BufMut}};", false),
+    ] {
+        let root = format!(
+            "pub mod exports {{\n{reexport}\npub mod buf {{\nuse super::super::{{BytesMut, Writer}};\n{trait_decl}{bufmut_impl}}}\n}}\n{by_path}"
+        );
+        assert_eq!(
+            direct_in(
+                &parsed_package(
+                    &[("src/lib.rs", &root), ("tests/test_writer.rs", &test)],
+                    "bytes",
+                )?,
+                CONCRETE_STORE_OWNER,
+            )?,
+            credited,
+            "{reexport}"
+        );
+    }
+    Ok(())
+}

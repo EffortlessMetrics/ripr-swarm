@@ -9824,6 +9824,15 @@ fn method_return_initializer_names_type(
         applicable.retain(|function| {
             matches!(function.item.container, FunctionContainer::Inherent { .. })
         });
+        // Rust skips an inherent method the call site cannot access and runs
+        // a trait's method of the same name instead, so an inherent factory
+        // wins its step only when the test is shown to reach it.
+        if applicable
+            .iter()
+            .any(|function| !inherent_factory_is_accessible(function, context.index, context.test))
+        {
+            return false;
+        }
     }
     // An impl's override, not the trait's default body, is the method that
     // runs. Drop a default only when the same receiver type and same
@@ -9943,6 +9952,50 @@ fn method_return_initializer_names_type(
         *proof.borrow_mut() = Some(returned_type);
     }
     true
+}
+
+/// Whether the inherent method `function` is shown to be accessible where
+/// `test` calls it. `pub` reaches every crate. Any narrower visibility is read
+/// only inside the method's own file: `pub(crate)` covers all of it, and
+/// `pub(super)`, `pub(self)`, `pub(in ..)` and no visibility cover at least the
+/// module that holds the `impl`, with everything nested in that module.
+/// Another file, or a declaration that cannot be read, is not established.
+fn inherent_factory_is_accessible(
+    function: &FunctionSummary,
+    index: &RustIndex,
+    test: &TestSummary,
+) -> bool {
+    let Some(node) = indexed_function_node(function, index) else {
+        return false;
+    };
+    let visibility: String = ast::HasVisibility::visibility(&node)
+        .map(|visibility| visibility.syntax().text().to_string())
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    if visibility == "pub" {
+        return true;
+    }
+    if function.file != test.file {
+        return false;
+    }
+    if visibility == "pub(crate)" {
+        return true;
+    }
+    let Some(home) = node
+        .syntax()
+        .ancestors()
+        .find_map(ast::Impl::cast)
+        .and_then(|item| enclosing_item_container(item.syntax()))
+    else {
+        return false;
+    };
+    let Ok(Some(caller)) = parent_tuple_import::test_function_node(index, test) else {
+        return false;
+    };
+    caller.syntax().ancestors().any(|ancestor| {
+        ancestor.kind() == home.kind() && ancestor.text_range() == home.text_range()
+    })
 }
 
 /// Whether `ident` appears in `text` as a whole identifier.
@@ -10511,6 +10564,9 @@ fn container_declares_ungated_trait(container: &SyntaxNode, trait_leaf: &str) ->
 /// The path segments a leaf use tree names, with the prefix of every
 /// enclosing `{..}` list, outermost first. A brace-only group contributes no
 /// prefix; `None` means a leaf or path-bearing group itself is unreadable.
+/// A path from the extern prelude keeps its leading `::` on the first segment,
+/// also when the marker sits on the group (`use ::{std::io::Write};`), so it is
+/// never read as a local module.
 fn use_tree_segments(tree: &ast::UseTree) -> Option<Vec<String>> {
     let mut trees: Vec<ast::UseTree> = tree
         .syntax()
@@ -10519,6 +10575,7 @@ fn use_tree_segments(tree: &ast::UseTree) -> Option<Vec<String>> {
         .collect();
     trees.reverse();
     let mut segments = Vec::new();
+    let mut absolute_group = false;
     for part in trees {
         if let Some(path) = part.path() {
             segments.extend(
@@ -10527,7 +10584,12 @@ fn use_tree_segments(tree: &ast::UseTree) -> Option<Vec<String>> {
             );
         } else if part.use_tree_list().is_none() {
             return None;
+        } else {
+            absolute_group |= segments.is_empty() && part.coloncolon_token().is_some();
         }
+    }
+    if absolute_group && let Some(first) = segments.first_mut() {
+        first.insert_str(0, "::");
     }
     Some(segments)
 }
