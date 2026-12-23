@@ -162,6 +162,15 @@ fn write_terminal_hint(stdin_is_terminal: bool, stderr: &mut impl std::io::Write
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    let outcome = serve(args);
+    // #17484: the MCP route bypasses `cli::run_with_policy`, so its end-of-run
+    // work counts are emitted here. Nothing prints unless the opt-in latency
+    // trace is set, so MCP stdout frames and default stderr are unchanged.
+    crate::analysis::work_counts::emit_run_work_counts();
+    outcome
+}
+
+fn serve(args: &[String]) -> Result<(), String> {
     // #9867: startup dispatches this route directly, bypassing
     // `CliCommand::from_parts`, so the extended-help rejection owned there
     // must be mirrored here: `mcp --help --all` is a usage error naming the

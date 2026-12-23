@@ -1,0 +1,12 @@
+# String content in an arrow row is not read as a macro call or scope word
+# (#18979).
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::string_content_is_not_read_as_scope_in_an_arrow_row",
+  "crates/ripr/tests/macro_generated_tests.rs::string_content_in_an_arrow_row_does_not_hide_the_test",
+  "crates/ripr/tests/macro_generated_tests.rs::a_scope_word_beside_a_string_in_an_arrow_row_still_adds_no_test",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/local_test_macros.rs::text_without_string_contents",
+]
