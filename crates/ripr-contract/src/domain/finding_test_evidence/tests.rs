@@ -2,7 +2,7 @@ use crate::domain::{
     ActivationEvidence, Confidence, DeltaKind, ExposureClass, Finding, FindingCanonicalGap,
     MissingDiscriminatorFact, OracleKind, OracleStrength, Probe, ProbeFamily, ProbeId, RelatedTest,
     RelationReason, RevealEvidence, RiprEvidence, SourceCurrentness, SourceLocation, StageEvidence,
-    StageState,
+    StageState, SymbolId,
 };
 use std::path::PathBuf;
 
@@ -173,6 +173,29 @@ fn finding_projection_falls_back_to_raw_identity_without_a_canonical_gap() {
     assert_eq!(summary.missing_discriminator_count, 0);
     assert_eq!(summary.strongest_oracle, "none");
     assert_eq!(summary.fingerprint, "fp:");
+}
+
+/// #1893: with neither a canonical gap nor a probe owner the summary names no
+/// owner and says so; the probe expression is not an owner symbol.
+#[test]
+fn finding_projection_leaves_an_unresolved_owner_empty_and_named() {
+    let unresolved = finding(None, Vec::new(), &[]).test_evidence_summary();
+    assert_eq!(unresolved.owner, "");
+    assert_eq!(unresolved.limitations, ["unresolved_owner"]);
+
+    let mut owned = finding(None, Vec::new(), &[]);
+    owned.probe.owner = Some(SymbolId("pricing::discounted_total".to_string()));
+    let owned = owned.test_evidence_summary();
+    assert_eq!(owned.owner, "pricing::discounted_total");
+    assert!(owned.limitations.is_empty(), "{:?}", owned.limitations);
+
+    let canonical = finding(Some("gap:pricing:boundary"), Vec::new(), &[]).test_evidence_summary();
+    assert_eq!(canonical.owner, "pricing::discounted_total");
+    assert!(
+        canonical.limitations.is_empty(),
+        "{:?}",
+        canonical.limitations
+    );
 }
 
 #[test]

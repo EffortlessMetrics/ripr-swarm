@@ -33,7 +33,7 @@ fn boundary_seam(index: &RustIndex) -> Result<RepoSeam, String> {
         .ok_or_else(|| "expected predicate boundary seam".to_string())
 }
 
-fn summary_for_test_source(tests_src: &str) -> Result<TestEvidenceSummary, String> {
+fn evidence_for_test_source(tests_src: &str) -> Result<(RepoSeam, TestGripEvidence), String> {
     let prod = "pub fn discounted_total(amount: i32, threshold: i32) -> i32 {\n    if amount >= threshold { amount - 10 } else { amount }\n}\n";
     let index = index_from_files(&[
         (PathBuf::from("src/lib.rs"), prod),
@@ -41,7 +41,12 @@ fn summary_for_test_source(tests_src: &str) -> Result<TestEvidenceSummary, Strin
     ])?;
     let seam = boundary_seam(&index)?;
     let evidence = evidence_for_seam(&seam, &index);
-    Ok(evidence.test_evidence_summary(&seam))
+    Ok((seam, evidence))
+}
+
+fn summary_for_test_source(tests_src: &str) -> Result<TestEvidenceSummary, String> {
+    let (seam, evidence) = evidence_for_test_source(tests_src)?;
+    Ok(evidence.test_evidence_summary(&seam, SubjectSet::WorkspaceComplete))
 }
 
 fn related_entry<'a>(
@@ -66,7 +71,7 @@ fn error_variant_summary(tests_src: &str) -> Result<TestEvidenceSummary, String>
         .find(|seam| seam.kind() == SeamKind::ErrorVariant)
         .ok_or_else(|| "expected error variant seam".to_string())?;
     let evidence = evidence_for_seam(&seam, &index);
-    Ok(evidence.test_evidence_summary(&seam))
+    Ok(evidence.test_evidence_summary(&seam, SubjectSet::WorkspaceComplete))
 }
 
 #[test]
@@ -106,7 +111,7 @@ fn wrong_owner_nearby_stays_weak_not_direct() -> Result<(), String> {
     let index = index_from_files(&[(PathBuf::from("src/lib.rs"), prod.as_str())])?;
     let seam = boundary_seam(&index)?;
     let evidence = evidence_for_seam(&seam, &index);
-    let summary = evidence.test_evidence_summary(&seam);
+    let summary = evidence.test_evidence_summary(&seam, SubjectSet::WorkspaceComplete);
     let row = related_entry(&summary, "wrong_owner").ok_or("wrong_owner row")?;
     assert_ne!(
         row.relation_reason, "direct_owner_call",
@@ -125,7 +130,7 @@ fn proximity_only_relation_is_labeled() -> Result<(), String> {
     let index = index_from_files(&[(PathBuf::from("src/lib.rs"), prod.as_str())])?;
     let seam = boundary_seam(&index)?;
     let evidence = evidence_for_seam(&seam, &index);
-    let summary = evidence.test_evidence_summary(&seam);
+    let summary = evidence.test_evidence_summary(&seam, SubjectSet::WorkspaceComplete);
     let row = related_entry(&summary, "same_file_neighbor").ok_or("same_file_neighbor row")?;
     assert_ne!(
         row.relation_reason, "direct_owner_call",
@@ -186,13 +191,35 @@ fn producer_summary_carries_owner_and_sink() -> Result<(), String> {
 #[test]
 fn missing_boundary_discriminator_is_retained() -> Result<(), String> {
     let tests_src = "#[test]\nfn weak_only() {\n    assert!(discounted_total(1, 2) >= 0);\n}\n";
-    let summary = summary_for_test_source(tests_src)?;
-    if summary.missing_discriminator_count == 0 {
-        return Ok(());
-    }
+    let (seam, evidence) = evidence_for_test_source(tests_src)?;
+    let produced = evidence
+        .missing_discriminators
+        .iter()
+        .map(|fact| fact.value.clone())
+        .collect::<Vec<_>>();
     assert!(
-        !summary.missing_discriminators.is_empty(),
-        "canonical discriminator identities should project beside the count"
+        !produced.is_empty(),
+        "the producer must report the untested boundary"
     );
+    let summary = evidence.test_evidence_summary(&seam, SubjectSet::WorkspaceComplete);
+    assert_eq!(summary.missing_discriminators, produced);
+    assert_eq!(summary.missing_discriminator_count, produced.len());
+    Ok(())
+}
+
+/// #1893: the summary records the scope the caller declared, so a scoped
+/// inventory does not read as a complete one.
+#[test]
+fn declared_input_scope_reaches_the_summary() -> Result<(), String> {
+    let tests_src = "#[test]\nfn ok() {\n    assert_eq!(discounted_total(5, 5), -5);\n}\n";
+    let (seam, evidence) = evidence_for_test_source(tests_src)?;
+    for (declared, recorded) in [
+        (SubjectSet::WorkspaceComplete, "workspace_complete"),
+        (SubjectSet::PartialIndex, "partial_index"),
+        (SubjectSet::Unspecified, "unspecified_input_completeness"),
+    ] {
+        let summary = evidence.test_evidence_summary(&seam, declared);
+        assert_eq!(summary.input_subject_set, recorded);
+    }
     Ok(())
 }

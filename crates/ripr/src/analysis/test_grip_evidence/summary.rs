@@ -5,6 +5,7 @@
 
 use super::{RelatedTestGrip, TestGripEvidence};
 use crate::analysis::seams::RepoSeam;
+use crate::analysis::witness::SubjectSet;
 use crate::domain::{
     RelatedTestEvidenceFacts, StageEvidence, TestEvidenceEntry, TestEvidenceSummary,
     TestEvidenceSummaryAnchor,
@@ -13,7 +14,13 @@ use crate::domain::{
 impl TestGripEvidence {
     /// Project this seam's related-test and discriminator facts into the shared
     /// portable summary used by cargo-allow relevance checks and witness parity.
-    pub(crate) fn test_evidence_summary(&self, seam: &RepoSeam) -> TestEvidenceSummary {
+    /// `subject_set` is the input scope the caller declared; the evidence does
+    /// not carry it, so it is never inferred here.
+    pub(crate) fn test_evidence_summary(
+        &self,
+        seam: &RepoSeam,
+        subject_set: SubjectSet,
+    ) -> TestEvidenceSummary {
         let entries = self
             .related_tests
             .iter()
@@ -29,7 +36,7 @@ impl TestGripEvidence {
             expected_sink: seam.expected_sink().as_str().to_string(),
             owner: seam.owner().to_string(),
             limitations: collect_limitations(self),
-            input_subject_set: "workspace_complete".to_string(),
+            input_subject_set: subject_set.as_str().to_string(),
         };
 
         TestEvidenceSummary::from_producer_parts(seam.id().as_str(), anchor, entries, &missing)
@@ -86,8 +93,12 @@ fn push_stage_limitation(stage: &StageEvidence, limitations: &mut Vec<String>) {
 
 /// Keep the repo-seam summary projection on the production inventory path
 /// without changing public seam or cache bytes.
-pub(crate) fn retain_test_grip_summary(seam: &RepoSeam, evidence: &TestGripEvidence) {
-    let summary = evidence.test_evidence_summary(seam);
+pub(crate) fn retain_test_grip_summary(
+    seam: &RepoSeam,
+    evidence: &TestGripEvidence,
+    subject_set: SubjectSet,
+) {
+    let summary = evidence.test_evidence_summary(seam, subject_set);
     debug_assert_eq!(
         summary.seam_id,
         evidence.seam_id.as_str(),

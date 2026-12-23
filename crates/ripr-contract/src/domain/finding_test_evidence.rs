@@ -95,7 +95,9 @@ fn finding_anchor(finding: &Finding) -> TestEvidenceSummaryAnchor {
             .owner
             .as_ref()
             .map(|symbol| symbol.0.clone())
-            .unwrap_or_else(|| finding.probe.expression.clone());
+            // An absent owner stays empty and is named in `limitations`; the
+            // probe expression is not an owner symbol.
+            .unwrap_or_default();
         (finding.probe.family.as_str().to_string(), owner)
     };
     let expected_sink = finding
@@ -104,11 +106,14 @@ fn finding_anchor(finding: &Finding) -> TestEvidenceSummaryAnchor {
         .first()
         .cloned()
         .unwrap_or_default();
-    let limitations = finding
+    let mut limitations: Vec<String> = finding
         .stop_reasons
         .iter()
         .map(|reason| reason.as_str().to_string())
         .collect();
+    if owner.is_empty() {
+        limitations.push("unresolved_owner".to_string());
+    }
 
     TestEvidenceSummaryAnchor {
         behavior_family,
