@@ -2161,6 +2161,7 @@ fn generic_parameter_list(text: &str, include_const: bool) -> Option<(Vec<String
                 return None;
             }
             let param = param.strip_prefix("const ").unwrap_or(param).trim_start();
+            let param = param.strip_prefix("r#").unwrap_or(param);
             if param.starts_with('\'') {
                 return None;
             }

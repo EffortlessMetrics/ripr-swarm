@@ -1070,7 +1070,7 @@ fn receiver_ends_with_self(receiver: &str) -> bool {
 fn constructed_receiver(receiver: &str) -> Option<MethodReceiver> {
     let (head, _) = constructed_head(receiver)?;
     let ty = head
-        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
         .next()
         .unwrap_or("")
         .split("::")
@@ -1128,7 +1128,7 @@ fn literal_receiver_type(
 ) -> Option<MethodReceiver> {
     let (head, close) = constructed_head(receiver)?;
     let token = head
-        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
         .next()
         .unwrap_or("");
     if token.is_empty() || !head.ends_with(token) {
