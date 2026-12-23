@@ -593,20 +593,50 @@ fn trait_constructor_fallback_requires_distinct_competing_impls() -> Result<(), 
     }
 
     // A member of a different type never competes with the standard trait,
-    // whether or not it takes `self`.
-    for member in [factory, "pub fn default(&self) -> u8 { 0 }"] {
-        let lib = format!(
-            "{types}pub struct Other;\nimpl Other {{ {member} }}\n\
-             impl Default for String {{\n    fn default() -> Self {{ Self {{ comparators: vec![Comparator {{ major: 1 }}] }} }}\n}}\n"
-        );
+    // whether or not it takes `self`, and whether or not that type is generic.
+    let own_default = "impl Default for String {\n    fn default() -> Self { Self { comparators: vec![Comparator { major: 1 }] } }\n}\n";
+    for other in [
+        format!("pub struct Other;\nimpl Other {{ {factory} }}\n"),
+        "pub struct Other;\nimpl Other { pub fn default(&self) -> u8 { 0 } }\n".to_owned(),
+        "pub struct Other<T>(pub T);\nimpl<T: Copy> Other<T> { pub fn default(value: T) -> Other<T> { Other(value) } }\n"
+            .to_owned(),
+        "pub struct Other<'a>(pub &'a str);\nimpl<'a> Other<'a> { pub fn default(value: &'a str) -> Other<'a> { Other(value) } }\n"
+            .to_owned(),
+    ] {
+        let lib = format!("{types}{other}{own_default}");
         let findings = TempRepo::create(&lib, &tests)?.findings()?;
         assert_eq!(
             tests_by(&findings, RelationReason::HelperOwnerCall),
             ["from_factory"],
-            "{member}"
+            "{other}"
         );
         assert_no_exposed(&findings);
     }
+
+    // The other type may carry a custom derive or sit in a gated module.
+    let lib = format!("{types}mod extra;\n{own_default}");
+    let findings = TempRepo::create(&lib, &tests)?
+        .with_file(
+            "src/extra.rs",
+            "#[derive(serde::Serialize)]\npub struct Other<T>(pub T);\nimpl<T> Other<T> { pub fn default(value: T) -> Other<T> { Other(value) } }\n#[cfg(test)]\nmod tests {\n    struct Fake;\n    impl Fake { fn default() -> u8 { 0 } }\n}\n",
+        )?
+        .findings()?;
+    assert_eq!(
+        tests_by(&findings, RelationReason::HelperOwnerCall),
+        ["from_factory"]
+    );
+    assert_no_exposed(&findings);
+
+    // Neither a namesake in another module nor a gated declaration says what
+    // the impl's own name means.
+    let gated = format!(
+        "{types}#[cfg(feature = \"wide\")]\npub struct Other;\n#[cfg(not(feature = \"wide\"))]\npub type Other = String;\nimpl Other {{ {factory} }}\n"
+    );
+    assert_unrelated(&TempRepo::create(&gated, &tests)?)?;
+    let lib = format!(
+        "{types}pub struct Other<T>(pub T);\npub mod nested {{\n    pub type Other = super::String;\n    impl Other {{ {factory} }}\n}}\n"
+    );
+    assert_unrelated(&TempRepo::create(&lib, &tests)?)?;
     Ok(())
 }
 

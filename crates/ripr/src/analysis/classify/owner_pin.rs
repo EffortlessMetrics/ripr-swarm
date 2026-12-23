@@ -20945,12 +20945,9 @@ fn constructor_returns_self(
                 let function = &functions[position];
                 match &function.item.container {
                     FunctionContainer::Inherent { .. } => {
-                        super::call_identity::inherent_type_declaration(
-                            index,
-                            function,
-                            super::call_identity::EntryMember::Any,
+                        super::call_identity::inherent_impl_declares_another_type(
+                            index, function, type_name,
                         )
-                        .is_some_and(|(declared, _)| declared != type_name)
                     }
                     FunctionContainer::Unknown => false,
                     _ => true,

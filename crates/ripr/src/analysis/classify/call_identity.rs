@@ -2737,19 +2737,78 @@ pub(super) fn constructor_return_path_names_impl(
     name == self_ty && keyword_module(&segments, &module).as_ref() == Some(&module)
 }
 
+/// Whether the inherent impl holding `member` belongs to a type other than
+/// `type_name`: its header spells a plain name, generic or not, and an
+/// unconditional `struct`, `enum` or `union` beside the impl declares that
+/// name. Such a declaration is the only thing the name can mean in that
+/// scope. An alias (`type Alias = R; impl Alias`), a qualified path and a
+/// declaration a `cfg` or an unknown attribute may replace establish nothing.
+pub(super) fn inherent_impl_declares_another_type(
+    index: &RustIndex,
+    member: &FunctionSummary,
+    type_name: &str,
+) -> bool {
+    use crate::analysis::facts::cfg_predicates;
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    let FunctionContainer::Inherent { self_ty } = &member.item.container else {
+        return false;
+    };
+    let base = self_ty.split('<').next().unwrap_or(self_ty).trim();
+    let base = base.trim_start_matches("r#");
+    if base == type_name || !super::helper_transfer::is_identifier(base) {
+        return false;
+    }
+    let Some(snapshot) = index.source_syntax.get(index, &member.file) else {
+        return false;
+    };
+    // A macro item can add an inherent member no index sees.
+    if index
+        .files()
+        .get(&member.file)
+        .is_none_or(|facts| source_may_splice_items(&facts.source, true))
+    {
+        return false;
+    }
+    let Some(scope) = snapshot.declaration(member).and_then(|declaration| {
+        declaration
+            .syntax()
+            .ancestors()
+            .find_map(ast::Impl::cast)
+            .and_then(|item| item.syntax().parent())
+    }) else {
+        return false;
+    };
+    scope.children().any(|node| {
+        (ast::Struct::can_cast(node.kind())
+            || ast::Enum::can_cast(node.kind())
+            || ast::Union::can_cast(node.kind()))
+            && ast::AnyHasName::cast(node.clone())
+                .and_then(|item| item.name())
+                .is_some_and(|name| name.text().trim_start_matches("r#") == base)
+            && node.children().filter_map(ast::Attr::cast).all(|attr| {
+                let text = attr.syntax().text().to_string();
+                match attr.simple_name().as_deref() {
+                    Some("cfg") => false,
+                    Some("cfg_attr") => cfg_predicates::cfg_attr_cannot_gate_item(&text),
+                    // A derive adds items; it never replaces its input.
+                    Some("derive") => true,
+                    _ => cfg_predicates::attribute_preserves_entry_items(&text),
+                }
+            })
+    })
+}
+
 /// Which member shape [`inherent_type_declaration`] accepts.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum EntryMember {
+enum EntryMember {
     /// A `&self` method that no prelude trait method can shadow.
     RefMethod,
     /// An associated function without a `self` receiver.
     AssocFn,
-    /// Any member: only the impl's own type is asked for.
-    Any,
 }
 
 /// Establish the impl type's declaration in the module containing this member.
-pub(super) fn inherent_type_declaration<'a>(
+fn inherent_type_declaration<'a>(
     index: &RustIndex,
     owner: &'a FunctionSummary,
     member: EntryMember,
@@ -2775,7 +2834,6 @@ pub(super) fn inherent_type_declaration<'a>(
                 && !super::owner_pin::method_may_dispatch_through_prelude(&owner.name)
         }
         EntryMember::AssocFn => signature.receiver.is_none() && !owner.item.has_self_param,
-        EntryMember::Any => true,
     };
     if signature.name != owner.name
         || !member_fits
