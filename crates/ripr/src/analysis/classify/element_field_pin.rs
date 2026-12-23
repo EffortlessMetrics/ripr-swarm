@@ -254,27 +254,53 @@ fn closed_field_workspace(index: &RustIndex, methods: &[&str], manifest: bool) -
                 return false;
             }
             if let Some(item) = ast::Use::cast(node.clone()) {
-                return item
-                    .use_tree()
-                    .is_some_and(|tree| use_roots_are(&tree, &allowed));
+                // #20154: importing an include macro under any name
+                // (`use std::include as pull;`) brings in source the scan
+                // cannot see, whatever root it comes from.
+                let imports_include = item
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .any(|token| {
+                        matches!(
+                            token.text().trim_start_matches("r#"),
+                            "include" | "include_bytes" | "include_str"
+                        )
+                    });
+                return !imports_include
+                    && item
+                        .use_tree()
+                        .is_some_and(|tree| use_roots_are(&tree, &allowed));
             }
             if let Some(call) = ast::MacroCall::cast(node.clone()) {
                 return call.path().is_some_and(|path| {
-                    path.segment()
-                        .is_some_and(|last| last.syntax().text() != "include")
-                        && path_root(&path)
-                            .is_some_and(|(root, qualified)| !qualified || allowed(&root))
+                    path.segment().is_some_and(|last| {
+                        !matches!(
+                            last.name_ref()
+                                .map(|name| name.text().trim_start_matches("r#").to_string())
+                                .as_deref(),
+                            Some("include" | "include_bytes" | "include_str")
+                        )
+                    }) && path_root(&path)
+                        .is_some_and(|(root, qualified)| !qualified || allowed(&root))
                 });
             }
             // A macro's tokens are not items until they expand: a `use`,
             // `extern crate` or `include!` there may bring in what the
-            // scan above cannot see.
+            // scan above cannot see. #20154: raw spellings (`r#include`)
+            // and a `mod` item (a `#[path]` module the expansion loads
+            // from a file) count too.
             if let Some(tokens) = ast::TokenTree::cast(node.clone()) {
                 return tokens
                     .syntax()
                     .descendants_with_tokens()
                     .filter_map(|element| element.into_token())
-                    .all(|token| !matches!(token.text(), "use" | "extern" | "include"));
+                    .all(|token| {
+                        !matches!(
+                            token.text().trim_start_matches("r#"),
+                            "use" | "extern" | "include" | "include_bytes" | "include_str"
+                        ) && token.kind() != SyntaxKind::MOD_KW
+                    });
             }
             if let Some(attribute) = ast::Attr::cast(node) {
                 return attribute_is_closed(&attribute, &allowed);
