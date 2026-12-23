@@ -34,6 +34,12 @@ pub(super) struct SourceText<'a> {
 pub(super) struct WildcardBindings {
     pub(super) names: Vec<String>,
     pub(super) receivers: Vec<String>,
+    /// Names bound by an import inside one function, with that function's
+    /// range: the spelling counts only for expressions inside it (#17967).
+    pub(super) scoped_names: Vec<(String, TextRange)>,
+    /// Receivers bound to the mock module inside one function, scoped the
+    /// same way as `scoped_names`.
+    pub(super) scoped_receivers: Vec<(String, TextRange)>,
 }
 
 impl<'a> SourceText<'a> {

@@ -190,6 +190,78 @@ fn a_wildcard_name_that_may_be_rebound_stays_exact() {
     }
 }
 
+/// A conditional module-level import still binds the module global, and an
+/// import inside the test itself binds that test's local: both reach
+/// `unittest.mock.ANY` (#17967 residual).
+#[test]
+fn a_conditional_or_local_any_import_is_a_weak_relational_check() {
+    for (header, body) in [
+        // The import is conditional but nothing else binds the name.
+        (
+            "try:\n    from unittest.mock import ANY\nexcept ImportError:\n    pass\n",
+            "        assert f(2) == ANY\n",
+        ),
+        (
+            "import sys\nif sys.version_info >= (3, 0):\n    from unittest.mock import ANY\n",
+            "        assert f(2) == {\"size\": ANY}\n",
+        ),
+        // The import is local to the test that reads it.
+        (
+            "",
+            "        from unittest.mock import ANY\n        assert f(2) == ANY\n",
+        ),
+        (
+            "",
+            "        import unittest.mock as um\n        assert f(2) == {\"size\": um.ANY}\n",
+        ),
+        (
+            "",
+            "        from unittest import mock\n        self.assertEqual(f(2), mock.ANY)\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![WEAK], "{header}{body}");
+    }
+    // A plain test function (no TestCase) with a local import.
+    let source = "from m import f\n\n\ndef test_x():\n    from unittest.mock import ANY\n    assert f(2) == {\"size\": ANY}\n";
+    let tests = extract_tests(Path::new("tests/test_m.py"), source);
+    assert_eq!(tests.len(), 1, "fixture must parse to one test");
+    let grades: Vec<_> = tests[0]
+        .assertions
+        .iter()
+        .map(|assertion| {
+            (
+                assertion.oracle_kind.clone(),
+                assertion.oracle_strength.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(grades, vec![WEAK]);
+}
+
+/// A local or conditional import counts only for the scope that binds it,
+/// and only while that scope binds the name once.
+#[test]
+fn a_local_any_import_counts_only_in_its_own_scope() {
+    // Rebound after the local import.
+    let body =
+        "        from unittest.mock import ANY\n        ANY = 6\n        assert f(2) == ANY\n";
+    assert_eq!(strengths(body), vec![EXACT], "{body}");
+    let source = "from m import f\n\n\ndef helper():\n    from unittest.mock import ANY\n    return ANY\n\n\ndef test_x():\n    assert f(2) == ANY\n";
+    let tests = extract_tests(Path::new("tests/test_m.py"), source);
+    assert_eq!(tests.len(), 1, "fixture must parse to one test");
+    let grades: Vec<_> = tests[0]
+        .assertions
+        .iter()
+        .map(|assertion| {
+            (
+                assertion.oracle_kind.clone(),
+                assertion.oracle_strength.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(grades, vec![EXACT]);
+}
+
 #[test]
 fn a_parameter_named_like_the_wildcard_stays_exact() {
     let source = "from unittest.mock import ANY\nfrom m import f\n\n\ndef test_x(ANY):\n    assert f(2) == ANY\n";
