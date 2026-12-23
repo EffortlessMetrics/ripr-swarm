@@ -885,17 +885,12 @@ fn build_production_file_evidence(
         else {
             continue;
         };
-        let owner_bundle = &owner_relations[index];
-        let item = build_behavior_item(
-            relative,
-            owner,
-            line,
-            &text,
-            source,
-            all_tests,
-            owner_bundle,
-            file_owners,
-        );
+        let behavior_ctx = BehaviorItemContext {
+            owner_source: source,
+            owner_bundle: &owner_relations[index],
+            owners: file_owners,
+        };
+        let item = build_behavior_item(relative, owner, line, &text, all_tests, &behavior_ctx);
         if let Some(kind) = item.static_limit {
             limitations.push(PythonRepoLimitation::StaticLimit {
                 file: normalized_path(relative),
@@ -978,6 +973,17 @@ fn build_production_file_evidence(
         .collect()
 }
 
+/// Per-owner inputs shared by every behavior item on one production file.
+struct BehaviorItemContext<'a> {
+    owner_source: &'a str,
+    owner_bundle: &'a (
+        Vec<PythonRelatedCandidate<'a>>,
+        Vec<RelatedTest>,
+        Vec<String>,
+    ),
+    owners: &'a [PythonOwner],
+}
+
 /// Build one behavior item from the shared authorities: probe shape, gap
 /// identity, sink alignment, static limit, and strongest related oracle.
 fn build_behavior_item(
@@ -985,16 +991,10 @@ fn build_behavior_item(
     owner: &PythonOwner,
     line: usize,
     text: &str,
-    owner_source: &str,
     all_tests: &[PythonTest],
-    owner_bundle: &(
-        Vec<PythonRelatedCandidate<'_>>,
-        Vec<RelatedTest>,
-        Vec<String>,
-    ),
-    owners: &[PythonOwner],
+    ctx: &BehaviorItemContext<'_>,
 ) -> PythonRepoBehaviorItem {
-    let (candidates, _, module_globals) = owner_bundle;
+    let (candidates, _, module_globals) = ctx.owner_bundle;
     let (family, delta) = classify_probe_shape(text);
     // Same family-selected assertion identity the classifier uses for this
     // line (#5572); repo mode has no old line.
@@ -1002,7 +1002,7 @@ fn build_behavior_item(
     let related = related_tests_for_candidates(candidates, Some(&focus));
     let related = related.as_slice();
     let result_selectors = super::super::method_result_local::changed_result_selectors(
-        Some(owner_source),
+        Some(ctx.owner_source),
         owner,
         line,
         text,
@@ -1012,7 +1012,11 @@ fn build_behavior_item(
         owner.owner_kind,
         Some(crate::domain::OwnerKind::Method | crate::domain::OwnerKind::ClassMethod)
     ) && matches!(family, crate::domain::ProbeFamily::Predicate)
-        && super::super::owner_method_result::changed_line_feeds_return(owner_source, owner, line);
+        && super::super::owner_method_result::changed_line_feeds_return(
+            ctx.owner_source,
+            owner,
+            line,
+        );
     let alignment = classify_sink_alignment_with_old(
         owner,
         text,
@@ -1053,7 +1057,10 @@ fn build_behavior_item(
     .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, candidates))
     .or_else(|| {
         super::super::static_limits::module_helper_dunder_caller_dispatch_limit(
-            owner, owners, all_tests, candidates,
+            owner,
+            ctx.owners,
+            all_tests,
+            candidates,
         )
     })
     .map(|limit| limit.kind);
