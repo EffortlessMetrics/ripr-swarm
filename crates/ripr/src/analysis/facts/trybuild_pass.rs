@@ -73,7 +73,7 @@ pub(super) fn register_trybuild_pass_tests(
                             code: "trybuild_unresolved_pass_selection",
                             runner: runner.clone(),
                             line: selection.line,
-                            detail: "trybuild pass selection is not a literal path or glob"
+                            detail: "trybuild pass selection is not a literal path or glob; pass a literal path or glob in `.pass(...)`, such as `tests/ui/pass_*.rs`"
                                 .to_string(),
                         });
                         continue;
@@ -187,16 +187,19 @@ fn resolve_pass_fixtures(
     selection: &TrybuildSelection,
 ) -> Result<Vec<PathBuf>, String> {
     let Some(pattern) = selection.pattern.as_deref() else {
-        return Err("trybuild pass selection is not a literal path or glob".to_string());
+        return Err(
+            "trybuild pass selection is not a literal path or glob; pass a literal path or glob in `.pass(...)`, such as `tests/ui/pass_*.rs`"
+                .to_string(),
+        );
     };
     if pattern.contains('$') || pattern.contains('{') {
         return Err(format!(
-            "trybuild pass selection `{pattern}` is not a literal path or glob"
+            "trybuild pass selection `{pattern}` is not a literal path or glob; pass a literal path or glob in `.pass(...)`, such as `tests/ui/pass_*.rs`"
         ));
     }
     if !pattern.starts_with("tests/ui/") {
         return Err(format!(
-            "trybuild pass selection `{pattern}` is outside the qualified `tests/ui/` package profile"
+            "trybuild pass selection `{pattern}` is outside the qualified `tests/ui/` package profile; use a path under `tests/ui/`, such as `tests/ui/pass_*.rs`"
         ));
     }
     let package_prefix = if crate_dir.is_empty() {
