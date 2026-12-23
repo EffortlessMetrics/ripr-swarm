@@ -38,6 +38,9 @@ impl LoopScale {
         if inner.is_empty() {
             return Some((0.0, 0.0));
         }
+        // One trailing comma (`[0, ]`) lists no extra element; a hole
+        // (`[1, , 2]`) still fails the numeric parse below.
+        let inner = inner.strip_suffix(',').unwrap_or(inner).trim();
         let mut old_total = 0.0f64;
         let mut new_total = 0.0f64;
         for element in inner.split(',') {
@@ -139,8 +142,10 @@ fn for_of_header(text: &str) -> Option<(String, String)> {
     {
         return None;
     }
-    // The loop body must open on the header line.
-    text[close..]
+    // The loop body must open on the header line. Slice `inner`, which
+    // `close` indexes, not `text`: the bases differ, and a non-ASCII
+    // identifier would make a `text` slice land off a char boundary.
+    inner[close..]
         .contains('{')
         .then(|| (variable.to_string(), iterable.to_string()))
 }

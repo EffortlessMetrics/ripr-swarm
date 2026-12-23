@@ -2,6 +2,7 @@
 //! runs under `sum([0])`, but `0 * 2 === 0 * 3`, so the exact assertion
 //! cannot tell the edit apart. The finding reads `weakly_exposed`; an
 //! array whose scaled elements sum differently keeps `exposed`.
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
 use super::*;
 
@@ -51,6 +52,7 @@ fn test_with(calls: &[&str]) -> String {
 fn a_zero_only_loop_input_withdraws_exposed() -> Result<(), String> {
     for (label, call) in [
         ("loop-scale-zero", "expect(sum([0])).toBe(0);"),
+        ("loop-scale-trailing", "expect(sum([0, ])).toBe(0);"),
         ("loop-scale-cancel", "expect(sum([1, -1])).toBe(0);"),
     ] {
         let finding = finding_at(label, SUM, &test_with(&[call]))?;
@@ -64,6 +66,19 @@ fn a_zero_only_loop_input_withdraws_exposed() -> Result<(), String> {
             finding.missing
         );
     }
+    // A non-ASCII iterable name must read the same, not panic the
+    // header slice.
+    let unicode = SUM.replace("xs", "ñs");
+    let finding = finding_at(
+        "loop-scale-unicode",
+        &unicode,
+        &test_with(&["expect(sum([0])).toBe(0);"]),
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "loop-scale-unicode"
+    );
     Ok(())
 }
 
