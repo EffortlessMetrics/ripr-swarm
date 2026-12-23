@@ -18,7 +18,7 @@ Shared evidence and guidance
   E2 [findings 1, 2]: observation no: No reachable test oracle found
   E3 [findings 1, 2]: discriminator no: No assertion can discriminate the changed behavior without a reachable test
   E4 [findings 1, 2]: local flow reaches returned value: ver.major >= cmp.major + 1 (line 17)
-  N1 [findings 1, 2]: Tests cannot close this static-analysis limitation: ripr cannot trace entry `contains` -> owner `matches_caret` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
+  N1 [findings 1, 2]: Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `contains` -> owner `matches_caret` through a transitive Rust helper path. Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test
 
 Finding 1: WARNING ./src/eval.rs:17
   id: probe:src_eval.rs:predicate:48e152b3
@@ -41,7 +41,6 @@ Weakness
   - No detected boundary input for the changed predicate
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
-    Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.
 Static limitation
   rust_integration_public_api_path_unresolved — An integration test may reach this change through a crate public API or test-helper path ripr cannot fully trace. This is a named limitation, not a coverage claim.
   Next: Call the changed owner directly from a test if tests can name it; if it is a private helper reached only through the public API, ripr cannot trace that edge, so it stays unresolved even when the public-API assertion is exact.
@@ -78,7 +77,6 @@ Evidence
   shared evidence: E2, E3, E4
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
-    Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.
 Static limitation
   rust_integration_public_api_path_unresolved — An integration test may reach this change through a crate public API or test-helper path ripr cannot fully trace. This is a named limitation, not a coverage claim.
   Next: Call the changed owner directly from a test if tests can name it; if it is a private helper reached only through the public API, ripr cannot trace that edge, so it stays unresolved even when the public-API assertion is exact.
