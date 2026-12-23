@@ -2900,6 +2900,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     so withdrawing credit for every edit would mark a discriminating test
     weak. Reading which indices or digits an edit touches is left open on
     #17968.
+    `list(...)`, `tuple(...)`, `sorted(...)`, `set(...)` and `frozenset(...)`
+    directly over the owner's result are coarse when the edit changes only
+    the container type of the whole returned value (#17642): it adds, removes
+    or swaps one `list(...)` or `tuple(...)` around that value, or turns a
+    `[...]` display with a top-level comma into a `(...)` display or back.
+    The wrapper discards that type, so `assert list(tail(2, xs)) == [2, 1]`
+    passes on `seq[-n:]` and `tuple(seq[-n:])` alike. Adding `set`,
+    `frozenset` or `sorted` in the edit is not type-only (they dedupe or
+    reorder). A conversion of part of the value (`list(x) + [1]`), of a local
+    or of a yielded element is not read, since code around it or the
+    assertion can still see the type. Any other edit keeps the wrappers
+    transparent.
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner
