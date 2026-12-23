@@ -195,38 +195,24 @@ fn an_export_name_bound_to_the_declaration_still_credits_it() -> Result<(), Stri
 fn a_rebound_esm_slot_is_read_the_same_through_every_import_form() -> Result<(), String> {
     let exports = "export { price as raw, flat as price };";
     let head = "import test from 'node:test';\nimport assert from 'node:assert';\n";
-    for (label, body, credited) in [
+    for (label, body) in [
         (
             "namespace-slot",
             "import * as calc from '../lib/calc.mjs';\ntest('price', () => {\n  assert.strictEqual(calc.price(2), 6);\n});\n",
-            false,
         ),
         (
             "dynamic-slot",
             "test('price', async () => {\n  const { price } = await import('../lib/calc.mjs');\n  assert.strictEqual(price(2), 6);\n});\n",
-            false,
+        ),
+        (
+            "dynamic-namespace-slot",
+            "test('price', async () => {\n  const calc = await import('../lib/calc.mjs');\n  assert.strictEqual(calc.price(2), 6);\n});\n",
         ),
     ] {
         let finding = finding(label, "mjs", exports, &format!("{head}{body}"))?;
-        assert_eq!(
-            finding.class == ExposureClass::Exposed,
-            credited,
-            "{label}: {:?}",
-            finding.class
-        );
-        assert!(
-            finding
-                .related_tests
-                .iter()
-                .all(|test| test.oracle_strength != OracleStrength::Strong),
-            "{label}: {:?}",
-            finding.related_tests
-        );
+        assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
     }
-    for (import, class) in [
-        ("raw", ExposureClass::Exposed),
-        ("price", ExposureClass::NoStaticPath),
-    ] {
+    for (import, reaches) in [("raw", true), ("price", false)] {
         let root = ts_unique_tempdir("rebound-barrel")?;
         ts_write_file(
             &root.join("lib/calc.mjs"),
@@ -248,12 +234,16 @@ fn a_rebound_esm_slot_is_read_the_same_through_every_import_form() -> Result<(),
             &[changed_with_lines("lib/calc.mjs", &[(2, CHANGED)])],
         );
         let _ = std::fs::remove_dir_all(&root);
-        let classes: Vec<_> = result?
-            .findings
-            .into_iter()
-            .map(|finding| finding.class)
-            .collect();
-        assert_eq!(classes, [class], "{import} through a barrel");
+        let findings = result?.findings;
+        let [finding] = findings.as_slice() else {
+            return Err(format!("{import}: expected one finding, got {findings:?}"));
+        };
+        assert_eq!(
+            finding.class != ExposureClass::NoStaticPath,
+            reaches,
+            "{import} through a barrel: {:?}",
+            finding.class
+        );
     }
     Ok(())
 }

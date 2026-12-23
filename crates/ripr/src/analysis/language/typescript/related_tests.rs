@@ -7347,7 +7347,9 @@ fn dynamic_import_member_call(
         let Some(binding) = awaited_import_binding_before(body, at) else {
             continue;
         };
-        if contains_member_call_name(body, &binding, &owner.name) {
+        if import_of_owner_name_reaches_declaration(&owner.name, owner)
+            && contains_member_call_name(body, &binding, &owner.name)
+        {
             return true;
         }
     }

@@ -3409,8 +3409,9 @@ for this rule. Two writes never rebind: a type-only export (erased), and a bare
 re-pointed (it reaches an orphaned object). In an ES module, a declaration also
 exported under another name (`export { price as raw, flat as price }`) is not
 marked `commonjs_whole_function`, but the rebound public names are still
-recorded on the owner so a test that imports `price` does not credit
-`function price` while `import { raw }` keeps the alias paths (#19408).
+recorded on the owner so a test that imports `price`, reads it as a namespace
+member or takes it from a dynamic import does not credit `function price`,
+while `import { raw }` keeps the alias paths, through a barrel too (#19408).
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**
