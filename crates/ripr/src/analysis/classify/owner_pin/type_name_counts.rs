@@ -141,20 +141,20 @@ fn declared_name(masked: &str, after_keyword: usize) -> Option<&str> {
 /// `unsafe` / `default` / `auto` qualifiers, its first word is that keyword.
 /// A macro arm (`(..) => {`) starts with a matcher, so it never qualifies.
 fn heads_associated_items(header: &str) -> bool {
-    // The body's `{` follows the end of a type, a path or a where clause. A
-    // `{` after `<`, `,`, `=`, an operator or `const` opens a block inside
-    // the header (`impl W<{ type Buffer = u8; 3 }> {}`), whose items are
-    // ordinary ones.
-    let tail = header.trim_end();
-    let ends_a_type = tail
-        .bytes()
-        .next_back()
-        .is_some_and(|byte| is_ident_byte(byte) || matches!(byte, b'>' | b')' | b']'));
-    let last_word_start = tail
-        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        .map_or(0, |index| index + 1);
-    let last_word = tail.get(last_word_start..).unwrap_or("");
-    if !ends_a_type || matches!(last_word, "const" | "unsafe" | "async" | "impl" | "trait") {
+    // A `{` while a `<` of the header is still open is a const generic
+    // block (`impl W<{ type Buffer = u8; 3 }> {}`), not the body: its items
+    // are ordinary ones. `->` closes nothing.
+    let mut depth = 0i32;
+    let mut previous = 0u8;
+    for byte in header.bytes() {
+        match byte {
+            b'<' => depth += 1,
+            b'>' if previous != b'-' => depth -= 1,
+            _ => {}
+        }
+        previous = byte;
+    }
+    if depth != 0 {
         return false;
     }
     let mut rest = header.trim_start();

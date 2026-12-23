@@ -96,4 +96,11 @@ fn a_block_inside_an_impl_or_trait_header_is_not_the_body() {
         ),
         ["W", "Buffer", "Other", "Third"]
     );
+    // A where clause may end in a comma, a `+` or an empty bound.
+    assert_eq!(
+        declared_type_names(
+            "impl<T> Tr for S<T>\nwhere\n    T: Copy,\n{\n    type Buffer = u8;\n}\ntrait U<T>\nwhere\n    T: Fn(u8) -> u8 +,\n{\n    type Other;\n}\nimpl Q<u8, { type Kept = u8; 3 }> for u8 {}\n"
+        ),
+        ["Kept"]
+    );
 }
