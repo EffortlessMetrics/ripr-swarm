@@ -349,7 +349,37 @@ enum MatchResult {
     None,
 }
 
+/// The subject the workspace canonical delta must describe (#18061): the
+/// PR guidance producer subject the current gate decision recorded, else the
+/// checkout's `HEAD` with no base claim.
+fn baseline_causal_subject(
+    root: &std::path::Path,
+    current_gate_decision_json: Result<&String, &String>,
+) -> Option<crate::app::causal_projection::CausalDeltaSubject> {
+    let recorded = current_gate_decision_json
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| {
+            let producer = value
+                .get("subject")?
+                .get("inputs")?
+                .get("pr_guidance")?
+                .get("producer_subject")?;
+            let base = producer.get("base_sha")?.as_str()?.trim();
+            let head = producer.get("head_sha")?.as_str()?.trim();
+            (!base.is_empty() && !head.is_empty()).then(|| {
+                crate::app::causal_projection::CausalDeltaSubject::new(
+                    head.to_string(),
+                    Some(base.to_string()),
+                )
+            })
+        });
+    recorded.or_else(|| crate::app::causal_projection::CausalDeltaSubject::checkout_head(root))
+}
+
 pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> BaselineDeltaReport {
+    let root = std::path::Path::new(&input.root);
+    let causal_subject = baseline_causal_subject(root, input.current_gate_decision_json.as_ref());
     let baseline = parse_baseline_records(&input.baseline_path, input.baseline_json);
     let current = parse_current_decisions(
         &input.current_gate_decision_path,
@@ -357,8 +387,12 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
     );
     let mut warnings = baseline.warnings.clone();
     warnings.extend(current.warnings.clone());
-    let causal_projection = match CausalDeltaArtifact::load(std::path::Path::new(&input.root)) {
-        Ok(projection) => projection,
+    let causal_projection = match CausalDeltaArtifact::load(root, causal_subject.as_ref()) {
+        Ok(load) => {
+            let (projection, ignored) = load.into_parts();
+            warnings.extend(ignored);
+            projection
+        }
         Err(error) => {
             warnings.push(format!(
                 "causal comparison artifact is unavailable; causal fields omitted: {error}"
@@ -679,6 +713,20 @@ pub(crate) fn render_baseline_delta_markdown(report: &BaselineDeltaReport) -> St
     {
         out.push_str(&format!(
             "Current run scope (propagated from the current run): `{scope}`\n"
+        ));
+    }
+    // #10166: a gate decision admitted on in-tree inputs only says so beside
+    // the scope it resolved entries under; the JSON already carries the field.
+    if let Some(scope) = report.analysis_scope.as_ref()
+        && scope
+            .get("workspace_inputs_compared")
+            .and_then(Value::as_str)
+            == Some("in_tree_only")
+        && let Some(note) = scope.get("workspace_inputs_note").and_then(Value::as_str)
+    {
+        out.push_str(&format!(
+            "Workspace inputs compared (propagated from the current run): `in_tree_only`. {}\n",
+            note.replace(['\n', '\r'], " ")
         ));
     }
     if let Some(limitations) = report.run_limitations.as_ref().and_then(Value::as_array) {

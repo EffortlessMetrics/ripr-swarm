@@ -424,6 +424,31 @@ fn the_finding_names_the_member_and_keeps_its_class() -> Result<(), String> {
     Ok(())
 }
 
+/// A caller past the plain-call bound (#17562) is disclosed in the reach
+/// clause only; the hint still lists the callers without that note.
+#[test]
+fn a_caller_past_the_call_bound_is_named_without_the_bound_note() -> Result<(), String> {
+    let test = test_source("break").replace("safeName", "render");
+    let finding = member_finding_in("member-hint-deep", &test, UNRELATED_WORDS, |root| {
+        let chain = "function first(name: string): string {\n  return safeName(name);\n}\nfunction second(name: string): string {\n  return first(name);\n}\nfunction third(name: string): string {\n  return second(name);\n}\nexport function render(name: string): string {\n  return third(name);\n}\n";
+        ts_write_file(
+            &root.join("src/names.ts"),
+            &format!("{}{chain}", names_source("  \"throws\",")),
+        )
+    })?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(
+        finding.missing.iter().any(|line| {
+            line.contains("callers more than 3 calls away (`render`)")
+                && line
+                    .ends_with("add a case that passes each to a caller of `reserved` (`render`).")
+        }),
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
 #[test]
 fn a_cut_short_or_link_skipping_walk_is_not_complete() {
     assert!(ts_workspace_walk_is_complete(false, 0, 0));

@@ -147,3 +147,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_constant_tail_change (14)
+
+Reason:
+RIPR-SPEC-0197: #17956 neg(d) with let d = 0 folds equal on both versions, so the finding moves from infection_unknown to weakly_exposed
+
+Command:
+`cargo xtask goldens bless rust_constant_tail_change --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

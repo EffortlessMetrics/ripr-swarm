@@ -2,7 +2,9 @@ mod assertion_call_kind;
 mod associated_import_affinity;
 mod boolean_owner_pin;
 mod boundary_input_limit;
+mod early_return;
 mod enclosing_arm;
+mod enclosing_if;
 mod framework_snapshot;
 mod module_extraction;
 pub(super) mod panic_marker;
@@ -140,9 +142,15 @@ impl Drop for AuthorityFixtureRoot {
     }
 }
 
-struct FixtureIndex {
+pub(crate) struct FixtureIndex {
     index: RustIndex,
     _fixture_root: AuthorityFixtureRoot,
+}
+
+pub(crate) fn workspace_index_from_files(
+    files: &[(PathBuf, &str)],
+) -> Result<FixtureIndex, String> {
+    index_from_files(files)
 }
 
 impl std::ops::Deref for FixtureIndex {
@@ -1513,6 +1521,55 @@ fn far_above_threshold_discounts() {
                 .collect::<Vec<_>>()
         ));
     }
+    Ok(())
+}
+
+/// #19135: `evidence_for_seam` must index every spelled function name in repair-target files.
+#[test]
+fn evidence_for_seam_populates_repair_target_spelled_function_names() -> Result<(), String> {
+    let prod = PathBuf::from("src/pricing.rs");
+    let prod_src = r#"
+pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
+    if amount >= threshold { amount - 10 } else { amount }
+}
+"#;
+    let tests = PathBuf::from("tests/pricing.rs");
+    let tests_src = r#"
+fn discounted_total_boundary_test() {}
+
+#[test]
+fn below_threshold_has_no_discount() {
+    assert_eq!(discounted_total(50, 100), 50);
+}
+
+#[test]
+fn far_above_threshold_discounts() {
+    assert_eq!(discounted_total(10_000, 100), 9_990);
+}
+"#;
+    let index = index_from_files(&[(prod.clone(), prod_src), (tests.clone(), tests_src)])?;
+    let seam = inventory_seams_from_index(std::slice::from_ref(&prod), &index)
+        .into_iter()
+        .find(|candidate| candidate.kind() == SeamKind::PredicateBoundary)
+        .ok_or_else(|| "expected predicate boundary seam".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    let spelled = evidence
+        .repair_target_spelled_function_names
+        .get(&tests)
+        .ok_or_else(|| {
+            "producer must index repair-target spellings for the related-test file".to_string()
+        })?;
+    assert!(
+        spelled.contains("discounted_total_boundary_test"),
+        "unrelated helper must appear in producer-carried names"
+    );
+    assert!(
+        evidence
+            .repair_target_spelled_function_names
+            .get(&prod)
+            .is_some_and(|names| names.contains("discounted_total")),
+        "seam.file must be indexed even when related tests live elsewhere"
+    );
     Ok(())
 }
 
@@ -14970,6 +15027,45 @@ fn skipped_error_pin_reads_the_same_in_the_stage_and_the_related_test_record() -
     Ok(())
 }
 
+#[test]
+fn related_test_to_follow_withholds_a_lone_different_arm_pin() -> Result<(), String> {
+    let prod = "#[derive(Debug, PartialEq)]\npub enum Fault {\n    Even,\n}\n\
+         pub fn parse_pinned(n: u8) -> Result<u8, Fault> {\n    if n % 2 == 0 { Err(Fault::Even) } else { Ok(n) }\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+         #[test] fn pinned_even() { assert_eq!(parse_pinned(2).unwrap_err(), Fault::Even); }\n}\n";
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), prod)];
+    let index = index_from_files(&files)?;
+    let seam = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index)
+        .into_iter()
+        .find(|seam| seam.expression() == "Ok(n)")
+        .ok_or_else(|| "Ok(n) seam present".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    assert!(super::related_test_to_follow(&evidence).is_none());
+    Ok(())
+}
+
+#[test]
+fn related_test_to_follow_prefers_a_value_observing_test_over_a_different_arm_pin()
+-> Result<(), String> {
+    let prod = "#[derive(Debug, PartialEq)]\npub enum Fault {\n    Even,\n}\n\
+         pub fn parse_pinned(n: u8) -> Result<u8, Fault> {\n    if n % 2 == 0 { Err(Fault::Even) } else { Ok(n) }\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+         #[test] fn pinned_even() { assert_eq!(parse_pinned(2).unwrap_err(), Fault::Even); }\n    \
+         #[test] fn odd_ok() { assert_eq!(parse_pinned(3).unwrap(), 3); }\n}\n";
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), prod)];
+    let index = index_from_files(&files)?;
+    let seam = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index)
+        .into_iter()
+        .find(|seam| seam.expression() == "Ok(n)")
+        .ok_or_else(|| "Ok(n) seam present".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    let follow = super::related_test_to_follow(&evidence)
+        .ok_or_else(|| "a value-observing related test should be followable".to_string())?;
+    assert_eq!(follow.test_name, "odd_ok");
+    assert!(super::related_test_is_example_to_follow(follow));
+    Ok(())
+}
+
 /// #14011: whether an assertion pins another function is decided once per
 /// (owner, test, oracle) for the whole context, not once per ranking. The
 /// owner (`consume`) has proximity-only related tests whose assertions read a
@@ -19603,6 +19699,79 @@ fn unresolved_reach_case(
 }
 
 #[test]
+fn reach_limit_lookup_skips_the_producer_for_a_summary_without_a_limit_token() -> Result<(), String>
+{
+    // #19586: a `weak` reach with another cause used to ask the producer,
+    // whose trait-dispatch tier builds the whole-index type-mention table,
+    // and then discard the answer.
+    let files = [
+        (
+            PathBuf::from("src/lib.rs"),
+            "pub struct Amount(pub u32);\n\
+             impl std::fmt::Display for Amount {\n\
+                 fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
+                     let amount = self.0;\n\
+                     if amount > 100 { write!(f, \"large\") } else { write!(f, \"small\") }\n\
+                 }\n\
+             }\n",
+        ),
+        (
+            PathBuf::from("tests/amount.rs"),
+            "use ripr_fixture::Amount;\n\
+             #[test] fn renders() { assert_eq!(Amount(150).to_string(), \"large\"); }\n",
+        ),
+    ];
+    let index = index_from_files(&files)?;
+    let context = CompactGripContext::new(&index);
+    let owner = context
+        .owner_function(Path::new("src/lib.rs"), 5)
+        .ok_or("fixture: `fmt` owns line 5")?;
+
+    for state in [StageState::Weak, StageState::Opaque] {
+        assert_eq!(
+            unresolved_reach_limit_for_owner(
+                state,
+                Some(owner),
+                &context,
+                "Related tests reach the owner by name only",
+            ),
+            None
+        );
+    }
+    assert!(
+        !context.type_mentions_built(),
+        "a summary with no limit token must not build the type-mention table"
+    );
+
+    // Control: the producer does name this owner, and the lookup still reads
+    // its kind once the stage summary carries that witness.
+    let (summary, kind) = reach_limit::unresolved_reach_evidence(owner, &context)
+        .ok_or("fixture: the trait-dispatch producer names `fmt`")?;
+    assert_eq!(kind, StaticLimitKind::RustTraitDispatchUnresolved);
+    assert!(context.type_mentions_built(), "fixture control");
+    assert_eq!(
+        unresolved_reach_limit_for_owner(StageState::Opaque, Some(owner), &context, &summary),
+        Some(StaticLimitKind::RustTraitDispatchUnresolved)
+    );
+    // A token without the witness keeps the token fallback.
+    assert_eq!(
+        unresolved_reach_limit_for_owner(
+            StageState::Weak,
+            Some(owner),
+            &context,
+            "Reach unresolved (rust_macro_reach_unresolved): elsewhere",
+        ),
+        Some(StaticLimitKind::RustMacroReachUnresolved)
+    );
+    // Other stage states never carry a limit.
+    assert_eq!(
+        unresolved_reach_limit_for_owner(StageState::Yes, Some(owner), &context, &summary),
+        None
+    );
+    Ok(())
+}
+
+#[test]
 fn seam_reached_by_no_test_path_stays_ungripped() -> Result<(), String> {
     let (evidence, class) = unresolved_reach_case(&[
         (
@@ -21763,6 +21932,8 @@ fn field_projected_collection_repo_seam_retains_indexed_target() -> Result<(), S
     for (case, expected) in [
         ("tuple", StageState::Yes),
         ("named", StageState::Yes),
+        ("free_vector_contents", StageState::Yes),
+        ("free_vector_rebound", StageState::Weak),
         ("plain", StageState::Yes),
         ("plain_rebound", StageState::Weak),
         ("wrong_field", StageState::Weak),
@@ -22200,6 +22371,326 @@ fn inherent_helper_hop_credits_only_a_sync_helper_that_binds_the_owner_type() ->
             "{helper} / {call}"
         );
     }
+    Ok(())
+}
+
+/// The helper walk as it stood before its source answers were shared
+/// (#9575): entry first, nothing carried between calls. Kept as the oracle
+/// the shared walk must agree with.
+fn unshared_helper_walk(
+    caller: &TestSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    remaining: usize,
+    visited: &mut BTreeSet<(PathBuf, usize, String)>,
+) -> bool {
+    use crate::analysis::classify::{
+        free_helper_call_resolves, function_declaration_is_async, inherent_owner_call_resolves,
+        requires_inherent_receiver_identity,
+    };
+    if remaining == 0 {
+        return false;
+    }
+    let Some(facts) = index.files().get(&caller.file) else {
+        return false;
+    };
+    for helper in facts.functions.iter().filter(|helper| {
+        caller.calls.iter().any(|call| call.name == helper.name)
+            && !facts.tests.iter().any(|test| {
+                test.file == helper.file
+                    && test.start_line == helper.start_line
+                    && test.name == helper.name
+            })
+    }) {
+        let key = (helper.file.clone(), helper.start_line, helper.name.clone());
+        if visited.contains(&key) {
+            continue;
+        }
+        if function_declaration_is_async(helper, index) != Some(false) {
+            continue;
+        }
+        let entry_resolves = if requires_inherent_receiver_identity(helper) {
+            inherent_owner_call_resolves(caller, helper, index)
+        } else {
+            free_helper_call_resolves(caller, helper, index)
+        };
+        if !entry_resolves {
+            continue;
+        }
+        visited.insert(key.clone());
+        let body = TestSummary {
+            name: helper.name.clone(),
+            file: helper.file.clone(),
+            start_line: helper.start_line,
+            end_line: helper.end_line,
+            body: helper.body.clone(),
+            calls: helper.calls.clone(),
+            assertions: Vec::new(),
+            literals: crate::analysis::facts::SharedFactSlice::empty(),
+            attrs: helper.attrs.clone(),
+            nested_fn_names: helper.nested_fn_names.clone(),
+            let_bindings: helper.let_bindings.clone(),
+            generated: None,
+        };
+        if inherent_owner_call_resolves(&body, owner, index)
+            || unshared_helper_walk(&body, owner, index, remaining - 1, visited)
+        {
+            return true;
+        }
+        visited.remove(&key);
+    }
+    false
+}
+
+const HELPER_WALK_SOURCE: &str = "\
+pub struct Site { v: u32 }
+pub struct Foreign;
+impl Site {
+    pub fn new() -> Self { Site { v: 1 } }
+    pub fn area(&self) -> u32 { self.v }
+    pub fn width(&self) -> u32 { self.v }
+}
+impl Foreign {
+    pub fn new() -> Self { Foreign }
+    pub fn depth(&self) -> u32 { 2 }
+}
+fn direct() -> u32 { let s = Site::new(); s.area() }
+fn second() -> u32 { direct() }
+fn third() -> u32 { second() }
+fn fourth() -> u32 { third() }
+fn ping() -> u32 { pong() }
+fn pong() -> u32 { ping() + direct() }
+fn loop_a() -> u32 { loop_b() }
+fn loop_b() -> u32 { loop_a() }
+async fn later() -> u32 { direct() }
+fn through_async() -> u32 { let _ = later(); 0 }
+fn foreign() -> u32 { let s = Foreign::new(); s.depth() }
+fn wide() -> u32 { let s = Site::new(); s.width() }
+fn left() -> u32 { direct() }
+fn right() -> u32 { direct() }
+#[test]
+fn second_branch_after_an_unresolved_first() { let left = || 1; assert_eq!(left() + right(), 2); }
+#[test]
+fn one_hop() { assert_eq!(direct(), 1); }
+#[test]
+fn one_hop_again() { assert_eq!(direct() + 1, 2); }
+#[test]
+fn two_hops() { assert_eq!(second(), 1); }
+#[test]
+fn three_hops() { assert_eq!(third(), 1); }
+#[test]
+fn four_hops() { assert_eq!(fourth(), 1); }
+#[test]
+fn cycle_with_exit() { assert_eq!(ping(), 1); }
+#[test]
+fn cycle_only() { assert_eq!(loop_a(), 1); }
+#[test]
+fn async_hop() { assert_eq!(through_async(), 0); }
+#[test]
+fn foreign_type() { assert_eq!(foreign(), 2); }
+#[test]
+fn foreign_type_again() { assert_eq!(foreign() + 1, 3); }
+#[test]
+fn other_method() { assert_eq!(wide(), 1); }
+#[test]
+fn local_closure_named_like_the_helper() { let direct = || 1; assert_eq!(direct(), 1); }
+#[test]
+fn mixed() { assert_eq!(foreign() + second(), 3); }
+#[test]
+fn no_helper() { assert_eq!(1, 1); }
+";
+
+/// Sharing the walk's source answers across tests and owners, and asking
+/// whether a helper leads to the owner before reading the caller's own call,
+/// never changes an answer (#9575): for every test and every method owner in
+/// a file of one-, two-, three- and four-hop chains, cycles, an async hop, a
+/// foreign receiver, a caller whose own call does not resolve and a helper
+/// reached again through a second branch after such a caller, one memo
+/// carried across all pairs agrees with the unshared walk, cold and warm.
+#[test]
+fn shared_helper_walk_agrees_with_the_unshared_walk_for_every_test_and_owner() -> Result<(), String>
+{
+    let index = index_from_files(&[(PathBuf::from("src/lib.rs"), HELPER_WALK_SOURCE)])?;
+    let owners: Vec<&FunctionSummary> = index
+        .functions()
+        .iter()
+        .filter(|function| function.item.has_self_param)
+        .collect();
+    assert_eq!(owners.len(), 3, "area, width and depth");
+    let walk_memo = HelperWalkMemo::default();
+    let mut admitted = Vec::new();
+    let mut pairs = 0;
+    for pass in ["cold", "warm"] {
+        for test in index.tests().iter() {
+            for owner in &owners {
+                let expected = unshared_helper_walk(
+                    test,
+                    owner,
+                    &index,
+                    HELPER_OWNER_CALL_GRAPH_MAX_HOPS,
+                    &mut BTreeSet::new(),
+                );
+                let shared = inherent_helper_path_reaches_owner_with_memo(
+                    HelperWalkCaller::test(test),
+                    test,
+                    owner,
+                    &index,
+                    HELPER_OWNER_CALL_GRAPH_MAX_HOPS,
+                    &mut BTreeSet::new(),
+                    &walk_memo,
+                );
+                assert_eq!(shared, expected, "{pass}: {} / {}", test.name, owner.name);
+                pairs += 1;
+                if pass == "cold" && expected {
+                    admitted.push(format!("{}>{}", test.name, owner.name));
+                }
+            }
+        }
+    }
+    assert_eq!(pairs, 2 * 15 * 3);
+    admitted.sort();
+    assert_eq!(
+        admitted,
+        [
+            "cycle_with_exit>area",
+            "foreign_type>depth",
+            "foreign_type_again>depth",
+            "mixed>area",
+            "mixed>depth",
+            "one_hop>area",
+            "one_hop_again>area",
+            "other_method>width",
+            "second_branch_after_an_unresolved_first>area",
+            "three_hops>area",
+            "two_hops>area",
+        ]
+    );
+    Ok(())
+}
+
+/// What the sharing buys (#9575): a second test that names an already walked
+/// helper reads source only for its own call to it, and once a helper is
+/// known not to lead to the owner, a test that names it reads nothing.
+#[test]
+fn shared_helper_walk_reads_a_helper_once_for_every_test_that_names_it() -> Result<(), String> {
+    let index = index_from_files(&[(PathBuf::from("src/lib.rs"), HELPER_WALK_SOURCE)])?;
+    let find_owner = |name: &str| {
+        index
+            .functions()
+            .iter()
+            .find(|function| function.name == name && function.item.has_self_param)
+            .ok_or_else(|| format!("missing owner {name}"))
+    };
+    let find_test = |name: &str| {
+        index
+            .tests()
+            .iter()
+            .find(|test| test.name == name)
+            .ok_or_else(|| format!("missing test {name}"))
+    };
+    let walk_memo = HelperWalkMemo::default();
+    let reads_for = |test: &TestSummary, owner: &FunctionSummary| {
+        let before = HELPER_WALK_SOURCE_READS.with(std::cell::Cell::get);
+        let reached = inherent_helper_path_reaches_owner_with_memo(
+            HelperWalkCaller::test(test),
+            test,
+            owner,
+            &index,
+            HELPER_OWNER_CALL_GRAPH_MAX_HOPS,
+            &mut BTreeSet::new(),
+            &walk_memo,
+        );
+        (
+            reached,
+            HELPER_WALK_SOURCE_READS.with(std::cell::Cell::get) - before,
+        )
+    };
+    let area = find_owner("area")?;
+    // `direct` is read three ways: its declaration, its body's call of the
+    // owner, and this test's call of it.
+    assert_eq!(reads_for(find_test("one_hop")?, area), (true, 3));
+    // The second test adds only its own call of `direct`.
+    assert_eq!(reads_for(find_test("one_hop_again")?, area), (true, 1));
+    // Asked again, the same pair reads nothing.
+    assert_eq!(reads_for(find_test("one_hop_again")?, area), (true, 0));
+    // `foreign` cannot lead to `area`. The first test that names it pays
+    // for learning that; the next reads nothing, not even its own call.
+    let (reached, first_reads) = reads_for(find_test("foreign_type")?, area);
+    assert!(!reached && first_reads > 0, "{first_reads}");
+    assert_eq!(
+        reads_for(find_test("foreign_type_again")?, area),
+        (false, 0)
+    );
+    Ok(())
+}
+
+/// Asking "does this helper lead to the owner" first must not descend into
+/// helpers no caller can enter (#9575). Associated constructors share the name
+/// `new` and name one another, so each is a candidate at every hop; the entry
+/// check refuses them whoever calls, and the walk refuses them before their
+/// bodies. Eight such constructors cost one body visit, the free helper's own.
+#[test]
+fn shared_helper_walk_never_descends_into_a_helper_no_caller_can_enter() -> Result<(), String> {
+    let mut source = String::from(
+        "pub struct Site { v: u32 }\nimpl Site { pub fn area(&self) -> u32 { self.v } }\n",
+    );
+    for n in 0..8 {
+        source.push_str(&format!(
+            "pub struct T{n};\nimpl T{n} {{ pub fn new() -> Self {{ let _ = T{next}::new(); T{n} }} }}\n",
+            next = (n + 1) % 8
+        ));
+    }
+    source.push_str("fn build() -> u32 { let _ = T0::new(); 0 }\n");
+    source.push_str("#[test]\nfn builds() { assert_eq!(build(), 0); }\n");
+    let index = index_from_files(&[(PathBuf::from("src/lib.rs"), source.as_str())])?;
+    let area = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "area" && function.item.has_self_param)
+        .ok_or("missing owner area")?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "builds")
+        .ok_or("missing test builds")?;
+    let constructors = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == "new")
+        .count();
+    assert_eq!(constructors, 8);
+    let build = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "build")
+        .ok_or("missing helper build")?;
+    assert!(
+        build.calls.iter().any(|call| call.name == "new"),
+        "the free helper must name the constructors for them to be candidates"
+    );
+    let before = HELPER_WALK_BODY_VISITS.with(std::cell::Cell::get);
+    let reached = inherent_helper_path_reaches_owner_with_memo(
+        HelperWalkCaller::test(test),
+        test,
+        area,
+        &index,
+        HELPER_OWNER_CALL_GRAPH_MAX_HOPS,
+        &mut BTreeSet::new(),
+        &HelperWalkMemo::default(),
+    );
+    let visits = HELPER_WALK_BODY_VISITS.with(std::cell::Cell::get) - before;
+    assert!(!reached);
+    assert_eq!(visits, 1, "only `build` is entered");
+    assert_eq!(
+        unshared_helper_walk(
+            test,
+            area,
+            &index,
+            HELPER_OWNER_CALL_GRAPH_MAX_HOPS,
+            &mut BTreeSet::new()
+        ),
+        reached
+    );
     Ok(())
 }
 

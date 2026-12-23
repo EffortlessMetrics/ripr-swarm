@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
 use crate::output::path::path_identity_key_with;
 
@@ -1018,4 +1019,17 @@ proptest::proptest! {
             proptest::prop_assert!(is_new_path_marker(&marker));
         }
     }
+}
+
+/// A retained leading `..` must survive the next `..` (#19173): `../..` once
+/// folded to an empty path, which the anchoring check then read as the root.
+#[test]
+fn lexical_normalize_keeps_a_leading_parent_chain() {
+    assert_eq!(lexical_normalize(Path::new("../..")), Path::new("../.."));
+    assert_eq!(
+        lexical_normalize(Path::new("../../x")),
+        Path::new("../../x")
+    );
+    assert_eq!(lexical_normalize(Path::new("a/../..")), Path::new(".."));
+    assert_eq!(lexical_normalize(Path::new("a/b/..")), Path::new("a"));
 }

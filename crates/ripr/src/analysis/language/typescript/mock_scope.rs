@@ -94,6 +94,7 @@ fn with_candidates<'a>(
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
         collection_member_scan: context.collection_member_scan.for_same_run(),
+        computed_module_load: context.computed_module_load.clone(),
         named_object_sites: context.named_object_sites.clone(),
     }
 }
@@ -101,7 +102,10 @@ fn with_candidates<'a>(
 fn distinct_files(candidates: &[TypeScriptRelatedCandidate<'_>]) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
     for candidate in candidates {
-        let file = candidate.test.file.display().to_string();
+        // Slash-unified like every other rendered finding path
+        // (`paths::normalized_path`): a native `display()` would spell
+        // `a\b.ts` on Windows while the evidence contract reads `a/b.ts`.
+        let file = super::paths::normalized_path(&candidate.test.file);
         if !files.contains(&file) {
             files.push(file);
         }

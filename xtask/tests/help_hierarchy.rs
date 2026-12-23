@@ -275,8 +275,14 @@ fn eval_sweep_metadata_and_operational_inputs_are_distinct() -> Result<(), Strin
                 args.push(flag);
                 let out = run_xtask_in(&root, &args)?;
                 let stdout = String::from_utf8_lossy(&out.stdout);
+                // On Windows a concurrent test can hold the staged driver, so
+                // the driver notes that it ran in place. That notice is not
+                // output of the metadata query (#12045, #19665).
+                let stray_stderr = String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .any(|line| !line.starts_with("xtask: driver relocation unavailable ("));
                 if !out.status.success()
-                    || !out.stderr.is_empty()
+                    || stray_stderr
                     || !stdout.contains(&format!("xtask help: `{command}`"))
                     || !stdout.contains(&format!("Usage: cargo xtask {command} "))
                     || (!suffix.is_empty() && stdout.matches("Usage: cargo xtask ").count() != 1)

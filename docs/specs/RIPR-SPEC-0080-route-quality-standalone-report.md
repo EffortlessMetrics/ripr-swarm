@@ -184,16 +184,16 @@ enforces this invariant.
 
 ## Test Mapping
 
-Unit tests — `xtask/src/main.rs`:
+Unit tests in `xtask/src/tests.rs`
 
-- `tests::route_quality_success_rate_is_null_when_attempted_is_zero`
-- `tests::route_quality_success_rate_computed_when_attempted_nonzero`
-- `tests::route_quality_empty_input_produces_empty_not_zero_filled_report`
-- `tests::route_quality_cross_validates_with_attempt_ledger_repair_route_quality`
+- `xtask/src/tests.rs::route_quality_success_rate_is_null_when_attempted_is_zero`
+- `xtask/src/tests.rs::route_quality_success_rate_computed_when_attempted_nonzero`
+- `xtask/src/tests.rs::route_quality_empty_input_produces_empty_not_zero_filled_report`
+- `xtask/src/tests.rs::route_quality_cross_validates_with_attempt_ledger_repair_route_quality`
 
 ## Implementation Mapping
 
-- `xtask/src/main.rs` — `RiprSwarmRouteQualityReport`,
+- `xtask/src/ripr_swarm.rs` — `RiprSwarmRouteQualityReport`,
   `ripr_swarm_route_quality_from_ledger_value`,
   `ripr_swarm_route_quality_report_json`,
   `ripr_swarm_route_quality_report_markdown`,

@@ -104,6 +104,35 @@ pub(crate) fn agent_receipt_command_spec(
     )
 }
 
+/// Typed form of the canonical `ripr receipt write` route (RIPR-SPEC-0079,
+/// #16329). The caller supplies the rendered `display` (the output layer's
+/// `receipt_write_command`) and the cwd-relative default receipt path the
+/// command writes, so this agent-layer helper does not import either owner.
+pub(crate) fn receipt_write_command_spec(
+    canonical_gap_id: &str,
+    verify_command: &str,
+    expected_write: String,
+    display: String,
+) -> CommandSpec {
+    command_spec(
+        "ripr:receipt:write",
+        CommandRole::Receipt,
+        CommandExecutionMode::Direct,
+        vec![
+            "receipt".to_string(),
+            "write".to_string(),
+            "--gap".to_string(),
+            canonical_gap_id.to_string(),
+            "--verify-command".to_string(),
+            verify_command.to_string(),
+            "--status".to_string(),
+            "not_run".to_string(),
+        ],
+        vec![expected_write],
+        display,
+    )
+}
+
 /// The retained-artifact routes a regeneration command rebuilds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentArtifactRoute {
@@ -919,8 +948,9 @@ pub(crate) fn shell_words_for(command: &str, windows: bool) -> Option<Vec<String
             // renderer (`loop_commands::shell_arg`) documents bash
             // single-quote semantics, and the recovery parser must agree or
             // a single-quoted Windows-like token cannot round-trip. Outside
-            // single quotes the backslash keeps its escape meaning (unquoted
-            // and double-quoted behavior).
+            // single quotes the backslash keeps its escape meaning on bash
+            // (unquoted and double-quoted behavior); on Windows the
+            // unquoted form is a literal separator (see below).
             (Some('\''), '\\') => current.push(character),
             // #7729: on Windows the renderer quotes with double quotes, in
             // which cmd.exe and PowerShell keep a backslash literal; the
@@ -952,6 +982,16 @@ pub(crate) fn shell_words_for(command: &str, windows: bool) -> Option<Vec<String
                 current.push('"');
                 let _ = chars.next();
             }
+            // Unquoted backslash is a bash escape, but on the Windows
+            // console it is a literal separator: cmd.exe and PowerShell
+            // keep it (only backtick escapes there), and the #7729
+            // renderer emits it literally. Treating it as an escape on
+            // Windows mangles a pasted native root (a drive-letter root with
+            // backslash separators becomes one `Prefix`-carrying relative
+            // token), so the safety check cannot tell an inside root from a
+            // foreign one. Bash keeps the escape meaning, including inside
+            // double quotes.
+            (None, '\\') if windows => current.push(character),
             (_, '\\') => escaped = true,
             (Some(active), value) if value == active => quote = None,
             (Some(_), ';' | '&' | '|' | '<' | '>' | '`' | '$') => {

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 //! #18222: work the macro-site scan repeats per queried name. A file is
 //! scanned once for the union of trusted names and once more per singleton
 //! name, so a per-node check that does not depend on the names, or a
