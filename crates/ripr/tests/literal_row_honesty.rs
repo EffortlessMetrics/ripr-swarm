@@ -438,6 +438,12 @@ const MACRO_ASYNC_RETURN: &str = "    fn halt() {\n        let _ = vec![async { 
 const MACRO_CLOSURE_TRY: &str = "    fn halt() {\n        let _ = vec![(|| -> Option<u32> { None?; Some(1) })()];\n        std::process::exit(0)\n    }\n";
 const MACRO_TYPED_CLOSURE_RETURN: &str = "    fn halt() {\n        let _ = format!(\"{}\", (|x: u32| if x > 1 { return x } else { 2 })(1));\n        std::process::exit(0)\n    }\n";
 
+/// #19988: an exiting helper returning a value, and the same helper in a
+/// module, for the fn-pointer hand-off rows.
+const HALT_U: &str = "    fn halt_u() -> u32 {\n        std::process::exit(0)\n    }\n";
+const QUIET_U: &str = "    fn quiet_u() -> u32 {\n        1\n    }\n";
+const MODULE_HALT_U: &str = "    mod m {\n        pub fn halt_u() -> u32 {\n            std::process::exit(0)\n        }\n    }\n";
+
 const ROWS: &str = "        for (q, e) in [(10, 0u32), (9, 0)] {\n";
 const ZERO_CONST: &str = "    const ZERO: u32 = 0;\n";
 
@@ -521,6 +527,31 @@ fn residual_refusals() -> Vec<Case> {
             &OVER,
             ZERO_CONST,
             &format!("{ROWS}            assert_eq!(over(q) as u32 * ZERO, e);\n        }}"),
+        ),
+        folded(
+            "b: tainted name subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a - a, e);",
+        ),
+        folded(
+            "b: two tainted names of one owner call subtracted",
+            "let a = over(q) as u32;\n            let b = over(q) as u32;",
+            "assert_eq!(a - b, e);",
+        ),
+        folded(
+            "b: tainted name subtracted from itself in parentheses",
+            "let a = over(q) as u32;",
+            "assert_eq!((a) - (a), e);",
+        ),
+        folded(
+            "b: tainted name wrapping-subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a.wrapping_sub(a), e);",
+        ),
+        folded(
+            "b: tainted name saturating-subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a.saturating_sub(a), e);",
         ),
         case_with_top(
             "b: zero named by a constant of the parent module",
@@ -719,6 +750,38 @@ fn residual_refusals() -> Vec<Case> {
             "",
             "        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
+        // #19988: an exiting helper handed to a wrapper that calls its
+        // fn-pointer or generic `Fn` argument on every path.
+        case(
+            "c: exiting helper through a fn-pointer parameter",
+            &OVER,
+            HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: exiting helper through a generic Fn parameter",
+            &OVER,
+            HALT_U,
+            "        fn run<F: Fn() -> u32>(p: F) -> u32 { p() }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: exiting helper in the second fn-pointer position",
+            &OVER,
+            HALT_U,
+            "        fn run(a: u32, p: fn() -> u32) -> u32 { a + p() }\n        let _x = run(1, halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: qualified exiting helper through a fn-pointer parameter",
+            &OVER,
+            MODULE_HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let _x = run(m::halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: cast exiting helper through a fn-pointer parameter",
+            &OVER,
+            HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let _x = run(halt_u as fn() -> u32);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
     ]
 }
 
@@ -738,6 +801,71 @@ fn residual_controls() -> Vec<Case> {
         )
     };
     vec![
+        // #19988: the fn-pointer hand-off keeps credit when the wrapper may
+        // not call the argument, or the argument is quiet.
+        control(
+            "fn-pointer wrapper that never calls its argument",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { 1 }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "fn-pointer wrapper that calls its argument on one branch",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        fn run(p: fn() -> u32, go: bool) -> u32 { if go { p() } else { 1 } }\n        let _x = run(halt_u, false);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "quiet helper through a fn-pointer parameter",
+            &OVER,
+            PREDICATE,
+            QUIET_U,
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let _x = run(quiet_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "exiting helper in a position the wrapper never calls",
+            &OVER,
+            PREDICATE,
+            "    fn halt_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn quiet_u() -> u32 {\n        1\n    }\n",
+            "        fn run(p: fn() -> u32, q: fn() -> u32) -> u32 { p() }\n        let _x = run(quiet_u, halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "qualified callee sharing the wrapper name",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        fn drop(p: fn() -> u32) -> u32 { p() }\n        let _x = std::mem::drop(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "exiting helper name shadowed by a quiet let",
+            &OVER,
+            PREDICATE,
+            "    fn halt_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn quiet_u() -> u32 {\n        1\n    }\n",
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let halt_u: fn() -> u32 = quiet_u;\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "async wrapper future never polled",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        async fn run(p: fn() -> u32) -> u32 { p() }\n        let _f = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "wrapper parameter rebound before the call",
+            &OVER,
+            PREDICATE,
+            "    fn halt_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn quiet_u() -> u32 {\n        1\n    }\n",
+            "        fn run(p: fn() -> u32) -> u32 { let p: fn() -> u32 = quiet_u; p() }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "wrapper parameter call compiled out",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { #[cfg(any())] p(); 1 }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
         control(
             "qualified owner call in a table",
             &OVER,
@@ -816,6 +944,20 @@ fn residual_controls() -> Vec<Case> {
             PREDICATE,
             "    const ONE: u32 = 1;\n",
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * ONE, e);\n        }",
+        ),
+        control(
+            "tainted names of different owner calls subtracted",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32;\n            let b = over(9) as u32;\n            assert_eq!(a - b, e);\n        }",
+        ),
+        control(
+            "tainted name minus zero",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32;\n            assert_eq!(a - 0, e);\n        }",
         ),
         control(
             "negative float that is not zero",

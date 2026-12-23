@@ -20097,9 +20097,93 @@ fn is_trivial_expression(expression: &str, locals: bool) -> bool {
     !after_as
 }
 
+/// Whether the nested `fn` item whose keyword is at `offset` is inert for a
+/// reading of `name` in the test body `masked` (#19467). Closed form:
+///
+/// - a plain function written `fn name() ..`, at the start of a statement,
+///   with a body, no qualifier, no generics, no raw name and no attribute
+///   other than `#[cfg(..)]` (another attribute could run it unnamed);
+/// - its own name occurs nowhere else in the test, so it is never called,
+///   passed or shadowed and its body never runs;
+/// - its text does not mention `name`;
+/// - its body binds nothing and invokes no macro: no `let`, `const`,
+///   `static`, `for`, `match`, `use` or item keyword, no closure bar, no
+///   match arrow and no `!`. A binding there would share a spelling with one
+///   of the test's own without sharing its value, and an assertion there is
+///   not one the test makes.
+///
+/// Anything unreadable is not inert. The caller has already refused a test
+/// body with an `impl` or `trait`, whose functions run without being named.
+fn nested_fn_is_inert(masked: &str, offset: usize, name: &str) -> bool {
+    const BINDERS: [&str; 13] = [
+        "let",
+        "const",
+        "static",
+        "for",
+        "match",
+        "use",
+        "fn",
+        "mod",
+        "struct",
+        "enum",
+        "union",
+        "type",
+        "macro_rules",
+    ];
+    let read = || {
+        let after_keyword = masked.get(offset + "fn".len()..)?.trim_start();
+        let ident_len = after_keyword
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(after_keyword.len());
+        let fn_name = after_keyword
+            .get(..ident_len)
+            .filter(|text| !text.is_empty())?;
+        if !after_keyword
+            .get(ident_len..)?
+            .trim_start()
+            .starts_with('(')
+        {
+            return None;
+        }
+        let mut before = masked.get(..offset)?.trim_end();
+        while before.ends_with(']') {
+            let start = before.rfind("#[")?;
+            let attribute = before.get(start + "#[".len()..before.len() - 1)?;
+            if !attribute.trim_start().starts_with("cfg(") || attribute.contains(']') {
+                return None;
+            }
+            before = before.get(..start)?.trim_end();
+        }
+        if !before.ends_with(['{', '}', ';']) {
+            return None;
+        }
+        let open = offset + masked.get(offset..)?.find('(')?;
+        let close = matching_close(masked, open, b'(', b')')?;
+        let parameters = masked.get(open + 1..close)?;
+        let brace = close + masked.get(close..)?.find(['{', ';'])?;
+        if !masked.get(brace..)?.starts_with('{') {
+            return None;
+        }
+        let end = matching_close(masked, brace, b'{', b'}')?;
+        let item = masked.get(offset..=end)?;
+        let body = masked.get(brace..=end)?;
+        Some(
+            parameters.trim().is_empty()
+                && whole_word_offsets(masked, fn_name).len() == 1
+                && !contains_as_whole_word(item, name)
+                && !body.contains(['!', '|'])
+                && !body.contains("=>")
+                && !BINDERS
+                    .iter()
+                    .any(|keyword| contains_as_whole_word(body, keyword)),
+        )
+    };
+    read().unwrap_or(false)
+}
+
 /// Whether `name` may be bound by a pattern that is not a `let`: a closure
 /// parameter list, a `for` pattern, a match arm, the test's own or a
-/// nested `fn`'s parameters. Lexical and conservative: a `|` operator or an unrelated
+/// nested `fn` that is not inert. Lexical and conservative: a `|` operator or an unrelated
 /// match arm that mentions the name also counts.
 fn binds_outside_let(masked: &str, name: &str) -> bool {
     // A function-pointer type has no item name: its `fn` is followed by
@@ -20109,7 +20193,21 @@ fn binds_outside_let(masked: &str, name: &str) -> bool {
         .into_iter()
         .filter(|offset| !masked[offset + "fn".len()..].trim_start().starts_with('('))
         .collect();
-    if fns.len() > 1 {
+    // A nested `fn` item refuses unless it is inert (#19467): the test never
+    // names it again, so nothing in it runs, and it cannot stand for `name`.
+    let nested_fns = fns.get(1..).unwrap_or(&[]);
+    // Two spellings of one identifier (Unicode normalisation) are two words
+    // to this lexical reading, so a nested `fn` is read only in ASCII text.
+    let implicit_calls = !nested_fns.is_empty()
+        && (!masked.is_ascii()
+            || ["impl", "trait"]
+                .iter()
+                .any(|keyword| contains_as_whole_word(masked, keyword)));
+    if implicit_calls
+        || nested_fns
+            .iter()
+            .any(|offset| !nested_fn_is_inert(masked, *offset, name))
+    {
         return true;
     }
     // The test's own parameters (`#[case] name: T`) bind the name too.
