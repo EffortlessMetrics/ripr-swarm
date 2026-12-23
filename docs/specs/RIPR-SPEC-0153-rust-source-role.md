@@ -241,10 +241,14 @@ children live in (#19984). A block below an inline module that carries a
 `include!`d fragment that is not an indexed Rust file (`include!("frag.inc")`)
 loads its file the same way: the target gets a block-level edge from the
 including file, a literal outside inline modules resolving beside the
-fragment and one inside them below the includer's module directory, and the
-tree of a shadowed integration-test root follows such a nested block too
-(#20044). Other module walks still stop at a nested block of a fragment, so
-a production file only such a block loads keeps the unreached reading.
+fragment and one inside them below the includer's module directory or the
+fragment's own directory, and every module walk follows such a nested block
+too (#20044). A production file only such a block loads therefore keeps its
+finding, and because the fragment is part of its includer's compilation
+unit, a call the fragment spells counts as a naming of the called function
+for unseen-reach, exactly as if the fragment were written in the includer:
+the file reads as it does when the same block is written directly in the
+including file.
 A block-level declaration removes no credit from a file libtest certainly
 runs (#19985).
 Within one source file, a block naming a file that an item-level
