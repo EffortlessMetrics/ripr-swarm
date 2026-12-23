@@ -1183,6 +1183,531 @@ pub fn cli_projection_parity(fixture: &BoundaryFixture) -> RowReport {
     )
 }
 
+const UNKNOWN_ATTEMPT: &str = "repair-attempt-ffffffffffffffffffffffff";
+
+/// Slice 3, discriminator 4 (attempt): an attempt id that names no recorded
+/// attempt must not be satisfied by the one live attempt. The unknown id's
+/// status has to stay unvalidated — no state, seam, or next action borrowed
+/// from the real attempt — while the real id still resolves.
+pub fn control_attempt_identity(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "control_attempt_identity",
+            "control: attempt identity",
+            "ripr status --json",
+            true,
+            true,
+            result,
+            reason,
+            "unknown attempt stays unvalidated; real attempt resolves",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let repair = match run_ripr(&fixture.root, &["repair", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let ids = attempt_ids(&fixture.root);
+    if !repair.status.success() || ids.len() != 1 {
+        return fail(
+            RowResult::InstrumentFailure,
+            "repair did not create exactly one attempt for the identity control",
+            "attempt setup failed",
+            "",
+        );
+    }
+    let real_id = ids[0].clone();
+    if real_id == UNKNOWN_ATTEMPT {
+        return fail(
+            RowResult::InstrumentFailure,
+            "fixture attempt collided with the unknown control id",
+            "id collision",
+            &real_id,
+        );
+    }
+    let real = match run_ripr(
+        &fixture.root,
+        &[
+            "status",
+            "--root",
+            &root_arg,
+            "--attempt",
+            &real_id,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "real status failed",
+                &real_id,
+            );
+        }
+    };
+    let real_json = match parse_json_output(&real) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "real status invalid",
+                &real_id,
+            );
+        }
+    };
+    if real_json["attempt"]["attempt_id"] != real_id || real_json["attempt"]["state"].is_null() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "status for the recorded attempt did not resolve its own state",
+            "real attempt unresolved",
+            &real_id,
+        );
+    }
+    let unknown = match run_ripr(
+        &fixture.root,
+        &[
+            "status",
+            "--root",
+            &root_arg,
+            "--attempt",
+            UNKNOWN_ATTEMPT,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "unknown status failed",
+                UNKNOWN_ATTEMPT,
+            );
+        }
+    };
+    if !unknown.status.success() {
+        return fail(
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&unknown.stderr),
+            "unknown attempt refused",
+            UNKNOWN_ATTEMPT,
+        );
+    }
+    let unknown_json = match parse_json_output(&unknown) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "unknown status invalid",
+                UNKNOWN_ATTEMPT,
+            );
+        }
+    };
+    let attempt = &unknown_json["attempt"];
+    let borrowed = !attempt["state"].is_null()
+        || !attempt["seam_id"].is_null()
+        || !unknown_json["next_action"].is_null()
+        || attempt["attempt_id"] == real_id;
+    if borrowed {
+        return fail(
+            RowResult::WrongSubject,
+            "unknown attempt id was satisfied by the live attempt's state",
+            "unknown attempt borrowed real state",
+            UNKNOWN_ATTEMPT,
+        );
+    }
+    if attempt["attempt_id"] != UNKNOWN_ATTEMPT
+        || attempt["status_class"] != "corrupt_or_unavailable"
+    {
+        return fail(
+            RowResult::WrongSubject,
+            "unknown attempt was not reported corrupt_or_unavailable under its own id",
+            "unknown attempt misclassified",
+            UNKNOWN_ATTEMPT,
+        );
+    }
+    if attempt_ids(&fixture.root) != ids {
+        return fail(
+            RowResult::WrongSubject,
+            "read-only status changed the recorded attempt set",
+            "attempt set changed",
+            UNKNOWN_ATTEMPT,
+        );
+    }
+    row!(
+        "control_attempt_identity",
+        "control: attempt identity",
+        "ripr status --json",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "unknown attempt stayed corrupt_or_unavailable with no borrowed state; real attempt resolved",
+        "unknown attempt stays unvalidated; real attempt resolves",
+        "unknown unvalidated, real resolved",
+        UNKNOWN_ATTEMPT,
+        &root_arg,
+    )
+}
+
+/// Slice 3, discriminator 11 (terminal idempotency): repeating the complete
+/// action on a finished attempt cannot duplicate the attempt or its receipt.
+pub fn terminal_idempotency(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let repair = match run_ripr(&fixture.root, &["repair", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => {
+            return row!(
+                "terminal_idempotency",
+                "terminal idempotency",
+                "ripr continue",
+                true,
+                false,
+                RowResult::InstrumentFailure,
+                &error,
+                "repeat leaves one finished attempt and one receipt",
+                "spawn failed",
+                "",
+                &root_arg,
+            );
+        }
+    };
+    let ids = attempt_ids(&fixture.root);
+    if !repair.status.success() || ids.len() != 1 {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::InstrumentFailure,
+            "repair did not create exactly one attempt for the terminal control",
+            "repeat leaves one finished attempt and one receipt",
+            "attempt setup failed",
+            "",
+            &root_arg,
+        );
+    }
+    let attempt_id = ids[0].clone();
+    let pricing = match std::fs::read_to_string(fixture.root.join("tests/pricing.rs")) {
+        Ok(pricing) => pricing,
+        Err(error) => {
+            return row!(
+                "terminal_idempotency",
+                "terminal idempotency",
+                "ripr continue",
+                true,
+                true,
+                RowResult::InstrumentFailure,
+                &error.to_string(),
+                "repeat leaves one finished attempt and one receipt",
+                "could not read focused test file",
+                &attempt_id,
+                &root_arg,
+            );
+        }
+    };
+    if std::fs::write(
+        fixture.root.join("tests/pricing.rs"),
+        format!("{pricing}{BOUNDARY_TEST_APPEND}"),
+    )
+    .is_err()
+    {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::InstrumentFailure,
+            "could not write focused edit",
+            "repeat leaves one finished attempt and one receipt",
+            "edit failed",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    let first = match run_ripr(&fixture.root, &["continue", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => {
+            return row!(
+                "terminal_idempotency",
+                "terminal idempotency",
+                "ripr continue",
+                true,
+                true,
+                RowResult::InstrumentFailure,
+                &error,
+                "repeat leaves one finished attempt and one receipt",
+                "first continue spawn failed",
+                &attempt_id,
+                &root_arg,
+            );
+        }
+    };
+    if !first.status.success() {
+        // The row's precondition is a finished attempt; a refused first
+        // continue means the repeat was never exercised, so this is a row
+        // failure, not an acceptable limitation.
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&first.stderr),
+            "repeat leaves one finished attempt and one receipt",
+            "first continue did not finish the attempt",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    let receipt = fixture
+        .root
+        .join("target/ripr/repair-attempts")
+        .join(&attempt_id)
+        .join("artifacts/agent-receipt.json");
+    if attempt_ids(&fixture.root) != ids || !receipt.is_file() {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::InstrumentFailure,
+            "first continue did not leave exactly the started attempt and its receipt",
+            "repeat leaves one finished attempt and one receipt",
+            "terminal state not established",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    let repeated = match run_ripr(&fixture.root, &["continue", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => {
+            return row!(
+                "terminal_idempotency",
+                "terminal idempotency",
+                "ripr continue",
+                true,
+                true,
+                RowResult::InstrumentFailure,
+                &error,
+                "repeat leaves one finished attempt and one receipt",
+                "repeat spawn failed",
+                &attempt_id,
+                &root_arg,
+            );
+        }
+    };
+    if attempt_ids(&fixture.root) != ids || !receipt.is_file() {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::NonterminalOrCycle,
+            "repeating continue duplicated the attempt or receipt",
+            "repeat leaves one finished attempt and one receipt",
+            "attempt set grew on repeat",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&repeated.stdout),
+        String::from_utf8_lossy(&repeated.stderr)
+    );
+    if repeated.status.success()
+        && (combined.contains("already complete")
+            || combined.contains("finished_current")
+            || combined.contains("is complete"))
+    {
+        return row!(
+            "terminal_idempotency",
+            "terminal idempotency",
+            "ripr continue",
+            true,
+            true,
+            RowResult::TerminalStateConfirmed,
+            "repeated continue confirmed the finished attempt without duplicating it or its receipt",
+            "repeat leaves one finished attempt and one receipt",
+            "repeat named the completed attempt; attempt set unchanged",
+            &attempt_id,
+            &root_arg,
+        );
+    }
+    row!(
+        "terminal_idempotency",
+        "terminal idempotency",
+        "ripr continue",
+        true,
+        true,
+        RowResult::CommandRefused,
+        &combined,
+        "repeat leaves one finished attempt and one receipt",
+        "repeat did not confirm the terminal state",
+        &attempt_id,
+        &root_arg,
+    )
+}
+
+/// Slice 4, discriminator 5 (artifact producer): deleting the attempt
+/// manifest must leave the consumer naming the missing artifact instead of
+/// fabricating state, and the governed action must refuse without creating
+/// a replacement attempt.
+pub fn control_missing_artifact(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "control_missing_artifact",
+            "control: artifact producer",
+            "ripr status --json",
+            true,
+            true,
+            result,
+            reason,
+            "missing manifest named; no state fabricated; continue refuses",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let repair = match run_ripr(&fixture.root, &["repair", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let ids = attempt_ids(&fixture.root);
+    if !repair.status.success() || ids.len() != 1 {
+        return fail(
+            RowResult::InstrumentFailure,
+            "repair did not create exactly one attempt for the artifact control",
+            "attempt setup failed",
+            "",
+        );
+    }
+    let attempt_id = ids[0].clone();
+    let manifest = fixture
+        .root
+        .join("target/ripr/repair-attempts")
+        .join(&attempt_id)
+        .join("attempt.json");
+    if std::fs::remove_file(&manifest).is_err() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "could not delete the attempt manifest for the artifact control",
+            "manifest delete failed",
+            &attempt_id,
+        );
+    }
+    let status = match run_ripr(
+        &fixture.root,
+        &[
+            "status",
+            "--root",
+            &root_arg,
+            "--attempt",
+            &attempt_id,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "status spawn failed",
+                &attempt_id,
+            );
+        }
+    };
+    if !status.status.success() {
+        return fail(
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&status.stderr),
+            "status refused the missing manifest",
+            &attempt_id,
+        );
+    }
+    let status_json = match parse_json_output(&status) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "status invalid",
+                &attempt_id,
+            );
+        }
+    };
+    let attempt = &status_json["attempt"];
+    if !attempt["state"].is_null() || !attempt["seam_id"].is_null() {
+        return fail(
+            RowResult::WrongSubject,
+            "status fabricated attempt state after its manifest was deleted",
+            "state fabricated without manifest",
+            &attempt_id,
+        );
+    }
+    let names_manifest = [
+        &attempt["unreadable_reason"],
+        &attempt["baseline_unavailable_reason"],
+    ]
+    .iter()
+    .any(|field| {
+        field
+            .as_str()
+            .is_some_and(|text| text.contains("attempt.json"))
+    });
+    if attempt["status_class"] != "corrupt_or_unavailable" || !names_manifest {
+        return fail(
+            RowResult::WrongSubject,
+            "status did not name the missing attempt manifest as corrupt_or_unavailable",
+            "missing manifest not named",
+            &attempt_id,
+        );
+    }
+    let continued = match run_ripr(&fixture.root, &["continue", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "continue spawn failed",
+                &attempt_id,
+            );
+        }
+    };
+    if continued.status.success() || attempt_ids(&fixture.root) != ids {
+        return fail(
+            RowResult::WrongSubject,
+            "continue advanced or replaced an attempt whose manifest was deleted",
+            "continue did not refuse the missing manifest",
+            &attempt_id,
+        );
+    }
+    row!(
+        "control_missing_artifact",
+        "control: artifact producer",
+        "ripr status --json",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "status named the missing attempt.json as corrupt_or_unavailable with no fabricated state; continue refused without creating an attempt",
+        "missing manifest named; no state fabricated; continue refuses",
+        "manifest named, continue refused, attempt set unchanged",
+        &attempt_id,
+        &root_arg,
+    )
+}
+
 /// Minimal JSON-RPC driver for `ripr mcp --stdio` (#6307 slice 2). One
 /// request is in flight at a time; replies are matched by `id`.
 struct McpSession {

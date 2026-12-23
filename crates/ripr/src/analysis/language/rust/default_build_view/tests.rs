@@ -1,9 +1,10 @@
 use super::{
-    declared_and_never_set, default_build_text, manifest_has_no_rustflags, package_manifest_allows,
-    table_has_key, toolchain_file_only_pins_a_channel, under_tests_directory,
+    apply, config_above_root_is_inert, declared_and_never_set, default_build_text,
+    manifest_has_no_rustflags, names_off_by_default, package_manifest_allows, table_has_key,
+    toolchain_file_only_pins_a_channel, under_tests_directory,
 };
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn names(list: &[&str]) -> BTreeSet<String> {
     list.iter().map(|name| name.to_string()).collect()
@@ -330,6 +331,151 @@ fn a_toolchain_file_is_accepted_only_as_a_channel_pin() {
     }
 }
 
+/// A work tree `top/` (with a `.git` entry) holding the package at `top/p`,
+/// with each `(path, text)` of `extra` written relative to the temporary
+/// directory that holds `top/` (#19993).
+fn nested_package(
+    extra: &[(&str, &str)],
+) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let base = std::env::temp_dir().join(format!(
+        "ripr-default-build-above-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    let files = [
+        ("top/.git/HEAD", "ref: refs/heads/main\n"),
+        (
+            "top/p/Cargo.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("top/p/build.rs", DECLARES),
+    ];
+    for (relative, text) in files.iter().chain(extra) {
+        let path = base.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{relative}: {error}"))?;
+        }
+        std::fs::write(&path, text).map_err(|error| format!("{relative}: {error}"))?;
+    }
+    let root = base.join("top/p");
+    Ok((base, root))
+}
+
+/// The names the package at `top/p` leaves off, analysed with `top/p` as
+/// the analysis root.
+fn off_names_with_extra(extra: &[(&str, &str)]) -> Result<BTreeSet<String>, String> {
+    let (base, root) = nested_package(extra)?;
+    let off = names_off_by_default(&root, Path::new(""), None);
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(off)
+}
+
+/// #19993: Cargo reads configuration above the directory it runs in, so the
+/// files above a narrowed analysis root are read up to the work-tree top.
+#[test]
+fn files_above_the_analysis_root_are_read_up_to_the_work_tree_top() -> Result<(), String> {
+    let on = names(&["test_node"]);
+    assert_eq!(off_names_with_extra(&[])?, on, "nothing above the root");
+    let flags = "[build]\nrustflags = [\"--cfg\", \"test_node\"]\n";
+    for (label, file, text) in [
+        (
+            "work-tree top cargo config",
+            "top/.cargo/config.toml",
+            flags,
+        ),
+        ("legacy cargo config at the top", "top/.cargo/config", flags),
+        (
+            "target rustflags in a cargo config",
+            "top/.cargo/config.toml",
+            "[target.x86_64-unknown-linux-gnu]\nrustflags = [\"--cfg\", \"test_node\"]\n",
+        ),
+        (
+            "a config table that can pick the compiler",
+            "top/.cargo/config.toml",
+            "[build]\nrustc-wrapper = \"/work/wrap\"\n",
+        ),
+        (
+            "an environment table",
+            "top/.cargo/config.toml",
+            "[env]\nRUSTFLAGS = \"--cfg test_node\"\n",
+        ),
+        (
+            "a config that does not parse",
+            "top/.cargo/config.toml",
+            "[build\n",
+        ),
+        (
+            "a workspace manifest with profile rustflags",
+            "top/Cargo.toml",
+            "[workspace]\nmembers = [\"p\"]\n\n[profile.test]\nrustflags = [\"--cfg\", \"test_node\"]\n",
+        ),
+        (
+            "a toolchain file with a compiler path",
+            "top/rust-toolchain.toml",
+            "[toolchain]\npath = \"/work/tc\"\n",
+        ),
+    ] {
+        assert!(off_names_with_extra(&[(file, text)])?.is_empty(), "{label}");
+    }
+    for (label, file, text) in [
+        (
+            "an alias-only cargo config (this repository's own shape)",
+            "top/.cargo/config.toml",
+            "[alias]\nb = [\"--config\", \"target.x.rustflags=['-C','x']\", \"build\"]\n",
+        ),
+        (
+            "a plain workspace manifest",
+            "top/Cargo.toml",
+            "[workspace]\nmembers = [\"p\"]\n",
+        ),
+        (
+            "a channel pin",
+            "top/rust-toolchain.toml",
+            "[toolchain]\nchannel = \"1.100.0\"\n",
+        ),
+        // Past the work-tree top is the caller's environment (named limit).
+        (
+            "a cargo config above the work tree",
+            ".cargo/config.toml",
+            flags,
+        ),
+    ] {
+        assert_eq!(off_names_with_extra(&[(file, text)])?, on, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_config_above_the_root_is_accepted_only_with_inert_keys() {
+    // This repository's own configuration, above every fixture.
+    let own = "[alias]\nb = [\"--config\", \"target.x.rustflags=['-C','x']\", \"build\"]\n\
+               [target.x86_64-pc-windows-msvc]\nlinker = \"rust-lld.exe\"\n\
+               [env]\nTMPDIR = { value = \"target\", relative = true, force = true }\n";
+    for accepted in [
+        "",
+        own,
+        "[net]\noffline = true\n[build]\njobs = 2\ntarget-dir = \"t\"\n",
+        "[target.'cfg(unix)']\nrunner = \"wrap\"\n",
+    ] {
+        assert!(config_above_root_is_inert(accepted), "{accepted:?}");
+    }
+    for refused in [
+        "[build]\nrustc = \"/work/rustc\"\n",
+        "[build]\nrustc-wrapper = \"/work/wrap\"\n",
+        "[target.x86_64-unknown-linux-gnu]\nrustflags = [\"--cfg\", \"test_node\"]\n",
+        "[target.x86_64-unknown-linux-gnu.node]\nrustc-cfg = [\"test_node\"]\n",
+        "[env]\nRUSTFLAGS = \"--cfg test_node\"\n",
+        "[env]\ncargo_encoded_rustflags = \"x\"\n",
+        "[profile.dev]\nopt-level = 1\n",
+        "[unstable]\nbuild-std = [\"core\"]\n",
+        "include = \"other.toml\"\n",
+        "[alias.rustflags]\n",
+        "build = 1\n",
+        "[alias\n",
+    ] {
+        assert!(!config_above_root_is_inert(refused), "{refused:?}");
+    }
+}
+
 #[test]
 fn a_manifest_key_is_found_in_any_spelling_and_depth() {
     let parse = |text: &str| text.parse::<toml::Table>().unwrap_or_default();
@@ -379,4 +525,99 @@ fn a_declaration_cannot_claim_the_compilers_target_family() {
         ),
         names(&["test_node"])
     );
+}
+
+/// A temporary workspace whose member `m/` holds the twin crate of #19134
+/// row 6, with each `(path, text)` of `extra` written on top (#19992).
+fn member_workspace(extra: &[(&str, &str)]) -> Result<PathBuf, String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-default-build-member-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"m\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "m/Cargo.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("m/build.rs", DECLARES),
+        ("m/src/lib.rs", "pub struct T;\n"),
+        ("m/tests/node/mod.rs", MEMBER_TWIN),
+        ("m/tests/api.rs", MEMBER_TEST),
+    ];
+    for (relative, text) in files.iter().chain(extra) {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{relative}: {error}"))?;
+        }
+        std::fs::write(&path, text).map_err(|error| format!("{relative}: {error}"))?;
+    }
+    Ok(root)
+}
+
+const MEMBER_TWIN: &str = "#![cfg(test_node)]\npub struct T;\n";
+const MEMBER_TEST: &str =
+    "mod node;\n#[cfg(test_node)]\nuse node::T;\n#[cfg(not(test_node))]\nuse p::T;\n";
+
+/// The view of the member's test sources, read from the workspace root.
+fn member_test_view(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    apply(
+        root,
+        vec![
+            (
+                PathBuf::from("m/tests/api.rs"),
+                MEMBER_TEST.as_bytes().to_vec(),
+            ),
+            (
+                PathBuf::from("m/tests/node/mod.rs"),
+                MEMBER_TWIN.as_bytes().to_vec(),
+            ),
+        ],
+    )
+}
+
+/// #19992: the view is per package, so a workspace member analysed from the
+/// workspace root is rewritten like a root package, and every file that can
+/// pass flags or pick a compiler refuses wherever it sits between the member
+/// and the analysis root.
+#[test]
+fn a_workspace_member_is_read_from_the_workspace_root() -> Result<(), String> {
+    let root = member_workspace(&[])?;
+    let view = member_test_view(&root);
+    let _ = std::fs::remove_dir_all(&root);
+    let text = |at: usize| String::from_utf8_lossy(&view[at].1).into_owned();
+    assert!(!text(0).contains("node::T"), "{:?}", text(0));
+    assert!(text(0).contains("use p::T;"), "{:?}", text(0));
+    assert!(text(1).trim().is_empty(), "{:?}", text(1));
+    let flags = "[build]\nrustflags = [\"--cfg\", \"test_node\"]\n";
+    for (label, file, text) in [
+        ("workspace-root cargo config", ".cargo/config.toml", flags),
+        ("member cargo config", "m/.cargo/config.toml", flags),
+        ("legacy member cargo config", "m/.cargo/config", flags),
+        (
+            "workspace manifest with profile rustflags",
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"m\"]\n\n[profile.test]\nrustflags = [\"--cfg\", \"test_node\"]\n",
+        ),
+        (
+            "workspace toolchain file with a compiler path",
+            "rust-toolchain.toml",
+            "[toolchain]\npath = \"/work/tc\"\n",
+        ),
+        (
+            "member toolchain file with a compiler path",
+            "m/rust-toolchain.toml",
+            "[toolchain]\npath = \"/work/tc\"\n",
+        ),
+    ] {
+        let root = member_workspace(&[(file, text)])?;
+        let view = member_test_view(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(view[0].1, MEMBER_TEST.as_bytes(), "{label}");
+        assert_eq!(view[1].1, MEMBER_TWIN.as_bytes(), "{label}");
+    }
+    Ok(())
 }

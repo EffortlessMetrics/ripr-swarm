@@ -248,15 +248,34 @@ a literal index (`c.items[0]`) are reads in rule 3's window (#19658). A
 wrapped comparison a same-file test helper holds (`check(&c)` with
 `fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names the
 helper's parameter, which no owner call in the test binds, so it is refused
-unless the other side holds only literals (`vec![21]`, numbers, strings);
-an expected value passed in as another helper argument is refused too, a
-known over-withhold (#19658). A
+unless the other side holds only literals (`vec![21]`, numbers, strings)
+(#19658). An expected side that is another parameter of that helper
+(`fn check(b: &Bag, want: &[u32])`) counts as literals when every free call of
+the helper in the test passes a literal-only argument at that position with
+the same argument count (`check(&c, &[21])`); a non-literal argument, a
+rebinding of the parameter in the helper, or a second body under the helper's
+name keeps the refusal (#20007). A
 wrapper on one side
 only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs
 the owner), and every other wrapper (`.first()`, a variable index) keep the plain
 verdict, so a literal such as `format!("{:?}", c.items)` against `"[20]"` is
-still credited. Fail closed (#18003): when one compared
+still credited. The whole-object effect observer credits no comparison whose
+operands the owner cannot have written (#20020): literals, struct literals of
+literals, `vec!`/`format!` around them, an empty std constructor
+(`String::new()`), and field reads of a local the test binds once with a plain
+`let NAME = ..;` to such a value and names nowhere else, so `let other = Bag
+{ items: vec![20] };` then `assert_eq!(format!("{:?}", other.items),
+format!("{:?}", vec![20]))` stays below `exposed`. A call, a method, a path, a
+constant, `self`, a struct-update spread, an inline format capture, an
+annotated or `mut` binding, and a local the test also names elsewhere (a move
+`let d = c;`) keep the plain verdict. The same comparison inside the one
+same-file test helper the test calls is read the same way (#20024): the
+helper's parameters resolve at their call sites, so a parameter every call
+binds to an owner-independent argument (a literal, or a fresh local like
+`other`) reads as that value, and a parameter the helper names outside the
+assertion, a helper with a second body, or a call of a different arity
+keeps the plain verdict. Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
