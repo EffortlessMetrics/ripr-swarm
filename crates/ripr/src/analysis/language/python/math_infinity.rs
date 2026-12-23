@@ -39,6 +39,198 @@ fn plain_math(alias: &ast::Alias) -> bool {
     alias.name.as_str() == "math" && alias.asname.is_none()
 }
 
+/// One top-level plain `from math import inf` and no other way for the module
+/// to bind or replace the name `inf` (#12954). Loads of `inf` pass; every
+/// store, delete, parameter, definition, global declaration, pattern capture
+/// or competing import of the name refuses the seed.
+pub(super) fn imported_math_inf_unrebound(source: &str) -> bool {
+    let Ok(module) = super::source_facts::parse_module_result(Path::new("<math-infinity>"), source)
+    else {
+        return false;
+    };
+    let top_level = match &module {
+        ast::Mod::Module(module) => module
+            .body
+            .iter()
+            .filter(|statement| {
+                matches!(statement, ast::Stmt::ImportFrom(import)
+                if import.module.as_ref().is_some_and(|name| name.as_str() == "math")
+                    && import.names.iter().any(|alias| {
+                        alias.name.as_str() == "inf" && alias.asname.is_none()
+                    }))
+            })
+            .count(),
+        _ => 0,
+    };
+    let mut uses = InfUses { imports: 0 };
+    let walked = uses.fold_mod(module).is_ok();
+    walked && top_level == 1 && uses.imports == 1
+}
+
+struct InfUses {
+    imports: usize,
+}
+
+impl Fold<TextRange> for InfUses {
+    type TargetU = TextRange;
+    type Error = ();
+    type UserContext = ();
+
+    fn will_map_user(&mut self, _: &TextRange) {}
+
+    fn map_user(&mut self, range: TextRange, _: ()) -> Result<TextRange, ()> {
+        Ok(range)
+    }
+
+    fn fold_expr_name(&mut self, node: ast::ExprName) -> Result<ast::ExprName, ()> {
+        if node.id.as_str() == "inf" && node.ctx != ExprContext::Load {
+            return Err(());
+        }
+        ast::fold::fold_expr_name(self, node)
+    }
+
+    fn fold_stmt_import(&mut self, node: ast::StmtImport) -> Result<ast::StmtImport, ()> {
+        for alias in &node.names {
+            let bound = alias.asname.as_ref().map_or_else(
+                || alias.name.split('.').next().unwrap_or(""),
+                |name| name.as_str(),
+            );
+            if bound == "inf" {
+                return Err(());
+            }
+        }
+        ast::fold::fold_stmt_import(self, node)
+    }
+
+    fn fold_stmt_import_from(
+        &mut self,
+        node: ast::StmtImportFrom,
+    ) -> Result<ast::StmtImportFrom, ()> {
+        let from_math = node
+            .module
+            .as_ref()
+            .is_some_and(|module| module.as_str() == "math");
+        for alias in &node.names {
+            if alias.name.as_str() == "*" {
+                return Err(());
+            }
+            let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+            if bound.as_str() == "inf" {
+                if from_math && alias.name.as_str() == "inf" && alias.asname.is_none() {
+                    self.imports += 1;
+                } else {
+                    return Err(());
+                }
+            }
+        }
+        ast::fold::fold_stmt_import_from(self, node)
+    }
+
+    fn fold_stmt_function_def(
+        &mut self,
+        node: ast::StmtFunctionDef,
+    ) -> Result<ast::StmtFunctionDef, ()> {
+        if node.name.as_str() == "inf" {
+            return Err(());
+        }
+        ast::fold::fold_stmt_function_def(self, node)
+    }
+
+    fn fold_stmt_async_function_def(
+        &mut self,
+        node: ast::StmtAsyncFunctionDef,
+    ) -> Result<ast::StmtAsyncFunctionDef, ()> {
+        if node.name.as_str() == "inf" {
+            return Err(());
+        }
+        ast::fold::fold_stmt_async_function_def(self, node)
+    }
+
+    fn fold_stmt_class_def(&mut self, node: ast::StmtClassDef) -> Result<ast::StmtClassDef, ()> {
+        if node.name.as_str() == "inf" {
+            return Err(());
+        }
+        ast::fold::fold_stmt_class_def(self, node)
+    }
+
+    fn fold_stmt_global(&mut self, node: ast::StmtGlobal) -> Result<ast::StmtGlobal, ()> {
+        if node.names.iter().any(|name| name.as_str() == "inf") {
+            return Err(());
+        }
+        ast::fold::fold_stmt_global(self, node)
+    }
+
+    fn fold_stmt_nonlocal(&mut self, node: ast::StmtNonlocal) -> Result<ast::StmtNonlocal, ()> {
+        if node.names.iter().any(|name| name.as_str() == "inf") {
+            return Err(());
+        }
+        ast::fold::fold_stmt_nonlocal(self, node)
+    }
+
+    fn fold_arg(&mut self, node: ast::Arg) -> Result<ast::Arg, ()> {
+        if node.arg.as_str() == "inf" {
+            return Err(());
+        }
+        ast::fold::fold_arg(self, node)
+    }
+
+    fn fold_excepthandler_except_handler(
+        &mut self,
+        node: ast::ExceptHandlerExceptHandler,
+    ) -> Result<ast::ExceptHandlerExceptHandler, ()> {
+        if node
+            .name
+            .as_ref()
+            .is_some_and(|name| name.as_str() == "inf")
+        {
+            return Err(());
+        }
+        ast::fold::fold_excepthandler_except_handler(self, node)
+    }
+
+    fn fold_pattern_match_as(
+        &mut self,
+        node: ast::PatternMatchAs,
+    ) -> Result<ast::PatternMatchAs, ()> {
+        if node
+            .name
+            .as_ref()
+            .is_some_and(|name| name.as_str() == "inf")
+        {
+            return Err(());
+        }
+        ast::fold::fold_pattern_match_as(self, node)
+    }
+
+    fn fold_pattern_match_star(
+        &mut self,
+        node: ast::PatternMatchStar,
+    ) -> Result<ast::PatternMatchStar, ()> {
+        if node
+            .name
+            .as_ref()
+            .is_some_and(|name| name.as_str() == "inf")
+        {
+            return Err(());
+        }
+        ast::fold::fold_pattern_match_star(self, node)
+    }
+
+    fn fold_pattern_match_mapping(
+        &mut self,
+        node: ast::PatternMatchMapping,
+    ) -> Result<ast::PatternMatchMapping, ()> {
+        if node
+            .rest
+            .as_ref()
+            .is_some_and(|name| name.as_str() == "inf")
+        {
+            return Err(());
+        }
+        ast::fold::fold_pattern_match_mapping(self, node)
+    }
+}
+
 /// Counts plain `import math` statements and fails on every other use of the
 /// name that could bind it, write through it or pass the module on.
 struct MathUses {

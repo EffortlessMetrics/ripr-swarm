@@ -6439,6 +6439,85 @@ fn loop_boundary_math_infinity_seeded_selector_is_infection_unknown() -> Result<
 }
 
 #[test]
+fn loop_boundary_imported_inf_and_commented_seed_are_infection_unknown() -> Result<(), String> {
+    // #12954 residual: `from math import inf` with `best = -inf` is the same
+    // infinity seed as `-math.inf`, and a trailing comment on a recognised
+    // seed line does not change the seed.
+    for (source, before, after, expected, line) in [
+        (
+            "from math import inf\n\ndef largest(xs):\n    best = -inf\n    for x in xs:\n        if x >= best:\n            best = x\n    return best\n",
+            "        if x > best:",
+            "        if x >= best:",
+            5,
+            6,
+        ),
+        (
+            "from math import inf\n\ndef largest(xs):\n    best = inf\n    for x in xs:\n        if x <= best:\n            best = x\n    return best\n",
+            "        if x < best:",
+            "        if x <= best:",
+            1,
+            6,
+        ),
+        (
+            "def largest(xs):\n    best = float(\"-inf\")  # seed\n    for x in xs:\n        if x >= best:\n            best = x\n    return best\n",
+            "        if x > best:",
+            "        if x >= best:",
+            5,
+            4,
+        ),
+    ] {
+        let tests = format!(
+            "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == {expected}\n"
+        );
+        let finding = classify_edit_case(source, &tests, line, before, after)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{source}: {before} -> {after}: {finding:?}"
+        );
+        assert!(finding.recommended_next_step.is_none(), "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn loop_boundary_imported_inf_seed_needs_an_unrebound_import() -> Result<(), String> {
+    let edit = ("        if x > best:", "        if x >= best:");
+    let tests = "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == 5\n";
+    let selector = "    best = -inf\n    for x in xs:\n        if x >= best:\n            best = x\n    return best\n";
+    for (label, source, line) in [
+        // Rebound after the import.
+        (
+            "rebound",
+            format!("from math import inf\ninf = 0.0\n\ndef largest(xs):\n{selector}"),
+            7,
+        ),
+        // Imported from somewhere else.
+        (
+            "other module",
+            format!("from helpers import inf\n\ndef largest(xs):\n{selector}"),
+            6,
+        ),
+        // Aliased import binds another name, not `inf`.
+        (
+            "aliased",
+            format!("from math import inf as infinity\n\ndef largest(xs):\n{selector}"),
+            6,
+        ),
+        // No import at all.
+        ("no import", format!("def largest(xs):\n{selector}"), 4),
+    ] {
+        let finding = classify_edit_case(&source, tests, line, edit.0, edit.1)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn loop_boundary_math_infinity_seed_needs_an_unrebound_stdlib_math() -> Result<(), String> {
     let edit = ("        if x > best:", "        if x >= best:");
     let tests = "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == 5\n";
