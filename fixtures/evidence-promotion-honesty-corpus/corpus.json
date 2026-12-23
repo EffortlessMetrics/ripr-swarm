@@ -3817,42 +3817,6 @@
       ]
     },
     {
-      "id": "ts_labeled_if_guard_unentered",
-      "language": "typescript",
-      "tier": "pure",
-      "source_fixture": "fixtures/typescript_labeled_if_guard_unentered",
-      "vector": "labeled_if_arm_no_test_input_enters_reached_but_unrevealed_never_exposed",
-      "probe_family": "return_value",
-      "assertions": [
-        {
-          "type": "must_not_report_clean"
-        },
-        {
-          "type": "expected_finding_count",
-          "count": 1
-        },
-        {
-          "type": "must_not_promote"
-        },
-        {
-          "type": "expected_class",
-          "class": "reachable_unrevealed"
-        },
-        {
-          "type": "must_not_emit_repair_packet"
-        },
-        {
-          "type": "expected_finding_owner",
-          "owner": "typescript:src/m.ts::tier"
-        },
-        {
-          "type": "expected_oracle",
-          "kind": "exact_value",
-          "strength": "strong"
-        }
-      ]
-    },
-    {
       "id": "typescript_vitest_renamed_root_unentered_guard",
       "language": "typescript",
       "tier": "pure",
@@ -25399,6 +25363,42 @@
         {
           "type": "expected_class",
           "class": "static_unknown"
+        }
+      ]
+    },
+    {
+      "id": "ts_labeled_if_guard_unentered",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_labeled_if_guard_unentered",
+      "vector": "labeled_if_arm_no_test_input_enters_reached_but_unrevealed_never_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "typescript:src/m.ts::tier"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
         }
       ]
     },
