@@ -18446,8 +18446,8 @@ fn ts_rule8_mocked_changed_callee(
             files.push(candidate.test.file.as_path());
         }
     }
-    let mut exposing: Vec<&TypeScriptTest> = Vec::new();
-    let mut contributing: Vec<&TypeScriptTest> = Vec::new();
+    let mut exposing = Vec::new();
+    let mut contributing = Vec::new();
     for file in files {
         let in_file =
             |candidate: &TypeScriptRelatedCandidate<'_>| candidate.test.file.as_path() == file;
@@ -18463,7 +18463,7 @@ fn ts_rule8_mocked_changed_callee(
         let Some(representative) = subset
             .iter()
             .find(|candidate| candidate.relation.uses_oracle())
-            .map(|candidate| candidate.test)
+            .copied()
         else {
             continue;
         };
