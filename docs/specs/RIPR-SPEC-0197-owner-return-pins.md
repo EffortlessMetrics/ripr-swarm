@@ -24,6 +24,8 @@ Linked issues:
 - #6675 (a binary bitwise `|` tail is unconditional; closures and `||` stay refused)
 - #7969 (a pure `&&`/`||` chain pins on a call that evaluates every operand)
 - #6692 (a hand-written `Clone` field pinned by `assert_eq!(recv.clone(), recv)` through derived equality)
+- #19467 (step 1: an inert nested `fn` in the test body does not refuse the
+  binding gate)
 - #6957 (the owner's own enclosing module is not a shadow: nested
   production declarations keep their pin)
 - #6950 (an out-of-line parent module declaring the receiver shadows it:
@@ -559,7 +561,13 @@ wrong credits.
    it on one branch only, or receives a quiet helper keeps the credit, and every
    same-named definition must agree on the position (#19988). An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
-   on the call or a name bound to it) is no boundary observation. A table cell
+   on the call or a name bound to it) is no boundary observation. A
+   subtraction whose two operands hold the same owner-derived value
+   (`a - a`, `a.wrapping_sub(a)`, `a.saturating_sub(a)`, or two names
+   bound to the same owner call, on the call or a name bound to it) discards it likewise: the
+   difference is zero on both versions. Two names bound to different
+   owner calls, or a name minus a literal, keep the observation, and a
+   float spelling keeps it too (`NaN - NaN` is not zero) (#19988). A table cell
    reads like a plain literal: a cell both versions return alike (`[(0, 0)]`
    for `qty * 2` changed to `qty * 3`) credits nothing, and a test whose every
    owner call passes an unresolved cast (`over(-1i64 as u32)`) has no resolved
@@ -674,7 +682,18 @@ wrong credits.
    be a literal. A blind comparison, a value computed from the pointer, any
    mutation, shadow, capture or forwarding of the pointer, and a deferred
    assertion supply no pointer pin. A `fn(..)` type is not a nested function
-   declaration; actual nested `fn` items retain the existing refusal. Async,
+   declaration; actual nested `fn` items retain the existing refusal, except
+   an inert one (#19467): a plain `fn name() ..` at the start of a statement,
+   with a body and no parameters, qualifier, generics, raw name or attribute
+   other than `#[cfg(..)]`, whose
+   name occurs nowhere else in the test (never called, passed or shadowed),
+   whose text does not mention the name being read, and whose body binds
+   nothing and invokes no macro (no `let`, `const`, `static`, `for`, `match`,
+   `use` or item keyword, no closure bar, no match arrow, no `!`). A test
+   body with an `impl` or `trait` block, or with any non-ASCII character
+   outside comments and literals, keeps the refusal for every nested
+   `fn`, since such functions run without being named. A test with an inert
+   nested `fn` reads as the same test without it. Async,
    associated, iterator and macro-generated owner credit is outside this rule.
    For a masked integer-cast tail, the selected pointer call must itself pass
    one unsigned literal that sets every nonzero mask bit the cast keeps. The
@@ -3368,7 +3387,9 @@ The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
   the meaning `f32` (a `type f64 = f32;` alias, a macro-emitted alias, or a
   `use .. as f64` import, in the owner's file or another file of the crate),
   and no alias scan closes every such route, so a change such as `1.0` to
-  `1.00000001` that collapses at `f32` width keeps its earlier reading. This
+  `1.00000001` that collapses at `f32` width keeps its earlier reading (zero's
+  sign is folded at that width too, so a literal below `f32` range and `0.0`
+  are one value). This
   same two-width rule applies to the integer-guard reading below, whose
   float payloads share this pin rule;
 - the sequence of guards ends at the first statement that is not such a guard
