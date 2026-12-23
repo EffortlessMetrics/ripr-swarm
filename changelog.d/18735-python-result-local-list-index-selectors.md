@@ -1,3 +1,3 @@
 <!-- section: Changed -->
 
-- Python method-result locals now emit `#<index>` selectors for changed list-literal elements, scan selector writes once per owner line in large assignment chains, parse `setattr` argument boundaries with a depth-0 comma scan, and pass the same result selectors into repo-mode behavior alignment as check mode (#18735).
+- Python method-result locals now emit `#<index>` selectors for changed list-literal elements only on direct `return [...]` or plain `return name` paths without list mutation, scan selector writes once per owner line in large assignment chains, parse `setattr` argument boundaries with a depth-0 comma scan, and pass the same result selectors into repo-mode behavior alignment as check mode (#18735).

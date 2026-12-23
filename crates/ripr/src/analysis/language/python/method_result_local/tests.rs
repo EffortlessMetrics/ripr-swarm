@@ -1405,7 +1405,8 @@ fn setattr_selector_uses_depth_zero_comma_scan() {
 /// #18735: large owners with plain assignments do not re-scan every later line.
 #[test]
 fn thousand_assignment_owner_selector_scan_is_bounded() -> Result<(), String> {
-    use std::time::{Duration, Instant};
+    use super::SCAN_LINE_CALLS;
+    use std::sync::atomic::Ordering;
 
     let mut source = String::from("class View:\n    def build(self):\n        seed = 1\n");
     for index in 1..1000 {
@@ -1419,16 +1420,90 @@ fn thousand_assignment_owner_selector_scan_is_bounded() -> Result<(), String> {
         .ok_or("expected the build owner")?;
     let new_line = "        seed = 2";
     let old_line = "        seed = 1";
-    let started = Instant::now();
-    for _ in 0..5 {
-        let _ = changed_result_selectors(Some(&source), owner, 3, new_line, Some(old_line));
-    }
-    let elapsed = started.elapsed() / 5;
-    eprintln!("selector_scan_1000_assignments_per_call={elapsed:?} (#18735 timing probe)");
-    if elapsed > Duration::from_millis(250) {
+    SCAN_LINE_CALLS.store(0, Ordering::Relaxed);
+    let _ = changed_result_selectors(Some(&source), owner, 3, new_line, Some(old_line));
+    let scans = SCAN_LINE_CALLS.load(Ordering::Relaxed);
+    eprintln!("selector_scan_1000_assignments_scan_line_calls={scans} (#18735 scan probe)");
+    if scans > 12_000 {
         return Err(format!(
-            "selector scan for a 1,000-assignment owner took {elapsed:?} per call"
+            "selector scan for a 1,000-assignment owner invoked scan_line {scans} times (expected O(n))"
         ));
     }
+    Ok(())
+}
+
+/// #18735: list-index credit fails closed when the list is mutated before return.
+#[test]
+fn list_index_selectors_withhold_after_list_mutation() -> Result<(), String> {
+    const PREFIX: &str = "class View:\n    def pairs(self):\n        out = [20, 7]\n";
+    for tail in [
+        "        out.reverse()\n        return out\n",
+        "        out.sort()\n        return out\n",
+        "        return sorted(out)\n",
+        "        out.insert(0, 1)\n        return out\n",
+        "        out.pop(0)\n        return out\n",
+        "        del out[0]\n        return out\n",
+        "        return out[1:]\n",
+        "        return out[::-1]\n",
+        "        return [1] + out\n",
+        "        return [out[1], out[0]]\n",
+        "        out = [1, 2]\n        return out\n",
+    ] {
+        let source = format!("{PREFIX}{tail}");
+        let owners = extract_owners(Path::new("src/view.py"), &source);
+        let owner = owners
+            .iter()
+            .find(|owner| owner.qualified_name == "View.pairs")
+            .ok_or("expected the pairs owner")?;
+        let selectors = changed_result_selectors(
+            Some(&source),
+            owner,
+            3,
+            "        out = [10, 7]",
+            Some("        out = [20, 7]"),
+        );
+        if selectors.as_ref().is_some_and(|keys| {
+            keys.iter()
+                .any(|key| key.starts_with('#') && key[1..].chars().all(|ch| ch.is_ascii_digit()))
+        }) {
+            return Err(format!(
+                "expected no list-index credit after `{tail}`, got {selectors:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// #18735: assignment plus plain `return name` keeps list-index credit; in-place
+/// subscript store on another index is allowed.
+#[test]
+fn list_index_selectors_survive_plain_return_path() -> Result<(), String> {
+    const SOURCE: &str = "class View:\n    def pairs(self):\n        out = [20, 7]\n        out[1] = 1\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), SOURCE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            "        out = [10, 7]",
+            Some("        out = [20, 7]"),
+        ),
+        Some(vec!["#0".to_string()])
+    );
+    Ok(())
+}
+
+/// #18735: comprehensions are not treated as fixed list literals for index keys.
+#[test]
+fn list_index_selectors_reject_comprehensions() -> Result<(), String> {
+    assert!(super::top_level_list_literal_elements("return [x * x for x in xs]").is_none());
+    assert!(
+        super::top_level_list_literal_elements("return [x + 1 if x < 3 else 0 for x in xs]")
+            .is_none()
+    );
     Ok(())
 }

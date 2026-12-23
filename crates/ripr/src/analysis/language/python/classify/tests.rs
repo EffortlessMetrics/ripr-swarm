@@ -175,6 +175,33 @@ fn method_result_local_list_index_subscript_observes_changed_index() -> Result<(
     Ok(())
 }
 
+/// #18735: list-index credit does not survive mutating uses before `return name`.
+#[test]
+fn method_result_local_list_index_withholds_after_mutation() -> Result<(), String> {
+    let source = "class View:\n    def pairs(self):\n        out = [10, 7]\n        out.reverse()\n        return out\n";
+    let test = "from src.subject import View\n\n\ndef test_pairs():\n    response = View().pairs()\n    assert response[0] == 7\n";
+    let finding = classify_case(
+        source,
+        test,
+        3,
+        "        out = [20, 7]",
+        "        out = [10, 7]",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    let comprehension =
+        "class View:\n    def squares(self, xs):\n        return [x * x for x in xs]\n";
+    let comp_test = "from src.subject import View\n\n\ndef test_squares():\n    r = View().squares([2])\n    assert r[0] == 4\n";
+    let finding = classify_case(
+        comprehension,
+        comp_test,
+        3,
+        "        return [x * x * x for x in xs]",
+        "        return [x * x for x in xs]",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
 #[test]
 fn unittest_list_equal_withholds_unresolved_or_nonobserving_calls() -> Result<(), String> {
     let before = "    return [10, 21]";

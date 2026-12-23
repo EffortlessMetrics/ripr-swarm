@@ -23,6 +23,12 @@ use super::{PythonOwner, PythonTest};
 
 mod nested;
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[cfg(test)]
+pub(super) static SCAN_LINE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
 /// Calls that change a container or object in place.
 const MUTATING_METHODS: [&str; 17] = [
     "append",
@@ -209,6 +215,15 @@ pub(super) fn changed_result_selectors(
                     }
                 }
             }
+        }
+    }
+    if selectors
+        .iter()
+        .any(|selector| is_list_index_selector(selector))
+    {
+        let sound = list_index_credit_sound(owner_source, owner, line, line_text);
+        if !sound {
+            selectors.retain(|selector| !is_list_index_selector(selector));
         }
     }
     (!selectors.is_empty()).then_some(selectors)
@@ -859,12 +874,123 @@ fn top_level_list_literal_elements(line: &str) -> Option<Vec<String>> {
     let mut elements = Vec::with_capacity(segments.len());
     for segment in segments {
         let segment = segment.trim();
-        if segment.starts_with('*') || segment.starts_with('{') || segment.starts_with('[') {
+        if segment.starts_with('*')
+            || segment.starts_with('{')
+            || segment.starts_with('[')
+            || segment_has_comprehension_for(segment)
+        {
             return None;
         }
         elements.push(segment.to_string());
     }
     Some(elements)
+}
+
+/// Whether `selector` is a typed list-index key (`#0`, `#1`, …).
+fn is_list_index_selector(selector: &str) -> bool {
+    selector
+        .strip_prefix('#')
+        .is_some_and(|index| !index.is_empty() && index.chars().all(|ch| ch.is_ascii_digit()))
+}
+
+/// The changed line may credit `#<index>` only when the list literal is
+/// returned unchanged: a direct `return [...]`, or `name = [...]` followed by
+/// plain `return name` with only in-place subscript stores on `name` between.
+fn list_index_credit_sound(
+    owner_source: Option<&str>,
+    owner: &PythonOwner,
+    line: usize,
+    line_text: &str,
+) -> bool {
+    let trimmed = code_and_blank(line_text).0.trim();
+    if trimmed.starts_with("return ") {
+        return true;
+    }
+    let Some(name) = assigned_name(line_text) else {
+        return false;
+    };
+    let Some(source) = owner_source else {
+        return false;
+    };
+    assignment_list_index_reaches_plain_return(source, owner, line, name)
+}
+
+/// A depth-0 `for` inside a list element (a comprehension) is not a literal
+/// element list (#18735 false-positive review).
+fn segment_has_comprehension_for(segment: &str) -> bool {
+    let blank = blank_quoted_strings(segment);
+    let mut depth = 0usize;
+    let bytes = blank.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'[' | b'(' | b'{' => {
+                depth += 1;
+                index += 1;
+            }
+            b']' | b')' | b'}' => {
+                depth = depth.saturating_sub(1);
+                index += 1;
+            }
+            b' ' if depth == 0 && bytes.get(index + 1) == Some(&b'f') => {
+                if blank[index..].starts_with(" for ") || blank[index..].starts_with(" for\t") {
+                    return true;
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    false
+}
+
+/// After `name = [...]` on `assign_line`, whether `return name` is reached
+/// without rebinding, calls, slices, or other uses that move list elements.
+fn assignment_list_index_reaches_plain_return(
+    source: &str,
+    owner: &PythonOwner,
+    assign_line: usize,
+    name: &str,
+) -> bool {
+    let mut found_plain_return = false;
+    for (index, text) in source.lines().enumerate() {
+        let line_no = index + 1;
+        if line_no <= assign_line || line_no > owner.end_line {
+            continue;
+        }
+        let code = text.trim_start();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        if !super::module_constants::mentions_identifier(text, name) {
+            continue;
+        }
+        let trimmed = code_and_blank(text).0.trim();
+        if plain_return_of_name(trimmed, name) {
+            found_plain_return = true;
+            break;
+        }
+        if is_allowed_list_subscript_store(text, name) {
+            continue;
+        }
+        return false;
+    }
+    found_plain_return
+}
+
+fn plain_return_of_name(line: &str, name: &str) -> bool {
+    line.strip_prefix("return ")
+        .is_some_and(|value| value.trim() == name)
+}
+
+/// An in-place `name[i] = …` store before `return name` keeps earlier index
+/// credit (#18735 review).
+fn is_allowed_list_subscript_store(line: &str, name: &str) -> bool {
+    plain_store(line, name).is_some_and(|selector| {
+        selector
+            .strip_prefix('#')
+            .is_some_and(|index| !index.is_empty() && index.chars().all(|ch| ch.is_ascii_digit()))
+    })
 }
 
 /// Inner text of ``expr`` when it is exactly one list display, else ``None``.
@@ -1077,6 +1203,8 @@ fn is_plain_name(text: &str) -> bool {
 /// The selectors one line writes (each with the value text it writes) and
 /// the brackets open after it, for a line that starts inside `open`.
 fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
+    #[cfg(test)]
+    SCAN_LINE_CALLS.fetch_add(1, Ordering::Relaxed);
     let (code, blank) = code_and_blank(line);
     let bytes = blank.as_bytes();
     let mut nesting: Nesting = open.to_vec();
