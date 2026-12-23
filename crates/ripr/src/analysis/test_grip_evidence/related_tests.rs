@@ -1496,6 +1496,7 @@ pub(super) fn sort_related_tests_for_seam<'a>(
                 &related_pairs,
                 refuse,
                 seam.kind(),
+                seam.expression(),
                 claims_pin.as_ref(),
             )
         });

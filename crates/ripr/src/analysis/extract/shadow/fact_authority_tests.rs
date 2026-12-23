@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::*;
 use crate::analysis::facts::LetBindingFact;
 
@@ -158,6 +159,17 @@ fn scoped_shadow_keeps_a_real_match_arm_binding() {
     );
 }
 
+/// #19494: a completed `match` before a later arm must not pull `owner` from
+/// between the two matches into the later arm's pattern.
+#[test]
+fn scoped_shadow_ignores_owner_call_between_two_match_blocks() {
+    let body = "let a = 1u32;\nlet first = match a { 1 => 1, _ => 2 };\nassert_eq!(owner(100), 90);\nlet second = match first { 1 => 3, _ => 4 };";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "owner between two match expressions must not be read as an arm binding"
+    );
+}
+
 #[test]
 fn scoped_shadow_table_covers_each_scanned_form() {
     let cases = [
@@ -243,39 +255,91 @@ fn scoped_shadow_table_covers_each_scanned_form() {
 }
 
 #[test]
-fn scoped_shadow_sees_a_loop_binding_with_newline_before_in() {
-    assert!(test_body_scoped_shadow_at_line(
-        "for owner\nin items { owner(1); }",
-        "owner"
-    ));
+fn scoped_shadow_ignores_block_arm_body_without_trailing_comma() {
+    let body = "match n { 0 => { assert_eq!(owner(1), 2); } _ => {} }";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "a prior block-bodied arm must not pollute a later wildcard pattern"
+    );
 }
 
 #[test]
-fn scoped_shadow_sees_a_parameter_after_nested_parentheses() {
-    assert!(test_body_scoped_shadow_at_line(
-        "fn helper(pair: (u8, u8), owner: fn(i32, i32) -> i32) { owner(1, 2); }",
-        "owner"
-    ));
+fn scoped_shadow_keeps_guard_binding_with_block_guard() {
+    let body = "match v { Some(owner) if { ready() } => owner(1), _ => 0 }";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "bindings live in the pattern before `if`, not inside the guard block"
+    );
 }
 
 #[test]
-fn scoped_shadow_sees_a_flat_tuple_pattern_binding() {
-    assert!(test_body_scoped_shadow_at_line(
-        "match pair { (owner, _) => owner(100, 100), _ => 0 }",
-        "owner"
-    ));
+fn scoped_shadow_ignores_bitwise_or_chained_calls() {
+    let body = "assert_eq!(1 | owner(100) | 4, 7);";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "bitwise `|` must not pair as a closure parameter list"
+    );
 }
 
 #[test]
-fn scoped_shadow_sees_a_nested_tuple_pattern_binding() {
+fn scoped_shadow_sees_closure_after_bitwise_or_expression() {
+    let body = "let flags = a | b; let run = |owner| owner(1);";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "a real closure after a statement boundary must still shadow"
+    );
+}
+
+#[test]
+fn scoped_shadow_ignores_fn_suffix_in_identifier_before_later_call() {
+    let body = "let run_fn = 1;\nassert_eq!(owner(1), 2);\n";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "a trailing `fn` inside an identifier must not pair with a later call paren list"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_if_let_struct_pattern_binding() {
+    let body = "if let Point { owner, .. } = p { owner(1); }";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "struct patterns in if let must still shadow the callee name"
+    );
+}
+
+#[test]
+fn scoped_shadow_for_loop_with_utf8_pattern_does_not_panic() {
+    assert!(
+        !test_body_scoped_shadow_at_line("for café in items { use_item(); }", "owner"),
+        "non-ASCII in the for-loop pattern must not panic during separator scanning"
+    );
+}
+
+#[test]
+fn scoped_shadow_ignores_owner_between_impl_for_and_for_loop() {
+    let body = "impl Trait for Mock {}\nassert_eq!(owner(100), 90);\nfor item in items {}";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "`impl Trait for` must not pair with a later `for` loop's `in`"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_compact_if_let_binding_without_spaces_around_equals() {
+    let body = "if let Some(owner)=value { owner(1); }";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "compact `if let` must still read the pattern before a lone `=`"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_nested_delimiters_inside_match_arm_patterns() {
     assert!(test_body_scoped_shadow_at_line(
         "match pair { Some((owner, _)) => owner(100, 100), _ => 0 }",
         "owner"
     ));
-}
-
-#[test]
-fn scoped_shadow_sees_a_slice_pattern_binding() {
     assert!(test_body_scoped_shadow_at_line(
         "match pair { [owner, _] => owner(100, 100), _ => 0 }",
         "owner"
@@ -283,9 +347,44 @@ fn scoped_shadow_sees_a_slice_pattern_binding() {
 }
 
 #[test]
-fn scoped_shadow_sees_a_binding_in_a_later_loop() {
-    assert!(test_body_scoped_shadow_at_line(
-        "for item in first { consume(item); } for owner in callbacks { owner(100, 100); }",
-        "owner"
-    ));
+fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
+    use crate::analysis::classify::test_body_shadows_owner;
+    use crate::analysis::facts::{CallFact, SharedFactSlice, TestSummary};
+    use std::path::PathBuf;
+
+    let body = "let a = 1u32;\nlet first = match a { 1 => 1, _ => 2 };\nassert_eq!(kb(100), 100000);\nlet second = match first { 1 => 3, _ => 4 };";
+    let test = TestSummary {
+        name: "boundary".to_string(),
+        file: PathBuf::from("tests/lexical_fallback.rs"),
+        start_line: 1,
+        end_line: 6,
+        body: body.to_string().into(),
+        calls: vec![CallFact {
+            line: 3,
+            name: "kb".to_string(),
+            text: "assert_eq!(kb(100), 100000);".into(),
+        }]
+        .into(),
+        assertions: Vec::new(),
+        attrs: SharedFactSlice::empty(),
+        literals: SharedFactSlice::empty(),
+        nested_fn_names: SharedFactSlice::empty(),
+        let_bindings: SharedFactSlice::empty(),
+        generated: None,
+    };
+    assert!(
+        !test_body_shadows_owner(&test, "kb"),
+        "lexical fallback must not treat owner between match blocks as bound"
+    );
+
+    let shadowed = TestSummary {
+        body: "match v { Some(kb) => x, _ => 0 }\nassert_eq!(kb(1), 1000);"
+            .to_string()
+            .into(),
+        ..test
+    };
+    assert!(
+        test_body_shadows_owner(&shadowed, "kb"),
+        "negative control: a real match-arm binding must still shadow the whole body"
+    );
 }

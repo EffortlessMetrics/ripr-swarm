@@ -1,0 +1,17 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0075"
+spec_path = "docs/specs/RIPR-SPEC-0075-pr-evidence-summary.md"
+content_digest = "sha256:e665f5a96a6f19a5345efa88221d6e3465ec22139e5f22821291fb14935e17a5"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The binary summary tests and compatibility controls passed for missing artifacts, a top repair, ledger counts, aggregated limitations and baseline parsing. The producer emits schema version 0.1. The compatibility route leaves the repo status unpromoted without the needed diff artifact."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:4305351df02f33b0d52b2e86537fd5fc94bc7bf849522c45a13c04c39d931776"
+predecessor_receipt_id = "sha256:5a04b1932ef3752aa34aad57534af7a32e4bc6dcb8bbded5cd5a176eccc87522"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

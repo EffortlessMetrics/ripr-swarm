@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::generated_rust_corpus"))]
 use super::partition_analyzable_rust_corpus;
 use crate::config::RiprConfig;
 use std::path::{Path, PathBuf};

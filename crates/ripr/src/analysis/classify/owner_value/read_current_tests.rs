@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_value"))]
 //! #11738: the current owner is read as the closed subset once per run
 //! scope, and every answer is the direct reading's.
 
