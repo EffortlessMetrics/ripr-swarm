@@ -1912,7 +1912,9 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
     if test.doctest_example {
         return None;
     }
-    let path = normalized_path(&test.file);
+    // The runner selects an inherited test through the module that collects
+    // it, not the one its body is written in (#17852).
+    let path = normalized_path(test.collected_file());
     match test.framework {
         PythonFramework::Pytest => {
             let node = test.qualified_name.replace('.', "::");
@@ -2161,6 +2163,12 @@ fn repair_placement_from(
         None => 0,
     };
     let (candidate, verify_command) = runnable.into_iter().nth(selected)?;
+    // An inherited test is edited in one module and run through another
+    // (#17852); a placement names one file for both, so withhold it rather
+    // than send the repair to a later, weaker relation (#6650).
+    if candidate.test.collected_from.is_some() {
+        return None;
+    }
     let path = normalized_path(&candidate.test.file);
     // Public rows use bare names, so two classes/frameworks in one file can
     // share the same file/name identity. Carry the selected source line only
