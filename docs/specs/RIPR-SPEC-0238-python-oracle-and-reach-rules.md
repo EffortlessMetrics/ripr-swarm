@@ -1201,7 +1201,13 @@ This order is the existing behavior and is normative:
   it, and the module has no dynamic writer (`setattr`, `globals()`,
   `patch`). A writer name that only appears in an `import` statement
   (`from unittest.mock import patch`) is not a write; an aliased import, a
-  call or a decorator using it still is (#11102). `patch` counts as a writer only when it can be mock's: an import binds the name, a star import may, or the module names `mock`, `mocker` or a dynamic importer; a `patch` that is only a parameter, `def`, attribute or dict key (`version.patch`) writes nothing, so it no longer makes the module opaque (#18112). An import after a suite colon on the same line (`if True: from helpers import patch`) binds the name too (#18337). A writer inside a `test*` body or an
+  call or a decorator using it still is (#11102). `patch` counts as a writer only when it can be mock's: an import binds the name, a star import may, or the module names `mock`, `mocker` or a dynamic importer; a `patch` that is only a parameter, `def`, attribute or dict key (`version.patch`) writes nothing, so it no longer makes the module opaque (#18112). An import after a suite colon on the same line (`if True: from helpers import patch`) binds the name too (#18337). So does a `patch`
+  read off a name an import binds, or off a name bound from such a name:
+  `helpers.patch(...)` after `import helpers`, `h.patch(...)` after
+  `import helpers as h` or `h = helpers`, and `getattr(helpers, "patch")(...)`
+  all keep `patch` a writer, because `helpers` may re-export mock's. An operand
+  such as `version.patch == 0` neither calls nor stores it and does not count.
+  A module passed in as an argument is not followed (#18337). A writer inside a `test*` body or an
   undecorated module-level helper does not count, because such a body runs only
   when something calls it, after the decorators were applied; a module that
   names that function outside a `test*` or helper body (a call at import, an

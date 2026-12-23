@@ -425,6 +425,66 @@ fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
     }
 }
 
+/// #18337: `import helpers` binds no name `patch`, but `helpers.patch` is
+/// mock's when `helpers` re-exports it, and no `mock` token is present.
+#[test]
+fn patch_read_off_an_imported_name_is_a_dynamic_write() {
+    const CALL: &str = "(\"demo.LIMIT\", 5).start()\n";
+    for before_call in [
+        "import helpers\n\ndef arm():\n    helpers.patch",
+        "import helpers as h\n\ndef arm():\n    h.patch",
+        "import helpers\n\ndef arm():\n    getattr(helpers, \"patch\")",
+        // The other ways to reach the same attribute.
+        "import helpers\n\ndef arm():\n    helpers.tools.patch",
+        "import helpers.tools\n\ndef arm():\n    helpers.tools.patch",
+        "from pkg import helpers, other as h\n\ndef arm():\n    h.patch",
+        "if True: import helpers\n\nhelpers.patch",
+        "import helpers\nh = helpers\n\ndef arm():\n    h.patch",
+        "import helpers\nh: object = helpers\n\ndef arm():\n    h.patch",
+        "import helpers\nstart = helpers.patch\nstart",
+        "import helpers\n(helpers).patch",
+        "import helpers\n(h := helpers).patch",
+        "import helpers\n\ndef arm(h=helpers):\n    h.patch",
+        "import helpers\n\ndef get():\n    return helpers\n\nget().patch",
+        "import helpers\n\nclass Box:\n    lib = helpers\n\nBox.lib.patch",
+        "import helpers\n\nclass Box:\n    def __init__(self):\n        self.lib = helpers\n\n    def arm(self):\n        self.lib.patch",
+        "import helpers\nfor h in (helpers,):\n    h.patch",
+        "import helpers\nwith helpers.tools() as h:\n    h.patch",
+        "import helpers\nh = helpers\ngetattr(h, \"patch\")",
+        "import helpers\nNAME = \"patch\"\ngetattr(helpers, NAME)",
+        "import helpers\nfrom operator import attrgetter\nattrgetter(\"patch\")(helpers)",
+        "from pydoc import locate\nlocate(\"helpers.patch\")",
+    ] {
+        let source = format!("{before_call}{CALL}");
+        assert!(super::writes_namespace_dynamically(&source), "{source}");
+    }
+    for source in [
+        "import helpers\n\n@helpers.patch(\"demo.LIMIT\", 5)\ndef arm():\n    pass\n",
+        "import helpers\nhelpers.patch.object(demo, \"LIMIT\", 5).start()\n",
+        "import helpers\nf\"{helpers.patch('demo.LIMIT', 5).start()}\"\n",
+        "import helpers\n\ndef get():\n    return helpers.patch\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
+/// #18112: an import elsewhere in the module does not make the module's own
+/// `patch` a writer.
+#[test]
+fn a_module_own_patch_beside_imports_is_not_a_dynamic_write() {
+    for source in [
+        // python-semver's `version.py`, shortened.
+        "import re\nfrom functools import wraps\nfrom typing import Dict, SupportsInt\n\nclass Version:\n    NAMES = tuple([\"major\", \"patch\"])\n    _REGEX = re.compile(r\"(?P<patch>[0-9]+)\")\n\n    def __init__(self, major: SupportsInt, patch: SupportsInt = 0):\n        parts = {\"major\": int(major), \"patch\": int(patch)}\n        self._patch = parts[\"patch\"]\n\n    @property\n    def patch(self) -> int:\n        return self._patch\n\n    @patch.setter\n    def patch(self, value):\n        raise AttributeError(\"attribute 'patch' is readonly\")\n\n    def next_version(self, part):\n        version = self\n        if part == \"patch\" or version.patch == 0:\n            return version\n        return getattr(version, \"bump_\" + part)()\n\n    def __str__(self):\n        return f\"{self.patch}\"\n",
+        // A test module's fake client.
+        "import pytest\nfrom src.subject import parse\n\nclass FakeClient:\n    def patch(self, path):\n        self.path = path\n\ndef test_parse():\n    client = FakeClient()\n    client.patch(\"/x\")\n    assert parse(\"1\") == 2\n",
+        // Comparing or adding the attribute of an imported class's value
+        // neither calls nor stores it.
+        "from semver import Version\n\ndef test_patch():\n    version = Version.parse(\"1.2.3\")\n    assert version.patch == 3\n    assert 4 == version.patch + 1\n",
+    ] {
+        assert!(!super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
 /// #17645: a `**` unpacking of an object's attributes copies them into a new
 /// mapping; it writes no name, so the module stays enumerable.
 #[test]

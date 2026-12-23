@@ -42,6 +42,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod imported_patch;
+
 /// A module-scope name bound once to a scalar literal and never rebound.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PythonModuleConstant {
@@ -1680,7 +1682,8 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             Err(_) => return writes_namespace_in_text(source),
         }
     }
-    let patch_reachable = patch_writer_reachable(&tokens);
+    let patch_reachable =
+        patch_writer_reachable(&tokens) || imported_patch::patch_read_from_import(&tokens, source);
     // 0: nothing pending, 1: just read `sys`, 2: just read `sys.`.
     let mut after_sys = 0;
     // An `import` statement binds a name; it writes nothing (#11102).
@@ -1764,6 +1767,7 @@ fn writes_namespace_dynamically(source: &str) -> bool {
 /// Whether `patch` can be `unittest.mock.patch` (or a `mock` / pytest-mock
 /// patcher) in this module (#18112): an import binds the name `patch`, a star
 /// import may, or the module names `mock`, `mocker` or a dynamic importer.
+/// [`imported_patch`] adds the `patch` read off a name an import binds.
 /// Otherwise `patch` is only a module-local name (a parameter, `def`,
 /// attribute or dict key such as `version.patch`) and writes nothing.
 ///
