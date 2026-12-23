@@ -352,7 +352,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    non-discriminating patterns; this reading applies only when the raised
    class is `BaseException` itself or another builtin exception other than
    `KeyError` that neither the owner module nor the owner's own scope binds,
-   so `str()` of the exception is its one message argument, and only when no
+   or a class the owner module binds exactly once, at top level, with no
+   decorator or keyword, one base and a body of only `pass`, `...` or a
+   docstring, whose base is such a builtin or another such class
+   (`class ParseError(ValueError): pass`, #17973), in a module that assigns
+   no dunder attribute, so `str()` of the exception is its one message argument, and only when no
    `try` or `with` block of the owner encloses the changed raise, which could
    re-raise its message wrapped in text the pattern matches, and the raise is
    not inside a nested `def` or `class` of the owner, which such a block could
