@@ -333,6 +333,12 @@ fn finding_projection_retains_static_limit_kind_with_stop_reasons() {
 }
 
 #[test]
+fn diff_scoped_finding_matches_repo_seam_subject_set_vocabulary() {
+    let summary = finding(None, Vec::new(), &[]).test_evidence_summary();
+    assert_eq!(summary.input_subject_set, "diff_only_subject_set");
+}
+
+#[test]
 fn repo_scoped_finding_does_not_claim_workspace_complete_input() {
     let mut finding = finding(None, Vec::new(), &[]);
     finding.analysis_scope = AnalysisScope::Repo;

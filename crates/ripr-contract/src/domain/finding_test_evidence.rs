@@ -132,7 +132,7 @@ fn finding_anchor(finding: &Finding) -> TestEvidenceSummaryAnchor {
         owner,
         limitations,
         input_subject_set: match finding.analysis_scope {
-            AnalysisScope::Diff => "diff_only".to_string(),
+            AnalysisScope::Diff => "diff_only_subject_set".to_string(),
             // Repo-mode findings do not carry discovery completeness; do not
             // infer `workspace_complete` from the analysis mode alone.
             AnalysisScope::Repo => String::new(),
