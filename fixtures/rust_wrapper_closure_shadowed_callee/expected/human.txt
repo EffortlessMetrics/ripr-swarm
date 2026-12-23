@@ -28,10 +28,12 @@ Start here:
   Changed behavior: 10 <= qty
   Missing check: No detected boundary input for the changed predicate
   Next step: Tests through the public API cannot close this static-analysis limitation: ripr cannot
-    trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path (private
-    helper `is_bulk` behind public entry point `order_discount`; candidate path only). Inspect the
-    named path and existing assertions through the public API; add a test only for an independently
-    confirmed gap. This limitation does not establish a missing test
+    trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path; helper
+    chain from the owner stops at `is_bulk`: call site for `is_bulk` in `order_discount` is not
+    statically splittable (private helper `is_bulk` behind public entry point `order_discount`;
+    candidate path only). Inspect the named path and existing assertions through the public API; add
+    a test only for an independently confirmed gap. This limitation does not establish a missing
+    test
   Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
     - reach no: No static test path found for the changed owner
     - infection unknown: No statically reachable test path was found, so activation/infection cannot be estimated

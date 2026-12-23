@@ -102,12 +102,10 @@ fn word_starts<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> 
 /// The two whitespace-separated words that end `text`, or empty strings.
 fn previous_words(text: &str) -> (&str, &str) {
     let trailing = |text: &str| {
-        let start = text
-            .char_indices()
+        text.char_indices()
             .rev()
             .find(|(_, c)| !is_word(*c))
-            .map_or(0, |(at, c)| at + c.len_utf8());
-        start
+            .map_or(0, |(at, c)| at + c.len_utf8())
     };
     let text = text.trim_end();
     let last = trailing(text);
