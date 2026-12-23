@@ -10,8 +10,14 @@ tests = [
   "crates/ripr/tests/tail_witness_cfg_twin.rs::ok_tail_cfg_twin_is_not_credited",
   "crates/ripr/tests/tail_witness_cfg_twin.rs::early_return_plain_control_keeps_credit",
   "crates/ripr/tests/tail_witness_cfg_twin.rs::early_return_cfg_twin_is_not_credited",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::path_tail_cfg_twin_is_not_credited",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::result_map_tail_cfg_twin_is_not_credited",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::computed_tail_plain_control_keeps_credit",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::computed_tail_cfg_twin_is_not_credited",
+  "crates/ripr/tests/tail_witness_cfg_twin.rs::computed_tail_without_a_same_path_twin_keeps_credit",
 ]
 code = [
   "crates/ripr/src/analysis/classify/propagation_witness.rs",
   "crates/ripr/src/analysis/classifier.rs",
+  "crates/ripr/src/analysis/diff/base_owner.rs",
 ]

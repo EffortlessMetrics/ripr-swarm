@@ -699,10 +699,11 @@ pub(in crate::analysis) fn changes_constant_owner_tail(
 
 /// #15198: whether `probe` changes a sibling whole-body direct-return tail
 /// ([`format_tail_witness`], [`concat_tail_witness`], [`result_map_witness`],
-/// [`early_return_literal_witness`], or a generic whole-body tail such as
-/// `Ok(2)` that [`current_path_witness_with_operators`] may complete). The
-/// classifier asks the shared `owner_may_be_swapped` decision for these probes
-/// the same way it does for a constant tail (#15104).
+/// [`early_return_literal_witness`], or a fixed-value whole-body tail such as
+/// `Ok(2)` or `u32::MAX` that [`current_path_witness_with_operators`] may
+/// complete). The classifier asks the shared `owner_may_be_swapped` decision
+/// for these probes the same way it does for a constant tail (#15104). A tail
+/// that computes its value is [`changes_computed_whole_body_tail`]'s.
 pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
@@ -724,7 +725,54 @@ pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
         return true;
     }
     early_return_exit(probe, owner, index).is_some()
-        || whole_body_tail_line(owner, &identity).is_some()
+        || (whole_body_tail_line(owner, &identity).is_some() && fixed_value_tail(owner))
+}
+
+/// #15198: whether `probe` changes a whole-body tail that computes its value
+/// (`x + 7`, `x.map(double)`). A `cfg` gate alone says less about it than
+/// about a fixed value: other rules already read a gated owner of this shape,
+/// and with a stronger reason. The classifier withholds it only when the
+/// owner's file really holds a same-path twin a test may run instead.
+pub(in crate::analysis) fn changes_computed_whole_body_tail(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+) -> bool {
+    probe.family == ProbeFamily::ReturnValue
+        && probe.owner.as_ref() == Some(&owner.id)
+        && whole_body_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
+        && !fixed_value_tail(owner)
+}
+
+/// Whether the owner's tail reads no parameter or local and runs nothing:
+/// literals, qualified or upper-case paths, and `Ok`/`Err`/`Some` around them.
+fn fixed_value_tail(owner: &crate::analysis::facts::FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let tail = crate::analysis::syntax::parse_clean_source_file(&owner.body)
+        .and_then(|parse| parse.tree().syntax().children().find_map(ast::Fn::cast))
+        .and_then(|function| function.body()?.stmt_list()?.tail_expr());
+    let Some(tail) = tail else {
+        return false;
+    };
+    tail.syntax()
+        .descendants()
+        .filter_map(ast::Expr::cast)
+        .all(|expression| match expression {
+            ast::Expr::Literal(_)
+            | ast::Expr::ArrayExpr(_)
+            | ast::Expr::TupleExpr(_)
+            | ast::Expr::ParenExpr(_)
+            | ast::Expr::PrefixExpr(_)
+            | ast::Expr::RefExpr(_)
+            | ast::Expr::BinExpr(_) => true,
+            ast::Expr::PathExpr(path) => {
+                let text = path.syntax().text().to_string();
+                text.contains("::") || text.starts_with(|first: char| first.is_ascii_uppercase())
+            }
+            ast::Expr::CallExpr(call) => call.expr().is_some_and(|callee| {
+                ["Ok", "Err", "Some"].contains(&callee.syntax().text().to_string().as_str())
+            }),
+            _ => false,
+        })
 }
 
 /// The payload and limitation name of the changed early `return` that

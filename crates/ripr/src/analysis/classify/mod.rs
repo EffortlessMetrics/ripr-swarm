@@ -267,7 +267,8 @@ pub(in crate::analysis) use propagation_witness::{
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };
 pub(in crate::analysis) use propagation_witness::{
-    changes_constant_owner_tail, changes_sibling_direct_return_tail_probe,
+    changes_computed_whole_body_tail, changes_constant_owner_tail,
+    changes_sibling_direct_return_tail_probe,
     constant_tail_change_witness, constant_tail_witness, early_return_literal_witness,
     fallible_literal_witness, format_tail_witness, result_map_witness,
 };

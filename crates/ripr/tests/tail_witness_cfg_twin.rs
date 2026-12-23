@@ -296,3 +296,35 @@ fn result_map_tail_cfg_twin_is_not_credited() -> Result<(), String> {
     let production = "#[cfg(not(test))]\npub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(double)\n}\n\n#[cfg(test)]\npub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(double)\n}\n\nfn double(v: u32) -> u32 {\n    v * 2\n}\n\nfn triple(v: u32) -> u32 {\n    v * 3\n}";
     assert_not_credited(production, MAP_TESTS, 3, "map", "triple", "double")
 }
+
+const COMPUTED_TESTS: &str = "
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pins_computed_tail() {
+        assert_eq!(ready(3), 5);
+    }
+}
+";
+
+#[test]
+fn computed_tail_plain_control_keeps_credit() -> Result<(), String> {
+    let production = "pub fn ready(x: u32) -> u32 {\n    x + 2\n}";
+    assert_credited(production, COMPUTED_TESTS, 2, "x + 2", "x + 1", "x + 2")
+}
+
+#[test]
+fn computed_tail_cfg_twin_is_not_credited() -> Result<(), String> {
+    let production = "#[cfg(not(test))]\npub fn ready(x: u32) -> u32 {\n    x + 2\n}\n\n#[cfg(test)]\npub fn ready(x: u32) -> u32 {\n    x + 2\n}";
+    assert_not_credited(production, COMPUTED_TESTS, 3, "x + 2", "x + 1", "x + 2")
+}
+
+/// A gated owner with no twin in its file: nothing can run in its place, so
+/// the gate alone does not withdraw a computed tail's reading. A same-named
+/// function on another path is not a twin either.
+#[test]
+fn computed_tail_without_a_same_path_twin_keeps_credit() -> Result<(), String> {
+    let production = "#[cfg(unix)]\npub fn ready(x: u32) -> u32 {\n    x + 2\n}\n\npub mod other {\n    pub fn ready(x: u32) -> u32 {\n        x + 9\n    }\n}";
+    assert_credited(production, COMPUTED_TESTS, 3, "x + 2", "x + 1", "x + 2")
+}
