@@ -80,7 +80,8 @@ pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
 };
 pub(crate) use generated_owner_macros::{
-    ExpandedOwnerMacro, expand_owner_macro_at, expand_owner_macro_with_invocation,
+    ExpandedOwnerMacro, changed_owner_tail, expand_owner_macro_at,
+    expand_owner_macro_with_invocation, generated_owner_invocation_start,
 };
 pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{

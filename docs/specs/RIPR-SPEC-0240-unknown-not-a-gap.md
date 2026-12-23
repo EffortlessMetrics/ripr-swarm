@@ -915,8 +915,11 @@ under `rust_indirect_owner_call_unresolved`:
   related test's assertion cannot be paired with the changed value. When both
   the new invocation and the old one (the probe's `before` text read against
   the same definition) fit the bounded expansion below, ripr reads the
-  function the macro defines and the advice says so; the finding stays
-  withheld under the same limit (#9478).
+  function the macro defines. A one-line edit of that invocation is then
+  classified through the generated function (RIPR-SPEC-0197, "Generated
+  owners"), and an assertion that pins its return credits it before this
+  limit is consulted. Every other case stays withheld under the same limit,
+  and the advice says ripr read the generated function (#9478).
 - **executor-wrapped call**: the owner is an `async fn`, and a related
   `direct_owner_call` test passes the owner call as the only argument of
   `block_on(..)`, written as a path (`futures::executor::block_on`) or as a
@@ -958,16 +961,18 @@ the invocation line. The fact is never registered in the index: probe
 ownership, call identity, item nesting and rival-definition readers keep
 seeing no function at the invocation, which is the fail-closed reading. Only a
 caller that asks for the generated owner of one changed line gets it, with its
-macro name.
+macro name. The one such caller that can credit is the generated-owner
+classification in RIPR-SPEC-0197.
 
 These forms are limited, not credited: crediting an unresolved iterator path,
 an executor's return evaluated without a verified poll loop, or a macro-generated
-owner still needs evidence ripr does not have, and a wrong credit is worse than
-an honest unknown. Both `credited` and `limited` satisfy the corpus rows
-`shape-hostile-owner-through-fn-pointer`,
-`shape-async-fn-block-on` and `shape-hostile-macro-defined-owner`; bounded
-`.map(owner)` with a resolved path and literal expectation satisfies
-`shape-hostile-owner-as-path-value` as `credited`.
+owner outside the bounded expansion still needs evidence ripr does not have,
+and a wrong credit is worse than an honest unknown. Both `credited` and
+`limited` satisfy the corpus rows `shape-hostile-owner-through-fn-pointer` and
+`shape-async-fn-block-on`; bounded `.map(owner)` with a resolved path and
+literal expectation satisfies `shape-hostile-owner-as-path-value` as
+`credited`, and the pinned generated owner satisfies
+`shape-hostile-macro-defined-owner` as `credited`.
 
 Two reading defects behind a neighbouring row are fixed instead of limited:
 
