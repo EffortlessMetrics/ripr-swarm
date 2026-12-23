@@ -1046,3 +1046,33 @@ fn given_explicit_class_construction_when_module_helper_changes_then_weakly_expo
     assert!(finding.static_limit_kind.is_none(), "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn given_a_method_that_calls_the_helper_in_a_nested_scope_when_it_changes_then_the_relation_stays()
+-> Result<(), String> {
+    // The own-scope reading supports only the dunder limit. A test that names
+    // the class keeps its relation to a helper the method calls inside a
+    // `lambda` beside another own-scope call.
+    let source = "def max_days(year, month):
+    if month in (1, 3, 5, 7, 8, 10, 12):
+        return 31
+    return 30
+
+def total(values):
+    return sum(values)
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def __add__(self, other):
+        return total(map(lambda month: max_days(other, month), [self.months]))
+";
+    let tests =
+        "from src.dur import Duration\n\n\ndef test_add():\n    assert Duration(1) + 2000 == 31\n";
+    let finding = issue_19921_finding(source, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(!finding.related_tests.is_empty(), "{finding:?}");
+    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    Ok(())
+}

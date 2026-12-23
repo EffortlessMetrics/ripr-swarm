@@ -843,7 +843,7 @@ fn receiver_attribute_caller_chain<'o>(
             chain.rebound_unfollowed = true;
             continue;
         }
-        let above = module_function_caller_chain(caller, owners);
+        let above = module_function_caller_chain(caller, owners, CallScope::Textual);
         chain.cut |= above.cut;
         chain.rebound_unfollowed |= above.rebound_unfollowed;
         for (further, crossed, via) in above.callers {
@@ -910,7 +910,12 @@ fn class_or_module_helper_candidates<'a>(
         } else if !helper_owner_is_unique_top_level_function(owner, owners) {
             return Vec::new();
         } else {
-            let callers = module_function_callers_with_dunder_entries(owner, owners, by_class);
+            let callers = module_function_callers_with_dunder_entries(
+                owner,
+                owners,
+                by_class,
+                CallScope::Textual,
+            );
             (callers, true)
         };
     let import_time_callers = if dunder_module_helper {
@@ -998,11 +1003,25 @@ fn sort_candidates(found: &mut [HelperOwnerCallCandidate<'_>]) {
 /// inside a nested definition it never invokes is not called by it, for
 /// these relations as for the route relation; a test that calls the handler
 /// itself keeps its relation where the handler does call the helper.
-pub(super) fn module_function_callers<'o>(
+fn module_function_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
+    scope: CallScope,
 ) -> Vec<HelperCaller<'o>> {
-    module_function_caller_chain(owner, owners).callers
+    module_function_caller_chain(owner, owners, scope).callers
+}
+
+/// Which calls of a caller's body the walk follows in the caller's own file.
+/// A routed handler is read by its own scope under either.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallScope {
+    /// Every bare call in the caller's text, nested scopes included: the
+    /// over-approximation the test relations read.
+    Textual,
+    /// Only the calls the caller's own scope makes. A limit that names the
+    /// caller as the route to the owner reads these, so a call inside a nested
+    /// `def` that never runs does not support it (#19921).
+    Own,
 }
 
 /// [`module_function_callers`], then each direct caller's same-class dunder
@@ -1012,11 +1031,12 @@ pub(super) fn module_function_callers_with_dunder_entries<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
     by_class: Option<&DunderOwnerIndex>,
+    scope: CallScope,
 ) -> Vec<HelperCaller<'o>> {
     if !helper_owner_is_unique_top_level_function(owner, owners) {
         return Vec::new();
     }
-    let mut callers = module_function_callers(owner, owners);
+    let mut callers = module_function_callers(owner, owners, scope);
     let mut dunders: Vec<HelperCaller<'_>> = Vec::new();
     for (caller, crossed, via) in &callers {
         for dunder in dunder_entry_callers(caller, owners, by_class).unwrap_or_default() {
@@ -1064,7 +1084,7 @@ struct CallerChain<'o> {
 /// is not shown to have no test path.
 pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
     (helper_owner_is_unique_top_level_function(owner, owners)
-        && module_function_caller_chain(owner, owners).cut)
+        && module_function_caller_chain(owner, owners, CallScope::Textual).cut)
         || {
             let chain = receiver_attribute_caller_chain(owner, owners);
             chain.cut || chain.method_caller.is_some()
@@ -1092,13 +1112,14 @@ pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[Pytho
         let chain = receiver_attribute_caller_chain(owner, owners);
         return chain.cut || chain.rebound_unfollowed;
     }
-    let chain = module_function_caller_chain(owner, owners);
+    let chain = module_function_caller_chain(owner, owners, CallScope::Textual);
     chain.cut || chain.rebound_unfollowed
 }
 
 fn module_function_caller_chain<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
+    scope: CallScope,
 ) -> CallerChain<'o> {
     let cross_module_entries: Vec<&PythonOwner> = {
         let entries = cross_module_callers(owner, owners);
@@ -1184,6 +1205,7 @@ fn module_function_caller_chain<'o>(
                                     .filter_map(|position| owners.get(*position))
                                     .find(|bound| top_level_function(bound) && bound.name == *name),
                                 name,
+                                scope,
                             ))
                             || calls_through_local_alias(caller, name))
                 })
@@ -1293,22 +1315,17 @@ fn calls_through_local_alias(caller: &PythonOwner, name: &str) -> bool {
 /// Whether `caller` may be followed through the bare call of `name` that its
 /// textual list shows. A routed handler is followed only when its own scope
 /// makes that call, and awaits it where the callee is a coroutine function, a
-/// reading that can only withhold. Any other owner keeps the textual list,
-/// which over-approximates: a call that owner makes only in a nested scope is
-/// followed still.
-fn calls_in_own_scope(caller: &PythonOwner, callee: Option<&PythonOwner>, name: &str) -> bool {
-    if !caller.route_paths.is_empty()
-        || !caller.class_path.is_empty()
-        || !caller.route_scope_callees.is_empty()
-        || !caller.route_scope_awaited_callees.is_empty()
-    {
-        return calls_in_own_scope_awaited(caller, callee, name);
-    }
-    caller
-        .module_callees
-        .iter()
-        .any(|callee_name| callee_name == name)
-        || calls_through_local_alias(caller, name)
+/// reading that can only withhold. Under [`CallScope::Textual`] any other
+/// owner keeps the textual list, which over-approximates: a call that owner
+/// makes only in a nested scope is followed still.
+fn calls_in_own_scope(
+    caller: &PythonOwner,
+    callee: Option<&PythonOwner>,
+    name: &str,
+    scope: CallScope,
+) -> bool {
+    (scope == CallScope::Textual && caller.route_paths.is_empty())
+        || calls_in_own_scope_awaited(caller, callee, name)
 }
 
 /// Whether a bare `name(` inside `caller` cannot name the module-level function

@@ -15,14 +15,14 @@ use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
 use super::literal_patch::{literal_patch_calls, without_calls};
 use super::related_tests::{
-    HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
+    CallScope, HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
     MAX_HELPER_CALLERS, PythonRelatedCandidate, PythonRelationKind, body_calls_owner,
     body_exercises_dunder_protocol, dunder_method_class, dunder_owner_index,
     enclosing_function_shadows_bare_name, helper_owner_is_unique_top_level_function,
     import_source_module_matches_owner, is_python_identifier_char,
     line_prefix_looks_like_comment_or_string, module_function_callers_with_dunder_entries,
-    module_helper_dunder_test_gate, related_test_candidates, related_test_relation,
-    test_imports_owner_module, test_may_reach_owner_class, test_references_owner_class,
+    module_helper_dunder_test_gate, related_test_relation, test_imports_owner_module,
+    test_may_reach_owner_class, test_references_owner_class,
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
@@ -620,7 +620,7 @@ pub(super) fn module_helper_dunder_caller_dispatch_limit(
     }
     let by_class = dunder_owner_index(owners);
     let mut dunders: Vec<(usize, &PythonOwner, &str)> =
-        module_function_callers_with_dunder_entries(owner, owners, Some(&by_class))
+        module_function_callers_with_dunder_entries(owner, owners, Some(&by_class), CallScope::Own)
             .into_iter()
             .filter_map(|(caller, _, via)| {
                 dunder_method_class(caller).map(|class| (via.len(), caller, class))
