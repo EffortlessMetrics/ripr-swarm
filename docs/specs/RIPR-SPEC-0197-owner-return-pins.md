@@ -547,7 +547,13 @@ wrong credits.
    it on one branch only, or receives a quiet helper keeps the credit, and every
    same-named definition must agree on the position (#19988). An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
-   on the call or a name bound to it) is no boundary observation. A table cell
+   on the call or a name bound to it) is no boundary observation. A
+   subtraction whose two operands hold the same owner-derived value
+   (`a - a`, `a.wrapping_sub(a)`, `a.saturating_sub(a)`, or two names
+   bound to the same owner call, on the call or a name bound to it) discards it likewise: the
+   difference is zero on both versions. Two names bound to different
+   owner calls, or a name minus a literal, keep the observation, and a
+   float spelling keeps it too (`NaN - NaN` is not zero) (#19988). A table cell
    reads like a plain literal: a cell both versions return alike (`[(0, 0)]`
    for `qty * 2` changed to `qty * 3`) credits nothing, and a test whose every
    owner call passes an unresolved cast (`over(-1i64 as u32)`) has no resolved
