@@ -617,7 +617,11 @@ wrong credits.
    expected name (`assert_eq!((0u32, owner(q)), e)`), which pins that
    element. A tuple whose owner element is folded or whose other
    elements are not literals, and an expected name bound from
-   non-constant rows, keep the refusal.
+   non-constant rows, keep the refusal. Every reading that holds the bare pin
+   back (the same value on both versions, another branch's return, a
+   contradicted literal) reads the tuple comparison as that one pair, so
+   `assert_eq!((0u32, dbl(2)), (0u32, 4))` earns nothing that
+   `assert_eq!(dbl(2), 4)` does not.
    A function of the test's own file whose body names the owner, directly or
    through another such function, computes its value from the owner: an
    expected operand that calls it, or names a `let` or constant whose
