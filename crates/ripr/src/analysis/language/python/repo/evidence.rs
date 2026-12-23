@@ -1057,10 +1057,7 @@ fn build_behavior_item(
     .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, candidates))
     .or_else(|| {
         super::super::static_limits::module_helper_dunder_caller_dispatch_limit(
-            owner,
-            ctx.owners,
-            all_tests,
-            candidates,
+            owner, ctx.owners, all_tests, candidates,
         )
     })
     .map(|limit| limit.kind);
