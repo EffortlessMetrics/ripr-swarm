@@ -74,3 +74,26 @@ fn unpaired_delimiters_keep_every_later_type() {
         ["Buffer"]
     );
 }
+
+#[test]
+fn an_unclosed_group_keeps_every_type() {
+    // The mismatch comes after the impl: its type is counted after all.
+    assert_eq!(
+        declared_type_names("impl Shape {\n    type Buffer = u8;\n}\nfn broken() { (\n"),
+        ["Buffer"]
+    );
+    assert_eq!(
+        declared_type_names("impl Shape {\n    type Buffer = u8;\n}\nfn broken() { ) }\n"),
+        ["Buffer"]
+    );
+}
+
+#[test]
+fn a_block_inside_an_impl_or_trait_header_is_not_the_body() {
+    assert_eq!(
+        declared_type_names(
+            "struct W<const N: usize>;\nimpl W<{ type Buffer = u8; 3 }> {}\ntrait Q<const N: usize = { type Other = u8; 1 }> {}\nimpl Shape where W<{ type Third = u8; 2 }>: Sized {}\n"
+        ),
+        ["W", "Buffer", "Other", "Third"]
+    );
+}

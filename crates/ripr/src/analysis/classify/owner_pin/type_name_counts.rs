@@ -11,8 +11,10 @@
 //! where impls are often spelled. It only sets a `type` aside when the
 //! innermost group around it is the body of an `impl` or `trait`, and no
 //! enclosing group is a macro call other than a `macro_rules!` definition.
-//! Anything else, and any file whose delimiters do not pair up, keeps the
-//! count (an ambiguous name withholds credit; a missed one could give it).
+//! A brace block inside the header itself (a const generic argument or
+//! default, `impl W<{ .. }>`) is not the body. Anything else, and any file
+//! whose delimiters do not pair up anywhere, keeps the count (an ambiguous
+//! name withholds credit; a missed one could give it).
 
 const ITEM_KEYWORDS: [&str; 4] = ["struct", "enum", "union", "type"];
 
@@ -36,6 +38,9 @@ struct Group {
 pub(super) fn declared_type_names(masked: &str) -> Vec<&str> {
     let bytes = masked.as_bytes();
     let mut names = Vec::new();
+    // Associated types set aside; counted after all when the file's
+    // delimiters turn out not to pair up.
+    let mut set_aside = Vec::new();
     let mut stack: Vec<Group> = Vec::new();
     let mut file_boundary = 0usize;
     // Delimiters that do not pair up: stop trusting the nesting.
@@ -94,14 +99,21 @@ pub(super) fn declared_type_names(masked: &str) -> Vec<&str> {
                         && stack
                             .last()
                             .is_some_and(|top| top.associated_items && !top.opaque_macro);
-                    if !associated && let Some(name) = declared_name(masked, end) {
-                        names.push(name);
+                    if let Some(name) = declared_name(masked, end) {
+                        if associated {
+                            set_aside.push(name);
+                        } else {
+                            names.push(name);
+                        }
                     }
                 }
                 offset = end;
             }
             _ => offset += 1,
         }
+    }
+    if unbalanced || !stack.is_empty() {
+        names.append(&mut set_aside);
     }
     names
 }
@@ -129,6 +141,22 @@ fn declared_name(masked: &str, after_keyword: usize) -> Option<&str> {
 /// `unsafe` / `default` / `auto` qualifiers, its first word is that keyword.
 /// A macro arm (`(..) => {`) starts with a matcher, so it never qualifies.
 fn heads_associated_items(header: &str) -> bool {
+    // The body's `{` follows the end of a type, a path or a where clause. A
+    // `{` after `<`, `,`, `=`, an operator or `const` opens a block inside
+    // the header (`impl W<{ type Buffer = u8; 3 }> {}`), whose items are
+    // ordinary ones.
+    let tail = header.trim_end();
+    let ends_a_type = tail
+        .bytes()
+        .next_back()
+        .is_some_and(|byte| is_ident_byte(byte) || matches!(byte, b'>' | b')' | b']'));
+    let last_word_start = tail
+        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .map_or(0, |index| index + 1);
+    let last_word = tail.get(last_word_start..).unwrap_or("");
+    if !ends_a_type || matches!(last_word, "const" | "unsafe" | "async" | "impl" | "trait") {
+        return false;
+    }
     let mut rest = header.trim_start();
     loop {
         if let Some(after) = rest.strip_prefix('#') {
