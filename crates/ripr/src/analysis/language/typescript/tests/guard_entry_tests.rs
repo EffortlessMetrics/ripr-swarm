@@ -1618,6 +1618,48 @@ fn the_recursion_check_reads_the_committed_owner() -> Result<(), String> {
 /// Fuzz finding: a CRLF checkout of the same files must read like the LF
 /// one. The unentered-guard witness refuses `\r` text, so before sources were
 /// folded to LF a skipped guard kept the ladder's `exposed`.
+/// #20152 case 4: a label before `if` does not hide the guard. Every call
+/// passes a falsy `vip`, so the changed return never runs; a truthy call
+/// keeps `exposed`.
+#[test]
+fn a_labeled_guard_no_test_input_enters_withdraws_exposed() -> Result<(), String> {
+    let source = "export function tier(p: number, vip: boolean): string {\n  out: if (vip) {\n    return \"VIP\";\n  }\n  return \"base\" + p;\n}\n";
+    let run = |label: &str, calls: &str| {
+        let test = format!(
+            "import {{ tier }} from \"../src/price\";\nimport {{ it, expect }} from \"vitest\";\nit(\"tier\", () => {{\n{calls}}});\n"
+        );
+        finding_at(
+            label,
+            source,
+            3,
+            "    return \"vip\";",
+            "    return \"VIP\";",
+            &test,
+        )
+    };
+    let skipped = run(
+        "labeled-guard-skipped",
+        "  expect(tier(5, false)).toBe(\"base5\");\n  expect(tier(6, false)).toBe(\"base6\");\n",
+    )?;
+    assert_eq!(
+        skipped.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        skipped.missing
+    );
+    let entered = run(
+        "labeled-guard-entered",
+        "  expect(tier(5, false)).toBe(\"base5\");\n  expect(tier(6, true)).toBe(\"VIP\");\n",
+    )?;
+    assert_eq!(
+        entered.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        entered.missing
+    );
+    Ok(())
+}
+
 #[test]
 fn crlf_sources_read_the_unentered_guard_like_lf() -> Result<(), String> {
     let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";

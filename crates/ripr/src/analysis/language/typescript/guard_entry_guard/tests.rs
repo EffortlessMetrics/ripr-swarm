@@ -1040,6 +1040,22 @@ fn only_object_keys_in_value_position_are_blanked() {
 }
 
 #[test]
+fn a_labeled_if_head_reads_its_condition() {
+    // #20152 case 4: `out: if (vip) { return "vip"; }` guards its arm like
+    // the unlabeled `if`.
+    let source = "export function tier(p: number, vip: boolean): string {\n  out: if (vip) {\n    return \"vip\";\n  }\n  return \"base\" + p;\n}\n";
+    let conditions = enclosing_conditions(source, 1, 3, "    return \"vip\";")
+        .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>());
+    assert_eq!(conditions, Some(vec!["vip".to_string()]));
+    // A label on a plain block names no guard.
+    let blocked = "export function tier(p: number, vip: boolean): string {\n  out: {\n    return \"vip\";\n  }\n}\n";
+    assert_eq!(
+        enclosing_conditions(blocked, 1, 3, "    return \"vip\";"),
+        None
+    );
+}
+
+#[test]
 fn only_a_plain_member_read_off_a_parameter_is_blanked() {
     for (text, references) in [
         ("return item.price;", 0),
