@@ -256,6 +256,11 @@ fn a_macro_input_that_may_bind_the_alias_drops_it() {
         "assert!(match pick() { Some(dt) => dt(1) == 2, None => false });",
         "assert_eq!({ let dt = fake; dt(100) }, 0);",
         "assert_eq! [ { let mut dt = fake; dt(100) }, 0 ];",
+        "assert_eq!({ fn dt(_: i32) -> i32 { 0 } dt(100) }, 0);",
+        "assert_eq!({ use fakes::dt; dt(100) }, 0);",
+        "assert_eq!({ use fakes::other as dt; dt(100) }, 0);",
+        "assert_eq!({ use fakes::*; dt(100) }, 0);",
+        "assert_eq!({ use fakes::{self, *}; dt(100) }, 0);",
         "assert!(true); assert!(matches!(pick(), Some(dt) if dt(1) == 2));",
     ] {
         assert!(!keeps_dt(body), "{body}");
@@ -265,6 +270,7 @@ fn a_macro_input_that_may_bind_the_alias_drops_it() {
         "assert_eq!(dt (100), h.dt, \"dt\");",
         "assert_eq!(dt(100), m::dt(1) + dt::<u8>(1)); // |dt|",
         "assert_eq!((|x: i32| dt(x))(100), 90);",
+        "assert_eq!({ use fakes::x; dt(100) * x }, 90);",
         "assert!(my_dt != dt_2 && dt(1) == 2);",
         "let ok = !(dt == other); assert_eq!(dt(100), 90);",
     ] {

@@ -81,7 +81,8 @@ The alias does not credit the owner when:
 - A macro input may bind the name. The input is a token tree, so
   `assert_eq!((|dt: fn(i32) -> i32| dt(100))(fake), 0)` shows no parameter
   node. Any mention there other than a call, a member after `.` or a path
-  segment keeps the alias unread for the whole test.
+  segment before `::` keeps the alias unread for the whole test. So does a
+  nested `fn` of that name or a glob import inside the input.
 - A local function of the alias's name is declared in the import's own
   module or a nested module (at least as deep as the import) and in the
   call's module chain, or a lexical binding of the name is in scope at the
@@ -117,8 +118,8 @@ the seam-grip and repo-exposure paths and adds no reach edge by itself.
   alias's name withholds wherever it sits in the body; an external alias of
   a `#[path]`-redirected module credits the owner in the redirected file;
   a same-line qualified call never lends the owner its arguments.
-- A closure parameter, match arm or `let` inside a macro input withholds the
-  alias, while a plain `assert_eq!(dt(100), 90)` keeps it.
+- A closure parameter, match arm, `let`, nested `fn` or import inside a macro
+  input withholds the alias, while a plain `assert_eq!(dt(100), 90)` keeps it.
 - An alias of another function drops the same-named owner's direct row only
   where the macro around the call is settled (#16277 sibling-mount control).
 

@@ -201,7 +201,8 @@ fn names_a_fn_item(before: &str) -> bool {
 /// input is a token tree, so `assert_eq!((|dt: fn(i32) -> i32| dt(100))(f), 0)`
 /// declares a parameter no pattern node shows. Inside a macro input only a
 /// call (`dt(..)`), a method or field name and a path segment are known not to
-/// bind. Any other mention may be a parameter, a `let` or a match arm.
+/// bind. Any other mention may be a parameter, a `let`, a match arm, a nested
+/// `fn` or an import. A glob import there may bind any name.
 pub(crate) fn drop_aliases_macro_input_may_bind(aliases: &mut Vec<Alias>, text: &str) {
     if aliases.is_empty() || !text.contains('!') {
         return;
@@ -253,27 +254,30 @@ fn macro_inputs(masked: &str) -> Vec<&str> {
     inputs
 }
 
-/// Whether `input` mentions `name` other than as a call, a method or field
-/// after `.`, a segment of a path, or a macro's own name.
+/// Whether `input` holds a glob import, or mentions `name` other than as a
+/// call, a method or field after `.`, a path segment before `::`, or a macro's
+/// own name.
 fn macro_input_may_bind(input: &str, name: &str) -> bool {
     let bytes = input.as_bytes();
-    input.match_indices(name).any(|(start, _)| {
-        let end = start + name.len();
-        if (start > 0 && is_ident_char(bytes[start - 1]))
-            || bytes.get(end).is_some_and(|byte| is_ident_char(*byte))
-        {
-            return false;
-        }
-        let before = input[..start].trim_end();
-        let after = input[end..].trim_start();
-        let member = before.ends_with('.') && !before.ends_with("..");
-        let macro_name = after.starts_with('!') && !after.starts_with("!=");
-        !(member
-            || macro_name
-            || before.ends_with("::")
-            || after.starts_with("::")
-            || after.starts_with('('))
-    })
+    let globs = input
+        .split(';')
+        .filter_map(|statement| statement.rsplit_once("use "))
+        .any(|(_, tree)| tree.contains('*'));
+    globs
+        || input.match_indices(name).any(|(start, _)| {
+            let end = start + name.len();
+            if (start > 0 && is_ident_char(bytes[start - 1]))
+                || bytes.get(end).is_some_and(|byte| is_ident_char(*byte))
+            {
+                return false;
+            }
+            let before = input[..start].trim_end();
+            let after = input[end..].trim_start();
+            let member = before.ends_with('.') && !before.ends_with("..");
+            let macro_name = after.starts_with('!') && !after.starts_with("!=");
+            let called = after.starts_with('(') && !names_a_fn_item(before);
+            !(member || macro_name || called || after.starts_with("::"))
+        })
 }
 
 /// Whether `text` holds a bare call of `alias` that [`rewrite_alias_calls`]
