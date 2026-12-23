@@ -199,7 +199,7 @@ fn missing_boundary_discriminator_is_retained() -> Result<(), String> {
         .collect::<Vec<_>>();
     assert!(
         !produced.is_empty(),
-        "the producer must report the untested boundary"
+        "the producer must report the unexercised boundary"
     );
     let summary = evidence.test_evidence_summary(&seam, SubjectSet::WorkspaceComplete);
     assert_eq!(summary.missing_discriminators, produced);
