@@ -1,0 +1,45 @@
+name: fetch-base sandbox (#17925)
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BASE_BRANCH: ${{ github.base_ref || github.event.repository.default_branch }}
+      SANDBOX_TRUNK: claude/project-thread-1thumq-sandbox/trunk
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Before the action
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          echo "shallow: $(git rev-parse --is-shallow-repository), commits: $(git rev-list --count HEAD)"
+          git for-each-ref --format='ref: %(refname)'
+          git config --show-origin --get-regexp extraheader || echo "no credential header configured"
+          if git ls-remote origin HEAD >/dev/null 2>&1; then echo "fetch without a credential: works"; else echo "fetch without a credential: refused"; fi
+      - name: Install ripr
+        uses: ./.github/actions/ripr-check
+        with:
+          install-only: true
+          fetch-base: true
+      - name: After the action
+        run: |
+          echo "shallow: $(git rev-parse --is-shallow-repository), commits: $(git rev-list --count --all)"
+          git for-each-ref --format='ref: %(refname)'
+          git config --show-origin --get-regexp extraheader || echo "no credential header configured"
+          base="origin/${BASE_BRANCH}"
+          [ "${GITHUB_EVENT_NAME}" = pull_request ] || base="origin/${SANDBOX_TRUNK}"
+          git rev-parse --verify --quiet "${base}^{commit}" && echo "base ${base} resolves" || echo "base ${base} does not resolve"
+          echo "merge base: $(git merge-base HEAD "origin/${BASE_BRANCH}")"
+          git diff --name-only "origin/${BASE_BRANCH}...HEAD"
+          ripr --version
