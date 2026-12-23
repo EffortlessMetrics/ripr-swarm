@@ -80,6 +80,23 @@ pub(crate) const HUMAN_EVIDENCE_LEGEND: &str = concat!(
     "      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers\n",
 );
 
+/// #18905: static limitations that name why a test's call path to the owner
+/// is unresolved. Their own `Next:` replaces the generic
+/// `transitive_reach_unresolved` line; any other limitation keeps it.
+fn is_reach_limitation(kind: &crate::domain::StaticLimitKind) -> bool {
+    use crate::domain::StaticLimitKind;
+    matches!(
+        kind,
+        StaticLimitKind::RustTransitiveReachUnresolved
+            | StaticLimitKind::RustIntegrationPublicApiPathUnresolved
+            | StaticLimitKind::RustTraitDispatchUnresolved
+            | StaticLimitKind::RustMacroReachUnresolved
+            | StaticLimitKind::RustMacroWrappedTestCallUnresolved
+            | StaticLimitKind::RustSubprocessBinaryReachUnresolved
+            | StaticLimitKind::PythonTransitiveReachUnresolved
+    )
+}
+
 fn next_step_prefix(step: &str) -> &'static str {
     const NEXT_STEP_PREFIX: &str = "  Next step: ";
     const NEXT_STEP_NESTED_PREFIX: &str = "  Next step — ";
@@ -1131,6 +1148,19 @@ fn render_finding_block(
             // compete with it.
             if *reason == crate::domain::StopReason::GapEvidenceUnresolved
                 && finding.static_limit_kind.is_some()
+            {
+                continue;
+            }
+            // #18905: a reach-family static limitation's `Next:` names the
+            // route-specific recovery (call the returned closure, go through
+            // the public API, ...). The generic reach line above it would
+            // contradict it, for example by saying to call a nested function
+            // a test cannot name.
+            if *reason == crate::domain::StopReason::TransitiveReachUnresolved
+                && finding
+                    .static_limit_kind
+                    .as_ref()
+                    .is_some_and(is_reach_limitation)
             {
                 continue;
             }
