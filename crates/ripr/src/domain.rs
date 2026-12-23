@@ -307,6 +307,22 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
     "Python evaluates the pytest.param case ID while importing the test module.",
     "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
 );
+/// A pydantic validator runs when the model is built (#18099).
+pub(crate) const PYTHON_MODEL_VALIDATOR_LIMIT: (&str, &str) = (
+    "The changed method is a model validator: it runs when the model is built, and ripr does not model its effect on the built value.",
+    "Build the model (`Model(...)` or `Model.model_validate(...)`) with an input that reaches the validator, and assert the exact validated field value or the `ValidationError` it raises.",
+);
+/// A view or permission decorator acts on the request (#18099).
+pub(crate) const PYTHON_REQUEST_GUARD_LIMIT: (&str, &str) = (
+    "The changed owner is a view behind a request or permission decorator, whose behavior only a request through the framework observes.",
+    "Send requests through the framework's test client as a caller the decorator allows and as one it rejects (for example the wrong role or no login), and assert the exact status code or response for each.",
+);
+
+/// A view decorator that relaxes a request check (#18590 review).
+pub(crate) const PYTHON_REQUEST_EXEMPTION_LIMIT: (&str, &str) = (
+    "The changed owner is a view behind a decorator that relaxes a request check, whose behavior only a request through the framework observes.",
+    "Send a request through the framework's test client that the relaxed check would otherwise reject (for example a POST without a CSRF token, or no login), and assert the exact status code or response.",
+);
 
 pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
     "Static analysis could not establish that pytest collects the related test.",
@@ -325,7 +341,7 @@ pub(crate) const PYTHON_ENCLOSING_FACTORY_LIMIT: (&str, &str) = (
 /// Route-specific Python static-limit `(cause, next step)` pairs the producer
 /// records on a finding's `missing` lines. Surfaces that show a limitation's
 /// reason and recovery read this before the limit kind's generic vocabulary
-/// (#19934).
+/// (#18099, #19934).
 pub(crate) fn python_static_limit_guidance(
     missing: &[String],
 ) -> Option<(&'static str, &'static str)> {
@@ -337,6 +353,17 @@ pub(crate) fn python_static_limit_guidance(
     ]
     .into_iter()
     .find(|(cause, _)| missing.iter().any(|line| line.starts_with(cause)))
+    .or_else(|| {
+        // A decorator's own cause follows the generic decorator sentence on
+        // the same line, so it is read anywhere in the line (#18099).
+        [
+            PYTHON_MODEL_VALIDATOR_LIMIT,
+            PYTHON_REQUEST_GUARD_LIMIT,
+            PYTHON_REQUEST_EXEMPTION_LIMIT,
+        ]
+        .into_iter()
+        .find(|(cause, _)| missing.iter().any(|line| line.contains(cause)))
+    })
 }
 
 /// Advice shared by the TypeScript classifier and its preview card.
