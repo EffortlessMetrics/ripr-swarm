@@ -1,0 +1,11 @@
+# RIPR-SPEC-0238: a Python builtin name on the changed line is not changed-sink identity for the changed-sink-token credit (#19068).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/builtin_token_tests.rs::a_builtin_call_in_the_assertion_does_not_credit_the_changed_sink",
+  "crates/ripr/src/analysis/language/python/sink_alignment/builtin_token_tests.rs::a_changed_sink_name_in_the_assertion_still_credits",
+  "crates/ripr/src/analysis/language/python/sink_alignment/builtin_token_tests.rs::builtin_names_are_dropped_from_the_change_tokens_only_as_whole_names",
+]
+fixtures = [
+  "fixtures/python_builtin_token_changed_sink",
+]

@@ -1,0 +1,9 @@
+# Registers the runner-named re-run test file case (#17404) under RIPR-SPEC-0095.
+[[extend]]
+id = "RIPR-SPEC-0095"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/runner_test_include_tests.rs::a_matched_file_that_re_runs_a_test_file_is_a_test",
+]
+fixtures = [
+  "fixtures/typescript_runner_include_rerun_test_file",
+]

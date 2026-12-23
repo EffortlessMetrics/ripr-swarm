@@ -4,6 +4,9 @@
 //! the changed line calls, the mock can replace the changed value, so the
 //! finding reads `static_unknown`. Any other static limit is advisory: an
 //! `exposed` finding keeps the limit but not `typescript_mock_only_observer`.
+//! A mock off the owner's path (a module the owner neither is, imports nor is
+//! imported by) is dropped before the limit is chosen (#17574), so the finding
+//! keeps its own reason with no `mocked_module` limit.
 //! Each test first pins the parsed subject (owner imports, extracted test,
 //! collected mocks, assertion) and only then the class.
 
@@ -99,21 +102,23 @@ fn assert_mocked_static_unknown(finding: &Finding) {
     );
 }
 
-fn assert_exposed_with_advisory_mock(finding: &Finding) {
+/// A mock off the owner's path is dropped (#17574): the finding stays
+/// `exposed` and carries neither the `mocked_module` limit nor
+/// `typescript_mock_only_observer`.
+fn assert_exposed_without_mock_limit(finding: &Finding) {
     assert_eq!(finding.class, ExposureClass::Exposed);
-    assert_eq!(
+    assert_ne!(
         finding.static_limit_kind,
         Some(StaticLimitKind::MockedModule)
     );
     assert!(finding.stop_reasons.is_empty());
-    assert_evidence_contains(finding, "gap_state: static_limitation");
     assert_evidence_lacks(finding, "typescript_mock_only_observer");
     assert!(
-        finding
+        !finding
             .missing
             .iter()
             .any(|line| line.contains("Static limit `mocked_module`")),
-        "the limit's missing text stays: {:?}",
+        "an off-path mock adds no limit: {:?}",
         finding.missing
     );
 }
@@ -128,7 +133,12 @@ fn spec0243_ex24_mock_of_unimported_module_stays_exposed_without_observer_limita
     );
     let tests = extract_tests(Path::new("tests/lib.test.ts"), &source);
     assert_eq!(
-        tests.first().map(|test| test.mocks_in_file.to_vec()),
+        tests.first().map(|test| {
+            test.mocks_in_file
+                .iter()
+                .map(|mock| mock.specifier().to_string())
+                .collect::<Vec<_>>()
+        }),
         Some(vec!["../src/other".to_string()])
     );
     let owners = extract_owners(Path::new("src/lib.ts"), BASE_OWNER);
@@ -139,7 +149,7 @@ fn spec0243_ex24_mock_of_unimported_module_stays_exposed_without_observer_limita
         line: BASE_LINE,
         tests: &[("tests/lib.test.ts", source)],
     })?;
-    assert_exposed_with_advisory_mock(&finding);
+    assert_exposed_without_mock_limit(&finding);
     Ok(())
 }
 
@@ -163,7 +173,12 @@ fn spec0243_ex31_mocked_changed_line_callee_reads_static_unknown() -> Result<(),
     );
     let tests = extract_tests(Path::new("tests/lib.test.ts"), &source);
     assert_eq!(
-        tests.first().map(|test| test.mocks_in_file.to_vec()),
+        tests.first().map(|test| {
+            test.mocks_in_file
+                .iter()
+                .map(|mock| mock.specifier().to_string())
+                .collect::<Vec<_>>()
+        }),
         Some(vec!["../src/other".to_string()])
     );
     assert_eq!(
@@ -200,7 +215,7 @@ fn spec0243_ex32_mock_of_unrelated_module_stays_exposed_without_observer_limitat
         line: FEE_LINE,
         tests: &[("tests/lib.test.ts", source)],
     })?;
-    assert_exposed_with_advisory_mock(&finding);
+    assert_exposed_without_mock_limit(&finding);
     Ok(())
 }
 
@@ -315,7 +330,12 @@ fn spec0243_rule8_leaves_non_exposed_ladder_results_unchanged() -> Result<(), St
     );
     let tests = extract_tests(Path::new("tests/lib.test.ts"), &unresolved);
     assert_eq!(
-        tests.first().map(|test| test.mocks_in_file.to_vec()),
+        tests.first().map(|test| {
+            test.mocks_in_file
+                .iter()
+                .map(|mock| mock.specifier().to_string())
+                .collect::<Vec<_>>()
+        }),
         Some(vec![UNRESOLVED_MOCK_SPECIFIER.to_string()])
     );
     let finding = finding_for(&Subject {

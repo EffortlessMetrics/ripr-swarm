@@ -280,6 +280,55 @@ fn a_setup_mock_is_attributed_to_the_changed_lines_actual_callee() -> Result<(),
     Ok(())
 }
 
+/// The replaced callee sits on a line the edit did not touch, so rule 8 does
+/// not read it, and the edited value still passes through the mock: the test
+/// passes on both versions. The limit has to stay on the finding. The twin
+/// owner in the same file never calls the import and is not limited.
+#[test]
+fn a_setup_mock_the_owner_uses_off_the_changed_line_keeps_the_limit() -> Result<(), String> {
+    let source = "import { fee } from './other';\nexport function price(amount: number) {\n  const net = amount - 20;\n  return fee(net);\n}\nexport function half(amount: number) {\n  return amount / 4;\n}\n";
+    let setup =
+        "import { vi } from 'vitest';\nvi.mock('../src/other', () => ({ fee: () => 7 }));\n";
+    for (label, old, assertion, owner, limit) in [
+        (
+            "through-the-mock",
+            (3, "  const net = amount - 10;"),
+            "expect(price(150)).toBe(7);",
+            "price",
+            Some("mocked_module"),
+        ),
+        (
+            "beside-the-mock",
+            (7, "  return amount / 2;"),
+            "expect(half(8)).toBe(4);",
+            "half",
+            None,
+        ),
+    ] {
+        let test = format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ price, half }} from '../src/price';\nit('prices', () => {{ {assertion} }});\n"
+        );
+        let finding = owner_finding(
+            label,
+            &[
+                ("vitest.config.ts", VITEST_CONFIG),
+                ("test/setup.ts", setup),
+                (
+                    "src/other.ts",
+                    "export function fee(amount: number) { return amount; }\n",
+                ),
+                ("src/price.ts", source),
+                ("test/price.test.ts", &test),
+            ],
+            "src/price.ts",
+            old,
+            owner,
+        )?;
+        assert_eq!(finding.static_limit.as_deref(), limit, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_vitest_setup_file_mock_of_the_owner_withholds() -> Result<(), String> {
     assert_class(

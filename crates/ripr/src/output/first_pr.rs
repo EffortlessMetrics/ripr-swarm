@@ -1,10 +1,13 @@
 use crate::agent::command_specs::report_regeneration_command_spec_from_display;
+use crate::agent::command_words::tokenize_command_words;
 use crate::agent::loop_commands::{
     PILOT_BEFORE_SNAPSHOT_ARTIFACT, check_repo_exposure_command, display_path, shell_arg,
 };
 use crate::app::agent_status::pilot_select_command;
+use crate::app::receipt::{receipt_default_path, receipt_path_in};
 use crate::domain::CommandSpec;
 use crate::output::gap_decision_ledger::projection_eligible_from_value;
+use crate::output::path::human_path;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state;
 use crate::output::receipt_write::receipt_write_command;
 #[cfg(test)]
@@ -359,11 +362,13 @@ fn write_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
         (&transaction, packet_base, &options.check_output)
     {
         selected = options.clone();
-        selected.gap_ledger = owner
-            .select(Path::new(&options.gap_ledger), &root, &base)?
-            .to_str()
-            .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?
-            .to_owned();
+        selected.gap_ledger = recorded_locator(
+            owner
+                .select(Path::new(&options.gap_ledger), &root, &base)?
+                .to_str()
+                .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?,
+            cfg!(windows),
+        );
         &selected
     } else {
         options
@@ -758,7 +763,7 @@ pub(super) fn saved_python_repair_is_stale(
         let Some(check) = resolve_input(check) else {
             return true;
         };
-        let Ok(text) = crate::bounded_input::read_artifact_text(check) else {
+        let Ok(text) = crate::bounded_input::read_regular_artifact_text(check) else {
             return true;
         };
         // Direct materialization records the CLI root spelling (often ".").
@@ -978,6 +983,17 @@ fn render_start_here_packet_with_selection(
     packet
 }
 
+/// `PathBuf::with_file_name` pushes the host separator, so a selected ledger
+/// would be recorded as `target/ripr/reports\saved.json` on Windows. Record
+/// the stable `/` spelling there; on Unix a backslash is a literal file byte.
+fn recorded_locator(text: &str, windows: bool) -> String {
+    if windows {
+        crate::output::path::display_path_text(text)
+    } else {
+        text.to_owned()
+    }
+}
+
 /// The derived `--gap-ledger` file needs its parent directory. A file in the
 /// way (or an unwritable location) is a wrong `--gap-ledger` value, so the
 /// refusal names the flag and the fix instead of a bare OS error.
@@ -1005,17 +1021,18 @@ fn materialize_check_output_gap_ledger(
         return Ok(None);
     };
     let check_output_path = resolve_path(root, check_output);
-    let contents = crate::bounded_input::read_artifact_text(&check_output_path).map_err(|err| {
-        format!(
-            "{} --check-output {} {}",
-            options.command,
-            check_output_path.display(),
-            crate::bounded_input::unreadable_input_phrase(
-                &err,
-                "pass the file written by `ripr check --json`"
+    let contents =
+        crate::bounded_input::read_regular_artifact_text(&check_output_path).map_err(|err| {
+            format!(
+                "{} --check-output {} {}",
+                options.command,
+                check_output_path.display(),
+                crate::bounded_input::unreadable_input_phrase(
+                    &err,
+                    "pass the file written by `ripr check --json`"
+                )
             )
-        )
-    })?;
+        })?;
     let digest = text_digest(&contents);
     let mut report = crate::output::gap_decision_ledger::build_gap_decision_ledger_report(
         crate::output::gap_decision_ledger::GapDecisionLedgerInput {
@@ -1342,6 +1359,11 @@ struct TopGapSelection {
     /// decision `ripr check` uses to print that start. `None` leaves the
     /// by-hand verify/receipt route as the only route (fail closed).
     recommended_repair_command: Option<String>,
+    /// Why the recommended start above was withheld (#15488): a repair
+    /// attempt starts only at the exact Git top-level, so under a `--root`
+    /// below it the start would refuse at its before phase. Uses the
+    /// `ripr check` wording for the same refusal.
+    repair_start_withheld: Option<String>,
 }
 
 impl TopGapSelection {
@@ -1393,6 +1415,9 @@ impl TopGapSelection {
         if let Some(command) = &self.recommended_repair_command {
             value["recommended_repair_command"] = Value::String(command.clone());
         }
+        if let Some(reason) = &self.repair_start_withheld {
+            value["repair_start_withheld"] = Value::String(reason.clone());
+        }
         if let Some(command) = &self.analysis_outcome_command {
             value["analysis_outcome_command"] = Value::String(command.clone());
         }
@@ -1412,6 +1437,32 @@ impl TopGapSelection {
 }
 
 fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOptions) -> Selection {
+    // #16512: an unsupported stamped schema must not have its status or
+    // records interpreted. Run the shared check before any field is read.
+    if let Err(message) =
+        crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema(gap_ledger)
+    {
+        return if options.gap_ledger_explicit {
+            Selection::Blocked {
+                state: "malformed_artifact".to_string(),
+                message: format!(
+                    "The gap decision ledger could not be parsed: {message}. Choose a new output path for the regenerated ledger and pass that path with --gap-ledger on your next run. Leave the original file unchanged."
+                ),
+                next_command: None,
+                reason_code: None,
+                withhold_gap_ledger_regeneration: true,
+            }
+        } else {
+            Selection::blocked(
+                "malformed_artifact",
+                format!("The gap decision ledger could not be parsed: {message}"),
+                Some(format!(
+                    "Regenerate the gap ledger with `{}` before assigning repair work.",
+                    regenerate_gap_ledger_command(root, options)
+                )),
+            )
+        };
+    }
     let records = gap_records(gap_ledger);
     // A foreign or unknown producer root cannot authorize a command that
     // overwrites the supplied check artifact, regardless of ledger status or
@@ -2329,6 +2380,7 @@ fn top_gap_from_review_card(card: &Value, options: &FirstPrOptions) -> Option<To
         repair_command: Some(repair_command),
         static_recheck_command: None,
         recommended_repair_command: None,
+        repair_start_withheld: None,
     })
 }
 
@@ -2501,7 +2553,13 @@ fn latency_report_schema_is_readable(version: Option<&str>) -> bool {
 }
 
 fn repo_exposure_latency_report_summary(root: &Path) -> Option<RepoExposureLatencySummary> {
-    let report = read_json(&resolve_path(root, DEFAULT_REPO_EXPOSURE_LATENCY_JSON)).ok()?;
+    // A fixed path under the checkout: a FIFO there must not block (#19025).
+    let text = crate::bounded_input::read_repository_artifact(resolve_path(
+        root,
+        DEFAULT_REPO_EXPOSURE_LATENCY_JSON,
+    ))
+    .ok()?;
+    let report: Value = serde_json::from_str(&text).ok()?;
     // Every 0.x revision so far only added fields (0.2 the file-fact cache
     // receipt, 0.3 the analyzer's resource cost, 0.4 and 0.5 the output-parity
     // and store receipts); the run status and trace fields read here are
@@ -2533,8 +2591,12 @@ fn repo_exposure_latency_report_summary(root: &Path) -> Option<RepoExposureLaten
     })
 }
 
+/// `xtask/src/command.rs` is a tracked file of the analysed checkout, so it is
+/// read only when it is a regular file: a FIFO there would otherwise block
+/// `ripr first-pr` forever in `open` (#19025). A file it cannot read is not
+/// evidence that the subcommand exists.
 fn repo_exposure_latency_report_available(root: &Path) -> bool {
-    fs::read_to_string(root.join("xtask/src/command.rs"))
+    crate::bounded_input::read_repository_artifact(root.join("xtask/src/command.rs"))
         .is_ok_and(|text| text.contains("\"repo-exposure-latency-report\""))
 }
 
@@ -2741,13 +2803,18 @@ fn top_gap_from_record(
             ledger_receipt_or_path_command
                 .map(|command| (command, "gap_ledger.receipt_command_or_path"))
         });
+    let canonical_gap_id_for_receipt =
+        string_path(record, &["canonical_gap_id"]).unwrap_or_else(|| gap_id.clone());
     let receipt_path = selected_receipt_path(
         record,
         ledger_command.as_ref().map(|(command, _)| command.as_str()),
     )
-    .unwrap_or_else(|| first_pr_receipt_path(&options.receipts_dir, &gap_id));
-    let canonical_gap_id_for_receipt =
-        string_path(record, &["canonical_gap_id"]).unwrap_or_else(|| gap_id.clone());
+    .unwrap_or_else(|| {
+        human_path(&receipt_path_in(
+            Path::new(&options.receipts_dir),
+            &canonical_gap_id_for_receipt,
+        ))
+    });
     let (receipt_command, receipt_command_source) = match ledger_command {
         Some((command, source)) => (command, source.to_string()),
         None => (
@@ -2770,7 +2837,14 @@ fn top_gap_from_record(
     } else {
         None
     };
-    let recommended_repair_command = recommended_gap_repair_command(record, gap_ledger, options);
+    let (recommended_repair_command, repair_start_withheld) =
+        match recommended_gap_repair_command(record, gap_ledger, options) {
+            Some(command) => match subdirectory_root_refusal(options) {
+                Some(reason) => (None, Some(reason)),
+                None => (Some(command), None),
+            },
+            None => (None, None),
+        };
     let repair_route_kind = string_from_sources(&[(repair_route, &["route_kind"])])
         .unwrap_or_else(|| "RepairRouteUnavailable".to_string());
     let target_file = string_from_sources(&[(repair_route, &["target_file"])]);
@@ -2827,6 +2901,7 @@ fn top_gap_from_record(
         repair_command: None,
         static_recheck_command,
         recommended_repair_command,
+        repair_start_withheld,
         agent_packet_command: Some(format!(
             "ripr agent packet --root {} --gap-ledger {} --gap-id {} --json > {}",
             shell_arg(&options.command_root()),
@@ -2918,6 +2993,20 @@ fn recommended_gap_repair_command(
         shell_arg(&options.base),
         shell_arg(&options.command_root())
     ))
+}
+
+/// The `ripr check` refusal for a root below the exact Git top-level (#15488).
+/// `ripr agent repair` refuses such a root before writing anything, so
+/// first-pr names that top-level instead of printing a start that cannot run.
+/// `None` at the top-level itself or when Git cannot place the root.
+fn subdirectory_root_refusal(options: &FirstPrOptions) -> Option<String> {
+    let top = crate::edit_cage::exact_git_top_level_above(Path::new(&options.root))?;
+    Some(
+        crate::app::RepairRouteRefusal::SubdirectoryRoot {
+            top_level: crate::agent::loop_commands::root_path_display(&top),
+        }
+        .advisory("ripr check"),
+    )
 }
 
 /// The TypeScript-family wording, with JavaScript named for JavaScript records.
@@ -3122,7 +3211,7 @@ fn why_for_gap_inner(kind: &str, language: Option<&str>) -> String {
 /// unbalanced quotes, a trailing escape, another program, or an unquoted
 /// shell operator (a redirect or a chained command writes elsewhere).
 fn ripr_command_words(command: &str) -> Option<Vec<(String, bool)>> {
-    let words = tokenize_command_words(command)?;
+    let words = tokenize_command_words(command, |_, _| false, |_| false)?.pop()?;
     if words.first().map(|(word, _)| word.as_str()) != Some("ripr") {
         return None;
     }
@@ -3130,52 +3219,6 @@ fn ripr_command_words(command: &str) -> Option<Vec<(String, bool)>> {
         !quoted && matches!(word.as_str(), ">" | ">>" | "|" | "&&" | "||" | ";")
     });
     (!operator).then_some(words)
-}
-
-/// Split a printed command into words, each with whether any part of it was
-/// quoted. `None` for unbalanced quotes or a trailing escape. Shell operators
-/// stay ordinary unquoted words: the caller decides what they mean.
-fn tokenize_command_words(command: &str) -> Option<Vec<(String, bool)>> {
-    let mut words: Vec<(String, bool)> = Vec::new();
-    let mut current = String::new();
-    let mut quoted_word = false;
-    let mut in_word = false;
-    let mut quote: Option<char> = None;
-    let mut chars = command.chars();
-    while let Some(character) = chars.next() {
-        match (quote, character) {
-            (Some(active), value) if value == active => quote = None,
-            (Some('"'), '\\') => current.push(chars.next()?),
-            (Some(_), value) => current.push(value),
-            (None, '\'' | '"') => {
-                quote = Some(character);
-                quoted_word = true;
-                in_word = true;
-            }
-            (None, '\\') => {
-                current.push(chars.next()?);
-                in_word = true;
-            }
-            (None, value) if value.is_whitespace() => {
-                if in_word {
-                    words.push((std::mem::take(&mut current), quoted_word));
-                }
-                quoted_word = false;
-                in_word = false;
-            }
-            (None, value) => {
-                current.push(value);
-                in_word = true;
-            }
-        }
-    }
-    if quote.is_some() {
-        return None;
-    }
-    if in_word {
-        words.push((current, quoted_word));
-    }
-    Some(words)
 }
 
 /// Value of the last unquoted `flag` in a ripr command's words.
@@ -3205,11 +3248,7 @@ fn receipt_command_out_path(command: &str) -> Option<String> {
     let is_receipt_write = words.get(1).map(|(word, _)| word.as_str()) == Some("receipt")
         && words.get(2).map(|(word, _)| word.as_str()) == Some("write");
     let gap = ripr_flag_value(&words, "--gap").filter(|gap| !gap.trim().is_empty())?;
-    is_receipt_write.then(|| {
-        crate::app::receipt::receipt_default_path(gap)
-            .to_string_lossy()
-            .replace('\\', "/")
-    })
+    is_receipt_write.then(|| human_path(&receipt_default_path(gap)))
 }
 
 /// One source of truth for where the receipt lands: the file the printed
@@ -3225,36 +3264,6 @@ fn selected_receipt_path(record: &Value, ledger_command: Option<&str>) -> Option
         .and_then(receipt_command_out_path)
         .or_else(|| string_path(record, &["receipt_path"]))
         .or_else(|| string_path(record, &["receipt", "path"]))
-}
-
-fn first_pr_receipt_path(receipts_dir: &str, gap_id: &str) -> String {
-    let directory = receipts_dir.trim_end_matches(['/', '\\']);
-    let file_name = format!("{}.targeted-test-outcome.json", slugify_gap_id(gap_id));
-    if directory.is_empty() {
-        file_name
-    } else {
-        format!("{directory}/{file_name}")
-    }
-}
-
-fn slugify_gap_id(gap_id: &str) -> String {
-    let mut slug = String::new();
-    let mut previous_dash = false;
-    for ch in gap_id.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            previous_dash = false;
-        } else if !previous_dash {
-            slug.push('-');
-            previous_dash = true;
-        }
-    }
-    let trimmed = slug.trim_matches('-');
-    if trimmed.is_empty() {
-        "gap".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 fn command_like_path(value: &Value, path: &[&str]) -> Option<String> {
@@ -3290,7 +3299,7 @@ enum ArtifactReadError {
 }
 
 fn read_json(path: &Path) -> Result<Value, ArtifactReadError> {
-    let text = crate::bounded_input::read_artifact_text(path).map_err(|error| {
+    let text = crate::bounded_input::read_regular_artifact_text(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ArtifactReadError::Missing
         } else {
@@ -3303,7 +3312,7 @@ fn read_json(path: &Path) -> Result<Value, ArtifactReadError> {
 /// Read and hash the same bytes that selection consumes. A later replacement
 /// at the same path cannot validate an older no-action packet as current.
 fn read_json_with_digest(path: &Path) -> Result<(Value, String), ArtifactReadError> {
-    let bytes = crate::bounded_input::read(path).map_err(|error| {
+    let bytes = crate::bounded_input::read_regular_bytes(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ArtifactReadError::Missing
         } else {
@@ -3441,9 +3450,10 @@ fn uses_check_output_gap_ledger(root: &Path) -> bool {
     preview_project(root).is_some()
 }
 
-/// `ripr reports gap-ledger` resolves `--repo-exposure`, `--out` and
-/// `--out-md` against its working directory, so each anchors at the bound
-/// root that `--root` names (#3948, #4287).
+/// `ripr reports gap-ledger` resolves `--repo-exposure` against its working
+/// directory and a relative `--out`/`--out-md` under `--root` (#18181), so
+/// each is printed absolute at the bound root that `--root` names (#3948,
+/// #4287) and means the same file under either rule.
 fn regenerate_repo_exposure_gap_ledger_command(
     options: &FirstPrOptions,
     repo_exposure: &str,

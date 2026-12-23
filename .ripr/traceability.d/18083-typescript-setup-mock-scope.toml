@@ -3,4 +3,5 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_setup_file_mocks.rs::a_global_package_mock_does_not_limit_an_independent_owner",
   "crates/ripr/tests/typescript_setup_file_mocks.rs::a_setup_mock_is_attributed_to_the_changed_lines_actual_callee",
+  "crates/ripr/tests/typescript_setup_file_mocks.rs::a_setup_mock_the_owner_uses_off_the_changed_line_keeps_the_limit",
 ]

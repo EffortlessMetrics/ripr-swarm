@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 // cfg(test) only: drive argv through the CLI adapter (tracked in #5193).
 use crate::cli::commands::pr_evidence_command::parse_options;
 
@@ -81,6 +82,7 @@ fn options() -> PrEvidenceOptions {
         base_explicit: true,
         head: "HEAD".to_string(),
         check: false,
+        canonical_delta: false,
     }
 }
 
@@ -201,6 +203,7 @@ fn write_diff_ignores_textconv_like_analysis_loaders() -> Result<(), String> {
         base_explicit: true,
         head: "HEAD".to_string(),
         check: false,
+        canonical_delta: false,
     };
     // Byte-compatibility: with no ambient diff configuration yet, the
     // routed packet diff must be byte-identical to the pre-repair argv
