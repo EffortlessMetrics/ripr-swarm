@@ -411,7 +411,10 @@ fn callback_parameter_wrappers_require_active_body_forwarding() -> Result<(), St
             "import { describe } from './wrapper';\n".to_string(),
             true,
         ),
-        ("not-yet-initialized", CALLBACK_WRAPPER.to_string(), false),
+        // The call runs before the wrapper exists, so loading this file
+        // throws. The finder does not order the two: it sees a wrapper that
+        // was not written out and says so (#20184).
+        ("not-yet-initialized", CALLBACK_WRAPPER.to_string(), true),
     ] {
         let source = if label == "not-yet-initialized" {
             format!("{CALLBACK_HEADER}{CALLBACK_CALL}{wrapper}")
@@ -653,6 +656,147 @@ fn callback_wrapper_refuses_a_skip_guard_it_cannot_decide() -> Result<(), String
         class_of("skip-without-member", &source)?,
         ExposureClass::NoStaticPath
     );
+    Ok(())
+}
+
+/// #20184: the reader refuses each wrapper here, so nothing it registers is
+/// indexed. Every form the registration takes inside the wrapper says so, not
+/// only the one that writes the body inline.
+#[test]
+fn a_refused_callback_wrapper_is_disclosed_however_it_forwards_the_body() -> Result<(), String> {
+    const GUARD: &str = "if (label.includes('slow')) { vIt.skip(label, () => {}); return; }";
+    const TITLED: &str =
+        "describe('sum', it => { it('adds', () => { expect(sumAll([2, 3, 4])).toBe(9); }); });\n";
+    let helper = |body: &str| {
+        format!(
+            "const describe = (name, fn) => vDescribe(name, () => {{\n  const register = (label, body) => {{\n    {GUARD}\n    {body}\n  }};\n  fn(register);\n}});\n{TITLED}"
+        )
+    };
+    let hands_over = |argument: &str, call: &str| {
+        format!("const describe = (name, fn) => vDescribe(name, () => fn({argument}));\n{call}")
+    };
+    for (label, body, line) in [
+        ("plain", helper("vIt(label, body);"), 6),
+        ("returned", helper("return vIt(label, body);"), 6),
+        ("bound", helper("vIt(label, body.bind(null));"), 6),
+        ("options", helper("vIt(label, { timeout: 5 }, body);"), 6),
+        ("focused", helper("vIt.only(label, body);"), 6),
+        (
+            "rest-arguments",
+            "const describe = (name, fn) => vDescribe(name, () => {\n  const register = (...args) => vIt(...args);\n  fn(register);\n});\n".to_string() + TITLED,
+            4,
+        ),
+        (
+            "file-writes-this",
+            format!("class Clock {{ constructor() {{ this.now = 1; }} }}\n{}", helper("vIt(label, body);")),
+            7,
+        ),
+        ("file-uses-eval", format!("{}eval('1');\n", helper("vIt(label, body);")), 6),
+        (
+            "runner-template-title",
+            hands_over("vIt", &TITLED.replace("'adds'", "`adds ${1}`")),
+            3,
+        ),
+        (
+            "runner-third-argument",
+            hands_over("vIt", &TITLED.replace("toBe(9); })", "toBe(9); }, 5000)")),
+            3,
+        ),
+        (
+            "runner-in-an-object",
+            hands_over("name, { it: vIt }", &TITLED.replace("it =>", "(t, { it }) =>")),
+            3,
+        ),
+        (
+            "runner-chosen",
+            hands_over("process.env.CI ? vIt : vIt.skip", TITLED),
+            3,
+        ),
+        (
+            "forwarder-in-an-object",
+            hands_over(
+                "name, { it: (label, body) => vIt(label, body) }",
+                &TITLED.replace("it =>", "(t, { it }) =>"),
+            ),
+            3,
+        ),
+        (
+            "exported-wrapper",
+            format!("export {}", hands_over("vIt", TITLED)),
+            3,
+        ),
+    ] {
+        let got = pipeline(label, &format!("{CALLBACK_HEADER}{body}"), &[])?;
+        assert!(got.tests.is_empty(), "{label}: refused, so not indexed");
+        assert_eq!(got.gap.map(|gap| gap.sample_line), Some(line), "{label}");
+    }
+    Ok(())
+}
+
+/// #20184 controls: a wrapper the reader wrote out in full, a skipped or
+/// title-only registration and a runner the file does not import leave the
+/// index whole.
+#[test]
+fn a_wrapper_that_drops_no_test_is_not_disclosed() -> Result<(), String> {
+    const SHARED: &str = "const register = (name, body) => vIt(name, body);\nconst alpha = (name, fn) => vDescribe(name, () => fn(register));\nconst beta = (name, fn) => vDescribe(name, () => fn(register));\nalpha('first', it => { it('one', () => expect(sumAll([9])).toBe(9)); });\nbeta('second', it => { it('two', () => expect(sumAll([9])).toBe(9)); });\n";
+    for (label, body, tests) in [
+        ("handed-over", format!("{CALLBACK_WRAPPER}{CALLBACK_CALL}"), 1),
+        ("shared-helper", SHARED.to_string(), 2),
+        (
+            "skipped-suite",
+            format!(
+                "{}{CALLBACK_CALL}",
+                CALLBACK_WRAPPER.replace("vDescribe(", "vDescribe.skip(")
+            ),
+            0,
+        ),
+        (
+            "skipping-helper",
+            "const register = (label, body) => { vIt.skip(label, body); };\nregister('adds', () => {});\n"
+                .to_string(),
+            0,
+        ),
+        (
+            "title-only-helper",
+            "const later = label => { vIt(label); };\nlater('adds');\n".to_string(),
+            0,
+        ),
+    ] {
+        let got = pipeline(label, &format!("{CALLBACK_HEADER}{body}"), &[])?;
+        assert_eq!(got.tests.len(), tests, "{label}");
+        assert_eq!(got.gap, None, "{label}");
+    }
+    // A shared adapter keeps its own code in the file: its snapshot call still
+    // counts against the file's entries, and it stays disclosed.
+    let adapter = SHARED.replace(
+        "=> vIt(name, body);",
+        "=> vIt(name, () => body({ check: value => expect(value).toMatchSnapshot() }));",
+    );
+    let source = format!(
+        "{CALLBACK_HEADER}{adapter}vIt('plain', () => {{ expect(sumAll([9])).toMatchSnapshot(); }});\n"
+    );
+    let got = pipeline("shared-adapter", &source, &[("plain 1", "9")])?;
+    assert_eq!(got.tests.len(), 3);
+    assert_eq!(got.gap.as_ref().map(|gap| gap.sample_line), Some(3));
+    assert_eq!(snapshot_strengths(&got), [OracleStrength::Medium]);
+    // One of the shared helper's two wrappers is refused: the helper stands
+    // for a registration nothing else reads, so it is disclosed.
+    let partial = SHARED.replace("'two'", "`two`");
+    let got = pipeline(
+        "shared-helper-refused",
+        &format!("{CALLBACK_HEADER}{partial}"),
+        &[],
+    )?;
+    assert_eq!(got.tests.len(), 1);
+    assert_eq!(got.gap.map(|gap| gap.sample_line), Some(3));
+    // `t.test(..)` on a `require`d runner module (fastify) is not indexed.
+    let member = "const t = require('node:test');\nconst { sumAll } = require('../src/sum');\nt.test('adds', () => { sumAll([9]); });\n";
+    let got = pipeline("module-member-runner", member, &[])?;
+    assert!(got.tests.is_empty());
+    assert_eq!(got.gap.map(|gap| gap.sample_line), Some(3));
+    let foreign = "import { describe as vDescribe, expect } from 'vitest';\nimport { it as vIt } from './fake';\nconst describe = (name, fn) => vDescribe(name, () => { const register = (label, body) => vIt(label, body); fn(register); });\n";
+    let got = pipeline("foreign-runner", foreign, &[])?;
+    assert_eq!(got.gap, None);
     Ok(())
 }
 
