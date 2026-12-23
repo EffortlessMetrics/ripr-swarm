@@ -34,3 +34,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_method_result_local_guarded_assert_weak (3)
+
+Reason:
+RIPR-SPEC-0028: an assertion behind a guard the test does not set does not establish that the check runs (#17881)
+
+Command:
+`cargo xtask goldens bless python_method_result_local_guarded_assert_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

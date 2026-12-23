@@ -39,22 +39,22 @@ Static exposure
 
 Evidence
   - reach weak: 1 heuristic Python test link(s) found for owner `is_adult`; relation is uncertain
-  - infection unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python infection claim
-  - propagation unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python discriminator claim
   - related test tests/test_ages.py:8 test_threshold uses no oracle
 
 Weakness
-  - Analysis limit (a decorator or framework wrapper in between): every assertion of related test `AgeTests.test_threshold` is behind `if not os.environ.get("RUN_SLOW_TESTS"):` (line 9), which can leave the test early. Nothing in the test sets that condition, so static evidence does not establish that an assertion runs. Add an independent test without the guard, or inspect when the condition holds
+  - Analysis limit (a skip mark or collection setting on the test): every assertion of related test `AgeTests.test_threshold` is behind `if not os.environ.get("RUN_SLOW_TESTS"):` (line 9), which can leave the test early. Nothing in the test sets that condition, so static evidence does not establish that an assertion runs. Add an independent test without the guard, or inspect when the condition holds
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)
     Next: Add a test that calls the changed code and asserts an exact result.
 
 Static limitation
-  decorator_indirection — A decorator wraps the changed owner, so ripr cannot statically confirm a test exercises the underlying behavior.
-  Next: Test the undecorated function directly, and assert on the decorated result with an exact value so a wrong result fails.
+  test_activation_unresolved — Test activation not established: a skip or xfail mark, a collection ignore entry, a command-line selection or a collection hook controls whether the related test runs, so ripr cannot confirm that its assertions run. ripr does not claim a gap; this is a named limitation, not a coverage claim.
+  Next: Add an independent test with no skip mark or collection control that asserts on the changed behavior, or check the activation condition so the related test runs where verification runs.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_body_guard_early_return_no_exposed_credit/input --diff <cwd>/fixtures/python_body_guard_early_return_no_exposed_credit/diff.patch --mode fast probe:src_ages.py:python_preview:0cd29a02

@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_body_guard_platform_branch_no_exposed_credit (3)
+
+Reason:
+RIPR-SPEC-0028: the body guard reports the test activation limit main added in #19419
+
+Command:
+`cargo xtask goldens bless python_body_guard_platform_branch_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
