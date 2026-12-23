@@ -800,6 +800,10 @@ pub(super) struct PythonTestRebinding {
     /// every test of the module.
     #[serde(default)]
     pub(super) module_constants: Arc<Vec<PythonModuleConstant>>,
+    /// Module-scope names bound once to an explicit `pytest.approx(..., rel=`
+    /// / `abs=` band (#17967). Shared by every test of the module.
+    #[serde(default)]
+    pub(super) module_approx_bands: Arc<Vec<PythonModuleConstant>>,
     /// Attribute names another workspace file assigns on this test's module
     /// (`conftest.py` doing `module.TH = 49`), or `*` when a write cannot
     /// name the module or attribute (#11424). Empty until the workspace pass.
@@ -920,6 +924,7 @@ pub(super) fn python_test_rebinding(
         plain_test_module: false,
         fixture_substitution: false,
         module_constants: Arc::default(),
+        module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
         outside_test_names: None,
         module_instances: Arc::default(),
@@ -968,6 +973,7 @@ pub(super) fn with_module_rebinding(
     source: &SourceText<'_>,
     statements: &[Stmt],
     module_constants: &[PythonModuleConstant],
+    module_approx_bands: &[PythonModuleConstant],
     tests: &mut [PythonTest],
 ) {
     if tests.is_empty() {
@@ -1010,6 +1016,7 @@ pub(super) fn with_module_rebinding(
     let attributes = Arc::new(attributes);
     let noncallable_literals = Arc::new(final_literal_names(statements, &globals, source));
     let module_constants = Arc::new(module_constants.to_vec());
+    let module_approx_bands = Arc::new(module_approx_bands.to_vec());
     let (module_instances, module_subclasses) = module_instance_facts(source, statements);
     let module_instances = Arc::new(module_instances);
     let module_subclasses = Arc::new(module_subclasses);
@@ -1029,6 +1036,7 @@ pub(super) fn with_module_rebinding(
         rebinding.module_instances = Arc::clone(&module_instances);
         rebinding.module_subclasses = Arc::clone(&module_subclasses);
         rebinding.module_constants = Arc::clone(&module_constants);
+        rebinding.module_approx_bands = Arc::clone(&module_approx_bands);
         rebinding.noncallable_literals = Arc::clone(&noncallable_literals);
         rebinding.opaque |= module.opaque || dynamic;
         rebinding.names.sort();

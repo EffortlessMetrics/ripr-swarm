@@ -3202,6 +3202,54 @@
       ]
     },
     {
+      "id": "rust_literal_row_subtraction_agreement_predicate",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_subtraction_agreement",
+      "vector": "an_asserted_value_that_subtracts_the_owner_value_from_itself_observes_no_boundary",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_subtraction_agreement_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_subtraction_agreement",
+      "vector": "an_asserted_value_that_subtracts_the_owner_value_from_itself_observes_no_boundary",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_literal_row_early_exit_predicate",
       "language": "rust",
       "tier": "pure",
@@ -7040,6 +7088,26 @@
       "source_fixture": "fixtures/match_arm_parent_imported_constant_not_credited",
       "vector": "bare_input_read_as_variant_when_parent_module_imports_a_constant_of_that_name",
       "probe_family": "match_arm",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_float_pin_digit_run_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_float_pin_digit_run_not_credited",
+      "vector": "float_pin_sharing_only_a_digit_run_with_the_changed_float_literal",
+      "probe_family": "return_value",
       "assertions": [
         {
           "type": "must_not_report_clean"

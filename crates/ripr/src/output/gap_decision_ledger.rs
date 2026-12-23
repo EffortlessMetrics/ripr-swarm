@@ -3012,7 +3012,11 @@ fn gap_record_from_python_no_repair_card_finding(
             "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
         )
     } else if first_missing_discriminator_value(finding).is_none() {
-        "static evidence names no concrete missing check".to_string()
+        // #19532: this reads the raw `missing` list, while `ripr check` keys on
+        // the digest's printed label. They agree because this producer only
+        // takes `weakly_exposed` findings with no static limit kind, which the
+        // digest never labels as an analyzer limit.
+        crate::output::human::python_no_card_generic_reason(&missing).to_string()
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
     };
