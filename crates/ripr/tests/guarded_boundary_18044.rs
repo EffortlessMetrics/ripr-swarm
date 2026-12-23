@@ -158,7 +158,7 @@ pub fn shipping_cost(weight_g: u32, order_cents: u32, express: bool) -> u32 {
 +++ b/src/lib.rs
 @@ -1,7 +1,7 @@
  pub const FREE_OVER_CENTS: u32 = 5_000;
- 
+\x20
  pub fn shipping_cost(weight_g: u32, order_cents: u32, express: bool) -> u32 {
 -    if order_cents > FREE_OVER_CENTS && !express {
 +    if order_cents >= FREE_OVER_CENTS && !express {
