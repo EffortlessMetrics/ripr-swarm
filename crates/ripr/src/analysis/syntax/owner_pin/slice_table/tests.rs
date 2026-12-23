@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 
 fn table(body: &str) -> String {
@@ -133,7 +134,8 @@ fn owner_references_are_unknown_when_hidden_uses_are_possible() {
         "extern crate foo;",
         "fn t() { unknown!(mean); }",
         "fn t() { assert!(mean!()); }",
-        "#[inline]\nfn mean() {}",
+        "#[proc_attr]\nfn mean() {}",
+        "#[doc = \" mean(&[]);\"]\nfn x() {}",
         "/** mean(&[]) */\nfn mean() {}",
         "//! ```\n//! mean(&[]);\n//! ```\nfn x() {}",
         "///     mean(&[]);\nfn x() {}",
@@ -144,6 +146,11 @@ fn owner_references_are_unknown_when_hidden_uses_are_possible() {
     // Test-only attributes and the parent glob import are the admitted ones.
     let admitted = "use super::*;\n#[cfg(test)]\nmod m { #[test] fn t() { mean(); } }";
     assert_eq!(owner_reference_count(admitted, "mean"), Some(1));
+    // Built-ins that expand to nothing neither add nor hide a reference (#18073).
+    assert_eq!(
+        owner_reference_count("#[inline]\nfn mean() {}", "mean"),
+        Some(1)
+    );
 }
 
 #[test]

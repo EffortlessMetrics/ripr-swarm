@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_membership_removed_member (5)
+
+Reason:
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
+
+Command:
+`cargo xtask goldens bless python_membership_removed_member --reason "..."`
+
+Updated:
+- `expected/human.txt`

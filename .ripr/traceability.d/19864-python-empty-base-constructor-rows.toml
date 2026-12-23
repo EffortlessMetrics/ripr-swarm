@@ -1,0 +1,12 @@
+# An `object` base or an empty base class of the module keeps the constructor rows (#19864).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::constructor_calls_place_inputs_at_a_constructor_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/constructor_rows.rs",
+]
+fixtures = [
+  "fixtures/python_constructor_empty_base_off_boundary",
+]

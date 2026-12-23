@@ -165,6 +165,34 @@ fn boolean_literal(mut expr: ast::Expr) -> Option<bool> {
     }
 }
 
+/// Whether `expr` is a built-in integer literal whose parsed value is zero,
+/// ignoring surrounding parentheses. Radix prefixes, underscore separators
+/// and integer suffixes are accepted; float literals (`0.0`), casts, negated
+/// zeros and computed zeros are not.
+///
+/// Multiplication by such a literal is read as masking the other operand
+/// (#17872). This is a conservative syntactic gate: the owner call still
+/// executes, and panic or side-effect differences, overloaded `Mul` /
+/// `PartialEq`, and an unsuffixed `0` inferred as a float (NaN / infinity
+/// times zero) are not distinguished. Fail-open spellings (`let z = 0`,
+/// `const Z: u32 = 0`, `0u32 as u32`, `-0i32`, `1u32 - 1`, `0.0`) keep their
+/// existing reading.
+fn zero_integer_literal(mut expr: ast::Expr) -> bool {
+    while let ast::Expr::ParenExpr(paren) = &expr {
+        let Some(inner) = paren.expr() else {
+            return false;
+        };
+        expr = inner;
+    }
+    match expr {
+        ast::Expr::Literal(literal) => match literal.kind() {
+            ast::LiteralKind::IntNumber(number) => number.value().is_ok_and(|value| value == 0),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 impl Sink {
     fn reaches(self) -> bool {
         matches!(self, Self::Value | Self::Record | Self::Payload)
@@ -788,23 +816,15 @@ impl Reader<'_> {
                 || (clear(&self.test.file) && context.edges.iter().all(|edge| clear(&edge.parent))))
     }
 
-    /// #17276: whether the test body may bind `name` to a local: a binding
-    /// pattern of that name anywhere in it (`let ignore;`, `|ignore| ..`,
-    /// `Some(ignore) =>`), or a body that does not parse.
+    /// #17276: whether the test body may bind `name` to a local where the
+    /// helper call is read, or does not parse. #17711: a binding scoped to a
+    /// closure, `match` arm, `if let` / `while let` or `for` binds `name` only
+    /// inside that scope, so it counts only when the scope calls `name`
+    /// (the assertion may sit there). A `let`, deferred or not, and any other
+    /// binding count everywhere. Inside a macro's tokens, where no pattern is
+    /// parsed, any spelling of `name` that is not a call counts.
     fn body_may_bind(&self, name: &str) -> bool {
-        let Some(parse) = parse_body(&self.test.body) else {
-            return true;
-        };
-        parse
-            .tree()
-            .syntax()
-            .descendants()
-            .filter_map(ast::IdentPat::cast)
-            .any(|pattern| {
-                pattern
-                    .name()
-                    .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
-            })
+        body_may_bind(&self.test.body, name)
     }
 
     fn replace_path_is_unshadowed(&self, absolute: bool) -> bool {
@@ -1070,6 +1090,44 @@ impl Reader<'_> {
         }
         match op {
             Some(BinaryOp::Assignment { .. }) | None => self.unfollowed(expr.syntax()),
+            Some(BinaryOp::ArithOp(ast::ArithOp::Sub)) => {
+                let lhs_sink = self.inner(lhs.clone(), depth);
+                let rhs_sink = self.inner(rhs.clone(), depth);
+                // #19988: a value subtracted from itself (`a - a`, or two
+                // names bound to the same owner call) is zero on both
+                // versions, so the owner's value never reaches the result.
+                let agreed = lhs_sink.reaches()
+                    && rhs_sink.reaches()
+                    && match (lhs.as_ref(), rhs.as_ref()) {
+                        (Some(lhs), Some(rhs)) => self
+                            .same_value_key(lhs, depth)
+                            .zip(self.same_value_key(rhs, depth))
+                            .is_some_and(|(lhs, rhs)| lhs == rhs),
+                        _ => false,
+                    };
+                if agreed {
+                    Sink::Masked
+                } else {
+                    self.any_value([lhs_sink, rhs_sink])
+                }
+            }
+            Some(BinaryOp::ArithOp(ast::ArithOp::Mul)) => {
+                let lhs_sink = self.inner(lhs.clone(), depth);
+                let rhs_sink = self.inner(rhs.clone(), depth);
+                let collapsed = (lhs
+                    .as_ref()
+                    .is_some_and(|expr| zero_integer_literal(expr.clone()))
+                    && rhs_sink.reaches())
+                    || (rhs
+                        .as_ref()
+                        .is_some_and(|expr| zero_integer_literal(expr.clone()))
+                        && lhs_sink.reaches());
+                if collapsed {
+                    Sink::Masked
+                } else {
+                    self.any_value([lhs_sink, rhs_sink])
+                }
+            }
             Some(_) => self.any_value([self.inner(lhs, depth), self.inner(rhs, depth)]),
         }
     }
@@ -1210,6 +1268,27 @@ impl Reader<'_> {
             } else {
                 self.unfollowed(expr.syntax())
             };
+        }
+        // #19988: `a.wrapping_sub(a)` / `a.saturating_sub(a)` are zero on
+        // both versions, like `a - a`.
+        let single_argument = call.arg_list().and_then(|list| {
+            let mut args = list.args();
+            match (args.next(), args.next()) {
+                (Some(argument), None) => Some(argument),
+                _ => None,
+            }
+        });
+        if matches!(name.as_str(), "wrapping_sub" | "saturating_sub")
+            && receiver.reaches()
+            && let Some(receiver_expr) = call.receiver()
+            && let Some(argument) = single_argument
+            && self.sink(&argument, depth).reaches()
+            && self
+                .same_value_key(&receiver_expr, depth)
+                .zip(self.same_value_key(&argument, depth))
+                .is_some_and(|(lhs, rhs)| lhs == rhs)
+        {
+            return Sink::Masked;
         }
         // `masked.eq(&over(10))`: a comparing method's result depends on its
         // argument whatever the receiver is.
@@ -1430,6 +1509,142 @@ impl Reader<'_> {
             }
         }
         connected
+    }
+
+    /// #19988: a key for the value `expr` holds, when it is a bare name the
+    /// test binds exactly once or a plain expression: two operands with the
+    /// same key hold the same value, so subtracting one from the other
+    /// always agrees. A float spelling (`as f64`, a float literal) has no
+    /// key, because `NaN - NaN` and `inf - inf` are not zero.
+    fn same_value_key(&self, expr: &ast::Expr, depth: usize) -> Option<String> {
+        let mut expr = expr.clone();
+        while let ast::Expr::ParenExpr(paren) = &expr {
+            expr = paren.expr()?;
+        }
+        if let ast::Expr::PathExpr(path) = &expr
+            && let Some(name) = path
+                .path()
+                .filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .map(|name| name.text().to_string())
+        {
+            if depth < LET_DEPTH
+                && let Some(initializer) = self.single_let_initializer(&name)
+            {
+                // A name the initializer reads may have changed since the
+                // binding (`let a = over(q); q = 9;`): then the bound value
+                // is not the value a fresh reading of the initializer text
+                // would give, so only the name itself is a stable key.
+                let unstable = self.unstable_names();
+                let reads_unstable = initializer
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .any(|word| unstable.contains(word));
+                if !reads_unstable {
+                    return self.same_value_key(&initializer, depth + 1);
+                }
+            }
+            return Some(format!("name:{name}"));
+        }
+        // Key from syntax tokens, skipping only whitespace and comments:
+        // literal tokens are kept verbatim (so `over("a  b")` never keys
+        // like `over("a b")`) and token boundaries survive, so
+        // `a as u32` never keys like `aasu32`.
+        let text = expr
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| {
+                !matches!(
+                    token.kind(),
+                    ra_ap_syntax::SyntaxKind::WHITESPACE | ra_ap_syntax::SyntaxKind::COMMENT
+                )
+            })
+            .map(|token| token.text().to_string())
+            .collect::<Vec<_>>()
+            .join("\u{1}");
+        (!text.contains("f32")
+            && !text.contains("f64")
+            && !text.contains("f16")
+            && !text.contains("f128"))
+        .then_some(text)
+    }
+
+    /// Names whose value at the assertion may differ from the value at an
+    /// earlier binding in the same body: bound with `mut`, bound more than
+    /// once, or assigned anywhere in the body.
+    fn unstable_names(&self) -> BTreeSet<String> {
+        let mut unstable = BTreeSet::new();
+        let Some(parse) = parse_body(&self.test.body) else {
+            return unstable;
+        };
+        let root = parse.tree().syntax().clone();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for pattern in root.descendants().filter_map(ast::IdentPat::cast) {
+            let Some(name) = pattern.name() else { continue };
+            let name = name.text().trim_start_matches("r#").to_string();
+            *counts.entry(name.clone()).or_default() += 1;
+            if pattern.mut_token().is_some() {
+                unstable.insert(name);
+            }
+        }
+        for (name, count) in counts {
+            if count > 1 {
+                unstable.insert(name);
+            }
+        }
+        for binary in root.descendants().filter_map(ast::BinExpr::cast) {
+            if !matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. })) {
+                continue;
+            }
+            if let Some(lhs) = binary.lhs()
+                && let Some(name) = lhs
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .find(|word| !word.is_empty())
+            {
+                unstable.insert(name.to_string());
+            }
+        }
+        unstable
+    }
+
+    /// The initializer of the one plain `let name = ..;` in the test body.
+    fn single_let_initializer(&self, name: &str) -> Option<ast::Expr> {
+        if self
+            .test
+            .let_bindings
+            .iter()
+            .filter(|binding| binding.name == name)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        let parse = parse_body(&self.test.body)?;
+        let mut initializers = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::LetStmt::cast)
+            .filter(|statement| {
+                matches!(
+                    statement.pat(),
+                    Some(ast::Pat::IdentPat(pattern))
+                        if pattern.pat().is_none()
+                            && pattern.name().is_some_and(|bound| bound.text() == name)
+                )
+            })
+            .filter_map(|statement| statement.initializer());
+        match (initializers.next(), initializers.next()) {
+            (Some(initializer), None) => Some(initializer),
+            _ => None,
+        }
     }
 
     /// A bare name the test body binds exactly once with a plain `let`.
@@ -1675,9 +1890,143 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
     }
 }
 
+/// [`Reader::body_may_bind`] over the test body text.
+fn body_may_bind(body: &str, name: &str) -> bool {
+    let Some(parse) = parse_body(body) else {
+        return true;
+    };
+    let root = parse.tree();
+    let pattern_binds = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter(|pattern| {
+            pattern
+                .name()
+                .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+        })
+        .any(|pattern| {
+            binding_scope(&pattern).is_none_or(|scope| calls_name(&scope.text().to_string(), name))
+        });
+    pattern_binds || macro_tokens_may_bind(root.syntax(), name)
+}
+
+/// #17711: the node a scoped binding `pattern` is visible in: a closure or
+/// nested `fn` body for a parameter, the arm for a `match` pattern, the whole
+/// `if` / `while` for a `let` condition, the whole `for` for its pattern.
+/// `None` for a `let` statement or any other binding, read as visible
+/// everywhere in the body.
+fn binding_scope(pattern: &ast::IdentPat) -> Option<ra_ap_syntax::SyntaxNode> {
+    for ancestor in pattern.syntax().ancestors().skip(1) {
+        if ast::LetStmt::can_cast(ancestor.kind()) {
+            return None;
+        }
+        if let Some(param) = ast::Param::cast(ancestor.clone()) {
+            let owner = param.syntax().parent()?.parent()?;
+            if let Some(closure) = ast::ClosureExpr::cast(owner.clone()) {
+                return closure.body().map(|body| body.syntax().clone());
+            }
+            return ast::Fn::cast(owner)
+                .and_then(|item| item.body())
+                .map(|body| body.syntax().clone());
+        }
+        if ast::MatchArm::can_cast(ancestor.kind()) {
+            return Some(ancestor);
+        }
+        if ast::LetExpr::can_cast(ancestor.kind()) {
+            return ancestor.ancestors().find(|node| {
+                ast::IfExpr::can_cast(node.kind()) || ast::WhileExpr::can_cast(node.kind())
+            });
+        }
+        if let Some(each) = ast::ForExpr::cast(ancestor.clone())
+            && each.pat().is_some_and(|bound| {
+                bound
+                    .syntax()
+                    .text_range()
+                    .contains_range(pattern.syntax().text_range())
+            })
+        {
+            return Some(ancestor);
+        }
+        if ast::Stmt::can_cast(ancestor.kind()) || ast::Fn::can_cast(ancestor.kind()) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether `text` calls `name`: the whole word `name` (or `r#name`) followed
+/// by `(` or a `::` turbofish. A mention in a string counts too, which only
+/// keeps the binding (fail closed).
+fn calls_name(text: &str, name: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    text.match_indices(name).any(|(start, _)| {
+        let before = text[..start].strip_suffix("r#").unwrap_or(&text[..start]);
+        let after = text[start + name.len()..].trim_start();
+        !before.ends_with(is_ident)
+            && !text[start + name.len()..].starts_with(is_ident)
+            && (after.starts_with('(') || after.starts_with("::"))
+    })
+}
+
+/// #17711: whether a macro's tokens inside `root` spell `name` other than as
+/// a call or a field or path segment (`|ignore| ..`, `Some(ignore) =>`): the
+/// tokens are not parsed, so such a spelling may bind it.
+fn macro_tokens_may_bind(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
+    use ra_ap_syntax::{SyntaxKind, SyntaxToken};
+    // The next (or previous) two non-trivia token kinds.
+    let neighbours = |token: &SyntaxToken, forward: bool| {
+        let step = |token: &SyntaxToken| {
+            let mut next = if forward {
+                token.next_token()
+            } else {
+                token.prev_token()
+            };
+            while let Some(found) = next.as_ref().filter(|found| found.kind().is_trivia()) {
+                next = if forward {
+                    found.next_token()
+                } else {
+                    found.prev_token()
+                };
+            }
+            next
+        };
+        let first = step(token);
+        let second = first.as_ref().and_then(step);
+        (
+            first.map(|token| token.kind()),
+            second.map(|token| token.kind()),
+        )
+    };
+    let path_separator = |pair: (Option<SyntaxKind>, Option<SyntaxKind>)| {
+        matches!(
+            pair,
+            (Some(SyntaxKind::COLON2), _) | (Some(SyntaxKind::COLON), Some(SyntaxKind::COLON))
+        )
+    };
+    root.descendants()
+        .filter_map(ast::TokenTree::cast)
+        .flat_map(|tree| {
+            tree.syntax()
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .collect::<Vec<_>>()
+        })
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT && token.text().trim_start_matches("r#") == name
+        })
+        .any(|token| {
+            let after = neighbours(&token, true);
+            let before = neighbours(&token, false);
+            let called = after.0 == Some(SyntaxKind::L_PAREN) || path_separator(after);
+            let segment = before.0 == Some(SyntaxKind::DOT) || path_separator(before);
+            !called && !segment
+        })
+}
+
 /// Whether `glob` is exactly `use super::*;` written inside an inline
 /// `mod name { .. }` of the parsed file, so `super` is a module of that file.
-fn same_file_super_glob(glob: &ast::UseTree) -> bool {
+pub(in crate::analysis) fn same_file_super_glob(glob: &ast::UseTree) -> bool {
     let plain_super = glob.path().is_some_and(|path| {
         path.qualifier().is_none()
             && path
