@@ -83,12 +83,12 @@ pub(in crate::analysis) enum CallTarget {
 }
 
 // A line can contain several differently named caller functions.
+type TestKey = (PathBuf, usize, String);
+
 /// Macro-rebound answers by module-edge reading and requested name set.
 type MacroReboundMemo = crate::analysis::sync_memo::SyncMemo<
     BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
 >;
-
-type TestKey = (PathBuf, usize, String);
 
 /// One identity per owner and purpose per run, built on first ask. Keyed by
 /// the identity purpose and owner's parser symbol id, which is unique per definition even when
