@@ -729,6 +729,9 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         && matches!(parse_module_result(file, &inlined), Ok(Mod::Module(_)))
     {
         let mut rewritten = extract_source_facts(file, &inlined);
+        // A test whose helper call was inlined no longer spells the helper;
+        // read the file as written so it keeps the helper reach (#19567).
+        super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
         rewritten.assigned_attributes = snapshot.assigned_attributes;
         rewritten.module_attribute_writes = snapshot.module_attribute_writes;
         // The re-export pass reads the file as written.
@@ -950,8 +953,6 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     // without tests skips the whole-module passes (#19567 review).
     if !snapshot.tests.is_empty() {
         let setup_reach = super::admission::module_setup_reach(source, &module.body, &imports);
-        let implicit_reach =
-            setup_reach || super::admission::module_helper_heuristics(&module.body);
         let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
         let outside_test_names =
             super::constant_arithmetic::names_outside_tests(source, &module.body)
@@ -961,11 +962,13 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         for test in &mut snapshot.tests {
             test.constant_rebinding.helper_names = helper_names.clone();
             test.constant_rebinding.helpers_wired |= helpers_wired;
-            test.constant_rebinding.implicit_reach |= implicit_reach;
+            test.constant_rebinding.implicit_reach |= setup_reach;
             test.constant_rebinding.setup_reach |= setup_reach;
             test.constant_rebinding.header_reach |= header_reach;
             test.constant_rebinding.outside_test_names = outside_test_names.clone();
         }
+        // The helper half of `implicit_reach` is per test (#19567).
+        super::admission::mark_helper_reach(source, &module.body, &mut snapshot.tests);
     }
     super::oracles::unittest_list::withhold_modified_oracles(&mut snapshot.tests);
     super::value_helpers::attach_value_helpers(
@@ -973,6 +976,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         written,
         &module.body,
         &imports,
+        &mut snapshot.tests,
+    );
+    super::bound_receiver_guard::attach_replacing_helpers(
+        written,
+        &module.body,
         &mut snapshot.tests,
     );
     collect_source_facts_from_statements(

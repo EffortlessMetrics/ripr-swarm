@@ -4,7 +4,8 @@
 //! A `to_string()` or `format!` that runs reaches a changed `Display::fmt`
 //! even when its result is dropped. One that sits in a literal `if false`
 //! block, behind `#[cfg(any())]`, in a closure or nested fn nothing calls, or
-//! after a `return` does not run, so it is not reach. An unknown condition may
+//! after a `return` does not run, so it is not reach, and neither does one
+//! inside a `stringify!` argument (#20090). An unknown condition may
 //! run and stays reached. Reach never raises a class.
 
 use ripr::domain::RelationReason;
@@ -324,10 +325,37 @@ fn formatting_that_cannot_run_is_not_reach() -> Result<(), String> {
             Merge {{ n: 1 }}.to_string()
         }}
     }}
+
+    #[test]
+    fn stringified_format() {{
+        let m = Merge {{ n: 1 }};
+        assert!(!stringify!(format!(\"{{}}\", m)).is_empty());
+    }}
+
+    #[test]
+    fn stringified_to_string() {{
+        let m = Merge {{ n: 1 }};
+        let _ = std::stringify![m.to_string()];
+    }}
 "
     );
     // The straight-line control proves the fixture reaches fmt at all.
     assert_eq!(related(&tests)?, ["straight"]);
+    Ok(())
+}
+
+#[test]
+fn formatting_beside_a_stringify_stays_reached() -> Result<(), String> {
+    // #20090 control: only the `stringify!` argument is blanked; formatting
+    // in the statements around it still runs.
+    let tests = "    #[test]
+    fn beside_a_stringify() {
+        let m = Merge { n: 1 };
+        let _ = stringify!(other);
+        m.to_string();
+    }
+";
+    assert_eq!(related(tests)?, ["beside_a_stringify"]);
     Ok(())
 }
 

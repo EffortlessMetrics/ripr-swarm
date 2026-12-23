@@ -48,8 +48,20 @@ fn owner_finding(
     test: &str,
 ) -> Result<OwnerFinding, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    // Row labels may hold characters Windows refuses in a file name (`<` in
+    // `class-a<b`, os error 123), so the directory uses a portable spelling.
+    let portable: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let root = std::env::temp_dir().join(format!(
-        "ripr-ts-added-alternative-{label}-{}-{}",
+        "ripr-ts-added-alternative-{portable}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -331,8 +343,25 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/-/g, "")"#,
             r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
             "'a-b'",
-            // Known under-credit: a two-character needle after a removal is
-            // not widened, so the noticed mutant keeps main's withheld reading.
+            // #19614: the empty replacement deletes `-`, so an input carrying
+            // `a-b` contains the appended needle `ab` after that step and the
+            // widened set credits it.
+            "exposed",
+        ),
+        (
+            "join-a-xb",
+            r#"s.replace(/-/g, "")"#,
+            r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
+            "'a-xb'",
+            // The deletion joins `a` to `xb`, never to `b`, so no credit.
+            "weakly_exposed",
+        ),
+        (
+            "join-nonempty-replacement",
+            r#"s.replace(/-/g, "_")"#,
+            r#"s.replace(/-/g, "_").replace(/ab/g, "X")"#,
+            "'a-b'",
+            // A non-empty replacement keeps a character between `a` and `b`.
             "weakly_exposed",
         ),
         (
@@ -515,12 +544,44 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'ab'",
             "weakly_exposed",
         ),
-        // Known under-credit (the test notices the mutant, but the reading stays withheld as on main).
+        // #20047: `s + "b"` completes `ab` for an input ending in `a`.
         (
             "concat-join-a",
             r#"(s + "b")"#,
             r#"(s + "b").replace(/ab/g, "X")"#,
             "'a'",
+            "exposed",
+        ),
+        // The join completes `ab` only after a lowercase `a` at the very end.
+        (
+            "concat-join-A",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'A'",
+            "weakly_exposed",
+        ),
+        // A case change sees the whole join: `ΑΣ` lowercases to `ας` alone
+        // but to `ασb` before the `b`, so `ςb` never forms (#20047 review).
+        (
+            "concat-join-final-sigma",
+            r#"(s + "b").toLowerCase()"#,
+            r#"(s + "b").toLowerCase().replace(/ςb/g, "X")"#,
+            "'ΑΣ'",
+            "weakly_exposed",
+        ),
+        // Through a lowercase step an uppercase head still completes `ab`.
+        (
+            "concat-join-lower-A",
+            r#"(s + "B").toLowerCase()"#,
+            r#"(s + "B").toLowerCase().replace(/ab/g, "X")"#,
+            "'A'",
+            "exposed",
+        ),
+        (
+            "concat-join-a-dash",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'a-'",
             "weakly_exposed",
         ),
         (
@@ -609,6 +670,29 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"["b", "B"].includes(s.toUpperCase(), -1)"#,
             "'B'",
             "weakly_exposed",
+        ),
+        // #20052: KELVIN SIGN lowercases to `k`, but `toUpperCase` keeps
+        // it, so the folded result never holds `K`.
+        (
+            "upper-kelvin-stays-withheld",
+            r#"s.toUpperCase()"#,
+            r#"s.toUpperCase().replace(/K/g, "X")"#,
+            "'\u{212A}'",
+            "weakly_exposed",
+        ),
+        (
+            "upper-search-kelvin-stays-withheld",
+            r#"["A"].includes(s.toUpperCase())"#,
+            r#"["A", "K"].includes(s.toUpperCase())"#,
+            "'\u{212A}'",
+            "weakly_exposed",
+        ),
+        (
+            "upper-ascii-k-exposed",
+            r#"s.toUpperCase()"#,
+            r#"s.toUpperCase().replace(/K/g, "X")"#,
+            "'k'",
+            "exposed",
         ),
         (
             "sticky-after-earlier-replace-stays-withheld",

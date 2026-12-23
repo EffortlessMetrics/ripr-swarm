@@ -1,5 +1,14 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.254 for agent target-file name indexing (#19135)
+
+The #19135 seam-cache bump advances classified corpus generation from 1.253 to
+1.254. Refreshed the portable `first-useful-action/unchanged-after-attempt`
+`{before,after}.repo-exposure.json` snapshots and their dependent
+`agent-verify.json` / `agent-receipt.json` commitments. Weak grip, unchanged
+movement, historical currentness, incomplete receipt status and fail-closed
+first-action routing are unchanged.
+
 ## Pending — corpus cache generation 1.253 for the inline-module wrapper import (#12886)
 
 An exported assertion wrapper named by `use crate::name;` inside the inline
