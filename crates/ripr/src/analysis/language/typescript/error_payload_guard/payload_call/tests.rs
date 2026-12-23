@@ -33,6 +33,28 @@ fn a_payload_wrapping_another_function_does_not_reach_the_owner() {
 }
 
 #[test]
+fn a_builtin_error_instance_payload_follows_the_same_owner_call_rule() {
+    // #18876: the instance form of #18869's repro. The payload's own
+    // callback must call the owner; a `new TypeError(...)` payload gets no
+    // exemption from the rule that covers `{ message }` objects.
+    let test = test_with_body(
+        "assert.strictEqual(parse('Text/HTML'), 'text/html')\nassert.throws(() => parseStrict(''), new TypeError('invalid media type'))",
+    );
+    assert!(!payload_call_may_reach_owner(
+        &test,
+        Some("() => parseStrict('')"),
+        "parse",
+        &[]
+    ));
+    assert!(payload_call_may_reach_owner(
+        &test,
+        Some("() => parse('text')"),
+        "parse",
+        &[]
+    ));
+}
+
+#[test]
 fn a_test_that_never_names_the_owner_keeps_its_reading() {
     // Reach through another function or an alias is not read by this guard.
     let test = test_with_body("assert.throws(() => run(''), { message: 'bad' })");

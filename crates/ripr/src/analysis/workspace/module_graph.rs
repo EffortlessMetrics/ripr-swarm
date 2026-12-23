@@ -897,6 +897,19 @@ impl EscapingReach {
                     RustModuleTreeEdge::Path(target) => {
                         roots.push((lexical(&directory.join(target)), ChildAnchor::Directory));
                     }
+                    RustModuleTreeEdge::BlockPath { inline, path } => {
+                        // This scan does not know how the file is loaded, so
+                        // a block inside an inline module seeds both places
+                        // its directory can be (#19984).
+                        let anchor = if inline.is_empty() {
+                            ChildAnchor::Directory
+                        } else {
+                            ChildAnchor::Included
+                        };
+                        for target in block_path_targets(file, &directory, anchor, &inline, &path) {
+                            roots.push((target, ChildAnchor::Directory));
+                        }
+                    }
                     RustModuleTreeEdge::Include(target) => {
                         roots.push((lexical(&directory.join(target)), ChildAnchor::Included));
                     }
@@ -1431,6 +1444,216 @@ pub(crate) fn loaded_files_in_shadowed_test_root_trees<'a>(
         .collect()
 }
 
+/// Whether an integration-test root is one libtest does not run for the
+/// #19999 tree rule: it is shadowed ([`autodiscovered_test_is_shadowed`]),
+/// it declares `#![no_main]`, or — for a `tests/<name>/main.rs` root only —
+/// a `[[test]]` table of any name places a switched-off or harness-less
+/// target on the file (`harness = false`, `test = false`, or a
+/// `required-features` set the package defaults do not meet) with no
+/// running table on the same file, or discovery is off (`autotests =
+/// false` or the edition-2015 rule) with no running declared target on it.
+/// The switched-off and discovery-off readings stay on the `main.rs` form:
+/// the flat `tests/<name>.rs` form already has its own crediting check
+/// (#19189/#19212), and dropping a `#[path]`-loaded file of a flat
+/// `harness = false` root would move it below the class main gives it
+/// (#19210). A running declared target on the file, or a discovered root
+/// with no such declaration, answers no.
+fn test_root_not_run(
+    workspace_root: &Path,
+    manifest: &toml::Value,
+    package_dir: &Path,
+    file: &Path,
+) -> bool {
+    if root_declares_no_main(workspace_root, file) {
+        return true;
+    }
+    if autodiscovered_test_is_shadowed(manifest, package_dir, file) {
+        return true;
+    }
+    if !is_main_rs_test_root(package_dir, file) {
+        return false;
+    }
+    let mut has_switched = false;
+    let mut has_running = false;
+    if let Some(entries) = manifest.get("test").and_then(toml::Value::as_array) {
+        for entry in entries {
+            if !declared_test_entry_points_at_file(entry, package_dir, file) {
+                continue;
+            }
+            if declared_test_entry_runs(manifest, entry) {
+                has_running = true;
+            } else {
+                has_switched = true;
+            }
+        }
+    }
+    if has_running {
+        return false;
+    }
+    if has_switched {
+        return true;
+    }
+    !discovers_targets(
+        manifest,
+        || walked_inherited_edition(workspace_root, manifest, package_dir),
+        "autotests",
+        "test",
+    )
+}
+
+/// Whether `file` is a `tests/<name>/main.rs` root of the package.
+fn is_main_rs_test_root(package_dir: &Path, file: &Path) -> bool {
+    let file = lexical(&normalize(file));
+    let tests_dir = lexical(&normalize(&package_dir.join("tests")));
+    file.file_name().and_then(|name| name.to_str()) == Some("main.rs")
+        && file.parent().and_then(Path::parent) == Some(tests_dir.as_path())
+}
+
+/// Whether a `[[test]]` entry places its target on `file`: by an explicit
+/// `path`, or by a name-only entry whose name is the root's target name when
+/// the twin layout (`<name>.rs` versus `<name>/main.rs`) is absent, since
+/// Cargo drops a name-only entry when both layouts exist.
+fn declared_test_entry_points_at_file(
+    entry: &toml::Value,
+    package_dir: &Path,
+    file: &Path,
+) -> bool {
+    let file = lexical(&normalize(file));
+    if let Some(path) = entry.get("path").and_then(toml::Value::as_str) {
+        let path = path.trim();
+        return !path.is_empty() && lexical(&normalize(&package_dir.join(path))) == file;
+    }
+    let Some(name) = entry.get("name").and_then(toml::Value::as_str) else {
+        return false;
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    let tests_dir = package_dir.join("tests");
+    let flat = tests_dir.join(format!("{name}.rs"));
+    let nested = tests_dir.join(name).join("main.rs");
+    let (flat, nested) = (lexical(&normalize(&flat)), lexical(&normalize(&nested)));
+    if file != flat && file != nested {
+        return false;
+    }
+    let twin = if file == flat { &nested } else { &flat };
+    !twin.is_file()
+}
+
+/// Whether a declared `[[test]]` entry runs through libtest under the
+/// package defaults: neither `harness` nor `test` is `false`, and every
+/// `required-features` entry is enabled by the default feature set.
+fn declared_test_entry_runs(manifest: &toml::Value, entry: &toml::Value) -> bool {
+    entry.get("harness").and_then(toml::Value::as_bool) != Some(false)
+        && entry.get("test").and_then(toml::Value::as_bool) != Some(false)
+        && required_features_met(manifest, entry)
+}
+
+fn required_features_met(manifest: &toml::Value, entry: &toml::Value) -> bool {
+    let Some(required) = entry.get("required-features") else {
+        return true;
+    };
+    let Some(required) = required.as_array() else {
+        return true;
+    };
+    let enabled = default_enabled_features(manifest);
+    required
+        .iter()
+        .all(|feature| feature.as_str().is_some_and(|name| enabled.contains(name)))
+}
+
+/// The package's own features enabled by `default`, expanded through
+/// feature definitions. `dep:` entries and `crate/feature` entries enable
+/// dependencies or their features, not a feature of this package.
+fn default_enabled_features(manifest: &toml::Value) -> BTreeSet<String> {
+    let mut enabled = BTreeSet::new();
+    let Some(features) = manifest.get("features").and_then(toml::Value::as_table) else {
+        return enabled;
+    };
+    let mut queue: Vec<String> = features
+        .get("default")
+        .and_then(toml::Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    while let Some(name) = queue.pop() {
+        if name.starts_with("dep:") || name.contains('/') || !enabled.insert(name.clone()) {
+            continue;
+        }
+        if let Some(entries) = features.get(&name).and_then(toml::Value::as_array) {
+            queue.extend(
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.as_str().map(str::to_string)),
+            );
+        }
+    }
+    enabled
+}
+
+/// Whether the root file's inner attributes declare `#![no_main]`, so no
+/// libtest main is generated for it. Only the inner attributes at the head
+/// of the file count; comments before them are skipped, and any other head
+/// shape answers no.
+fn root_declares_no_main(workspace_root: &Path, file: &Path) -> bool {
+    let SourceRead::Text(source) = read_source(workspace_root, file) else {
+        return false;
+    };
+    let mut rest = source.as_str();
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("//") {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("/*") {
+            let mut depth = 1usize;
+            let mut tail = after;
+            loop {
+                match (tail.find("/*"), tail.find("*/")) {
+                    (Some(open), Some(close)) if open < close => {
+                        depth += 1;
+                        tail = &tail[open + 2..];
+                    }
+                    (_, Some(close)) => {
+                        depth -= 1;
+                        tail = &tail[close + 2..];
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            rest = tail;
+            continue;
+        }
+        let Some(after) = rest.strip_prefix("#!") else {
+            return false;
+        };
+        let after = after.trim_start();
+        let Some(after) = after.strip_prefix('[') else {
+            return false;
+        };
+        let Some(close) = after.find(']') else {
+            return false;
+        };
+        let body: String = after[..close]
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        if body == "no_main" {
+            return true;
+        }
+        rest = &after[close + 1..];
+    }
+}
+
 /// One entry per shadowed integration-test root among `files`
 /// ([`autodiscovered_test_is_shadowed`]): the root with the files its module
 /// tree loads through `mod`, `#[path]` and `include!` edges. Cargo builds
@@ -1461,7 +1684,7 @@ fn shadowed_test_root_trees<'a>(
                 })
                 .as_ref()
                 .is_some_and(|manifest| {
-                    autodiscovered_test_is_shadowed(manifest, package_dir, file)
+                    test_root_not_run(workspace_root, manifest, package_dir, file)
                 })
         })
         .map(|file| lexical(&normalize(file)))
@@ -1485,7 +1708,7 @@ fn shadowed_test_root_trees<'a>(
             // root is relative or a symlink sits on the way. A file that a
             // symlink below the root reaches has a second name the tree
             // would not hold, so such a tree is not judged.
-            let mut tree = BTreeSet::from([root]);
+            let mut tree = BTreeSet::from([root.clone()]);
             for (file, scan) in &walk.scans {
                 if scan.is_none() {
                     continue;
@@ -1504,7 +1727,10 @@ fn shadowed_test_root_trees<'a>(
             // which the unbuilt root's `mod` item only overlays. The root
             // itself is one when another explicit target names its path:
             // Cargo then builds it under that name.
-            if tree.iter().any(|file| is_target_root(workspace_root, file)) {
+            if tree
+                .iter()
+                .any(|file| file != &root && is_target_root(workspace_root, file))
+            {
                 return None;
             }
             Some(tree)
@@ -1532,13 +1758,27 @@ pub(crate) fn shadowed_tree_files_running_tests_load<'a>(
         .filter_map(|(file, _)| {
             let package_dir = autodiscovered_test_root_package_dir(file)?;
             let (manifest_text, manifest) = read_manifest(workspace_root, package_dir).ok()?;
-            autodiscovered_test_is_shadowed(&manifest, package_dir, file).then(|| {
-                let mut walk = PackageWalk::from_loaded_files(
+            test_root_not_run(workspace_root, &manifest, package_dir, file).then(|| {
+                let mut seeds: Vec<(PathBuf, ChildAnchor)> =
                     running_test_roots(workspace_root, &manifest, &manifest_text, package_dir)
                         .into_iter()
+                        // The root this tree belongs to can itself sit among
+                        // the evidence roots (a `#![no_main]` or undiscovered
+                        // root still does); it runs no tests, so it is no seed.
+                        .filter(|root| {
+                            !test_root_not_run(workspace_root, &manifest, package_dir, root)
+                        })
                         .map(|root| (root, ChildAnchor::Directory))
-                        .collect(),
+                        .collect();
+                // `cargo test` also runs the unit tests a library or binary
+                // root's module tree compiles, so a file such a root loads
+                // keeps its reading too.
+                seeds.extend(
+                    production_roots(workspace_root, &manifest, package_dir)
+                        .into_iter()
+                        .map(|root| (root, ChildAnchor::Directory)),
                 );
+                let mut walk = PackageWalk::from_loaded_files(seeds);
                 // This walk is made only because a shadowed root exists, so
                 // it reads nothing a run without that root would not read:
                 // a file above the workspace stays unread, and what lies
@@ -2179,6 +2419,19 @@ impl PackageWalk {
                     self.seen_load_edge = true;
                     pending.push((lexical(&directory.join(target)), ChildAnchor::Directory));
                 }
+                RustModuleTreeEdge::BlockPath { inline, path } => {
+                    self.seen_load_edge = true;
+                    // A block inside an inline module of an `include!`d
+                    // fragment reaches its target below the including
+                    // module's directory, which this walk does not know, so
+                    // both bases are followed. Role composition marks the
+                    // load as block-level for an unindexed fragment too, so
+                    // reaching the target no longer credits its tests
+                    // (#19984, #20044).
+                    for target in block_path_targets(&file, &directory, anchor, &inline, &path) {
+                        pending.push((target, ChildAnchor::Directory));
+                    }
+                }
                 RustModuleTreeEdge::Include(target) => {
                     self.seen_load_edge = true;
                     pending.push((lexical(&directory.join(target)), ChildAnchor::Included));
@@ -2393,6 +2646,31 @@ fn shared_plain_prefix_len(left: &[u8], right: &[u8]) -> usize {
         shared += 1;
     }
     shared
+}
+
+/// The files a block-level `#[path = "<path>"] mod` in `file` can load
+/// (#19984). Outside an inline module the path is read beside the file.
+/// Inside `mod a { mod b { .. } }` rustc reads it below the directory those
+/// modules own, `<module directory>/a/b/`, where the module directory is the
+/// one the file's default children live in. An `include!`d fragment has two
+/// possible module directories, so both targets are named.
+fn block_path_targets(
+    file: &Path,
+    directory: &Path,
+    anchor: ChildAnchor,
+    inline: &[String],
+    path: &Path,
+) -> Vec<PathBuf> {
+    if inline.is_empty() {
+        return vec![lexical(&directory.join(path))];
+    }
+    child_bases(file, directory, anchor)
+        .into_iter()
+        .map(|base| {
+            let base = inline.iter().fold(base, |base, segment| base.join(segment));
+            lexical(&base.join(path))
+        })
+        .collect()
 }
 
 /// The directories a file's default `mod name;` children resolve under.

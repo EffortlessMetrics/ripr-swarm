@@ -24,6 +24,7 @@ mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
 pub(crate) mod renamed_import;
+mod tolerance_macro;
 mod top_level_loads;
 pub(crate) use bolero::bolero_profiles;
 pub(crate) use proptest::proptest_expansions;
@@ -110,17 +111,18 @@ pub(crate) use ra::production_owner_module_path;
 pub(crate) use ra::rust_include_directives;
 pub(crate) use ra::{
     EnclosingScopeKind, ForwardedCallbackParam, GovernedCfgTestModule, InvokedCallbackParam,
-    LendableNames, ModuleItemScopes, call_making_closure_positions, closure_argument_positions,
-    closure_argument_positions_many, enclosing_scopes, fn_name_binding_count,
-    forwarded_callback_params, governed_cfg_test_modules, has_test_attribute,
-    inline_unit_module_layout, invoked_callback_params, invoked_callback_params_many,
-    lendable_names, macro_call_columns, module_item_scopes, module_path_targets,
-    opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
-    passes_call_making_closure_many, unconditionally_invoked_param_positions,
-    visible_module_static_names,
+    LendableNames, ModuleItemScopes, block_module_declarations, call_making_closure_positions,
+    closure_argument_positions, closure_argument_positions_many, enclosing_scopes,
+    fn_name_binding_count, forwarded_callback_params, governed_cfg_test_modules,
+    has_test_attribute, inline_unit_module_layout, invoked_callback_params,
+    invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
+    module_path_targets, opaque_callable_param_names, param_never_mentioned,
+    passes_call_making_closure, passes_call_making_closure_many,
+    unconditionally_invoked_param_positions, visible_module_static_names,
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{
     ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
 };
+pub(crate) use tolerance_macro::{ToleranceCall, ToleranceOperand};
 pub(crate) use top_level_loads::rust_unconditional_top_level_loads;
