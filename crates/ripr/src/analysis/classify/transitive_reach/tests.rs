@@ -3444,3 +3444,19 @@ fn a_capitalized_name_outside_the_prelude_may_hold_a_dispatch_value() {
         assert!(!super::names_capitalized_item(body), "{body}");
     }
 }
+
+#[test]
+fn every_const_or_static_item_name_may_hold_a_dispatch_value() {
+    // #20090 review: a lowercase `static big_one: Version` is a value name
+    // that the capitalized-name rule does not see.
+    let types = super::with_value_item_names(
+        vec!["Version".to_string()],
+        &[
+            "#[allow(non_upper_case_globals)] static big_one: Version = Version { major: 2 };",
+            "const small: super::Version = Version { major: 1 }; static mut cell: u8 = 0;",
+            "const fn make() -> u8 { 0 } const _: () = (); fn f(s: &'static str) {}",
+            "let x = <T as Trait>::CONST; impl Trait for T { const LIMIT: u8 = 3; }",
+        ],
+    );
+    assert_eq!(types, ["Version", "big_one", "small", "cell", "LIMIT"]);
+}

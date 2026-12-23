@@ -201,9 +201,10 @@ fn a_same_file_test_naming_the_type_through_an_alias_reads_like_the_plain_name()
 #[test]
 fn a_same_file_test_formatting_a_constant_of_the_type_reads_like_the_plain_name()
 -> Result<(), String> {
-    // #20090 review: a `const` or `static` of the type, declared outside the
-    // test body, carries the value the test formats; `cargo test` shows each
-    // of these tests discriminates the deletion.
+    // #20090 review: a `const` or `static` of the type (also a lowercase
+    // one), declared outside the test body, carries the value the test
+    // formats; `cargo test` shows each of these tests discriminates the
+    // deletion.
     let plain = deletion_finding(&repo(
         "    use super::*;
     #[test]
@@ -228,6 +229,11 @@ fn a_same_file_test_formatting_a_constant_of_the_type_reads_like_the_plain_name(
             "inline argument",
             "const BIG: super::Version = super::Version { major: 2000 };",
             "assert_eq!(\"1232000\", format!(\"{BIG}\"));",
+        ),
+        (
+            "lowercase static",
+            "#[allow(non_upper_case_globals)]\n    static big_one: super::Version = super::Version { major: 2000 };",
+            "assert_eq!(\"1232000\", format!(\"{}\", big_one));",
         ),
         (
             "let from const",

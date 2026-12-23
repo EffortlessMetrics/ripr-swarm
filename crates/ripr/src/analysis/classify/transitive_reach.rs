@@ -1279,6 +1279,58 @@ fn with_type_aliases(mut types: Vec<String>, sources: &[&str]) -> Vec<String> {
     types
 }
 
+/// `types` plus the name of every `const` or `static` item in the workspace
+/// (#20090 review): such an item may hold a value of a dispatch type, so a
+/// test that formats it may run the impl's `fmt`. Capitalized names are
+/// already read by [`names_capitalized_item`]; this covers a lowercase
+/// `static big_one: Version` under `#[allow(non_upper_case_globals)]`.
+/// Every such item counts, whatever its declared type: over-reading a name
+/// only keeps more tests reaching, which is main's behavior.
+fn with_value_item_names(mut types: Vec<String>, sources: &[&str]) -> Vec<String> {
+    for source in sources {
+        for name in value_item_names(source) {
+            if !types.contains(&name) {
+                types.push(name);
+            }
+        }
+    }
+    types
+}
+
+/// Names declared by `const NAME:`, `static NAME:` and `static mut NAME:`
+/// in `source`. `const fn` and a `'static` lifetime are not items of a
+/// value, and `const _:` binds no name.
+fn value_item_names(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let mut names = Vec::new();
+    for keyword in ["const", "static"] {
+        for (at, _) in source.match_indices(keyword) {
+            let end = at + keyword.len();
+            if (at > 0 && (is_ident(bytes[at - 1]) || bytes[at - 1] == b'\''))
+                || !bytes.get(end).is_some_and(u8::is_ascii_whitespace)
+            {
+                continue;
+            }
+            let rest = source[end..].trim_start();
+            let rest = rest
+                .strip_prefix("mut")
+                .filter(|after| after.starts_with(|c: char| c.is_ascii_whitespace()))
+                .map_or(rest, str::trim_start);
+            let name = leading_ident(rest);
+            let after = rest[name.len()..].trim_start();
+            if !name.is_empty()
+                && name != "_"
+                && after.starts_with(':')
+                && !after.starts_with("::")
+                && !names.iter().any(|known| known == name)
+            {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
 /// Names that `source` binds to one of `names` by `NAME as ALIAS` or by
 /// `type ALIAS = .. NAME;` / `type ALIAS<..> = .. NAME<..>;`.
 fn aliases_in(source: &str, names: &[String]) -> Vec<String> {
@@ -3018,7 +3070,7 @@ impl<'a> TransitiveReachIndex<'a> {
                     .values()
                     .map(|file| file.data().source.as_ref())
                     .collect();
-                with_type_aliases(types, &sources)
+                with_value_item_names(with_type_aliases(types, &sources), &sources)
             });
         let trait_dispatch_reachable = std::iter::once(owner_name)
             .chain(reaching.iter().copied())

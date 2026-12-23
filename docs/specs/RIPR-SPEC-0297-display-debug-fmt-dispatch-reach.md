@@ -235,8 +235,9 @@ oracle only when it can run that `fmt`: it names one of the impl self types
 path::Version;`, followed through alias chains), names any capitalized
 identifier outside the standard prelude (a `const` or `static` such as `BIG`,
 a glob-imported variant, a type path such as `Config::default()`, also as an
-inline format argument `{BIG}`), calls an indexed function, test helper or another test, or invokes an opaque
-macro. A same-file test that only formats a plain number names none of these
+inline format argument `{BIG}`), names any `const` or `static` item declared
+in the workspace (a lowercase `static big_one` too), calls an indexed function,
+test helper or another test, or invokes an opaque macro. A same-file test that only formats a plain number names none of these
 and calls nothing the workspace defines, so its assertion is not credited. A
 generic or non-identifier self type, a non-`fmt` implicit method on the path,
 or a `fmt` that is not a trait impl keeps the earlier behavior. The rule only
@@ -351,7 +352,8 @@ removes reach; it never raises a class.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:
   `assertion_pins_display_string`.
 - `crates/ripr/src/analysis/classify/transitive_reach.rs`:
-  `fmt_only_dispatch_types`, `with_type_aliases`, `names_capitalized_item` and
+  `fmt_only_dispatch_types`, `with_type_aliases`, `with_value_item_names`,
+  `names_capitalized_item` and
   `OwnerReach::fmt_dispatch_may_run`.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_option_branch.rs`:
   `line_needs_format_option`, `calls_only_under_format_option`,
