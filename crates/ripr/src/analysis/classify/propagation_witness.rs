@@ -446,46 +446,8 @@ pub(in crate::analysis) fn early_return_literal_witness(
     index: &crate::analysis::rust_index::RustIndex,
     sinks: &[FlowSinkFact],
 ) -> Option<PropagationWitnessV1> {
-    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
-        return None;
-    }
-    if !probe.expression.trim_start().starts_with("return ") {
-        return None;
-    }
-    let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+    let (payload, limitation) = early_return_exit(probe, owner, index)?;
     let identity = normalize_semantic_text(&probe.expression);
-    // `direct_return_identity` strips the syntactic `return ` wrapper: the
-    // flow producer names this sink by the payload (`100` for `return 100;`).
-    let payload = direct_return_identity(&probe.expression)?;
-    let limitation = match super::owner_pin::scalar_early_return_exit(
-        &owner.body,
-        &probe.expression,
-        changed_line,
-    ) {
-        Some(literal) if super::boundary_pairing::same_scalar_literal(&payload, &literal) => {
-            "early_return_scalar_literal_owner_exit"
-        }
-        Some(_) => return None,
-        // #15274: beside a parameter or computed exit the literal is not the
-        // owner's only source of its value, but the changed guard `return
-        // <lit>;` still leaves the owner directly when the closed subset
-        // reads the owner as only `if COND { return RET; }` guards and a
-        // tail in both versions (no closure, loop or nested exit). Which
-        // exit a test's call takes is the closed pin's per-call question.
-        None if (super::boundary_pairing::is_whole_decimal_literal(&payload)
-            || super::owner_pin::closed_guard_literal_payload(&payload))
-            && super::owner_pin::closed_guard_return_reads_for_owner(
-                owner,
-                index,
-                changed_line,
-                &probe.expression,
-                probe.before.as_deref(),
-            ) =>
-        {
-            "closed_guard_return_owner_exit"
-        }
-        None => return None,
-    };
     let sink = sinks.iter().find(|sink| {
         sink.owner.as_ref() == Some(&owner.id)
             && sink.kind == FlowSinkKind::ReturnValue
@@ -761,46 +723,59 @@ pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
     if super::owner_pin::result_map::admitted_rewrite(probe, owner, index).is_some() {
         return true;
     }
-    if changes_early_return_scalar_owner_tail(probe, owner) {
-        return true;
-    }
-    whole_body_tail_line(owner, &identity).is_some()
+    early_return_exit(probe, owner, index).is_some()
+        || whole_body_tail_line(owner, &identity).is_some()
 }
 
-/// Whether [`early_return_literal_witness`] would read this probe (cheap
-/// prefilter for #15198).
-pub(in crate::analysis) fn changes_early_return_scalar_owner_tail(
+/// The payload and limitation name of the changed early `return` that
+/// [`early_return_literal_witness`] completes, or `None` when it reads none.
+/// [`changes_sibling_direct_return_tail_probe`] asks the same question, so
+/// the `cfg` gate covers exactly what the witness completes.
+fn early_return_exit(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
-) -> bool {
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<(String, &'static str)> {
     if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
-        return false;
+        return None;
     }
     if !probe.expression.trim_start().starts_with("return ") {
-        return false;
+        return None;
     }
-    let Some(changed_line) = probe.location.line.checked_sub(owner.start_line) else {
-        return false;
-    };
-    let Some(payload) = direct_return_identity(&probe.expression) else {
-        return false;
-    };
-    match super::owner_pin::scalar_early_return_exit(&owner.body, &probe.expression, changed_line) {
-        Some(literal) if super::boundary_pairing::same_scalar_literal(&payload, &literal) => true,
-        Some(_) => false,
-        None if super::boundary_pairing::is_whole_decimal_literal(&payload)
-            && super::owner_pin::closed_guard_return_reads(
-                &owner.body,
-                &owner.name,
+    let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+    // `direct_return_identity` strips the syntactic `return ` wrapper: the
+    // flow producer names this sink by the payload (`100` for `return 100;`).
+    let payload = direct_return_identity(&probe.expression)?;
+    let limitation = match super::owner_pin::scalar_early_return_exit(
+        &owner.body,
+        &probe.expression,
+        changed_line,
+    ) {
+        Some(literal) if super::boundary_pairing::same_scalar_literal(&payload, &literal) => {
+            "early_return_scalar_literal_owner_exit"
+        }
+        Some(_) => return None,
+        // #15274: beside a parameter or computed exit the literal is not the
+        // owner's only source of its value, but the changed guard `return
+        // <lit>;` still leaves the owner directly when the closed subset
+        // reads the owner as only `if COND { return RET; }` guards and a
+        // tail in both versions (no closure, loop or nested exit). Which
+        // exit a test's call takes is the closed pin's per-call question.
+        None if (super::boundary_pairing::is_whole_decimal_literal(&payload)
+            || super::owner_pin::closed_guard_literal_payload(&payload))
+            && super::owner_pin::closed_guard_return_reads_for_owner(
+                owner,
+                index,
                 changed_line,
                 &probe.expression,
                 probe.before.as_deref(),
             ) =>
         {
-            true
+            "closed_guard_return_owner_exit"
         }
-        None => false,
-    }
+        None => return None,
+    };
+    Some((payload, limitation))
 }
 
 /// The line of the owner's body when that body is exactly one constant
