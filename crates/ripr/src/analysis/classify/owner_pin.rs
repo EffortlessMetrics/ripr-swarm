@@ -1344,6 +1344,11 @@ impl OwnerPinSyntax {
             index,
             matches_context,
         );
+        // Gated only since #19988: a bare `assert!` on a changed condition
+        // outside the return-value context.
+        let bare_predicate = family == ProbeFamily::Predicate
+            && !matches_context
+            && matches!(outer.as_deref(), Some("assert" | "debug_assert"));
         match refusal {
             None => true,
             // #19988 review: the bare-`assert!` predicate gate targets an
@@ -1358,10 +1363,13 @@ impl OwnerPinSyntax {
             // return-value context (`matches_context`) keeps refusing.
             Some(AssertionRefusal::Syntax(AssertionContextRefusal::ConditionalPath(
                 "an `if` branch" | "a `match` arm",
-            ))) if family == ProbeFamily::Predicate
-                && !matches_context
-                && matches!(outer.as_deref(), Some("assert" | "debug_assert"))
-                && body_has_no_early_exit(test.body.as_str()) =>
+            ))) if bare_predicate && body_has_no_early_exit(test.body.as_str()) => true,
+            // #19988 review: the bare-`assert!` predicate gate is about
+            // whether the assertion runs. A macro name some file may rebind
+            // (`#[macro_use] extern crate`) keeps the reading it had before
+            // this gate; the `assert_eq!` beside it keeps its own refusal.
+            Some(AssertionRefusal::Syntax(AssertionContextRefusal::MacroBinding(_)))
+                if bare_predicate =>
             {
                 true
             }
