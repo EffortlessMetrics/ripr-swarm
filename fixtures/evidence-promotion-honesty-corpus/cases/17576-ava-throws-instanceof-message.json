@@ -1,0 +1,26 @@
+{
+  "id": "typescript_ava_throws_instanceof_message",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_ava_throws_instanceof_message",
+  "vector": "an_ava_instance_of_with_a_literal_message_pins_the_message",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_claim_no_tests_found"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

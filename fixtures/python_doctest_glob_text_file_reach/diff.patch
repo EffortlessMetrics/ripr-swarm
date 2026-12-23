@@ -1,0 +1,8 @@
+diff --git a/pkg/core.py b/pkg/core.py
+index c12b30a..8060c35 100644
+--- a/pkg/core.py
++++ b/pkg/core.py
+@@ -1,2 +1,2 @@
+ def double(x):
+-    return x * 2
++    return x * 3

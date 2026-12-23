@@ -96,7 +96,7 @@ const AUDITED_VALUE_MACRO_VERSIONS: &[(&str, &str, &[&str])] = &[
     (
         "serde_json",
         "serde_json",
-        &["1.0.150", "1.0.151", "1.0.154"],
+        &["1.0.150", "1.0.151", "1.0.154", "1.0.157"],
     ),
 ];
 
@@ -114,7 +114,11 @@ pub(crate) fn audited_prelude_crates() -> Vec<&'static str> {
 /// and if so whether the lockfile has one. The lockfile is the nearest one
 /// above the importing package's directory, so a nested workspace with its own
 /// `Cargo.lock` is judged by that lock and never by an outer one.
-fn audited_version_locked(directory: &Path, krate: &str) -> bool {
+///
+/// The locked version must also satisfy every manifest `requirements` entry
+/// for the crate (#16334): a lock not yet refreshed after a manifest edit can
+/// still name an audited release the manifest no longer allows.
+fn audited_version_locked(directory: &Path, krate: &str, requirements: &[String]) -> bool {
     AUDITED_PRELUDE_VERSIONS
         .iter()
         .chain(AUDITED_WRAPPER_VERSIONS)
@@ -122,7 +126,12 @@ fn audited_version_locked(directory: &Path, krate: &str) -> bool {
         .chain(AUDITED_VALUE_MACRO_VERSIONS)
         .find(|(name, _, _)| *name == krate)
         .is_none_or(|(_, lock_name, versions)| {
-            crate::analysis::workspace::locked_at_audited_version(directory, lock_name, versions)
+            crate::analysis::workspace::locked_audited_version(directory, lock_name, versions)
+                .is_some_and(|locked| {
+                    requirements
+                        .iter()
+                        .all(|requirement| requirement::satisfies(requirement, &locked))
+                })
         })
 }
 
@@ -134,6 +143,10 @@ use crate::analysis::workspace::ProviderPass;
 /// answers it with the `alloc` declaration proof, which a glob or alias over
 /// `alloc` (asking for plain `alloc`) does not receive.
 pub(crate) const ALLOC_MACRO_IMPORT_ROOT: &str = "alloc::<macro import>";
+
+/// A rustdoc example links normal and dev dependencies, never a build-only or
+/// inactive target dependency. Cache this narrower proof separately.
+pub(crate) const DOCTEST_CLAIMS_ROOT: &str = "claims::<doc example>";
 
 /// Per-analysis cache of drop-in crate verdicts, keyed by the importing
 /// file's directory. Clones share the cache.
@@ -252,7 +265,8 @@ impl DropInManifests {
         {
             return verdict;
         }
-        let verdict = verify(root, directory, krate) && audited_version_locked(directory, krate);
+        let verdict = verify(root, directory, krate)
+            .is_some_and(|requirements| audited_version_locked(directory, krate, &requirements));
         if let Ok(mut verdicts) = self.verdicts.lock() {
             verdicts.insert(key, verdict);
         }
@@ -388,7 +402,7 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
         if config_mentions(dir, krate) {
             return None;
         }
-        match std::fs::read_to_string(dir.join("Cargo.toml")) {
+        match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml")) {
             Ok(text) => match text.parse::<toml::Table>() {
                 Ok(manifest) => manifests.push(manifest),
                 Err(_) => return None,
@@ -400,13 +414,14 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
     Some(manifests)
 }
 
-fn verify(root: &Path, directory: &Path, krate: &str) -> bool {
-    let Some(manifests) = manifests(root, directory, krate) else {
-        return false;
-    };
-    let Some(own) = manifests.first() else {
-        return false;
-    };
+/// The version requirements of every declaration of `krate` when each is a
+/// plain registry requirement; `None` is unverified (undeclared, substituted,
+/// or anything unread or unexpected).
+fn verify(root: &Path, directory: &Path, requested: &str) -> Option<Vec<String>> {
+    let doctest_claims = requested == DOCTEST_CLAIMS_ROOT;
+    let krate = if doctest_claims { "claims" } else { requested };
+    let manifests = manifests(root, directory, krate)?;
+    let own = manifests.first()?;
     // `package.workspace` can name a workspace off the ancestor chain, whose
     // dependencies and patches ripr did not read.
     if own
@@ -414,51 +429,112 @@ fn verify(root: &Path, directory: &Path, krate: &str) -> bool {
         .and_then(|package| package.get("workspace"))
         .is_some()
     {
-        return false;
+        return None;
     }
     if manifests.iter().any(|manifest| patches(manifest, krate)) {
-        return false;
+        return None;
     }
     let workspace = manifests
         .iter()
         .find_map(|manifest| manifest.get("workspace").and_then(toml::Value::as_table));
-    let mut declared = false;
+    let mut requirements = Vec::new();
     for table in dependency_tables(own) {
         for (key, spec) in table {
             if normalized(key) != krate {
                 continue;
             }
-            declared = true;
-            if !plain(spec, krate, workspace) {
-                return false;
+            if doctest_claims && !doctest_claims_requirement(spec, workspace) {
+                return None;
             }
+            requirements.push(plain(spec, krate, workspace)?);
         }
     }
-    declared
+    (!requirements.is_empty() && (!doctest_claims || doctest_claims_dependency(own, workspace)))
+        .then_some(requirements)
+}
+
+/// Cargo prefers the hyphenated dev table when both spellings exist. Legacy
+/// underscored sections, including those under `target`, are errors in 2024.
+fn doctest_claims_dependency(own: &toml::Table, workspace: Option<&toml::Table>) -> bool {
+    if !standard_manifest_shape(own) {
+        return false;
+    }
+    let has_legacy = dependency_scopes(own).any(|scope| {
+        scope.contains_key("dev_dependencies") || scope.contains_key("build_dependencies")
+    });
+    if has_legacy {
+        let edition = own
+            .get("package")
+            .and_then(|package| package.get("edition"));
+        let year = match edition {
+            None => Some("2015"), // Cargo's default when the edition is omitted.
+            Some(value) if value.get("workspace").and_then(toml::Value::as_bool) == Some(true) => {
+                workspace.and_then(|ws| ws.get("package")?.get("edition")?.as_str())
+            }
+            Some(value) => value.as_str(),
+        };
+        if !matches!(year, Some("2015" | "2018" | "2021")) {
+            return false;
+        }
+    }
+    [
+        own.get("dependencies"),
+        own.get("dev-dependencies")
+            .or_else(|| own.get("dev_dependencies")),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|table| table.get("claims").is_some())
+}
+
+/// Read Cargo's version requirement in an unconditional declaration. Keep
+/// optional/feature-dependent or otherwise unfamiliar declarations opaque.
+fn doctest_claims_requirement(spec: &toml::Value, workspace: Option<&toml::Table>) -> bool {
+    let version = match spec {
+        toml::Value::String(version) => version.as_str(),
+        toml::Value::Table(table) if table.len() == 1 => {
+            if table.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                return workspace
+                    .and_then(|ws| ws.get("dependencies")?.get("claims"))
+                    .is_some_and(|inherited| doctest_claims_requirement(inherited, None));
+            }
+            let Some(version) = table.get("version").and_then(toml::Value::as_str) else {
+                return false;
+            };
+            version
+        }
+        _ => return false,
+    };
+    semver::VersionReq::parse(version).is_ok()
 }
 
 /// Every dependency table of one manifest, including `[target.*]` ones.
 fn dependency_tables(manifest: &toml::Table) -> Vec<&toml::Table> {
-    let direct = DEPENDENCY_TABLES
-        .iter()
-        .filter_map(|name| manifest.get(*name).and_then(toml::Value::as_table));
+    dependency_scopes(manifest)
+        .flat_map(|scope| {
+            DEPENDENCY_TABLES
+                .iter()
+                .filter_map(|name| scope.get(*name)?.as_table())
+        })
+        .collect()
+}
+
+fn dependency_scopes(manifest: &toml::Table) -> impl Iterator<Item = &toml::Table> {
     let targets = manifest
         .get("target")
         .and_then(toml::Value::as_table)
         .into_iter()
         .flat_map(|targets| targets.values())
-        .filter_map(toml::Value::as_table)
-        .flat_map(|target| {
-            DEPENDENCY_TABLES
-                .iter()
-                .filter_map(|name| target.get(*name).and_then(toml::Value::as_table))
-        });
-    direct.chain(targets).collect()
+        .filter_map(toml::Value::as_table);
+    std::iter::once(manifest).chain(targets)
 }
 
-fn plain(spec: &toml::Value, krate: &str, workspace: Option<&toml::Table>) -> bool {
+/// A plain registry declaration's version requirement, or `None` when the
+/// declaration is not plain. A table without `version` is Cargo's `*`; a
+/// non-string `version` is not plain.
+fn plain(spec: &toml::Value, krate: &str, workspace: Option<&toml::Table>) -> Option<String> {
     match spec {
-        toml::Value::String(_) => true,
+        toml::Value::String(requirement) => Some(requirement.clone()),
         toml::Value::Table(table) => {
             if table.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
                 let inherited = workspace
@@ -470,14 +546,23 @@ fn plain(spec: &toml::Value, krate: &str, workspace: Option<&toml::Table>) -> bo
                             .find(|(key, _)| normalized(key) == krate)
                             .map(|(_, spec)| spec)
                     });
-                return table
+                if !table
                     .keys()
                     .all(|key| key == "workspace" || PLAIN_KEYS.contains(&key.as_str()))
-                    && inherited.is_some_and(|inherited| plain(inherited, krate, None));
+                {
+                    return None;
+                }
+                return plain(inherited?, krate, None);
             }
-            table.keys().all(|key| PLAIN_KEYS.contains(&key.as_str()))
+            if !table.keys().all(|key| PLAIN_KEYS.contains(&key.as_str())) {
+                return None;
+            }
+            match table.get("version") {
+                None => Some("*".to_string()),
+                Some(version) => version.as_str().map(str::to_string),
+            }
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -510,11 +595,13 @@ pub(super) fn patches(manifest: &toml::Table, krate: &str) -> bool {
 /// A `.cargo/config` that can substitute a package without naming it in a
 /// way ripr resolves: a `paths` override, a `[patch]` or `[source]` table,
 /// an `include` of another config, or any mention of the crate. An
-/// unreadable or unparsable config fails closed too.
+/// unreadable or unparsable config fails closed too, and so does one that is
+/// not a regular file or exceeds the metadata TOML cap: a FIFO blocked the
+/// read and a link to `/dev/zero` grew it without bound (#17514).
 pub(super) fn config_mentions(directory: &Path, krate: &str) -> bool {
     let hyphenated = krate.replace('_', "-");
     ["config.toml", "config"].iter().any(|name| {
-        match std::fs::read_to_string(directory.join(".cargo").join(name)) {
+        match crate::bounded_input::read_metadata_toml(directory.join(".cargo").join(name)) {
             Ok(text) => {
                 text.contains(krate)
                     || text.contains(&hyphenated)
@@ -564,5 +651,6 @@ pub(crate) fn temp_workspace(label: &str, files: &[(&str, &str)]) -> Result<Path
     Ok(root)
 }
 
+mod requirement;
 #[cfg(test)]
 mod tests;
