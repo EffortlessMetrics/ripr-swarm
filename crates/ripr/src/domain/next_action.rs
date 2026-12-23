@@ -22,6 +22,7 @@
 //!
 //! [`CommandSpec`]: super::CommandSpec
 
+use ripr_contract::domain::CommandId;
 use ripr_contract::domain::command_spec::{
     CommandExecutionMode, CommandPlatform, CommandRole, CommandSpec,
 };
@@ -327,16 +328,16 @@ pub enum NextActionStop {
         restart_route: String,
     },
     RouteRefused {
-        command_id: String,
+        command_id: CommandId,
         reason: String,
     },
     PlatformUnavailable {
-        command_id: String,
+        command_id: CommandId,
         supported_platforms: Vec<CommandPlatform>,
         alternative_route: String,
     },
     ManualStep {
-        command_id: String,
+        command_id: CommandId,
         instruction: String,
     },
     TerminalComplete {
@@ -413,7 +414,7 @@ impl NextActionStop {
 /// spec; this reference never reconstructs them.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NextActionCommandRef {
-    pub command_id: String,
+    pub command_id: CommandId,
     pub role: CommandRole,
     pub display: String,
 }
@@ -625,7 +626,7 @@ impl CanonicalNextActionV1 {
             );
         }
         if let Some(command) = &command {
-            if command.command_id.trim().is_empty() {
+            if command.command_id.as_str().trim().is_empty() {
                 return Err("canonical next action command id must not be blank; report this as a ripr bug with the command that produced it".to_string());
             }
             if command.display.trim().is_empty() {
@@ -1179,7 +1180,7 @@ fn render_decision(
             },
             None,
             vec![NextActionAlternative {
-                label: format!("alternative to {}", spec.command_id),
+                label: format!("alternative to {}", spec.command_id.as_str()),
                 route: input.detail_route.clone(),
             }],
         ),
