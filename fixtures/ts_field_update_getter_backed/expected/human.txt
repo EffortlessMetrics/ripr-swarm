@@ -16,7 +16,7 @@ Start here:
   File: src/stats.ts:10
   Language: typescript
   Language status: preview
-  Static exposure: weak (severity: warning, confidence 0.40)
+  Static exposure: weak (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: this.hits += 1;
@@ -55,4 +55,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

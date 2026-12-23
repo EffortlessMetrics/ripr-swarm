@@ -45,7 +45,7 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
   - local flow reaches returned value: return round(days / 30.4) (line 2)
-  - related test tests/test_lib.py:5 test_months uses strong exact value oracle: assert BIG == 5
+  - related test tests/test_lib.py:5 test_months uses strong exact value oracle: assert months(31) == 1
 
 Weakness
   - Related Python test reaches `months` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
@@ -57,4 +57,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_constant_arithmetic_helper_module_path_control/input --diff <cwd>/fixtures/python_constant_arithmetic_helper_module_path_control/diff.patch --mode fast probe:src_lib.py:python_preview:d77f5c93
   ripr context --root <cwd>/fixtures/python_constant_arithmetic_helper_module_path_control/input --diff <cwd>/fixtures/python_constant_arithmetic_helper_module_path_control/diff.patch --mode fast --at probe:src_lib.py:python_preview:d77f5c93
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

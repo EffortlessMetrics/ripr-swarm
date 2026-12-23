@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use crate::domain::StaticLimitKind;
 use std::path::PathBuf;
@@ -48,8 +49,14 @@ pub(in crate::analysis::language::python) fn owner_with(
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        opaque_callees: Vec::new(),
+        opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
+        alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -63,6 +70,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -426,6 +434,40 @@ fn competing_module_alias_stays_limited() {
     );
 }
 
+/// One-argument `type(x)` reads a class and creates nothing (#18824), so it
+/// is not a metaprogramming limit. Every other spelling keeps the limit.
+#[test]
+fn one_argument_type_call_is_not_metaprogramming() {
+    for code in [
+        "    return type(x)",
+        "    return builtins.type(x)",
+        "    return f\"{type(x)}\"",
+        "        raise TypeError(f'text must be str, not {type(text).__name__}')",
+        "    if type(value) is int:",
+        "    return type(items[0]).__name__ == \"Row\"",
+        "    return type(lookup(a, b)) == type(other)",
+        "    return type(d[\"a,b\"])",
+        "    return type (x)",
+    ] {
+        assert!(!contains_metaprogramming(code), "{code}");
+    }
+    for code in [
+        "    return type(name, bases, ns)",
+        "    Model = type(\"Model\", (Base,), {\"id\": 1})",
+        "    return type(*args)",
+        "    return type()",
+        "    return type(self)(value)",
+        "    return type(x) (value)",
+        "    cls = type(",
+        "    return type(name,",
+        "    return type(\"unclosed)",
+        "    return type(x) is int and type(name, bases, ns)",
+        "    return type(x]",
+    ] {
+        assert!(contains_metaprogramming(code), "{code}");
+    }
+}
+
 /// Token-shaped detection reads names, not substrings (RIPR-SPEC-0238
 /// rule 8): a call named `content_type`, the word `lambda` inside a string
 /// and an HTTP client's `.patch` are not metaprogramming, lambda syntax or a
@@ -437,10 +479,10 @@ fn substring_lookalikes_are_not_metaprogramming_lambda_or_mock_patch() {
     }
     // Fail closed where string hiding is unsafe: f-string expressions run.
     for code in [
-        "    return f\"{type(x)}\"",
+        "    return f\"{type(name, bases, ns)}\"",
         "    return f\"{setattr(o, n, v)}\"",
-        "    return type(x)",
-        "    return builtins.type(x)",
+        "    return type(name, (Base,), {})",
+        "    return builtins.type(name, bases, ns)",
         "    setattr(obj, name, value)",
         "    return cls.__getattr__(name)",
     ] {
@@ -534,4 +576,83 @@ fn a_signature_declares_its_parameters_and_the_body_uses_them() {
         "def test_x(fee):\n    def helper(fee):\n        pass\n",
         "fee"
     ));
+}
+
+#[test]
+fn pytest_collection_controls_keep_their_own_diagnosis() {
+    let (cause, next) = crate::domain::PYTHON_PYTEST_COLLECTION_LIMIT;
+    for (control, detail) in [
+        ("pytest.collection(python_functions)", next),
+        ("pytest.collection(__test__ = False)", next),
+    ] {
+        // An absent diagnosis reads as "" and fails the cause prefix below.
+        let missing = super::collection_control_missing("test_price", control).unwrap_or_default();
+        assert!(missing.starts_with(cause), "{control}: {missing}");
+        assert!(
+            missing.contains("test_price") && missing.contains(detail),
+            "{control}: {missing}"
+        );
+    }
+    for decorator in ["pytest.mark.skip", "custom.wrapper", "pytest.collection"] {
+        assert_eq!(
+            super::collection_control_missing("test_price", decorator),
+            None
+        );
+    }
+}
+
+/// #19328: the unevaluated `approx` band limit names pytest's full default tolerances.
+#[test]
+fn unevaluated_approx_band_limit_names_pytests_default_rel_and_abs() -> Result<(), String> {
+    use super::super::assertion_selection::PythonAssertionFocus;
+    use super::super::owners_tests::{extract_owners, extract_tests};
+    use super::super::probe_shape;
+    use super::super::related_tests::related_test_candidates;
+    use std::path::Path;
+
+    let owner_source = "def band(text):\n    return int(text) + 1\n";
+    let old = "    return int(text) + 1";
+    let new = "    return int(text) + 1 + 1e-9";
+    let test_source = "def test_band():\n    assert band(\"1\") == pytest.approx(2.0)\n";
+    let owners = extract_owners(Path::new("band.py"), owner_source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "band")
+        .ok_or_else(|| "expected owner `band`".to_string())?;
+    let tests = extract_tests(Path::new("test_band.py"), test_source);
+    let candidates = related_test_candidates(owner, &tests);
+    if candidates.is_empty() {
+        return Err("expected a related test candidate".to_string());
+    }
+    let focus =
+        PythonAssertionFocus::for_change(probe_shape::classify_probe_shape(new).0, new, Some(old));
+    let limit = static_limit_for_focused_change(
+        new,
+        Some(old),
+        None,
+        &focus,
+        owner,
+        super::super::approx_band::PythonBandSource {
+            text: owner_source,
+            sole_line_replacement: false,
+        },
+        &candidates,
+    )
+    .ok_or_else(|| "expected an unevaluated approx band static limit".to_string())?;
+    if limit.kind != StaticLimitKind::UnsupportedSyntax {
+        return Err(format!("expected unsupported_syntax, got {:?}", limit.kind));
+    }
+    if !limit.missing.contains("rel=1e-6") {
+        return Err(format!(
+            "expected rel=1e-6 in limit text, got {}",
+            limit.missing
+        ));
+    }
+    if !limit.missing.contains("abs=1e-12") {
+        return Err(format!(
+            "expected abs=1e-12 in limit text, got {}",
+            limit.missing
+        ));
+    }
+    Ok(())
 }

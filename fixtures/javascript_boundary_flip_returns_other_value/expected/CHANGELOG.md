@@ -16,11 +16,10 @@ Updated:
 ## Pending — javascript_boundary_flip_returns_other_value (2)
 
 Reason:
-RIPR-SPEC-0082: preview note wording (#17751)
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
 
 Command:
 `cargo xtask goldens bless javascript_boundary_flip_returns_other_value --reason "..."`
 
 Updated:
 - `expected/human.txt`
-- `expected/human-full.txt`

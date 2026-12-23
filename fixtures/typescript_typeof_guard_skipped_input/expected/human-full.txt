@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/size.ts:3: `return 99;`
   related test: test/size.test.ts:3 size of a number
   oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: No related test call enters `typeof x === 'object'`: observed `size` calls: `(5)`. Add a test input that exercises the changed behavior.
   verify: npx --no-install jest --coverage=false test/size.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
@@ -90,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_typeof_guard_skipped_input/input --diff <cwd>/fixtures/typescript_typeof_guard_skipped_input/diff.patch --mode fast probe:src_size.ts:typescript_preview:bc05f97e
   ripr context --root <cwd>/fixtures/typescript_typeof_guard_skipped_input/input --diff <cwd>/fixtures/typescript_typeof_guard_skipped_input/diff.patch --mode fast --at probe:src_size.ts:typescript_preview:bc05f97e
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

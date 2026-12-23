@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_starred_pytest_row_equal_return (2)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_starred_pytest_row_equal_return --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_starred_pytest_row_equal_return (1)
 
 Reason:
@@ -16,11 +27,10 @@ Updated:
 ## Pending — python_starred_pytest_row_equal_return (2)
 
 Reason:
-RIPR-SPEC-0082: preview note wording (#17751)
+RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401)
 
 Command:
 `cargo xtask goldens bless python_starred_pytest_row_equal_return --reason "..."`
 
 Updated:
 - `expected/human.txt`
-- `expected/human-full.txt`

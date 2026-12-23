@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/price.ts:4: `return total / 2;`
   related test: test/price.test.ts:6 price
   oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: No related test call enters `coupon === 'HALF'`: observed `price` calls: `(3, 'FULL')`. Add a test input that exercises the changed behavior.
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
@@ -89,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/input --diff <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/diff.patch --mode fast probe:src_price.ts:typescript_preview:70bcb6a2
   ripr context --root <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/input --diff <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/diff.patch --mode fast --at probe:src_price.ts:typescript_preview:70bcb6a2
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

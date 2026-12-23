@@ -1,0 +1,10 @@
+# Registers the namespace member chain proofs (#18086) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_namespace_member_chain.rs::one_level_namespace_reexport_chain_relates",
+  "crates/ripr/tests/typescript_namespace_member_chain.rs::two_level_namespace_reexport_chain_relates",
+  "crates/ripr/tests/typescript_namespace_member_chain.rs::import_then_export_namespace_chain_relates",
+  "crates/ripr/tests/typescript_namespace_member_chain.rs::chain_through_a_different_module_stays_unrelated",
+  "crates/ripr/tests/typescript_namespace_member_chain.rs::rebound_replaced_or_unreal_chain_calls_stay_unrelated",
+]

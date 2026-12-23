@@ -41,11 +41,12 @@ Updated:
 ## Pending — typescript_inline_require_member_weak_oracle (4)
 
 Reason:
-RIPR-SPEC-0082: preview note wording (#17751)
+RIPR-SPEC-0027: the missing return check now groups a loose expression (#18993)
 
 Command:
 `cargo xtask goldens bless typescript_inline_require_member_weak_oracle --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`

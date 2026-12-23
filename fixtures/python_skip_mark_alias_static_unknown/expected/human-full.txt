@@ -39,22 +39,22 @@ Static exposure
 
 Evidence
   - reach weak: 1 heuristic Python test link(s) found for owner `price`; relation is uncertain
-  - infection unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python infection claim
-  - propagation unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python discriminator claim
   - related test tests/test_lib.py:13 test_price uses no oracle
 
 Weakness
-  - Analysis limit (a decorator or framework wrapper in between): related test `test_price` uses `pytest.mark.skipif`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition
+  - Analysis limit (a skip mark or collection setting on the test): related test `test_price` uses `pytest.mark.skipif`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)
     Next: Add a test that calls the changed code and asserts an exact result.
 
 Static limitation
-  decorator_indirection — A decorator wraps the changed owner, so ripr cannot statically confirm a test exercises the underlying behavior.
-  Next: Test the undecorated function directly, and assert on the decorated result with an exact value so a wrong result fails.
+  test_activation_unresolved — Test activation not established: a skip or xfail mark, a collection ignore entry, a command-line selection or a collection hook controls whether the related test runs, so ripr cannot confirm that its assertions run. ripr does not claim a gap; this is a named limitation, not a coverage claim.
+  Next: Add an independent test with no skip mark or collection control that asserts on the changed behavior, or check the activation condition so the related test runs where verification runs.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_skip_mark_alias_static_unknown/input --diff <cwd>/fixtures/python_skip_mark_alias_static_unknown/diff.patch --mode fast probe:src_lib.py:python_preview:b54b5c85
@@ -66,4 +66,4 @@ Note: ripr could not classify any of the 1 changed expression(s) in this diff we
   through macros, helper-call chains, or integration tests that ripr's static model does not yet
   trace; if none does, add co-located tests that observe the changed behavior.
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

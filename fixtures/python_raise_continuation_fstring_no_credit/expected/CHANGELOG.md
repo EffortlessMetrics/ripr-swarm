@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_raise_continuation_fstring_no_credit (6)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_raise_continuation_fstring_no_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_raise_continuation_fstring_no_credit (1)
 
 Reason:
@@ -57,3 +68,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_raise_continuation_fstring_no_credit (6)
+
+Reason:
+RIPR-SPEC-0028: an error-path repair targets the related test that asserts the exception, not a happy-path test (#17436)
+
+Command:
+`cargo xtask goldens bless python_raise_continuation_fstring_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

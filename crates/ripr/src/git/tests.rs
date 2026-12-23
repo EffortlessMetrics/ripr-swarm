@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "git"))]
 use super::*;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 use serial_test::serial;
@@ -1178,11 +1179,10 @@ fn a_cancelled_analysis_spawns_no_git_call_and_reports_the_cancellation() -> Res
     Ok(())
 }
 
-/// #15148 review: a deadline that expires after the batch session's
-/// entry but during its filter listing still starts no session. The
-/// budget clock answers live once (the listing's own pre-spawn check)
-/// and expired afterwards, so an entry-only checkpoint would pass and
-/// spawn the session with a refused filter-pin call.
+/// #15148 review: a deadline that expires while the batch session is being
+/// set up still starts no session. Since #15251 the session starts no filter
+/// listing (`cat-file --batch` cannot run a filter driver), so the first
+/// budget check is the one that guards the spawn; it reads expired here.
 #[test]
 fn a_deadline_that_expires_during_the_batch_filter_listing_starts_no_session() -> Result<(), String>
 {
@@ -1195,11 +1195,8 @@ fn a_deadline_that_expires_during_the_batch_filter_listing_starts_no_session() -
         started,
         Duration::from_millis(1),
         std::sync::Arc::new(move || {
-            if clock_checks.fetch_add(1, Ordering::Relaxed) < 1 {
-                started
-            } else {
-                started + Duration::from_secs(1)
-            }
+            clock_checks.fetch_add(1, Ordering::Relaxed);
+            started + Duration::from_secs(1)
         }),
     );
     match with_token(&token, || {
@@ -1217,8 +1214,8 @@ fn a_deadline_that_expires_during_the_batch_filter_listing_starts_no_session() -
             token.observed_abort()
         ));
     }
-    if checks.load(Ordering::Relaxed) < 2 {
-        return Err("the budget clock was not consulted after the listing".to_string());
+    if checks.load(Ordering::Relaxed) < 1 {
+        return Err("the budget clock was not consulted before the spawn".to_string());
     }
     Ok(())
 }
@@ -2371,4 +2368,54 @@ fn probe_work_tree_root_separates_root_from_inside_and_errors_when_absent() -> R
         "absent directory must not verify: {absent:?}"
     );
     Ok(())
+}
+
+fn outside_changes_fixture(root_has_changes: bool) -> OutsideRootChanges {
+    OutsideRootChanges {
+        root: PathBuf::from("/repo/pkg a"),
+        top: PathBuf::from("/repo"),
+        paths: vec!["b/x.py".to_string(), "b/y.py".to_string()],
+        base: None,
+        root_has_changes: false,
+    }
+    .with_root_changes(root_has_changes)
+}
+
+#[test]
+fn outside_root_command_names_the_base_the_files_were_listed_against() {
+    let changes = OutsideRootChanges {
+        base: Some("release base".to_string()),
+        ..outside_changes_fixture(true)
+    };
+    // The base is quoted with the host's shell rule: single quotes on Unix,
+    // double quotes on Windows (#19665).
+    let expected = format!(
+        "ripr check --root /repo --base {}",
+        crate::agent::loop_commands::shell_arg("release base")
+    );
+    assert_eq!(changes.command(), expected);
+    assert!(changes.note().contains(&format!("Run `{expected}`")));
+}
+
+#[test]
+fn outside_root_note_for_an_unchanged_root_keeps_its_original_wording() {
+    let changes = outside_changes_fixture(false);
+    assert!(!changes.root_has_changes());
+    assert_eq!(
+        changes.note(),
+        "ripr: the analysis root `/repo/pkg a` has no changes, but 2 file(s) changed elsewhere in this repository (`b/x.py`, `b/y.py`). Run `ripr check --root /repo` to analyze them."
+    );
+}
+
+#[test]
+fn outside_root_note_for_a_changed_root_says_the_files_were_not_analyzed() {
+    let changes = outside_changes_fixture(true);
+    assert!(changes.root_has_changes());
+    let note = changes.note();
+    assert_eq!(
+        note,
+        "ripr: 2 file(s) changed elsewhere in this repository (`b/x.py`, `b/y.py`) are outside the analysis root `/repo/pkg a` and were not analyzed. Run `ripr check --root /repo` to analyze them too."
+    );
+    assert!(!note.contains("has no changes"), "{note}");
+    assert_eq!(format!("ripr: {}.", changes.partial_scope_sentence()), note);
 }

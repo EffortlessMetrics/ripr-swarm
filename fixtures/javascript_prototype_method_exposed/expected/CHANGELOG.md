@@ -40,11 +40,10 @@ Updated:
 ## Pending — javascript_prototype_method_exposed (4)
 
 Reason:
-RIPR-SPEC-0082: preview note wording (#17751)
+RIPR-SPEC-0224: exposed finding with abstaining headline no longer says no discriminating test identified (#17145)
 
 Command:
 `cargo xtask goldens bless javascript_prototype_method_exposed --reason "..."`
 
 Updated:
 - `expected/human.txt`
-- `expected/human-full.txt`

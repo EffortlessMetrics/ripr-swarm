@@ -16,11 +16,12 @@ Updated:
 ## Pending — javascript_commonjs_inline_export_private_value_reassigned (2)
 
 Reason:
-RIPR-SPEC-0082: preview note wording (#17751)
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
 
 Command:
 `cargo xtask goldens bless javascript_commonjs_inline_export_private_value_reassigned --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`

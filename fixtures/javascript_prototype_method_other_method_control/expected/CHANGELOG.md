@@ -40,11 +40,12 @@ Updated:
 ## Pending — javascript_prototype_method_other_method_control (4)
 
 Reason:
-RIPR-SPEC-0082: preview note wording (#17751)
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
 
 Command:
 `cargo xtask goldens bless javascript_prototype_method_other_method_control --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
