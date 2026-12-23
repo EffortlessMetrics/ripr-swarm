@@ -1355,6 +1355,57 @@ fn names_word(body: &str, word: &str) -> bool {
     })
 }
 
+/// Whether `body` names a capitalized identifier outside the standard
+/// prelude (#20090 review): a `const`, `static`, glob-imported enum variant
+/// or type path such as `BIG`, `High` or `Config::default()` may hold a
+/// value of a dispatch type, so the test may run its `fmt`. Inline format
+/// arguments (`"{BIG}"`) sit in string text, which is scanned too. Reading
+/// a capitalized word in a message string as a name only keeps the
+/// earlier reach.
+fn names_capitalized_item(body: &str) -> bool {
+    const PRELUDE: &[&str] = &[
+        "Some",
+        "None",
+        "Ok",
+        "Err",
+        "Option",
+        "Result",
+        "String",
+        "Vec",
+        "Box",
+        "Self",
+        "Default",
+        "ToString",
+        "Into",
+        "From",
+        "Iterator",
+        "IntoIterator",
+        "Clone",
+        "Copy",
+        "PartialEq",
+        "Eq",
+        "PartialOrd",
+        "Ord",
+        "Debug",
+        "Display",
+        "Send",
+        "Sync",
+        "Sized",
+        "Fn",
+        "FnMut",
+        "FnOnce",
+        "AsRef",
+        "AsMut",
+        "Drop",
+        "Extend",
+        "ToOwned",
+    ];
+    body.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .any(|word| {
+            word.starts_with(|ch: char| ch.is_ascii_uppercase()) && !PRELUDE.contains(&word)
+        })
+}
+
 fn is_ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
@@ -2020,6 +2071,7 @@ impl OwnerReach<'_, '_> {
         };
         let body = test.body.as_str();
         types.iter().any(|name| names_word(body, name))
+            || names_capitalized_item(body)
             || test.calls.iter().any(|call| {
                 let name = call.name.as_str();
                 // The test's own signature line is a call fact of its name.

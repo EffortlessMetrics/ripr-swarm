@@ -23189,6 +23189,8 @@ tests = [
   "crates/ripr/tests/fmt_implicit_dispatch_proximity.rs::a_same_file_test_formatting_a_plain_number_does_not_supply_the_oracle",
   "crates/ripr/tests/fmt_implicit_dispatch_proximity.rs::a_same_file_test_formatting_the_type_keeps_its_credit",
   "crates/ripr/tests/fmt_implicit_dispatch_proximity.rs::a_same_file_test_naming_the_type_through_an_alias_reads_like_the_plain_name",
+  "crates/ripr/tests/fmt_implicit_dispatch_proximity.rs::a_same_file_test_formatting_a_constant_of_the_type_reads_like_the_plain_name",
+  "crates/ripr/src/analysis/classify/transitive_reach/tests.rs::a_capitalized_name_outside_the_prelude_may_hold_a_dispatch_value",
   "crates/ripr/src/analysis/classify/transitive_reach/tests.rs::fmt_dispatch_types_follow_use_and_type_aliases",
   "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::the_else_block_of_a_width_is_none_guard_needs_a_width",
   "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::then_blocks_of_set_option_guards_need_the_option",

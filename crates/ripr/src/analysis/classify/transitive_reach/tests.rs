@@ -3424,3 +3424,23 @@ fn fmt_dispatch_types_follow_use_and_type_aliases() {
     );
     assert_eq!(types, ["Version", "V", "W", "X", "Y"]);
 }
+
+#[test]
+fn a_capitalized_name_outside_the_prelude_may_hold_a_dispatch_value() {
+    // #20090 review: consts, statics, glob-imported variants and type paths.
+    for body in [
+        "assert_eq!(\"x\", format!(\"{}\", BIG));",
+        "assert_eq!(\"x\", format!(\"{BIG}\"));",
+        "assert_eq!(\"high\", format!(\"{}\", High));",
+        "let c = Config::default(); let _ = format!(\"{}\", c);",
+    ] {
+        assert!(super::names_capitalized_item(body), "{body}");
+    }
+    for body in [
+        "assert_eq!(\"5\", format!(\"{}\", 5));",
+        "let v: Option<u8> = Some(5); assert_eq!(v, None);",
+        "let s = String::from(\"x\"); assert!(s.len() > 0);",
+    ] {
+        assert!(!super::names_capitalized_item(body), "{body}");
+    }
+}

@@ -232,8 +232,10 @@ path to a test runs through a trait `fmt` impl (`Display::fmt` calling a
 changed helper) is reached only through formatting. Such a test may supply the
 oracle only when it can run that `fmt`: it names one of the impl self types
 (or a workspace alias of one, `use path::Version as V;` or `type V =
-path::Version;`, followed through alias chains),
-calls an indexed function, test helper or another test, or invokes an opaque
+path::Version;`, followed through alias chains), names any capitalized
+identifier outside the standard prelude (a `const` or `static` such as `BIG`,
+a glob-imported variant, a type path such as `Config::default()`, also as an
+inline format argument `{BIG}`), calls an indexed function, test helper or another test, or invokes an opaque
 macro. A same-file test that only formats a plain number names none of these
 and calls nothing the workspace defines, so its assertion is not credited. A
 generic or non-identifier self type, a non-`fmt` implicit method on the path,
@@ -349,7 +351,7 @@ removes reach; it never raises a class.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:
   `assertion_pins_display_string`.
 - `crates/ripr/src/analysis/classify/transitive_reach.rs`:
-  `fmt_only_dispatch_types`, `with_type_aliases` and
+  `fmt_only_dispatch_types`, `with_type_aliases`, `names_capitalized_item` and
   `OwnerReach::fmt_dispatch_may_run`.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_option_branch.rs`:
   `line_needs_format_option`, `calls_only_under_format_option`,

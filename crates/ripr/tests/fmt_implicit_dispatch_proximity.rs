@@ -197,3 +197,58 @@ fn a_same_file_test_naming_the_type_through_an_alias_reads_like_the_plain_name()
     }
     Ok(())
 }
+
+#[test]
+fn a_same_file_test_formatting_a_constant_of_the_type_reads_like_the_plain_name()
+-> Result<(), String> {
+    // #20090 review: a `const` or `static` of the type, declared outside the
+    // test body, carries the value the test formats; `cargo test` shows each
+    // of these tests discriminates the deletion.
+    let plain = deletion_finding(&repo(
+        "    use super::*;
+    #[test]
+    fn formats_big() {
+        let v = Version { major: 2000 };
+        assert_eq!(\"1232000\", format!(\"{}\", v));
+    }
+",
+    )?)?;
+    for (label, item, body) in [
+        (
+            "const",
+            "const BIG: super::Version = super::Version { major: 2000 };",
+            "assert_eq!(\"1232000\", format!(\"{}\", BIG));",
+        ),
+        (
+            "static",
+            "static BIG: super::Version = super::Version { major: 2000 };",
+            "assert_eq!(\"1232000\", format!(\"{}\", BIG));",
+        ),
+        (
+            "inline argument",
+            "const BIG: super::Version = super::Version { major: 2000 };",
+            "assert_eq!(\"1232000\", format!(\"{BIG}\"));",
+        ),
+        (
+            "let from const",
+            "const BIG: super::Version = super::Version { major: 2000 };",
+            "let v = BIG;\n        assert_eq!(\"1232000\", format!(\"{}\", v));",
+        ),
+    ] {
+        let tests = format!(
+            "    {item}
+    #[test]
+    fn formats_big() {{
+        {body}
+    }}
+"
+        );
+        let constant = deletion_finding(&repo(&tests)?)?;
+        assert_eq!(
+            constant.class, plain.class,
+            "{label}: {:?} vs {:?}",
+            constant.related_tests, plain.related_tests
+        );
+    }
+    Ok(())
+}
