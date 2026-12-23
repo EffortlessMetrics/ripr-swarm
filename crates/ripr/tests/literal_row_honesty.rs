@@ -1367,7 +1367,7 @@ fn residual_controls() -> Vec<Case> {
         ),
         after_halt(
             "exiting helper in a lazy map beside a type with its own map",
-            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    #[allow(dead_code)]\n    struct W;\n    #[allow(dead_code)]\n    impl W {\n        fn map(&self, f: impl Fn(u32) -> bool) -> bool {\n            f(1)\n        }\n    }\n",
+            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    struct W;\n    impl W {\n        fn map(&self, f: impl Fn(u32) -> bool) -> bool {\n            f(1)\n        }\n    }\n",
             "let _ = [1u32].iter().map(|x| finish(*x));",
         ),
         after_halt(
