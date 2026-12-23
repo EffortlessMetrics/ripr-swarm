@@ -292,8 +292,10 @@ the #13162 `expect_response` comparison shape.
   an initialized `let <pattern> =` there is a `let_bindings` entry, a
   `fn <name>` is a `nested_fn_names` entry as a nested `fn` statement is,
   and a `use <path> as <name>;` whose name differs from the path's last
-  segment is a `let_bindings` entry for that name on its line, so only a
-  call of that name is affected. A `use` that does not rename, a pattern
+  segment is a `let_bindings` entry for that name on its line when the
+  body calls that name and no `let` binds it, so only a call of that name
+  is affected and a local of that name keeps its single binding. A `use`
+  that does not rename, a pattern
   in a `match` arm or `for`, and tokens under `stringify!` are not read;
   the byte scanner can see whole-word shapes
   in non-ASCII identifier spellings the ASCII fact vocabulary does not

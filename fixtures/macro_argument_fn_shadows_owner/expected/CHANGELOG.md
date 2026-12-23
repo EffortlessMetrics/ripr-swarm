@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — macro_argument_fn_shadows_owner (2)
+
+Reason:
+RIPR-SPEC-0175: full human output for the honesty corpus rows (#20180)
+
+Command:
+`cargo xtask goldens bless macro_argument_fn_shadows_owner --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

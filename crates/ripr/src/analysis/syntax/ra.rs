@@ -1636,20 +1636,29 @@ fn collect_body_shadow_facts(
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
+        .filter(|token| {
+            matches!(
+                token.kind(),
+                ra_ap_syntax::SyntaxKind::FN_KW | ra_ap_syntax::SyntaxKind::USE_KW
+            )
+        })
         .filter(in_token_tree)
     {
         match token.kind() {
             ra_ap_syntax::SyntaxKind::FN_KW => nested_fn_names.extend(next_word(&token)),
             ra_ap_syntax::SyntaxKind::USE_KW => {
                 // One `use` statement; the bound keeps a keyword-like `use`
-                // in a token DSL from scanning the rest of the body.
+                // in a token DSL from scanning the rest of the body. Spacing
+                // and comments do not count against it.
                 let mut next = token.next_token();
-                let mut budget = 256usize;
+                let mut budget = 4096usize;
                 while let Some(current) = next {
                     if current.kind() == ra_ap_syntax::SyntaxKind::SEMICOLON || budget == 0 {
                         break;
                     }
-                    budget -= 1;
+                    if !current.kind().is_trivia() {
+                        budget -= 1;
+                    }
                     if current.kind() == ra_ap_syntax::SyntaxKind::AS_KW
                         && let Some(alias) = next_word(&current)
                         && previous_word(&current).as_deref() != Some(alias.as_str())
@@ -1776,9 +1785,39 @@ fn collect_body_shadow_facts(
             }
         }
     }
-    for (offset, name) in renamed_in_macro {
-        if let Some(line) = line_of(offset).checked_sub(fn_line) {
-            let_bindings.push(LetBindingFact { line, name });
+    // The rename is recorded only for a name the body calls and no `let`
+    // binds: a rename to the name of a local the assertions read is not a
+    // second binding of that local, and must not unsettle the readers that
+    // count a local's bindings.
+    if !renamed_in_macro.is_empty() {
+        let called: BTreeSet<String> = function
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+            .filter(|token| {
+                let mut next = token.next_token();
+                while let Some(current) = next {
+                    if !current.kind().is_trivia() {
+                        return current.kind() == ra_ap_syntax::SyntaxKind::L_PAREN;
+                    }
+                    next = current.next_token();
+                }
+                false
+            })
+            .map(|token| token.text().trim_start_matches("r#").to_string())
+            .collect();
+        let bound: BTreeSet<String> = let_bindings
+            .iter()
+            .map(|binding| binding.name.clone())
+            .collect();
+        for (offset, name) in renamed_in_macro {
+            if !called.contains(&name) || bound.contains(&name) {
+                continue;
+            }
+            if let Some(line) = line_of(offset).checked_sub(fn_line) {
+                let_bindings.push(LetBindingFact { line, name });
+            }
         }
     }
     let_bindings.sort_by(|left, right| left.line.cmp(&right.line).then(left.name.cmp(&right.name)));

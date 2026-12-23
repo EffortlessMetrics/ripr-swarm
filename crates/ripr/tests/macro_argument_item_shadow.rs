@@ -105,6 +105,48 @@ fn an_item_named_like_the_owner_inside_a_macro_argument_is_not_the_owner() -> Re
             "the block's own item runs, not the owner:\n{imports}{body}"
         );
     }
+    // The rename at the end of a long import list is still the same `use`.
+    let names = (0..120)
+        .map(|index| format!("other as x{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let body = format!(
+        "    assert_eq!({{ use demo::rival::{{{names}, other as owner}}; owner(100, 100) }}, 777);\n"
+    );
+    assert_ne!(
+        class_with("use demo::owner;\n", &body)?,
+        ExposureClass::Exposed,
+        "the rename ends a long import list:\n{body}"
+    );
+    Ok(())
+}
+
+/// A rename to the name of a local is not a second binding of that local:
+/// the assertion on a field the owner did not write stays as it reads
+/// without the rename.
+#[test]
+fn a_macro_argument_rename_to_a_locals_name_does_not_raise_the_reading() -> Result<(), String> {
+    let test = |rename: &str| {
+        format!(
+            "use demo::owner;\n\nstruct P {{\n    v: i32,\n    w: i32,\n}}\n\n#[test]\nfn t() {{\n    let p = P {{\n        v: owner(100, 100),\n        w: 7,\n    }};\n{rename}    assert_eq!(p.w, 7);\n}}\n"
+        )
+    };
+    let plain = class_of(LIBRARY, DIFF, &test(""), ProbeFamily::Predicate)?;
+    assert_ne!(
+        plain,
+        ExposureClass::Exposed,
+        "the field is not the owner's"
+    );
+    for rename in [
+        "    assert!({ use std::fmt::Write as p; true });\n",
+        "    assert!({ { use std::fmt::Write as p; } true });\n",
+    ] {
+        assert_eq!(
+            class_of(LIBRARY, DIFF, &test(rename), ProbeFamily::Predicate)?,
+            plain,
+            "the rename binds no local:\n{rename}"
+        );
+    }
     Ok(())
 }
 
