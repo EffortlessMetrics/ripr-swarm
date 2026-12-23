@@ -408,7 +408,9 @@ is not an exact construction, a payload-only edit of one variant, and a pin
 whose owner call is only a piece of a larger expression stay below `exposed`
 exactly as before. A credited pin clears the new variant's obsolete
 missing-discriminator fact (as Part D). The guarded `match` form and repo mode
-(which reads only the current source and has no old text) are unchanged.
+(which reads only the current source and has no old text) are unchanged. The same line's `return_value` finding reads the same pin under the same
+conditions, so the swap reads `exposed` on every finding of the line, as a
+pin of the new variant does (#20036).
 
 ## Non-Goals
 

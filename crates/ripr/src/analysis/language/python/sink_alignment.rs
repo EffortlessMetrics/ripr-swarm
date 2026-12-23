@@ -3,6 +3,7 @@ use super::coarse_projection::{EditShape, owner_call_only_in_coarse_projection};
 use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
 };
+use super::message_pin::membership::MembershipPin;
 use super::method_result_local::{assertion_runs_after_bind, oracle_reads_result_local};
 use super::owners_tests::collect_imports_from_statements;
 use super::probe_shape::classify_probe_shape;
@@ -1122,12 +1123,12 @@ pub(super) struct AlignmentSite<'a> {
     pub(super) self_returned_fields: &'a [String],
 }
 
-/// Changed-line text and optional message-pin context for sink alignment.
+/// Changed-line text and the membership checks that pin its message.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SinkAlignmentChange<'a> {
     pub(super) line_text: &'a str,
     pub(super) old_line_text: Option<&'a str>,
-    pub(super) exception_message_change: Option<(&'a str, &'a str, &'a str)>,
+    pub(super) membership_pins: &'a [MembershipPin],
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -1231,7 +1232,7 @@ pub(super) fn classify_sink_alignment_with_old(
         SinkAlignmentChange {
             line_text,
             old_line_text,
-            exception_message_change: None,
+            membership_pins: &[],
         },
     )
 }
@@ -1255,7 +1256,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         SinkAlignmentChange {
             line_text,
             old_line_text,
-            exception_message_change: None,
+            membership_pins: &[],
         },
     )
     .1
@@ -1544,7 +1545,7 @@ pub(super) fn sink_alignment_and_rows(
     let SinkAlignmentChange {
         line_text,
         old_line_text,
-        exception_message_change,
+        membership_pins,
     } = change;
     let ChangedLineFacts {
         guard_entered,
@@ -1632,7 +1633,7 @@ pub(super) fn sink_alignment_and_rows(
         error_path,
         &focus,
         effect.as_ref(),
-        exception_message_change,
+        membership_pins,
     );
     units.extend(alignment_units(
         &mock_tests,
@@ -1640,7 +1641,7 @@ pub(super) fn sink_alignment_and_rows(
         error_path,
         &focus,
         effect.as_ref(),
-        exception_message_change,
+        membership_pins,
     ));
     // Each credited list assertion must call this owner in its own test row.
     // Apply the guard to the gate text, after per-assertion expansion.
@@ -2532,7 +2533,7 @@ fn alignment_units<'a>(
     error_path: bool,
     focus: &PythonAssertionFocus,
     effect: Option<&ChangedEffect>,
-    exception_message_change: Option<(&str, &str, &str)>,
+    membership_pins: &[MembershipPin],
 ) -> Vec<AlignmentUnit<'a>> {
     let admits = |kind: &OracleKind| !error_path || matches!(kind, OracleKind::ExactErrorVariant);
     let admits_mock = effect.is_some_and(ChangedEffect::admits_mock_assertion);
@@ -2544,21 +2545,8 @@ fn alignment_units<'a>(
         let before = units.len();
         if let Some(test) = test {
             units.extend(test.assertions.iter().filter_map(|assertion| {
-                let membership_promotes = exception_message_change.is_some_and(
-                    |(exception, old_message, new_message)| {
-                        assertion
-                            .exception_message_membership
-                            .as_ref()
-                            .is_some_and(|members| {
-                                super::message_pin::exception_membership_discriminates(
-                                    members,
-                                    exception,
-                                    old_message,
-                                    new_message,
-                                )
-                            })
-                    },
-                );
+                let membership_promotes =
+                    membership_pins.iter().any(|pin| pin.names(test, assertion));
                 let kind = if membership_promotes {
                     OracleKind::ExactErrorVariant
                 } else {

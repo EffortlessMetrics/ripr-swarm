@@ -17,6 +17,7 @@
 //! returned findings.
 
 mod boundary_input;
+mod default_build_view;
 mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
@@ -476,6 +477,30 @@ fn drop_unreached_test_files(
         &loaded_files,
         &holds_tests,
     ));
+    // #19999: a test-holding file in the tree of an integration-test root
+    // libtest does not run (a renamed harness-less or switched-off table on
+    // a `tests/<name>/main.rs`, discovery off, or a `#![no_main]` root)
+    // keeps no credit from that root, even though the switched target's own
+    // walk reaches it. A file a running test, library or binary target
+    // loads keeps its reading.
+    if !shadowed_trees.is_empty() {
+        let reached = shadowed_trees
+            .iter()
+            .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))
+            .map(workspace::normalize_path)
+            .collect::<BTreeSet<_>>();
+        for (path, bytes) in &loaded_files {
+            let normalized = workspace::normalize_path(path);
+            if shadowed_trees
+                .iter()
+                .any(|tree| tree.contains(path.as_path()))
+                && holds_tests(bytes)
+                && !reached.contains(&normalized)
+            {
+                orphans.insert(normalized);
+            }
+        }
+    }
     if orphans.is_empty() {
         return loaded_files;
     }
@@ -3501,6 +3526,9 @@ impl RustAdapter {
             &format!("loaded_files_{}", loaded_files.len()),
             unreached_started.elapsed(),
         );
+        // #19134: integration-test sources are read the way a plain
+        // `cargo test` compiles them for a declared custom `cfg` nothing sets.
+        let loaded_files = default_build_view::apply(&options.root, loaded_files);
         // #8547: when the dependent-scope admission probe already built
         // the changed packages' index, reuse it as the main index: only
         // the admitted extras (and any file whose bytes moved since the
@@ -3894,6 +3922,14 @@ impl RustAdapter {
         let classified: Vec<ClassifiedProbe> = if seeded_probes.is_empty() {
             Vec::new()
         } else {
+            // #15037: a scoped index leaves package files out, and a gated
+            // re-export in one of them can swap the owner a test reaches.
+            let omitted_gates = crate::analysis::diff::OmittedGateSources::read(
+                &options.root,
+                &index_files,
+                &analyzable_rust_files,
+                &mut rust_consumed_sources,
+            )?;
             let related_test_candidate_index = classify::RelatedTestCandidateIndex::new(&index)
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
@@ -3911,31 +3947,34 @@ impl RustAdapter {
                 // changed file's declarations on both sides, for the shared
                 // base-owner identity. #14952: also every file that may hold
                 // a gated `use`, an `include!` or a module-emitting macro.
-                .with_module_declarations(crate::analysis::diff::ModuleDeclarations::read(
-                    index
-                        .files()
-                        .iter()
-                        .filter(|(_, facts)| {
-                            // The facts list every parsed declaration; the
-                            // lexical test keeps a file the index could not
-                            // parse, which then reads as unreadable. A gate
-                            // outside a declaration has its own lexical
-                            // superset, owned beside the scanner.
-                            !facts.module_declarations.is_empty()
+                .with_module_declarations(
+                    crate::analysis::diff::ModuleDeclarations::read_with_omitted(
+                        index
+                            .files()
+                            .iter()
+                            .filter(|(_, facts)| {
+                                // The facts list every parsed declaration; the
+                                // lexical test keeps a file the index could not
+                                // parse, which then reads as unreadable. A gate
+                                // outside a declaration has its own lexical
+                                // superset, owned beside the scanner.
+                                !facts.module_declarations.is_empty()
                                 || crate::analysis::diff::may_declare_module(&facts.source)
                                 || crate::analysis::diff::ModuleDeclarations::may_hold_outside_gate(
                                     &facts.source,
                                 )
-                        })
-                        .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
-                    changed_files.iter().map(|changed| {
-                        (
-                            changed,
-                            crate::analysis::rust_index::find_file_facts(&index, &changed.path)
-                                .map(|facts| facts.data().source.as_ref()),
-                        )
-                    }),
-                ));
+                            })
+                            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+                        changed_files.iter().map(|changed| {
+                            (
+                                changed,
+                                crate::analysis::rust_index::find_file_facts(&index, &changed.path)
+                                    .map(|facts| facts.data().source.as_ref()),
+                            )
+                        }),
+                        &omitted_gates,
+                    ),
+                );
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
             let graph_counter = classify::InheritedGraphCounter::capture();

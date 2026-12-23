@@ -300,7 +300,7 @@ fn strong_row_miss(
         SinkAlignmentChange {
             line_text: change.line_text,
             old_line_text: change.old_line_text,
-            exception_message_change: None,
+            membership_pins: &[],
         },
     );
     if alignment.observes() {

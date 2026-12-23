@@ -289,8 +289,15 @@ fn changed_message_reads_raise_from_none_when_unchanged() {
         .unwrap_or_else(|| panic!("expected load owner in {owners:?}"));
     let old = "    raise TypeError(\"old\") from None";
     let new = "    raise TypeError(\"new\") from None";
-    let change = exception_message_change(new, Some(old), owner, Some(source), 2);
-    assert!(change.is_some(), "{change:?}");
+    let change = changed_message(new, old, owner, Some(source), 2);
+    assert_eq!(
+        change,
+        Some((
+            "TypeError".to_string(),
+            "old".to_string(),
+            "new".to_string()
+        ))
+    );
 }
 
 #[test]

@@ -1274,7 +1274,7 @@ const MESSAGE: &str = "def parse(text):\n    if not text:\n        raise KeyErro
 const MESSAGE_OLD: &str = "        raise KeyError(\"empty\")";
 
 fn message_class(body: &str) -> Result<ExposureClass, String> {
-    classify(
+    classify_with_owner_source(
         MESSAGE,
         3,
         MESSAGE_OLD,
@@ -1289,6 +1289,192 @@ fn unittest_message_class(body: &str) -> Result<ExposureClass, String> {
     message_class(&format!(
         "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n{body}\n"
     ))
+}
+
+/// The class of `raise <exception>("old")` changed to `<new>` in `f`, whose
+/// module goes on with `rest`, under one test module.
+fn raised_text_class(
+    exception: &str,
+    new: &str,
+    rest: &str,
+    tests: &str,
+) -> Result<ExposureClass, String> {
+    classify_with_owner_source(
+        &format!("def f(x):\n    if x < 0:\n        raise {exception}({new})\n{rest}"),
+        3,
+        &format!("        raise {exception}(\"old\")"),
+        &format!(
+            "import unittest\nfrom io import StringIO\n\nimport pytest\n\nfrom src import shop\nfrom src.shop import f, g\n\n\n{tests}"
+        ),
+    )
+}
+
+/// A `pytest.raises` test whose `with` body is `call`, then `check`.
+fn raises_test(call: &str, check: &str) -> String {
+    format!(
+        "def test_f():\n    with pytest.raises((ValueError, KeyError)) as e:\n        {call}\n    {check}\n"
+    )
+}
+
+#[test]
+fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
+    // #17436 review: a pass on ("old", "big") may have seen the other raise.
+    let alone = "    return x\n\n\ndef g(x):\n    return x\n";
+    let sibling = |raised: &str| {
+        format!("    if x > 5:\n        {raised}\n    return x\n\n\ndef g(x):\n    return x\n")
+    };
+    let pair = "assert str(e.value) in (\"old\", \"big\")";
+    let kept = [
+        ("alone", alone.to_string(), raises_test("f(-1)", pair)),
+        (
+            "module path",
+            alone.to_string(),
+            raises_test("shop.f(-1)", pair),
+        ),
+        (
+            "literal stream",
+            alone.to_string(),
+            raises_test("f(StringIO(\"x\"))", pair),
+        ),
+        (
+            "other text",
+            sibling("raise ValueError(\"small\")"),
+            raises_test("f(-1)", pair),
+        ),
+        (
+            "other key",
+            sibling("raise KeyError(\"big\")"),
+            raises_test("f(-1)", pair),
+        ),
+        (
+            "one member",
+            sibling("raise ValueError(\"big\")"),
+            raises_test("f(-1)", "assert str(e.value) in (\"old\",)"),
+        ),
+        (
+            "one member, any call",
+            alone.to_string(),
+            raises_test("f(g(-1))", "assert str(e.value) in (\"old\",)"),
+        ),
+    ];
+    for (label, rest, tests) in &kept {
+        assert_eq!(
+            raised_text_class("ValueError", "\"new\"", rest, tests)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let unittest = "class T(unittest.TestCase):\n    def test_f(self):\n        with self.assertRaises(ValueError) as e:\n            f(9)\n        self.assertIn(str(e.exception), (\"old\", \"big\"))\n";
+    let parametrized = format!(
+        "@pytest.mark.parametrize(\"x\", [7, 9])\n{}",
+        raises_test("f(x)", pair).replace("test_f()", "test_f(x)")
+    );
+    let big = "raise ValueError(\"big\")";
+    let refused = [
+        ("another raise", sibling(big), raises_test("f(9)", pair)),
+        (
+            "another raise, unittest",
+            sibling(big),
+            unittest.to_string(),
+        ),
+        ("another raise, parametrized", sibling(big), parametrized),
+        (
+            "another class",
+            sibling("raise KeyError(\"big\")"),
+            raises_test("f(9)", "assert str(e.value) in (\"old\", \"'big'\")"),
+        ),
+        (
+            "computed text",
+            sibling("raise ValueError(str(x))"),
+            raises_test("f(9)", pair),
+        ),
+        (
+            "project class",
+            sibling("raise Big()"),
+            raises_test("f(9)", pair),
+        ),
+        (
+            "raise in another function",
+            format!("    return x\n\n\ndef g(x):\n    {big}\n"),
+            raises_test("g(f(1))", pair),
+        ),
+        (
+            "argument call",
+            alone.to_string(),
+            raises_test("f(g(1))", pair),
+        ),
+        (
+            "owner not called",
+            alone.to_string(),
+            raises_test("g(f)", pair),
+        ),
+        (
+            "two statements",
+            alone.to_string(),
+            raises_test("f(1)\n        g(1)", pair),
+        ),
+        (
+            "test's own str",
+            alone.to_string(),
+            format!(
+                "def str(v):\n    return \"old\"\n\n\n{}",
+                raises_test("f(-1)", "assert str(e.value) in (\"old\",)")
+            ),
+        ),
+        (
+            "own class",
+            format!("{alone}\n\nclass ValueError(Exception):\n    pass\n"),
+            raises_test("f(-1)", "assert str(e.value) in (\"old\",)"),
+        ),
+        (
+            "other object's assertIn",
+            alone.to_string(),
+            raises_test("f(-1)", "shop.assertIn(str(e.value), (\"old\",))"),
+        ),
+        (
+            "test-side raise",
+            alone.to_string(),
+            format!(
+                "def boom():\n    raise ValueError(\"big\")\n\n\n{}",
+                raises_test("f(boom)", pair)
+            ),
+        ),
+        (
+            "both messages",
+            alone.to_string(),
+            raises_test("f(-1)", "assert str(e.value) in (\"old\", \"new\")"),
+        ),
+    ];
+    for (label, rest, tests) in &refused {
+        assert_eq!(
+            raised_text_class("ValueError", "\"new\"", rest, tests)?,
+            ExposureClass::WeaklyExposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_key_error_membership_reads_only_a_plain_repr() -> Result<(), String> {
+    // `str(KeyError("it's"))` is `"it's"` in double quotes.
+    let rest = "    return x\n\n\ndef g(x):\n    return x\n";
+    for (new, member, class) in [
+        ("\"new\"", "x", ExposureClass::Exposed),
+        ("\"it's\"", "\\\"it's\\\"", ExposureClass::WeaklyExposed),
+        ("\"a\\nb\"", "'a\\\\nb'", ExposureClass::WeaklyExposed),
+    ] {
+        let tests = raises_test(
+            "f(-1)",
+            &format!("assert str(e.value) in (\"'old'\", \"{member}\")"),
+        );
+        assert_eq!(
+            raised_text_class("KeyError", new, rest, &tests)?,
+            class,
+            "{new}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -3424,6 +3610,17 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let unimported_dataclass = format!(
         "@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
     );
+    // #19745: a statement that also binds the decorator's name to another
+    // module or name (`import dataclasses, local_wrappers as dataclasses`,
+    // `from dataclasses import dataclass, field as dataclass`) binds it last
+    // to that other value. The name form is also stopped by the renamed
+    // `dataclasses` import check; the module form only by this one.
+    let mixed_module_alias = format!(
+        "import dataclasses, local_wrappers as dataclasses\n\n\n@dataclasses.dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let mixed_name_alias = format!(
+        "from dataclasses import dataclass, field as dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
     let conditional_redefinition = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        def __init__(self, retries=3):\n            self.retries = 0\n";
     for (owner, line) in [
         (with_new, 7),
@@ -3465,6 +3662,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (class_walrus.as_str(), 9),
         (wildcard_dataclass.as_str(), 10),
         (unimported_dataclass.as_str(), 6),
+        (mixed_module_alias.as_str(), 9),
+        (mixed_name_alias.as_str(), 9),
     ] {
         let finding = classify_finding_with_source(
             owner,
@@ -3878,10 +4077,17 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
         "        config = Config(retries=-1); config.check()\n",
         "        Config(retries=-1)()\n",
         "        config = Config(retries=-1)()\n",
+        "        Config(retries=[0][::0])\n",
+        "        Config(retries=limits.retries)\n",
+        "        Config(*values)\n",
+        "        Config(**values)\n",
     ];
     let credited = [
         "        Config(retries=-1)\n",
         "        config = Config(retries=-1)\n",
+        "        config: Config = Config(retries=-1)\n",
+        "        Config(retries=retries)\n",
+        "        Config(-1, [1, 2], {\"k\": (1.5, None)})\n",
         "        Config(\n            retries=-1,\n        )\n",
     ];
     for (owner, line) in [(dataclass, 10), (init, 5)] {
@@ -3906,6 +4112,57 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
                 Some("strong_oracle_observes_constructor_call"),
                 "{body}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// #19746 item 5: a comparison of the raised error after the `with` block
+/// (rule 14) is not part of the exception body, so it neither hides the body
+/// from the constructor raise credit nor counts as a call in it. A call
+/// result passed to the constructor still withholds.
+#[test]
+fn a_comparison_after_the_with_block_keeps_the_constructor_raise_credit() -> Result<(), String> {
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let compared = |body: &str| {
+        test_module(
+            imports,
+            &format!(
+                "def test_negative():\n    with pytest.raises(ValueError) as err:\n{body}    assert str(err.value) == \"retries must be non-negative\"\n"
+            ),
+        )
+    };
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &compared("        Config(retries=-1)\n"),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{owner}");
+        assert_eq!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+        for body in [
+            "        Config(retries=int(\"-1\"))\n",
+            "        check_retries(-1); Config(retries=-1)\n",
+        ] {
+            let finding = classify_finding_with_source(
+                owner,
+                line,
+                old,
+                &compared(body),
+                false,
+                Some(owner),
+            )?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
         }
     }
     Ok(())

@@ -12,8 +12,18 @@ tests = [
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::names_that_cannot_run_the_owner_stay_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::escaping_positions_name_the_limitation",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_named_function_in_another_module_is_not_the_owner",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_dispatch_table_lambda_call_names_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_dispatch_table_aliased_import_names_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_table_unread_by_reached_function_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_dispatch_table_only_in_unreached_function_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_table_string_mention_of_owner_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_same_named_helper_in_another_module_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_precomputed_table_value_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_dispatch_table_lambda_parameter_shadow_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_callable_only_reference_stays_silent",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/transitive_reach.rs",
+  "crates/ripr/src/analysis/language/python/transitive_reach/cross_module_dispatch_table.rs",
   "crates/ripr/src/analysis/language/python/module_callees.rs",
 ]

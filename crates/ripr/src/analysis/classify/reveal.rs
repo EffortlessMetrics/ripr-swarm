@@ -20,6 +20,7 @@ use super::builder_override::{
     literals_equal, overridden_fields_read, setter_names, struct_literal_field_texts,
     struct_literal_fields,
 };
+use super::effect_carrier::EffectObservation;
 use super::owner_value_sink::{OwnerValueFlow, bool_field_assertion, owner_field_value_flow};
 use super::propagation_witness::{
     FieldCollectionRead, assertion_field_collection_reads, assertion_keyed_getter_reads,
@@ -63,6 +64,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// call.
     pub(in crate::analysis) owner_is_free_function: bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
+    /// of a test that the owner pin admits, already graded as the exact pin
+    /// they are read as. Everything else a tolerance call is stays unlisted.
+    pub(in crate::analysis) tolerance_pins: &'a dyn Fn(&TestSummary) -> Vec<OracleFact>,
     /// #9766: this exact assertion passed the fixture-receiver owner gate
     /// itself, not merely some other owner-pin route (chain entry, display,
     /// field projection, fallible check). Only this per-assertion fact may
@@ -142,6 +147,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// relative to this probe it is masked like a discarded call.
     pub(in crate::analysis) asserted_operand_collapses_change:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #18183: whether this assertion is a boolean integer sign test of the
+    /// owner's result whose both-versions fold differs
+    /// (`test_grip_evidence::asserted_operand_separates_change`), so the
+    /// lexical relational reading rises to an exact one.
+    pub(in crate::analysis) asserted_operand_separates_change:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// Whether a function of this name transitively calls the changed
     /// owner. An equality whose one side calls the owner and whose other
     /// side reaches it computes its expected value through the changed
@@ -158,8 +169,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
         &'a dyn Fn(&TestSummary, &str) -> Option<String>,
     /// RIPR-SPEC-0094 Part D: whether an effect observer can carry the state
     /// the changed effect writes (`EffectStateCarrier::admits`). Consulted
-    /// only for effect families after `effect_observer_confirms`.
-    pub(in crate::analysis) effect_state_carried: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// for whole-record equalities of effect probes.
+    pub(in crate::analysis) effect_state_carried:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> EffectObservation,
     /// RIPR-SPEC-0040 builder override (#6613): whether the owner type's
     /// method `(type, setter, field)` plainly stores its argument in the
     /// field (`builder_override::setter_plainly_writes`). Only a verified
@@ -275,6 +287,7 @@ fn reveal_evidence_closed_constant(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -289,9 +302,10 @@ fn reveal_evidence_closed_constant(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
-            effect_state_carried: &|_, _| true,
+            effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -337,6 +351,7 @@ fn reveal_evidence_with_exit(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -350,9 +365,10 @@ fn reveal_evidence_with_exit(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
-            effect_state_carried: &|_, _| true,
+            effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -417,6 +433,7 @@ fn reveal_evidence_proximity_reach_pinning(
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
+            tolerance_pins: &|_| Vec::new(),
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -431,9 +448,10 @@ fn reveal_evidence_proximity_reach_pinning(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
-            effect_state_carried: &|_, _| true,
+            effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -1048,7 +1066,43 @@ fn field_collection_wrapped_side_owner_dependent(
     if has_module_qualified_call(&text) {
         return false;
     }
+    // #19658: a same-file helper's assertion (`check(&c)` with
+    // `fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names
+    // the helper's parameter, which no owner call in the test binds, so the
+    // checks below cannot see that the operand is the receiver the test ran
+    // the owner on. Only a field compared against literals stays credited.
+    // #20007: a helper parameter (`want`) whose every call in the test passes
+    // literals (`check(&c, &[21])`) counts as literals there.
+    if assertion_outside_test(test, assertion)
+        && field_compared_against_non_literal(&text, path, &|operand| {
+            helper_literal_argument::helper_parameter_bound_to_literals(
+                operand,
+                &assertion.text,
+                test.body.as_str(),
+                callee_bodies,
+            )
+        })
+    {
+        return true;
+    }
     let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
+    // #20020: a wrapped field read against literals alone is credited only
+    // when the read's receiver is the binding the test ran the owner on.
+    // A receiver built another way (`let other = Bag { items: vec![20] };`)
+    // passes on both versions, as does a helper parameter the test fed
+    // with such a receiver (`check(&other)`).
+    if wrapped_literal_field_read_unbound(
+        path,
+        &reads,
+        owner,
+        test,
+        assertion,
+        &text,
+        getter_reads_field,
+        callee_bodies,
+    ) {
+        return true;
+    }
     let unwrapped = OracleFact {
         text,
         ..assertion.clone()
@@ -1062,6 +1116,259 @@ fn field_collection_wrapped_side_owner_dependent(
         getter_reads_field,
         callee_bodies,
     )
+}
+
+/// Whether `assertion` is a same-file helper's assertion credited to the
+/// test (`facts::test_helpers`): it sits outside the test's own lines and its
+/// text is not in the test body. A macro-generated test is pinned to its
+/// invocation line, so its lines say nothing here.
+fn assertion_outside_test(test: &TestSummary, assertion: &OracleFact) -> bool {
+    test.generated.is_none()
+        && !(test.start_line..=test.end_line).contains(&assertion.line)
+        && !test.body.as_str().contains(assertion.text.trim())
+}
+
+/// Whether one operand of the equality `text` reads the field collection
+/// `path` and the other is not built from literals alone (`vec![21]`, `21`)
+/// nor a helper parameter that `bound_to_literals` reads as literals.
+fn field_compared_against_non_literal(
+    text: &str,
+    path: &str,
+    bound_to_literals: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some([left, right]) = assertion_comparison_operands(text) else {
+        return false;
+    };
+    let reads_field = |side: &str| {
+        super::propagation_witness::whole_collection_read(side, path).is_some()
+            || super::propagation_witness::subject_field_collection_read(side, path).is_some()
+    };
+    let literal = |side: &str| literal_only_operand(side) || bound_to_literals(side);
+    (reads_field(left) && !literal(right)) || (reads_field(right) && !literal(left))
+}
+
+/// #20020: whether an unwrapped equality holds a field read against
+/// literals alone whose receiver ripr cannot bind to an owner call in the
+/// test, directly or through the same-file helper holding the assertion.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the unwrapped comparison groups the write identity (path, reads) with the test, assertion and resolver callbacks it judges"
+)]
+fn wrapped_literal_field_read_unbound(
+    path: &str,
+    reads: &[FieldCollectionRead],
+    owner: OwnerCall<'_>,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    text: &str,
+    getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> bool {
+    let Some(operands) = assertion_comparison_operands(text) else {
+        return false;
+    };
+    reads.iter().any(|read| {
+        let Some(side) = operands.iter().position(|side| {
+            super::propagation_witness::subject_field_collection_read(side, path)
+                .is_some_and(|found| found.binding == read.binding && found.getter == read.getter)
+        }) else {
+            return false;
+        };
+        if !literal_only_operand(operands[1 - side]) {
+            return false;
+        }
+        let bound = if assertion_outside_test(test, assertion) {
+            helper_parameter_owner_bound(path, read, owner, test, assertion, callee_bodies)
+        } else {
+            Some(
+                owner_call_reaches_read_unrewritten(
+                    test,
+                    &read.binding,
+                    owner.name(),
+                    assertion.line,
+                    read.getter.as_deref(),
+                    path,
+                    owner.impl_type(),
+                ) && read.getter.as_deref().is_none_or(|getter| {
+                    owner
+                        .impl_type()
+                        .is_some_and(|impl_type| getter_reads_field(impl_type, getter, path))
+                }),
+            )
+        };
+        bound == Some(false)
+    })
+}
+
+/// #20020: whether the helper parameter `read` names resolves, through the
+/// test's calls of the one helper holding `assertion`, to a receiver the
+/// test ran the owner on. `None` when no such helper can be identified, so
+/// the plain verdict stands; a resolved helper whose parameter is rebound
+/// or fed only with other receivers gives `Some(false)`.
+fn helper_parameter_owner_bound(
+    path: &str,
+    read: &FieldCollectionRead,
+    owner: OwnerCall<'_>,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> Option<bool> {
+    let masked = mask_comments_and_strings(&test.body);
+    let mut names: Vec<String> = Vec::new();
+    for (at, _) in masked.match_indices('(') {
+        let head = masked[..at].trim_end().trim_end_matches('!');
+        let start = head
+            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .map_or(0, |index| index + 1);
+        let name = &head[start..];
+        if !name.is_empty()
+            && head[..start].chars().next_back().is_none_or(|ch| ch != '.')
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    for name in names {
+        let bodies = callee_bodies(&name);
+        let [body] = bodies.as_slice() else {
+            continue;
+        };
+        if !body.contains(assertion.text.trim()) {
+            continue;
+        }
+        let masked_body = mask_comments_and_strings(body);
+        let Some(signature_at) = masked_body.find(&format!("fn {name}")) else {
+            continue;
+        };
+        let Some(open) = masked_body[signature_at..]
+            .find('(')
+            .map(|at| signature_at + at)
+        else {
+            continue;
+        };
+        let Some(close) = matching_parenthesis(&masked_body, open) else {
+            continue;
+        };
+        let Some(parameters) = split_top_level_arguments(&masked_body[open + 1..close]) else {
+            continue;
+        };
+        let Some(position) = parameters.iter().position(|parameter| {
+            parameter.split(':').next().is_some_and(|head| {
+                head.split_whitespace().next_back() == Some(read.binding.as_str())
+            })
+        }) else {
+            continue;
+        };
+        let tail = &masked_body[close + 1..];
+        let rebound = word_uses(tail, &read.binding).iter().any(|&at| {
+            let before = tail[..at].trim_end();
+            let after = tail[at + read.binding.len()..].trim_start();
+            before
+                .strip_suffix("let")
+                .is_some_and(|head| head.is_empty() || head.ends_with([' ', '\t', ';', '{', '}']))
+                || before.ends_with("let mut")
+                || (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
+        });
+        if rebound {
+            return Some(false);
+        }
+        let calls = free_call_argument_lists(&test.body, &name);
+        if calls.is_empty() {
+            return Some(false);
+        }
+        let masked = mask_comments_and_strings(&test.body);
+        return Some(calls.iter().any(|(at, arguments)| {
+            arguments.get(position).is_some_and(|argument| {
+                call_argument_binding(argument).is_some_and(|binding| {
+                    let call = format!("{binding}.{}(", owner.name());
+                    let line = test.start_line + masked[..*at].matches('\n').count();
+                    owner_calls_before_read(
+                        &test.body,
+                        test.start_line,
+                        binding,
+                        owner.name(),
+                        line,
+                        owner.impl_type(),
+                    )
+                    .into_iter()
+                    .any(|call_at| {
+                        let statement_start = masked[..call_at]
+                            .rfind([';', '{', '}'])
+                            .map_or(0, |index| index + 1);
+                        masked[statement_start..call_at].trim().is_empty()
+                            && bare_call_end(&masked, call_at, call.len()).is_some_and(|end| {
+                                only_field_reads_between(&masked, end, *at, binding, None, path)
+                            })
+                    })
+                })
+            })
+        }));
+    }
+    None
+}
+
+/// The bare binding a call argument names (`&c`, `&mut *c`), if it is one.
+fn call_argument_binding(argument: &str) -> Option<&str> {
+    let mut rest = argument.trim();
+    loop {
+        let stripped = rest
+            .strip_prefix('&')
+            .or_else(|| rest.strip_prefix('*'))
+            .or_else(|| rest.strip_prefix('('))
+            .map(str::trim_start)
+            .or_else(|| rest.strip_prefix("mut ").map(str::trim_start));
+        match stripped {
+            Some(next) => rest = next,
+            None => break,
+        }
+    }
+    let end = rest
+        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .unwrap_or(rest.len());
+    let binding = &rest[..end];
+    (end == rest.trim_end().len() && whole_binding_operand(binding)).then_some(binding)
+}
+
+/// Every argument list of a free call `name(..)` in `body`, with the
+/// call's byte offset in `body`.
+fn free_call_argument_lists(body: &str, name: &str) -> Vec<(usize, Vec<String>)> {
+    let masked = mask_comments_and_strings(body);
+    word_uses(&masked, name)
+        .into_iter()
+        .filter_map(|at| {
+            let rest = masked[at + name.len()..].trim_start();
+            if !rest.starts_with('(') {
+                return None;
+            }
+            let open = at + name.len() + (masked[at + name.len()..].len() - rest.len());
+            let close = matching_parenthesis(&masked, open)?;
+            split_top_level_arguments(&masked[open + 1..close])
+                .map(|args| (at, args.iter().map(|arg| (*arg).to_owned()).collect()))
+        })
+        .collect()
+}
+
+/// Whether `operand` holds only literals: numbers, strings, `true`/`false`
+/// and `vec!` around them. Any other name may be a call or local that ran
+/// the owner.
+fn literal_only_operand(operand: &str) -> bool {
+    let masked = mask_comments_and_strings(operand);
+    let mut rest = masked.as_str();
+    while let Some(start) = rest.find(|ch: char| ch.is_alphanumeric() || ch == '_') {
+        let word_len = rest[start..]
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(rest.len() - start);
+        let word = &rest[start..start + word_len];
+        let after = &rest[start + word_len..];
+        let literal = word.starts_with(|ch: char| ch.is_ascii_digit())
+            || matches!(word, "true" | "false")
+            || (word == "vec" && after.starts_with('!'));
+        if !literal {
+            return false;
+        }
+        rest = after;
+    }
+    true
 }
 
 /// Whether `text` calls a function through a lowercase module path
@@ -2989,7 +3296,7 @@ fn insert_keys_match(key: &str, seed: &str) -> bool {
 }
 
 /// Whether `test` is a `#[should_panic]` test, by attribute or by body text.
-fn test_is_should_panic(test: &TestSummary) -> bool {
+pub(super) fn test_is_should_panic(test: &TestSummary) -> bool {
     test.attrs
         .iter()
         .map(String::as_str)
@@ -4461,17 +4768,21 @@ fn analyze_related_assertions(
     // The paired old line must itself be an exact construction of the SAME
     // enum with a DIFFERENT variant. Whether a test's input reaches the
     // changed line is decided per test (`removed_exit_entered`).
-    let removed_variant_exit = matches!(probe.family, ProbeFamily::ErrorPath)
-        .then(|| {
-            let qualifier = error_construction_qualifier.as_deref()?;
-            let variant = error_construction_variant.as_deref()?;
-            let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
-            let mut segments = removed.rsplit("::");
-            let removed_variant = segments.next()?;
-            (segments.next()? == qualifier && removed_variant != variant)
-                .then(|| (qualifier.to_string(), removed_variant.to_string()))
-        })
-        .flatten();
+    // #20036: the same line's `return_value` probe reads the same swap.
+    let removed_variant_exit = matches!(
+        probe.family,
+        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+    )
+    .then(|| {
+        let qualifier = error_construction_qualifier.as_deref()?;
+        let variant = error_construction_variant.as_deref()?;
+        let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
+        let mut segments = removed.rsplit("::");
+        let removed_variant = segments.next()?;
+        (segments.next()? == qualifier && removed_variant != variant)
+            .then(|| (qualifier.to_string(), removed_variant.to_string()))
+    })
+    .flatten();
     let removed_variant_exit_payload = removed_variant_exit
         .as_ref()
         .zip(probe.before.as_deref())
@@ -4480,8 +4791,19 @@ fn analyze_related_assertions(
             // kept as text no pin can equal, so only a wildcard pin reads it.
             variant_payload(before, qualifier, variant).unwrap_or_else(|| Some("?".to_string()))
         });
+    // #20083: both texts, since the analysis expression may be the whole
+    // enclosing literal of a changed field, and the removed text, since a
+    // pin of the old value discriminates as well.
+    // Sorted: `confirming_digit_words` looks values up by binary search.
+    let mut changed_floats: Vec<f64> = [probe.expression.as_str(), analysis_expression]
+        .into_iter()
+        .chain(probe.before.as_deref())
+        .flat_map(changed_number_values)
+        .collect();
+    changed_floats.sort_by(f64::total_cmp);
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
+        changed_floats: &changed_floats,
         effect_literals: &effect_literals,
         match_arm_variants: &match_arm_variants,
         match_arm_literals: &match_arm_literals,
@@ -4621,6 +4943,7 @@ fn analyze_related_assertions(
     let mut strongest_kind = OracleKind::Unknown;
     let mut strongest_proximity_only = false;
     let mut strongest_observation_confirmed = false;
+    let mut strongest_is_constant_receipt = false;
     let mut matched_any = false;
     let mut owner_pin_credited = false;
     let mut removed_variant_pin_credited = false;
@@ -4759,6 +5082,12 @@ fn analyze_related_assertions(
         } else {
             Vec::new()
         };
+        let tolerance_candidates: Vec<OracleFact> =
+            if matches!(probe.family, ProbeFamily::ReturnValue) {
+                (return_admission.tolerance_pins)(test)
+            } else {
+                Vec::new()
+            };
         // #14968: an unconditional literal-only assertion (`assert!(true)`
         // as a top-level statement) reads nothing, so it is never credited.
         // It still counts toward the single-assertion fallback (below), except
@@ -4806,9 +5135,12 @@ fn analyze_related_assertions(
             .filter(|assertion| !constant_only_assertion(assertion))
             .filter(|assertion| (return_admission.assertion_admitted)(test, assertion))
             .chain(claims_candidates.iter())
+            .chain(tolerance_candidates.iter())
             .collect();
         let refused_here = assertions.len()
-            != test.assertions.len().saturating_sub(literal_only) + claims_candidates.len();
+            != test.assertions.len().saturating_sub(literal_only)
+                + claims_candidates.len()
+                + tolerance_candidates.len();
         refused_context |= refused_here;
         if assertions.is_empty() {
             related.push(RelatedTest {
@@ -5574,7 +5906,7 @@ fn analyze_related_assertions(
                     && match_context.owner_callee.is_some_and(|owner| {
                         owner_field_value_flow(
                             test,
-                            &assertion.text,
+                            assertion,
                             owner,
                             predicate_field,
                             None,
@@ -5625,6 +5957,30 @@ fn analyze_related_assertions(
                                 return_admission.callee_bodies,
                             )
                         });
+                // #20020: nor can it credit a comparison of values the owner
+                // cannot have written: literals, a struct literal of them, or
+                // a local bound once to one (`let other = Bag { items:
+                // vec![20] }`) and named nowhere else in the test.
+                let effect_operands_owner_independent = (!assertion_outside_test(test, assertion)
+                    && owner_independent_operands::compares_only_owner_independent_values(
+                        &assertion.text,
+                        &test.body,
+                    ))
+                    // #20024: or inside the one same-file helper the test
+                    // calls, with its parameters read at their call sites.
+                    || owner_independent_operands::compares_only_owner_independent_values_via_helper(
+                        &assertion.text,
+                        &test.body,
+                        return_admission.callee_bodies,
+                    );
+                let effect_observation = if is_effect_family(&probe.family)
+                    && assertion.kind == OracleKind::WholeObjectEquality
+                {
+                    (return_admission.effect_state_carried)(test, assertion)
+                } else {
+                    EffectObservation::Possible
+                };
+                let constant_receipt = effect_observation == EffectObservation::ConstantReceipt;
                 let direct_collection_read = collection_observer_confirms(
                     &probe.expression,
                     collection_binding_reaches,
@@ -5639,6 +5995,7 @@ fn analyze_related_assertions(
                     matches!(probe.family, ProbeFamily::SideEffect)
                         && (return_admission.self_copy_comparison_admitted)(test, assertion);
                 let observation_confirmed = !self_computed
+                    && !constant_receipt
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
                     && (implicit_observer != Some(false)
@@ -5672,9 +6029,8 @@ fn analyze_related_assertions(
                                             && effect_kind_confirms
                                             && effect_observer_confirms(assertion)
                                             && !effect_side_owner_dependent
-                                            && (return_admission.effect_state_carried)(
-                                                test, assertion,
-                                            )))))))
+                                            && !effect_operands_owner_independent
+                                            && effect_observation == EffectObservation::Possible))))))
                     && (!return_admission.owner_return_pin_required
                         || owner_return_pin_holds(
                             &match_context,
@@ -5706,7 +6062,6 @@ fn analyze_related_assertions(
                         observation_unverified = false;
                     }
                 }
-                matched_any = true;
                 // #14701: `assert!(owner(..).field)` on the field this probe
                 // sets is `assert_eq!(owner(..).field, true)`: its kind stays
                 // `relational_check`, only its strength relative to this
@@ -5725,31 +6080,42 @@ fn analyze_related_assertions(
                             bool_field_assertion(test, &assertion.text, owner, field)
                         })
                     });
-                let mut relative_strength = if strength_raising_pin || bool_field_pin {
-                    OracleStrength::Strong
-                } else {
-                    probe_relative_oracle_strength(&probe.family, assertion)
-                };
+                // #18183: a boolean sign test whose both-versions fold
+                // differs pins the changed value as exactly as its
+                // `assert_eq!(.., true)` twin, so its lexical relational
+                // strength rises the same way.
+                let sign_test_separates = predicate_family
+                    && (return_admission.asserted_operand_separates_change)(test, assertion);
+                let mut relative_strength =
+                    if strength_raising_pin || bool_field_pin || sign_test_separates {
+                        OracleStrength::Strong
+                    } else {
+                        probe_relative_oracle_strength(&probe.family, assertion)
+                    };
                 relative_strength = self_computed_cap(relative_strength, self_computed);
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.
                 if owner_value_masked && relative_strength.rank() > OracleStrength::Weak.rank() {
                     relative_strength = OracleStrength::Weak;
                 }
-                // Keep strength, kind, and confirmation on one assertion.
-                // An equally strong confirmed oracle wins over an unrelated
-                // one regardless of encounter order; a weaker oracle cannot.
-                if relative_strength.rank() > strongest.rank()
-                    || (relative_strength.rank() == strongest.rank()
-                        && observation_confirmed
-                        && !strongest_observation_confirmed)
-                {
+                // An established constant receipt cannot displace an independently
+                // observing assertion. Among possible observers rank strength
+                // first, then confirmation, and retain both on that same row.
+                let prefer = if matched_any && constant_receipt != strongest_is_constant_receipt {
+                    strongest_is_constant_receipt
+                } else {
+                    (relative_strength.rank(), observation_confirmed)
+                        > (strongest.rank(), strongest_observation_confirmed)
+                };
+                if prefer {
+                    strongest_is_constant_receipt = constant_receipt;
                     strongest = relative_strength.clone();
                     strongest_kind = assertion.kind.clone();
                     strongest_proximity_only = is_proximity_only(*reason);
                     strongest_observation_confirmed = observation_confirmed;
                     strongest_owner_value_masked = owner_value_masked;
                 }
+                matched_any = true;
                 related.push(RelatedTest {
                     name: test.name.clone(),
                     file: test.file.clone(),
@@ -5759,7 +6125,8 @@ fn analyze_related_assertions(
                     oracle_strength: relative_strength,
                     relation_reason,
                     relation_confidence,
-                    miss: (owner_value_masked
+                    miss: (constant_receipt
+                        || owner_value_masked
                         || ((!effect_kind_confirms || return_admission.owner_return_pin_required)
                             && !observation_confirmed
                             && (return_admission.owner_return_pin_required
@@ -6383,6 +6750,10 @@ fn identifier_names_error_observer(token: &str) -> bool {
 /// (grouped so the per-assertion matcher stays under the argument limit).
 struct RevealMatchContext<'a> {
     probe_tokens: &'a [String],
+    /// #20083: the values of the float literals in the changed expression.
+    /// A digit-run token found inside a float literal of the assertion
+    /// confirms only when that literal is one of these values.
+    changed_floats: &'a [f64],
     effect_literals: &'a [String],
     match_arm_variants: &'a [String],
     match_arm_literals: &'a [String],
@@ -6662,6 +7033,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 mod cap_contract;
 
 mod bound_wrapped_operand;
+mod helper_literal_argument;
 
 mod owner_selected_expected;
 
@@ -6669,6 +7041,8 @@ mod owner_selected_expected;
 mod kani_proofs;
 
 mod tuple_operand_read;
+
+mod owner_independent_operands;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
@@ -7665,6 +8039,7 @@ fn assertion_matches_probe_detail_with_literals(
 ) -> (bool, bool) {
     let RevealMatchContext {
         probe_tokens,
+        changed_floats,
         effect_literals,
         match_arm_variants,
         match_arm_literals,
@@ -7703,9 +8078,10 @@ fn assertion_matches_probe_detail_with_literals(
         ..assertion.clone()
     });
     let assertion = scoped_assertion.as_ref().unwrap_or(assertion);
+    let assertion_floats = std::cell::OnceCell::new();
     let token_match = probe_tokens
         .iter()
-        .any(|token| contains_as_whole_word(&assertion.text, token));
+        .any(|token| names_token(&assertion.text, token, &assertion_floats, changed_floats));
     // #5830: the subset of `token_match` that can confirm observation. An
     // owner-scoped token counts only when the assertion is bound to the
     // owner's result: it calls the owner, or names a test `let` bound from
@@ -7716,9 +8092,15 @@ fn assertion_matches_probe_detail_with_literals(
         .then(|| return_confirmation_operands(&assertion.text))
         .flatten();
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
+    let confirmation_floats = std::cell::OnceCell::new();
     let confirming_token_match = probe_tokens.iter().any(|token| {
         !(proximity_token_withheld && super::argument_fold::is_const_like(token))
-            && contains_as_whole_word(confirmation_text, token)
+            && names_token(
+                confirmation_text,
+                token,
+                &confirmation_floats,
+                changed_floats,
+            )
             && (owner_bound || !owner_scoped_tokens.contains(token))
             && (!operand_literal_tokens.contains(token)
                 || owner_callee.is_some_and(|owner| {
@@ -7928,7 +8310,15 @@ fn assertion_matches_probe_detail_with_literals(
         if matches!(family, ProbeFamily::ErrorPath) {
             return (variant_matches, variant_confirms);
         }
-        return (token_match || effect_literal_match, variant_confirms);
+        // #20036: a removed-variant pin at a swapped exit names no token of
+        // the new construction, so it matches the same line's `return_value`
+        // probe only through the selection the `error_path` probe reads.
+        let removed_exit_pin =
+            removed_variant_selected && matches!(family, ProbeFamily::ReturnValue);
+        return (
+            token_match || effect_literal_match || removed_exit_pin,
+            variant_confirms,
+        );
     }
     let family_match = oracle_matches_family(family, assertion);
     let matched = token_match
@@ -7978,6 +8368,7 @@ fn assertion_matches_probe_detail(
     assertion_matches_probe_detail_with_literals(
         &RevealMatchContext {
             probe_tokens,
+            changed_floats: &[],
             effect_literals: &[],
             match_arm_variants,
             match_arm_literals,
@@ -8139,24 +8530,153 @@ fn use_statements_import_foreign_callee_name(
     callee: &str,
     crate_names: &std::collections::BTreeSet<String>,
 ) -> bool {
+    use_statements_import_foreign_callee_name_in_test_file(
+        statements,
+        callee,
+        crate_names,
+        false,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// Like [`use_statements_import_foreign_callee_name`], but when
+/// `integration_test_file` is true a leading `crate::`, `self::`, or `super::`
+/// names the test crate, not the owner's library. `local_module_names` holds
+/// modules declared in that file; `inline_local_module_names` is the inline
+/// subset for bare `use common::item;` paths (#19892).
+/// `library_reexport_inline_modules` names inline modules that `pub use` the
+/// callee from a workspace package without defining their own item (#19892).
+pub(in crate::analysis) fn use_statements_import_foreign_callee_name_in_test_file(
+    statements: &[String],
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
+) -> bool {
     if callee.is_empty() {
         return false;
     }
     for statement in statements {
         let statement = statement.as_str();
-        let Some(first_segment) = use_statement_first_segment(statement) else {
+        if !use_statement_binds_name(statement, callee) {
+            continue;
+        }
+        if use_statement_import_of_callee_is_foreign(
+            statement,
+            callee,
+            crate_names,
+            integration_test_file,
+            local_module_names,
+            inline_local_module_names,
+            library_reexport_inline_modules,
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn segment_names_workspace_package(
+    segment: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+) -> bool {
+    crate_names
+        .iter()
+        .any(|name| name == segment || crate_identifier(name) == segment)
+}
+
+fn segment_names_owner_crate_in_unit_tests(segment: &str) -> bool {
+    segment == "crate" || segment == "self" || segment == "super"
+}
+
+fn use_path_binds_callee(path: &UsePath, callee: &str) -> bool {
+    if path.alias.as_deref() == Some(callee) {
+        return true;
+    }
+    let terminal = path.path.rsplit("::").next().unwrap_or(&path.path);
+    terminal == callee && terminal != "*" && terminal != "self"
+}
+
+fn use_statement_paths_binding_callee(statement: &str, callee: &str) -> Vec<String> {
+    let Some(rest) = statement.trim_start().strip_prefix("use") else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    flatten_use_items("", rest.trim(), &mut paths);
+    paths
+        .into_iter()
+        .filter(|path| use_path_binds_callee(path, callee))
+        .map(|path| path.path)
+        .collect()
+}
+
+fn use_statement_import_of_callee_is_foreign(
+    statement: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
+) -> bool {
+    for path in use_statement_paths_binding_callee(statement, callee) {
+        let segments: Vec<&str> = path
+            .split("::")
+            .filter(|segment| !segment.is_empty() && *segment != "*")
+            .collect();
+        let Some(first_segment) = segments.first().copied() else {
             continue;
         };
-        // Both sides compare in crate-identifier form (#3731 review F23):
-        // a hyphenated package name (`foo-bar`) is imported through its
-        // underscore identifier (`foo_bar`), so every stored crate name
-        // admits both spellings.
-        let own = crate_names
-            .iter()
-            .any(|name| name == first_segment || crate_identifier(name) == first_segment);
-        let foreign =
-            first_segment != "crate" && first_segment != "self" && first_segment != "super" && !own;
-        if foreign && use_statement_binds_name(statement, callee) {
+        if !integration_test_file {
+            let own = segment_names_owner_crate_in_unit_tests(first_segment)
+                || segment_names_workspace_package(first_segment, crate_names);
+            if !own {
+                return true;
+            }
+            continue;
+        }
+        if segment_names_workspace_package(first_segment, crate_names) {
+            continue;
+        }
+        if segment_names_owner_crate_in_unit_tests(first_segment) {
+            let rest = &segments[1..];
+            if let Some(&module) = rest.first()
+                && local_module_names.contains(module)
+            {
+                if library_reexport_inline_modules.contains(module) {
+                    continue;
+                }
+                if inline_local_module_names.contains(module) {
+                    return true;
+                }
+                // Out-of-line module: same as bare `use module::callee` (#14466).
+                continue;
+            }
+            if rest == [callee] {
+                return true;
+            }
+            if rest
+                .first()
+                .is_some_and(|module| segment_names_workspace_package(module, crate_names))
+            {
+                continue;
+            }
+            return true;
+        }
+        if inline_local_module_names.contains(first_segment) {
+            if library_reexport_inline_modules.contains(first_segment) {
+                continue;
+            }
+            return true;
+        }
+        if local_module_names.contains(first_segment) {
+            continue;
+        }
+        if !segment_names_workspace_package(first_segment, crate_names) {
             return true;
         }
     }
@@ -8171,8 +8691,37 @@ pub(in crate::analysis) fn file_imports_foreign_callee_name(
     callee: &str,
     crate_names: &std::collections::BTreeSet<String>,
 ) -> bool {
-    use_statements_import_foreign_callee_name(&file_use_statements(source), callee, crate_names)
-        // #7985: a macro that may define an item of the name rebinds it as
+    file_imports_foreign_callee_name_in_test_file(
+        source,
+        callee,
+        crate_names,
+        false,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// [`file_imports_foreign_callee_name`] with integration-test-file context
+/// (#19892).
+pub(in crate::analysis) fn file_imports_foreign_callee_name_in_test_file(
+    source: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
+) -> bool {
+    use_statements_import_foreign_callee_name_in_test_file(
+        &file_use_statements(source),
+        callee,
+        crate_names,
+        integration_test_file,
+        local_module_names,
+        inline_local_module_names,
+        library_reexport_inline_modules,
+    ) // #7985: a macro that may define an item of the name rebinds it as
         // an import does, for every direct caller of this shared gate.
         || super::macro_item_names::macro_may_define_item_named(source, callee)
 }
@@ -8623,6 +9172,239 @@ pub(in crate::analysis) fn last_top_level_map_err_dot(expression: &str) -> Optio
         index += 1;
     }
     last
+}
+
+/// The float literals of a text, in text order: span and value.
+type FloatLiterals = Vec<(std::ops::Range<usize>, Option<f64>)>;
+
+/// The float literals in `text` (`100.25`, `1_000.5`, `2.5f32`, `1.0e-3`):
+/// each one's byte range and its value when the spelling parses. A field or
+/// tuple access (`pair.0`, `x.len`) and a range (`1..100`) are not literals:
+/// digits that start a token, a point, then a digit.
+fn float_literals(text: &str) -> FloatLiterals {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(&(start, ch)) = chars.get(at) {
+        let previous = at
+            .checked_sub(1)
+            .and_then(|before| chars.get(before))
+            .map(|(_, ch)| *ch);
+        // A `.` before a digit is a field access (`x.0`) unless it closes a
+        // range operator (`..100.25`), whose end is a literal of its own.
+        let range_end = at
+            .checked_sub(2)
+            .and_then(|before| chars.get(before))
+            .is_some_and(|(_, ch)| *ch == '.');
+        let starts_token =
+            previous.is_none_or(|before| !(word(before) || (before == '.' && !range_end)));
+        if !(starts_token && ch.is_ascii_digit()) {
+            at += 1;
+            continue;
+        }
+        let run = |from: usize, keep: &dyn Fn(char) -> bool| {
+            chars
+                .iter()
+                .skip(from)
+                .take_while(|(_, ch)| keep(*ch))
+                .count()
+        };
+        let point = at + run(at, &|ch| ch.is_ascii_digit() || ch == '_');
+        let is_point = chars.get(point).is_some_and(|(_, ch)| *ch == '.');
+        let fraction_led = chars
+            .get(point + 1)
+            .is_some_and(|(_, ch)| ch.is_ascii_digit());
+        if !(is_point && fraction_led) {
+            at = point.max(at + 1);
+            continue;
+        }
+        let mut end = point + 1 + run(point + 1, &word);
+        // A signed exponent: `1.0e-3`.
+        let exponent_open = chars
+            .get(end.saturating_sub(1))
+            .is_some_and(|(_, ch)| matches!(ch, 'e' | 'E'));
+        let signed = chars
+            .get(end)
+            .is_some_and(|(_, ch)| matches!(ch, '+' | '-'));
+        if exponent_open && signed {
+            let digits = run(end + 1, &word);
+            if digits > 0 {
+                end += 1 + digits;
+            }
+        }
+        // A dotted run (`192.168.1.10`, `1.2.3`) is not a float: its digit
+        // words stay outside every float literal, as on main.
+        let dotted = chars.get(end).is_some_and(|(_, ch)| *ch == '.')
+            && chars
+                .get(end + 1)
+                .is_some_and(|(_, ch)| ch.is_ascii_digit());
+        if dotted {
+            at = end + run(end, &|ch| ch.is_ascii_digit() || ch == '.' || ch == '_');
+            continue;
+        }
+        let stop = chars.get(end).map_or(text.len(), |(offset, _)| *offset);
+        let spelled: String = text
+            .get(start..stop)
+            .unwrap_or("")
+            .chars()
+            .filter(|ch| *ch != '_')
+            .collect();
+        found.push((start..stop, float_prefix_value(&spelled)));
+        at = end;
+    }
+    found
+}
+
+/// The value of the float a spelling starts with, whatever follows it: a
+/// type suffix (`100.5f64`) or, inside a string, a unit (`100.5ms`). An
+/// `f32` literal holds its value at `f32` precision: `16777216.5f32` is
+/// `16777216.0`.
+fn float_prefix_value(spelled: &str) -> Option<f64> {
+    let (number, suffix) = float_prefix_split(spelled)?;
+    if suffix.starts_with("f32") {
+        return number.parse::<f32>().ok().map(f64::from);
+    }
+    number.parse::<f64>().ok()
+}
+
+/// The decimal number a float spelling starts with, read as `f64` whatever
+/// its suffix: an `f32` owner pinned `100.1` is compared at `f32` by the
+/// test, so a changed `100.1f32` also spells `100.1`.
+fn float_decimal_value(spelled: &str) -> Option<f64> {
+    float_prefix_split(spelled)?.0.parse::<f64>().ok()
+}
+
+/// A float spelling split into its number and whatever follows it.
+fn float_prefix_split(spelled: &str) -> Option<(&str, &str)> {
+    let digits = |text: &str| text.chars().take_while(char::is_ascii_digit).count();
+    let whole = digits(spelled);
+    let fraction = digits(spelled.get(whole + 1..)?);
+    if whole == 0 || fraction == 0 {
+        return None;
+    }
+    let mut end = whole + 1 + fraction;
+    let tail = spelled.get(end..).unwrap_or("");
+    if tail.starts_with(['e', 'E']) {
+        let sign = usize::from(
+            tail.get(1..)
+                .is_some_and(|rest| rest.starts_with(['+', '-'])),
+        );
+        let exponent = digits(tail.get(1 + sign..).unwrap_or(""));
+        if exponent > 0 {
+            end += 1 + sign + exponent;
+        }
+    }
+    Some((spelled.get(..end)?, spelled.get(end..).unwrap_or("")))
+}
+
+/// The numbers a changed expression spells: its float literals, and its
+/// integer literals as floats (`105 as f64` is pinned as `105.0`).
+fn changed_number_values(text: &str) -> Vec<f64> {
+    let literals = float_literals(text);
+    let mut values: Vec<f64> = literals
+        .iter()
+        .filter_map(|(range, _)| {
+            let spelled: String = text
+                .get(range.clone())?
+                .chars()
+                .filter(|ch| *ch != '_')
+                .collect();
+            float_decimal_value(&spelled)
+        })
+        .collect();
+    // An `f32` value read as `f64` (`100.1f32 as f64`) is pinned at its
+    // widened value, `100.0999984741211`.
+    let widened: Vec<f64> = values
+        .iter()
+        .map(|value| f64::from(*value as f32))
+        .filter(|value| value.is_finite())
+        .collect();
+    values.extend(widened);
+    // The text with its float literals taken out, in one pass.
+    let mut rest = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (range, _) in &literals {
+        rest.push_str(text.get(copied..range.start).unwrap_or(""));
+        rest.push(' ');
+        copied = range.end;
+    }
+    rest.push_str(text.get(copied..).unwrap_or(""));
+    values.extend(extract_identifier_tokens(&rest).iter().filter_map(|token| {
+        let digits: String = token
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit() || *ch == '_')
+            .filter(|ch| *ch != '_')
+            .collect();
+        digits.parse::<f64>().ok()
+    }));
+    values
+}
+
+/// The digit-led words of `text` that can name a digit run of the changed
+/// expression (#20083). A word outside every float literal always can. A
+/// word inside a float literal (`100` in `100.25`) is part of that literal's
+/// value, and can only when the literal is one of `changed_floats` (sorted by
+/// `f64::total_cmp`).
+fn confirming_digit_words(
+    text: &str,
+    changed_floats: &[f64],
+) -> std::collections::BTreeSet<String> {
+    let literals = float_literals(text);
+    let ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let mut words = std::collections::BTreeSet::new();
+    let mut offset = 0;
+    for piece in text.split(|ch: char| !ident(ch)) {
+        let start = offset;
+        let end = start + piece.len();
+        offset = text
+            .get(end..)
+            .and_then(|rest| rest.chars().next())
+            .map_or(end, |separator| end + separator.len_utf8());
+        if !piece.starts_with(|ch: char| ch.is_ascii_digit()) {
+            continue;
+        }
+        // The literals are in text order and do not overlap.
+        let next = literals.partition_point(|(range, _)| range.end < end);
+        let confirms = match literals
+            .get(next)
+            .filter(|(range, _)| range.start <= start && end <= range.end)
+        {
+            // A spelling with no readable value is matched as text.
+            Some((_, value)) => value.is_none_or(|value| {
+                changed_floats
+                    .binary_search_by(|changed| changed.total_cmp(&value))
+                    .is_ok()
+            }),
+            None => true,
+        };
+        if confirms {
+            words.insert(piece.to_string());
+        }
+    }
+    words
+}
+
+/// Whether `text` names `token` as a whole word. A token that starts with a
+/// digit is a digit run of the changed expression and is looked up in
+/// `digit_words`, the [`confirming_digit_words`] of `text`, read once per
+/// text and only when such a token is present.
+fn names_token(
+    text: &str,
+    token: &str,
+    digit_words: &std::cell::OnceCell<std::collections::BTreeSet<String>>,
+    changed_floats: &[f64],
+) -> bool {
+    let digit_run = token.starts_with(|ch: char| ch.is_ascii_digit())
+        && token
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    if !digit_run {
+        return contains_as_whole_word(text, token);
+    }
+    digit_words
+        .get_or_init(|| confirming_digit_words(text, changed_floats))
+        .contains(token)
 }
 
 /// Establish the wrapper-to-variant binding for a wrapper error seam.

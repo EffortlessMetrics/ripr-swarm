@@ -1676,10 +1676,10 @@ fn receipt_fixture_normalization_preserves_missing_outcome_guidance()
     Ok(())
 }
 
-fn normalize_unchanged_repo_exposure_producer_fixture(
+fn normalize_unchanged_repo_exposure_producer_fixture_committed(
     mut value: serde_json::Value,
     fixture_root: &Path,
-) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
     let canonical_root = printed_path(&fixture_root.canonicalize()?);
     let produced_root = json_pointer_str(&value, "/artifact/repository/root")?;
     assert_ne!(
@@ -1724,9 +1724,23 @@ fn normalize_unchanged_repo_exposure_producer_fixture(
             );
         }
     }
+    commit_unchanged_repo_exposure_producer_fixture(value)
+}
+
+fn normalize_unchanged_repo_exposure_producer_fixture(
+    value: serde_json::Value,
+    fixture_root: &Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let raw = normalize_unchanged_repo_exposure_producer_fixture_committed(value, fixture_root)?;
+    serde_json::from_str(&raw).map_err(Into::into)
+}
+
+fn commit_unchanged_repo_exposure_producer_fixture(
+    value: serde_json::Value,
+) -> Result<String, Box<dyn std::error::Error>> {
     let mut raw = serde_json::to_string_pretty(&value)?;
     raw.push('\n');
-    serde_json::from_str(&recommit_repo_exposure_json(raw)).map_err(Into::into)
+    Ok(recommit_repo_exposure_json(raw))
 }
 
 fn assert_repo_exposure_rejects_mutation(
@@ -7827,6 +7841,8 @@ fn first_pr_cli_writes_start_here_packet() -> Result<(), Box<dyn std::error::Err
         "HEAD",
         "--gap-ledger",
         "fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json",
+        "--receipts-dir",
+        "team's receipts",
         "--out-dir",
         &reports_arg,
     ])?;
@@ -7899,10 +7915,9 @@ fn first_pr_cli_writes_start_here_packet() -> Result<(), Box<dyn std::error::Err
     );
     let markdown = std::fs::read_to_string(&md_path)?;
     let verify = "cargo xtask fixtures boundary_gap";
-    let receipt_path =
-        "target/ripr/receipts/gap-pr-pricing-threshold-boundary.targeted-test-outcome.json";
+    let receipt_path = "team's receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json";
     let receipt = format!(
-        "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command '{verify}' --status not_run --out {receipt_path}"
+        "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command '{verify}' --status not_run --out 'team'\\''s receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json'"
     );
     let cwd = json_pointer_str(&report, "/selected/command_context/cwd")?;
     assert_eq!(
@@ -41396,5 +41411,93 @@ fn check_feature_branch_clone_with_remote_base_keeps_base_candidate_advice() -> 
             "a feature-branch clone must keep the probed --base advice; got:\n{stdout}"
         ));
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "manual: regen first-useful-action unchanged-after-attempt portable snapshots"]
+fn regen_unchanged_after_attempt_portable_snapshots() -> Result<(), Box<dyn std::error::Error>> {
+    let isolated = isolated_fixture_workspace(
+        "regen-unchanged-after-attempt",
+        "fixtures/boundary_gap/input",
+    )?;
+    let produced = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(isolated.path()),
+        &[
+            "check",
+            "--root",
+            "fixtures/boundary_gap/input",
+            "--format",
+            "repo-exposure-json",
+        ],
+    )?;
+    assert_success(&produced);
+    let produced: serde_json::Value = serde_json::from_slice(&produced.stdout)?;
+    let fixture_root = isolated.path().join("fixtures/boundary_gap/input");
+    let raw =
+        normalize_unchanged_repo_exposure_producer_fixture_committed(produced, &fixture_root)?;
+    let base = workspace_root()
+        .join("fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt");
+    let before = base.join("before.repo-exposure.json");
+    let after = base.join("after.repo-exposure.json");
+    std::fs::write(&before, &raw)?;
+    std::fs::write(&after, &raw)?;
+    let verify_path = base.join("agent-verify.json");
+    let verify = run_ripr_in_workspace(&[
+        "agent",
+        "verify",
+        "--root",
+        ".",
+        "--before",
+        before
+            .strip_prefix(workspace_root())?
+            .to_str()
+            .ok_or("utf-8 before")?,
+        "--after",
+        after
+            .strip_prefix(workspace_root())?
+            .to_str()
+            .ok_or("utf-8 after")?,
+        "--json",
+    ])?;
+    assert_success(&verify);
+    let verify_rel = verify_path
+        .strip_prefix(workspace_root())?
+        .to_str()
+        .ok_or("utf-8 verify")?
+        .to_string();
+    std::fs::write(&verify_path, &verify.stdout)?;
+    let receipt_path = base.join("agent-receipt.json");
+    let old_receipt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&receipt_path)?)?;
+    let receipt = run_ripr_in_workspace(&[
+        "agent",
+        "receipt",
+        "--root",
+        ".",
+        "--verify-json",
+        &verify_rel,
+        "--seam-id",
+        "67fc764ba37d77bd",
+        "--json",
+        "--out",
+        receipt_path
+            .strip_prefix(workspace_root())?
+            .to_str()
+            .ok_or("utf-8 receipt out")?,
+    ])?;
+    assert_success(&receipt);
+    let mut new_receipt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&receipt_path)?)?;
+    for key in ["generated_at", "ripr_version"] {
+        if let Some(value) = old_receipt.pointer(&format!("/provenance/{key}")) {
+            new_receipt["provenance"][key] = value.clone();
+        }
+    }
+    if let Some(value) = old_receipt.get("analysis_outcome_error") {
+        new_receipt["analysis_outcome_error"] = value.clone();
+    }
+    std::fs::write(receipt_path, serde_json::to_string_pretty(&new_receipt)?)?;
     Ok(())
 }

@@ -5,14 +5,15 @@ use crate::analysis::classify::{
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, OwnerInputs, OwnerPinSyntax,
     OwnerReturnPin, ProbeContext, PropagationWitnessV1, RecordFieldLine, ReturnOracleAdmission,
     TransitiveReachIndex, WrapperEntryPairing, activation_and_boundary_input,
-    assertion_compares_hand_built_field, assertion_observes_collection_argument,
-    assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
-    body_contains_owner_call, bool_field_assertion, call_parameter_names,
-    call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
-    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
-    confidence_score, constructor_starts_empty, contains_as_whole_word,
-    current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
-    error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
+    adaptor_tail_return_pairing_probe, assertion_compares_hand_built_field,
+    assertion_observes_collection_argument, assertion_observes_scope_end, assertion_out_parameter,
+    assertion_pins_pushed_collection_count, body_contains_owner_call, bool_field_assertion,
+    call_parameter_names, call_text_may_call_free_function, callee_is_unique,
+    chain_entry_pin_admits, chain_forwards_to_observed_hops,
+    chain_passes_effect_target_to_observed_hops, classify, confidence_score,
+    constructor_starts_empty, contains_as_whole_word, current_path_witness_with_operators,
+    diff_flow_sinks, direct_collection_mutation_receiver, error_path_arm_probe,
+    expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
@@ -447,6 +448,7 @@ impl ClassifiedProbeEvidence {
                 crate::analysis::classify::early_return_literal_witness(
                     context.probe,
                     owner,
+                    context.index,
                     &flow_sinks,
                 )
             })
@@ -574,10 +576,23 @@ impl ClassifiedProbeEvidence {
             })
             .unwrap_or_else(|| test_summaries.to_vec());
         let withheld_activation_tests = test_summaries.len() - activation_credited.len();
+        // #19595: the activation and infect stages read each related test
+        // without the assertions it may never run.
+        let reached_views = crate::analysis::classify::reached_test_views(
+            &test_summaries,
+            pin_syntax,
+            context.index,
+        );
+        let reached_inputs: Vec<&TestSummary> = activation_credited
+            .iter()
+            .map(|test| {
+                crate::analysis::classify::reached_view_of(&test_summaries, &reached_views, test)
+            })
+            .collect();
         let mut gathered = activation_and_boundary_input(
             context.boundary_probe(),
             context.owner_fn,
-            &activation_credited,
+            &reached_inputs,
             &flow_sinks,
             context.helper_chain.as_ref(),
             context.index,
@@ -737,9 +752,14 @@ impl ClassifiedProbeEvidence {
                     owner,
                 )
             });
+        let reached_tests: Vec<&TestSummary> = test_summaries
+            .iter()
+            .zip(&reached_views)
+            .map(|(test, view)| view.as_ref().unwrap_or(*test))
+            .collect();
         let infect = infection_evidence_for_owner(
             context.probe,
-            &test_summaries,
+            &reached_tests,
             &activation,
             gathered.unresolved_boundary.as_deref(),
             OwnerInputs {
@@ -866,11 +886,15 @@ impl ClassifiedProbeEvidence {
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
             (Some(owner), Some(baseline))
-                if matches!(infect.state, StageState::Yes)
+                if (matches!(infect.state, StageState::Yes)
                     && (!assertion_rebinding.after_module_resolution
                         || matches!(
                             baseline,
                             crate::analysis::classify::OwnerBaseline::EquivalentRangeCount
+                        )))
+                    || (!assertion_rebinding.after_module_resolution
+                        && crate::analysis::classify::is_operator_edit_agreeing_at_equality(
+                            &infect,
                         )) =>
             {
                 // An identical range is independent of how a related test
@@ -1615,8 +1639,36 @@ impl ClassifiedProbeEvidence {
                         })
                     },
                     pin_syntax,
+                ) || pin.admits_tolerance_macro(
+                    test,
+                    assertion,
+                    context.index,
+                    &|file, name| {
+                        context.index.files().get(file).is_some_and(|facts| {
+                            context.test_file_imports_foreign_callee_name(file, &facts.source, name)
+                        })
+                    },
+                    pin_syntax,
                 )
             })
+        };
+        // RIPR-SPEC-0197 (#19534): the same-file tolerance macro calls the
+        // pin admits, graded as the exact pin they are read as. Extraction
+        // lists no oracle for them, so nothing else sees one.
+        let tolerance_pins = |test: &TestSummary| -> Vec<OracleFact> {
+            if owner_return_pin.is_none() {
+                return Vec::new();
+            }
+            pin_syntax
+                .tolerance_candidates(test, context.index)
+                .into_iter()
+                .filter(|fact| direct_owner_pin_admits(test, fact))
+                .map(|fact| OracleFact {
+                    kind: OracleKind::ExactValue,
+                    strength: OracleStrength::Strong,
+                    ..fact
+                })
+                .collect()
         };
         let owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             // Refuses every owner-pin route, not only token overlap: none of them
@@ -1900,7 +1952,11 @@ impl ClassifiedProbeEvidence {
             .owner_fn
             .zip(context.owner_sole_change.as_deref())
             .filter(|_| {
-                context.workspace_complete && matches!(context.probe.family, ProbeFamily::ErrorPath)
+                context.workspace_complete
+                    && matches!(
+                        context.probe.family,
+                        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+                    )
             })
             .and_then(|(owner, old_line)| {
                 removed_exit_guard(context.probe, owner, old_line, context.index)
@@ -1936,6 +1992,7 @@ impl ClassifiedProbeEvidence {
                     owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
                 }),
                 owner_return_pin: &owner_return_pin_admits,
+                tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
                 owner_return_pin_required: map_callback_pin_required,
                 wrapper_return_pin: &|test, assertion| {
@@ -2100,6 +2157,20 @@ impl ClassifiedProbeEvidence {
                             )
                         })
                 },
+                asserted_operand_separates_change: &|test, assertion| {
+                    context
+                        .owner_fn
+                        .zip(context.probe.before.as_deref())
+                        .is_some_and(|(owner, before)| {
+                            crate::analysis::test_grip_evidence::asserted_operand_separates_change(
+                                owner,
+                                before,
+                                &context.probe.expression,
+                                test,
+                                &assertion.text,
+                            )
+                        })
+                },
                 expected_reaches_owner: &expected_reaches_owner,
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
@@ -2107,9 +2178,10 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
-                    effect_carrier
-                        .as_ref()
-                        .is_none_or(|carrier| carrier.admits(test, assertion))
+                    effect_carrier.as_ref().map_or(
+                        crate::analysis::classify::EffectObservation::Possible,
+                        |carrier| carrier.observation(test, assertion, context.index, pin_syntax),
+                    )
                 },
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
@@ -2430,8 +2502,11 @@ impl ClassifiedProbeEvidence {
             });
         // #12110: an exact pin of the removed variant discriminates the
         // change, so the new variant's missing exact assertion is obsolete.
-        if matches!(context.probe.family, ProbeFamily::ErrorPath)
-            && reveal.removed_variant_pin_credited
+        // #20036: the same line's `return_value` probe reads the same pin.
+        if matches!(
+            context.probe.family,
+            ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+        ) && reveal.removed_variant_pin_credited
         {
             activation.missing_discriminators.retain(|fact| {
                 fact.flow_sink
@@ -2506,11 +2581,25 @@ impl ClassifiedProbeEvidence {
                 view.family = ProbeFamily::Predicate;
                 view
             });
+        // #17961: a `return_value` probe on the whole adaptor tail
+        // (`v.iter().filter(|x| **x > 18).count()`) is the closure
+        // comparison's tail twin, so it pairs exactly as the predicate
+        // does: the exact return pin alone cannot tell `>` from `>=`
+        // when no pinned element sits on the boundary.
+        let adaptor_return_pairing = matches!(context.probe.family, ProbeFamily::ReturnValue)
+            .then(|| {
+                context
+                    .owner_fn
+                    .and_then(|owner| adaptor_tail_return_pairing_probe(context.probe, owner))
+            })
+            .flatten();
         let pairing_probe = returned_comparison_pairing
             .as_ref()
+            .or(adaptor_return_pairing.as_ref())
             .unwrap_or(context.probe);
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
-            || returned_comparison_pairing.is_some())
+            || returned_comparison_pairing.is_some()
+            || adaptor_return_pairing.is_some())
             && infect.state == StageState::Yes
             && discriminate.state == StageState::Yes
             && !guard_side_flip_paired
@@ -2619,6 +2708,21 @@ impl ClassifiedProbeEvidence {
                                 && !cross_package_defeats(test, &owner.name)
                         })
                         && (owner_pin_admits(test, assertion)
+                            // #18183: a boolean sign test whose both-versions
+                            // fold differs pins the boundary call as reveal
+                            // reads it.
+                            || context
+                                .owner_fn
+                                .zip(context.probe.before.as_deref())
+                                .is_some_and(|(owner, before)| {
+                                    crate::analysis::test_grip_evidence::asserted_operand_separates_change(
+                                        owner,
+                                        before,
+                                        &context.probe.expression,
+                                        test,
+                                        &assertion.text,
+                                    )
+                                })
                             // #14701: `assert!(owner(..).field)` on the field
                             // a predicate sets pins it as reveal reads it.
                             || pairing_bool_field.zip(context.owner_fn).is_some_and(
@@ -4148,6 +4252,7 @@ fn forwarding_wrapper_invisibility(
         &after,
         test_summaries,
         !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
+        Some(index),
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
             Some(StageEvidence::new(
@@ -4159,6 +4264,13 @@ fn forwarding_wrapper_invisibility(
                 ),
             ))
         }
+        crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput {
+            every_input_zero,
+        } => Some(
+            crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(
+                every_input_zero,
+            ),
+        ),
         crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
             Some(StageEvidence::new(
                 StageState::Weak,

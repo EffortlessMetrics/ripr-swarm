@@ -81,6 +81,7 @@ mod refusal_miss;
 mod related_tests;
 mod reveal;
 mod self_copy_comparison;
+mod tolerance_macro;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 mod scanner_transfer;
 mod slice_boundary;
@@ -108,8 +109,8 @@ pub(in crate::analysis) use activation::{
     guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
     moved_threshold_boundary_probe, owner_plain_written_value, owner_receiver_borrow,
     owner_writes_field_only_at_probe, predicate_line_bool_guards, pushed_collection_compared_whole,
-    pushed_literal_path, repo_seam_arm_direct_selections, repo_seam_arm_selected,
-    repo_seam_enclosing_arms_selected, repo_seam_enclosing_if_unentered,
+    pushed_literal_path, reached_test_views, reached_view_of, repo_seam_arm_direct_selections,
+    repo_seam_arm_selected, repo_seam_enclosing_arms_selected, repo_seam_enclosing_if_unentered,
     repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, returned_comparison_view,
     signature_parameters, test_binds_owner_type,
 };
@@ -126,10 +127,10 @@ pub(in crate::analysis) use binding_return_flow::{
     evaluate_binding_return_flow, same_file_binding_helpers,
 };
 pub(in crate::analysis) use boundary_pairing::{
-    WrapperEntryPairing, assertion_is_discriminating, every_owner_call_casts_an_argument,
-    has_same_test_boundary_oracle_pairing, observed_owner_call_rows_on_line,
-    same_test_pairing_missing_summary, threshold_move_oracle_pairs, unpaired_return_gate,
-    wrapper_return_boundary_pinned,
+    WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
+    every_owner_call_casts_an_argument, has_same_test_boundary_oracle_pairing,
+    observed_owner_call_rows_on_line, same_test_pairing_missing_summary,
+    threshold_move_oracle_pairs, unpaired_return_gate, wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{
     constructor_starts_empty, function_returns_value, getter_plainly_reads,
@@ -138,9 +139,9 @@ pub(in crate::analysis) use builder_override::{
 };
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
-    bare_owner_call_settles_on_owner, bound_free_owner_calls, owner_or_solo_call_identity,
-    prime_call_identity_shapes, qualified_owner_calls_resolve, shared_owner_call_identity,
-    test_call_settles_on_owner, test_calls_only_a_local_binding,
+    bare_owner_call_settles_on_owner, bound_free_owner_calls, integration_test_root,
+    owner_or_solo_call_identity, prime_call_identity_shapes, qualified_owner_calls_resolve,
+    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
     test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
     test_calls_only_through_local_rival_module, text_calls_owner,
 };
@@ -159,7 +160,7 @@ pub(in crate::analysis) use decision::{
     recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
 };
 pub(in crate::analysis) use diff_touched::DiffTouchedTests;
-pub(in crate::analysis) use effect_carrier::EffectStateCarrier;
+pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
 pub(in crate::analysis) use element_field_pin::{
     drop_is_plain, drop_is_plain_in_closed_sources, observes_returned_element_field,
     returned_array_construction_plain, workspace_has_visible_non_plain_drop,
@@ -191,14 +192,17 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
+#[cfg(test)]
+pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
     ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_return_to_observed_hops, chain_forwards_to_observed_hops,
     chain_passes_effect_target_to_observed_hops, helper_only_reach,
-    hop_reach_keeps_weak_oracle_gap, resolve_chain, returned_ledger,
-    returned_ledger_caller_is_observed, selected_inherent_calls, single_tuple_field_type,
+    hop_reach_keeps_weak_oracle_gap, resolve_chain_noting_private_rule,
+    resolve_chain_without_private_rule, returned_ledger, returned_ledger_caller_is_observed,
+    selected_inherent_calls, single_tuple_field_type,
 };
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{
@@ -214,6 +218,7 @@ pub(in crate::analysis) use indirect_owner::{
 };
 pub(in crate::analysis) use infection::{
     OwnerFileSource, OwnerInputs, exercised_bool_chain_return_sink, infection_evidence_for_owner,
+    is_operator_edit_agreeing_at_equality,
 };
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;
@@ -318,8 +323,9 @@ pub(in crate::analysis) use reveal::{
     predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    assertion_shares_only_constant_names, file_imports_foreign_callee_name, file_use_statements,
-    only_proximity_oracles, reveal_outcome, test_body_shadows_owner, use_statement_binds_name,
+    assertion_shares_only_constant_names, file_imports_foreign_callee_name_in_test_file,
+    file_use_statements, only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+    use_statement_binds_name,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
@@ -330,7 +336,7 @@ pub(in crate::analysis) use unpolled_future::withhold_unpolled_future_gap;
 pub(in crate::analysis) use text::{
     changed_error_variant, enclosing_err_construction, enum_variant_values,
     error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
-    exact_error_variant, one_line_call_text, rust_string_literals,
+    exact_error_variant, is_wildcard_discard_binding, one_line_call_text, rust_string_literals,
 };
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the

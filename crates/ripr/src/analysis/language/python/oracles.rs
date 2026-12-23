@@ -718,7 +718,7 @@ fn membership_operands_expr(expr: &Expr) -> Option<(&Expr, &Expr)> {
         }
         Expr::Call(call)
             if expr_full_name(call.func.as_ref())
-                .is_some_and(|name| name.rsplit('.').next() == Some("assertIn")) =>
+                .is_some_and(|name| is_unittest_receiver(&name, "assertIn")) =>
         {
             compared_operands(call)
         }
@@ -891,7 +891,7 @@ fn membership_operands(stmt: &Stmt) -> Option<(&Expr, &Expr)> {
         Stmt::Expr(expr_stmt) => match expr_stmt.value.as_ref() {
             Expr::Call(call)
                 if expr_full_name(call.func.as_ref())
-                    .is_some_and(|name| name.rsplit('.').next() == Some("assertIn")) =>
+                    .is_some_and(|name| is_unittest_receiver(&name, "assertIn")) =>
             {
                 compared_operands(call)
             }
