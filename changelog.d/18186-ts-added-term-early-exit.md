@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript: an added or dropped additive term is no longer credited as `exposed` when an unguarded `process.exit(` / `return` / `throw`, or an `assert(` / `invariant(` / `assert.ok(` call, precedes the changed line, because the tested call may never reach it; the finding reads `weakly_exposed` and names the earlier exit (#18186). Guarded exits the call takes were already withheld.

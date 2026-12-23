@@ -45,7 +45,7 @@ use super::parse::parse_on_worker;
 use super::paths::{is_relative_specifier, normalized_path};
 use super::source_type_for;
 use super::tests_extract::{UNRESOLVED_MOCK_SPECIFIER, extract_mocks_from_statements};
-use super::types::{Shared, TypeScriptTest};
+use super::types::{Shared, TypeScriptMockRegistration, TypeScriptTest};
 use oxc_ast::ast::{Expression, ObjectProperty, Statement, StringLiteral, TemplateLiteral};
 use oxc_parser::Parser;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -75,10 +75,10 @@ const MODULE_EXTENSIONS: [&str; 8] = ["ts", "tsx", "mts", "cts", "js", "jsx", "m
 enum SetupMock {
     /// A relative specifier, resolved to a workspace-relative module path
     /// (no leading `./`, extension kept as written).
-    WorkspacePath(String),
+    WorkspacePath(TypeScriptMockRegistration),
     /// A bare, aliased or root-relative specifier, or the unresolved marker:
     /// it reads the same from any importer.
-    Verbatim(String),
+    Verbatim(TypeScriptMockRegistration),
 }
 
 /// What a config file names: setup-file entries and literal root directories.
@@ -113,24 +113,31 @@ pub(crate) fn apply_setup_file_mocks(
             .map_or(tests.len(), |offset| start + offset);
         let test_file = normalized_path(&file);
         let test_dir = parent_dir(&test_file);
-        let mut merged: Vec<String> = tests[start].mocks_in_file.to_vec();
+        let mut merged: Vec<TypeScriptMockRegistration> = tests[start].mocks_in_file.to_vec();
         let before = merged.len();
         for (config_dir, mocks) in &configs {
             if !dir_contains(config_dir, &test_file) {
                 continue;
             }
             for mock in mocks {
-                let specifier = match mock {
-                    SetupMock::Verbatim(specifier) => specifier.clone(),
-                    SetupMock::WorkspacePath(path) => relative_specifier(test_dir, path),
+                let registration = match mock {
+                    SetupMock::Verbatim(registration) => registration.clone(),
+                    SetupMock::WorkspacePath(registration) => TypeScriptMockRegistration::new(
+                        relative_specifier(test_dir, registration.specifier()),
+                        registration.file.clone(),
+                        registration.line,
+                    ),
                 };
-                if !merged.contains(&specifier) {
-                    merged.push(specifier);
+                if !merged
+                    .iter()
+                    .any(|existing| existing.specifier == registration.specifier)
+                {
+                    merged.push(registration);
                 }
             }
         }
         if merged.len() != before {
-            let shared: Shared<String> = merged.into();
+            let shared: Shared<TypeScriptMockRegistration> = merged.into();
             for test in &mut tests[start..end] {
                 test.mocks_in_file = shared.clone();
             }
@@ -297,14 +304,20 @@ fn setup_files_mocks(
                 continue;
             };
             let dir = parent_dir(&file);
-            for specifier in file_mocks {
-                if specifier != UNRESOLVED_MOCK_SPECIFIER && is_relative_specifier(&specifier) {
+            for registration in file_mocks {
+                if registration.specifier() != UNRESOLVED_MOCK_SPECIFIER
+                    && is_relative_specifier(registration.specifier())
+                {
                     // A relative mock that leaves the workspace names nothing in it.
-                    if let Some(path) = join_normalized(dir, &specifier) {
-                        mocks.insert(SetupMock::WorkspacePath(path));
+                    if let Some(path) = join_normalized(dir, registration.specifier()) {
+                        mocks.insert(SetupMock::WorkspacePath(TypeScriptMockRegistration::new(
+                            path,
+                            registration.file.clone(),
+                            registration.line,
+                        )));
                     }
                 } else {
-                    mocks.insert(SetupMock::Verbatim(specifier));
+                    mocks.insert(SetupMock::Verbatim(registration));
                 }
             }
             if hop == MAX_SETUP_IMPORT_HOPS {
@@ -333,7 +346,7 @@ fn setup_file_facts(
     root: &Path,
     sources: &HashMap<String, &String>,
     file: &str,
-) -> Option<(Vec<String>, Vec<String>)> {
+) -> Option<(Vec<TypeScriptMockRegistration>, Vec<String>)> {
     let owned;
     let source: &str = match sources.get(file) {
         Some(source) => source,
@@ -356,7 +369,7 @@ fn setup_file_facts(
             return None;
         }
         let imports = extract_imports_for_test_file(&ret.program.body);
-        let mocks = extract_mocks_from_statements(&ret.program.body, &imports);
+        let mocks = extract_mocks_from_statements(&ret.program.body, &imports, source, file);
         let mut loads: Vec<String> = Vec::new();
         for statement in &ret.program.body {
             let specifier = match statement {

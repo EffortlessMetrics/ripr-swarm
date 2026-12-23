@@ -1090,6 +1090,27 @@ impl Reader<'_> {
         }
         match op {
             Some(BinaryOp::Assignment { .. }) | None => self.unfollowed(expr.syntax()),
+            Some(BinaryOp::ArithOp(ast::ArithOp::Sub)) => {
+                let lhs_sink = self.inner(lhs.clone(), depth);
+                let rhs_sink = self.inner(rhs.clone(), depth);
+                // #19988: a value subtracted from itself (`a - a`, or two
+                // names bound to the same owner call) is zero on both
+                // versions, so the owner's value never reaches the result.
+                let agreed = lhs_sink.reaches()
+                    && rhs_sink.reaches()
+                    && match (lhs.as_ref(), rhs.as_ref()) {
+                        (Some(lhs), Some(rhs)) => self
+                            .same_value_key(lhs, depth)
+                            .zip(self.same_value_key(rhs, depth))
+                            .is_some_and(|(lhs, rhs)| lhs == rhs),
+                        _ => false,
+                    };
+                if agreed {
+                    Sink::Masked
+                } else {
+                    self.any_value([lhs_sink, rhs_sink])
+                }
+            }
             Some(BinaryOp::ArithOp(ast::ArithOp::Mul)) => {
                 let lhs_sink = self.inner(lhs.clone(), depth);
                 let rhs_sink = self.inner(rhs.clone(), depth);
@@ -1247,6 +1268,27 @@ impl Reader<'_> {
             } else {
                 self.unfollowed(expr.syntax())
             };
+        }
+        // #19988: `a.wrapping_sub(a)` / `a.saturating_sub(a)` are zero on
+        // both versions, like `a - a`.
+        let single_argument = call.arg_list().and_then(|list| {
+            let mut args = list.args();
+            match (args.next(), args.next()) {
+                (Some(argument), None) => Some(argument),
+                _ => None,
+            }
+        });
+        if matches!(name.as_str(), "wrapping_sub" | "saturating_sub")
+            && receiver.reaches()
+            && let Some(receiver_expr) = call.receiver()
+            && let Some(argument) = single_argument
+            && self.sink(&argument, depth).reaches()
+            && self
+                .same_value_key(&receiver_expr, depth)
+                .zip(self.same_value_key(&argument, depth))
+                .is_some_and(|(lhs, rhs)| lhs == rhs)
+        {
+            return Sink::Masked;
         }
         // `masked.eq(&over(10))`: a comparing method's result depends on its
         // argument whatever the receiver is.
@@ -1467,6 +1509,142 @@ impl Reader<'_> {
             }
         }
         connected
+    }
+
+    /// #19988: a key for the value `expr` holds, when it is a bare name the
+    /// test binds exactly once or a plain expression: two operands with the
+    /// same key hold the same value, so subtracting one from the other
+    /// always agrees. A float spelling (`as f64`, a float literal) has no
+    /// key, because `NaN - NaN` and `inf - inf` are not zero.
+    fn same_value_key(&self, expr: &ast::Expr, depth: usize) -> Option<String> {
+        let mut expr = expr.clone();
+        while let ast::Expr::ParenExpr(paren) = &expr {
+            expr = paren.expr()?;
+        }
+        if let ast::Expr::PathExpr(path) = &expr
+            && let Some(name) = path
+                .path()
+                .filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .map(|name| name.text().to_string())
+        {
+            if depth < LET_DEPTH
+                && let Some(initializer) = self.single_let_initializer(&name)
+            {
+                // A name the initializer reads may have changed since the
+                // binding (`let a = over(q); q = 9;`): then the bound value
+                // is not the value a fresh reading of the initializer text
+                // would give, so only the name itself is a stable key.
+                let unstable = self.unstable_names();
+                let reads_unstable = initializer
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .any(|word| unstable.contains(word));
+                if !reads_unstable {
+                    return self.same_value_key(&initializer, depth + 1);
+                }
+            }
+            return Some(format!("name:{name}"));
+        }
+        // Key from syntax tokens, skipping only whitespace and comments:
+        // literal tokens are kept verbatim (so `over("a  b")` never keys
+        // like `over("a b")`) and token boundaries survive, so
+        // `a as u32` never keys like `aasu32`.
+        let text = expr
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| {
+                !matches!(
+                    token.kind(),
+                    ra_ap_syntax::SyntaxKind::WHITESPACE | ra_ap_syntax::SyntaxKind::COMMENT
+                )
+            })
+            .map(|token| token.text().to_string())
+            .collect::<Vec<_>>()
+            .join("\u{1}");
+        (!text.contains("f32")
+            && !text.contains("f64")
+            && !text.contains("f16")
+            && !text.contains("f128"))
+        .then_some(text)
+    }
+
+    /// Names whose value at the assertion may differ from the value at an
+    /// earlier binding in the same body: bound with `mut`, bound more than
+    /// once, or assigned anywhere in the body.
+    fn unstable_names(&self) -> BTreeSet<String> {
+        let mut unstable = BTreeSet::new();
+        let Some(parse) = parse_body(&self.test.body) else {
+            return unstable;
+        };
+        let root = parse.tree().syntax().clone();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for pattern in root.descendants().filter_map(ast::IdentPat::cast) {
+            let Some(name) = pattern.name() else { continue };
+            let name = name.text().trim_start_matches("r#").to_string();
+            *counts.entry(name.clone()).or_default() += 1;
+            if pattern.mut_token().is_some() {
+                unstable.insert(name);
+            }
+        }
+        for (name, count) in counts {
+            if count > 1 {
+                unstable.insert(name);
+            }
+        }
+        for binary in root.descendants().filter_map(ast::BinExpr::cast) {
+            if !matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. })) {
+                continue;
+            }
+            if let Some(lhs) = binary.lhs()
+                && let Some(name) = lhs
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .find(|word| !word.is_empty())
+            {
+                unstable.insert(name.to_string());
+            }
+        }
+        unstable
+    }
+
+    /// The initializer of the one plain `let name = ..;` in the test body.
+    fn single_let_initializer(&self, name: &str) -> Option<ast::Expr> {
+        if self
+            .test
+            .let_bindings
+            .iter()
+            .filter(|binding| binding.name == name)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        let parse = parse_body(&self.test.body)?;
+        let mut initializers = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::LetStmt::cast)
+            .filter(|statement| {
+                matches!(
+                    statement.pat(),
+                    Some(ast::Pat::IdentPat(pattern))
+                        if pattern.pat().is_none()
+                            && pattern.name().is_some_and(|bound| bound.text() == name)
+                )
+            })
+            .filter_map(|statement| statement.initializer());
+        match (initializers.next(), initializers.next()) {
+            (Some(initializer), None) => Some(initializer),
+            _ => None,
+        }
     }
 
     /// A bare name the test body binds exactly once with a plain `let`.
