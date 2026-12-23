@@ -1889,12 +1889,13 @@ fn find_related_tests_with_candidates<'a>(
                             test,
                             &hop.caller,
                             call.line,
-                        )) || own_crate_qualified_entry_call(
-                            index,
-                            test,
-                            &hop.caller,
-                            call.line,
-                        ))
+                        )) || (member_entry_shares_the_owners_package(&hop.caller, owner_fn)
+                            && own_crate_qualified_entry_call(
+                                index,
+                                test,
+                                &hop.caller,
+                                call.line,
+                            )))
                         // #6780 Devin review: a test-local closure or nested
                         // fn named like the hop caller shadows it, so the
                         // call never reaches the helper.
@@ -3385,6 +3386,19 @@ fn own_crate_qualified_entry_call(
     call_line: usize,
 ) -> bool {
     own_crate_qualified_entry_path(index, test, caller, call_line).is_some()
+}
+
+/// #20001: whether a workspace member's entry `caller` may relate its own
+/// tests to `owner`: only when both are items of one package. A chain that
+/// crosses into another member forwards no result this analysis reads, so
+/// relating the test would replace the named reach limit with a gap the test
+/// may already close. The root package's entries keep their existing reading.
+fn member_entry_shares_the_owners_package(
+    caller: &FunctionSummary,
+    owner: Option<&FunctionSummary>,
+) -> bool {
+    let package = package_prefix(&caller.file);
+    package.is_none() || owner.is_some_and(|owner| package_prefix(&owner.file) == package)
 }
 
 /// [`own_crate_qualified_entry_call`] with the established spelling: the

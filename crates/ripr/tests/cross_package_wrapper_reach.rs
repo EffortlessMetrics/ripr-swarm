@@ -144,6 +144,47 @@ fn a_plain_wrapper_behind_a_broad_assertion_is_not_exposed() -> Result<(), Strin
     assert_every_class(&member, ExposureClass::WeaklyExposed)
 }
 
+/// `ledger::heavy` forwards to `tally::weight`, so the pin does catch the
+/// change, but the step between the two members carries no result here. The
+/// finding keeps the named reach limit; it must not read as a missing
+/// assertion (the corpus case `shop-discount-path-dependent-test`). The
+/// control, the same entry in the owner's own package, is
+/// `a_plain_wrapper_in_the_owners_own_package_reads_as_the_root_package_does`.
+#[test]
+fn a_member_entry_that_crosses_into_another_member_keeps_the_reach_limit() -> Result<(), String> {
+    for (dependent, assertion) in [
+        (
+            "pub fn heavy(count: u32) -> u32 {\n    tally::weight(count)\n}\n",
+            "assert_eq!(ledger::heavy(5), 15);",
+        ),
+        (
+            "use tally::weight;\n\npub fn heavy(count: u32) -> u32 {\n    weight(count)\n}\n",
+            "assert_eq!(ledger::heavy(5), 15);",
+        ),
+    ] {
+        let found = findings(&[
+            ("tally/src/lib.rs", TALLY_LIB),
+            ("ledger/src/lib.rs", dependent),
+            ("ledger/tests/ledger.rs", &wrapper_test(assertion)),
+        ])?;
+        let summary: Vec<_> = found
+            .iter()
+            .map(|finding| (finding.class.as_str(), limit(finding)))
+            .collect();
+        if found.is_empty()
+            || found.iter().any(|finding| {
+                limit(finding) != Some("rust_integration_public_api_path_unresolved")
+                    || finding.class == ExposureClass::Exposed
+            })
+        {
+            return Err(format!(
+                "expected the reach limit for `{dependent}`, got {summary:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 const TALLY_WRAPPER_LIB: &str = "pub fn weight(count: u32) -> u32 {\n    3 * count\n}\npub fn heavy(count: u32) -> u32 {\n    weight(count)\n}\n";
 
 fn wrapper_test(assertion: &str) -> String {

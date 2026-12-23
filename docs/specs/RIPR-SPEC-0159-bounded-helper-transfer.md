@@ -1029,6 +1029,11 @@ finding reads as the same crate's would as a root package. That includes
 `exposed` when the wrapper forwards the result and the test pins it exactly
 (`assert_eq!(tally::heavy(5), 15)` through `heavy(count) = weight(count)`);
 a broad assertion (`tally::heavy(5) > 0`) stays `weakly_exposed` in both.
+A member's crate-qualified entry relates its tests only to an owner in that
+same member. When the chain crosses into another member (`ledger::heavy`
+calling `tally::weight`), no result is read across that step, so the finding
+keeps `rust_integration_public_api_path_unresolved` rather than reporting the
+test's exact assertion as missing.
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop
