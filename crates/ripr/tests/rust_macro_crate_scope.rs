@@ -674,7 +674,7 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
         "{package}autotests = false\n[[test]]\nname = 'integration'\npath = 'tests/tests.rs'\n"
     );
     let bridged = format!("{declared}[workspace]\nmembers = ['bridge']\n");
-    let own_file = format!("{unit}{RGTEST}{FEATURE}");
+    let own_file = format!("{unit}{FEATURE}");
     for (label, manifest, bridge, lib, class, site) in [
         (
             "declared [[test]] path",
