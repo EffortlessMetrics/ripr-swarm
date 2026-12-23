@@ -61,6 +61,45 @@ fn equal_float_spellings_are_one_value() {
     }));
 }
 
+/// #20058 item 1: a spelled `f64` may really be `f32` (`type f64 = f32;`, a
+/// macro-emitted alias, a `use .. as f64`), and no alias scan closes every
+/// such route, so a float guard change is credited only when the two
+/// literals also differ after rounding to `f32`.
+#[test]
+fn float_literals_that_collapse_at_f32_do_not_discriminate() {
+    // 1.0 and 1.00000001 are distinct `f64`s but one `f32`.
+    let owner = |early: &str| {
+        format!(
+            "pub fn normalized(a: &str, b: &str) -> f64 {{\n    if a.is_empty() && b.is_empty() {{\n        return {early};\n    }}\n    1.0 - (dist(a, b) as f64) / (a.len().max(b.len()) as f64)\n}}\n"
+        )
+    };
+    let collapsed =
+        ClosedChange::read(&owner("1.00000001"), "normalized", 2, "        return 1.0;");
+    assert!(collapsed.is_some(), "premise: both versions read as `&str`");
+    assert!(collapsed.is_some_and(|change| {
+        !change.pin_discriminates("normalized", "normalized(\"\", \"\")", "1.0")
+            && !change.pin_discriminates("normalized", "normalized(\"\", \"\")", "1.00000001")
+    }));
+    // A change that also separates at `f32` keeps its credit.
+    let separated = ClosedChange::read(&owner("1.000001"), "normalized", 2, "        return 1.0;");
+    assert!(separated.is_some_and(|change| {
+        change.pin_discriminates("normalized", "normalized(\"\", \"\")", "1.0")
+    }));
+    // The pinned literal is read at the same widths: a pin between the two
+    // `f64`s is neither version.
+    let apart = ClosedChange::read(&owner("0.0"), "normalized", 2, "        return 1.0;");
+    assert!(apart.is_some_and(|change| {
+        change.pin_discriminates("normalized", "normalized(\"\", \"\")", "1.0")
+            && !change.pin_discriminates("normalized", "normalized(\"\", \"\")", "1.00000001")
+    }));
+    // A literal below `f32` range rounds to `-0.0` there, which equals `0.0`.
+    let tiny = ClosedChange::read(&owner("0.0"), "normalized", 2, "        return -1e-50;");
+    assert!(tiny.is_some(), "premise: both versions read as `&str`");
+    assert!(tiny.is_some_and(|change| {
+        !change.pin_discriminates("normalized", "normalized(\"\", \"\")", "0.0")
+    }));
+}
+
 #[test]
 fn a_str_owner_outside_the_grammar_is_not_read() {
     let owner = |signature: &str, body: &str| format!("pub fn f({signature}\n{body}\n}}\n");
