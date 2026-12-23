@@ -4659,7 +4659,8 @@ fn return_tuple_expr_on_seam(
     let ast::Expr::TupleExpr(tuple) = value else {
         return None;
     };
-    if line_of_offset(body, usize::from(return_expr.syntax().text_range().start())) != seam_body_line
+    if line_of_offset(body, usize::from(return_expr.syntax().text_range().start()))
+        != seam_body_line
     {
         return None;
     }
@@ -4703,7 +4704,8 @@ fn pat_matches_folded_value(pattern: &ast::Pat, value: &Value) -> Option<bool> {
     match pattern {
         ast::Pat::LiteralPat(literal) => match value {
             Value::Int(int) => {
-                let folded = fold_expression(&literal.syntax().text().to_string(), &BTreeMap::new())?;
+                let folded =
+                    fold_expression(&literal.syntax().text().to_string(), &BTreeMap::new())?;
                 Some(folded == *int)
             }
             Value::Bool(boolean) => {
@@ -4727,25 +4729,26 @@ fn match_arm_return_tuple_reached(
 ) -> Option<bool> {
     let scrut_text = matched.expr()?.syntax().text().to_string();
     let scrut_value = fold(&scrut_text, ints, bools)?;
-    let arms = matched.match_arm_list()?.arms();
-    for arm in arms {
+    for arm in matched.match_arm_list()?.arms() {
         if arm.guard().is_some() {
             return None;
+        }
+        let pattern = arm.pat()?;
+        if !pat_matches_folded_value(&pattern, &scrut_value)? {
+            continue;
         }
         let expr = arm.expr()?;
         let return_expr = match expr {
             ast::Expr::ReturnExpr(return_expr) => return_expr,
-            ast::Expr::BlockExpr(block) => block.tail_expr().and_then(|tail| match tail {
-                ast::Expr::ReturnExpr(return_expr) => Some(return_expr),
-                _ => None,
-            })?,
-            _ => continue,
+            ast::Expr::BlockExpr(block) => match block.tail_expr() {
+                Some(ast::Expr::ReturnExpr(return_expr)) => return_expr,
+                _ => return Some(false),
+            },
+            _ => return Some(false),
         };
-        if return_tuple_expr_on_seam(&return_expr, target, seam_body_line, body).is_none() {
-            continue;
-        }
-        let pattern = arm.pat()?;
-        return pat_matches_folded_value(&pattern, &scrut_value);
+        return Some(
+            return_tuple_expr_on_seam(&return_expr, target, seam_body_line, body).is_some(),
+        );
     }
     None
 }

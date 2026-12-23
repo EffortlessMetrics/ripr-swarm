@@ -349,6 +349,13 @@ fn a_kept_tuple_component_refuses_other_field_reads() {
         0,
         &mask_helper,
     ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(f(10, 3).snd(), 3);",
+        "f",
+        0,
+        &mask_helper,
+    ));
 }
 
 /// #14562: with the changed field `big` kept, the owner's record reaches

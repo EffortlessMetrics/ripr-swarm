@@ -1384,7 +1384,16 @@ impl Reader<'_> {
             }
             Sink::Record => Sink::Masked,
             // Any method of the owner's own value reads that value.
-            Sink::Value => Sink::Value,
+            Sink::Value => {
+                if self.kept_tuple_index.is_some()
+                    && !(RECORD_KEEPING_METHODS.contains(&name.as_str())
+                        || matches!(name.as_str(), "eq" | "ne" | "cmp" | "partial_cmp"))
+                {
+                    Sink::Masked
+                } else {
+                    Sink::Value
+                }
+            }
             Sink::Payload if UNWRAPPING_METHODS.contains(&name.as_str()) => Sink::Value,
             // `Some(over(10)).eq(&Some(true))`, `vec![over(10)].contains(&true)`:
             // the comparison reads the payload.
@@ -1969,7 +1978,8 @@ fn tuple_pat_component_observes_value(pattern: &ast::Pat, kept_index: usize) -> 
             .is_some_and(|field| tuple_pat_component_observes_value(&field, kept_index)),
         ast::Pat::OrPat(alternative) => {
             let arms: Vec<ast::Pat> = alternative.pats().collect();
-            arms.iter().all(|arm| tuple_pat_component_observes_value(arm, kept_index))
+            arms.iter()
+                .all(|arm| tuple_pat_component_observes_value(arm, kept_index))
                 && tuple_or_pat_component_literals_agree(&arms, kept_index)
         }
         ast::Pat::RefPat(reference) => reference
