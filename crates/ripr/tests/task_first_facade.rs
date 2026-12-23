@@ -2655,7 +2655,11 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
         vec!["agent", "repair", "--seam-id", id, "--phase", "before"],
     ] {
         let refused = run_ripr(root, &args)?;
-        assert_exit(&refused, 3, "unready return_value gap cannot start a repair");
+        assert_exit(
+            &refused,
+            3,
+            "unready return_value gap cannot start a repair",
+        );
         let message = stderr_text(&refused);
         assert!(
             message.contains("not repair-eligible")
