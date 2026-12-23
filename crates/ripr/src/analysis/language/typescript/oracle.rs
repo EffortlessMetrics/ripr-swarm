@@ -5012,7 +5012,7 @@ fn repair_callable_evidence(
             .iter()
             .any(|import| import.local == owner.name && valid_import(import))
         && stable()
-        && !function_replacement::owner_function_replaced_in_file(test, owner)
+        && !function_replacement::owner_function_replaced_in_file(test, owner, reexport_index)
         && test_source.is_some_and(|source| {
             related_tests::sole_repair_binding(&test.file, source, &owner.name)
         })
@@ -5035,7 +5035,7 @@ fn repair_callable_evidence(
             .iter()
             .any(|import| import.local == owner.name && valid_import(import))
         && stable()
-        && !function_replacement::owner_function_replaced_in_file(test, owner)
+        && !function_replacement::owner_function_replaced_in_file(test, owner, reexport_index)
         && test_source.is_some_and(|source| {
             related_tests::sole_repair_binding(&test.file, source, &owner.name)
         })
@@ -5095,7 +5095,11 @@ fn repair_callable_evidence(
         .and_then(|(local, member)| {
             if enclosing_scope_shadows(test, &local)
                 || !stable()
-                || function_replacement::owner_function_replaced_in_file(test, owner)
+                || function_replacement::owner_function_replaced_in_file(
+                    test,
+                    owner,
+                    reexport_index,
+                )
             {
                 return None;
             }
