@@ -10,8 +10,14 @@ tests = [
   "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_for_else_no_observed_input_reaches_does_not_credit",
   "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_plain_iteration_and_reversed_comparison_read_the_same",
   "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_the_reader_cannot_read_keeps_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::an_in_loop_if_no_observed_element_satisfies_does_not_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::an_in_loop_if_an_observed_element_satisfies_keeps_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::an_in_loop_if_enumerated_reversed_and_equality_read_the_same",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::an_in_loop_if_the_reader_cannot_read_keeps_credit",
 ]
 fixtures = [
   "fixtures/python_loop_fallthrough_unentered_weakly_exposed",
   "fixtures/python_loop_fallthrough_entered_control",
+  "fixtures/python_in_loop_if_unentered_weakly_exposed",
+  "fixtures/python_in_loop_if_entered_control",
 ]

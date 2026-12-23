@@ -350,6 +350,34 @@ binding, an element comparison the literal reader does not decide, and an
 proof that every observed input returns from inside the loop withholds
 credit; an input the loop does not return for keeps `exposed`.
 
+## Unentered `if` arms inside a loop body (#17965)
+
+The same all-rows-excluded rule covers a changed line inside an `if` arm
+in a loop body, also in `loop_entry.rs`. When the loop's first statement
+is `if <element> <op> <literal>:`, the arm runs only for an element that
+satisfies the comparison, so a row is excluded when every element of the
+literal display it binds the sequence to provably fails the comparison
+(`count([1, 2]) == 2` against `if x < 0: c += 10` inside
+`for x in xs:`).
+
+The shape is read only when the changed line sits directly in the arm
+(not in its `else`, and not in a nested block), the loop is a `for` over
+an owner parameter, bare or through `enumerate(<parameter>)`, whose
+first statement is that `if`, the sequence is not rebound before the
+loop and neither the sequence nor the element is rebound or changed in
+place in the preamble or the loop body, and the condition is one
+comparison (`==`, `!=`, `<`, `<=`, `>` or `>=`) between the element and
+one literal, in either order. Literal comparison follows the same
+Python semantics as the guard rule.
+
+Everything else fails open and keeps the existing verdict: a `while`
+loop, a statement before the `if`, a changed line in the arm's `else`, a
+boolean or call condition, a comparison against a parameter or a
+computed operand, a non-literal row, and an element comparison the
+literal reader does not decide (a string element against a numeric
+bound). Only a proof that no observed element satisfies the condition
+withholds credit; an element that satisfies it keeps `exposed`.
+
 ## Callers outside the row set (#19203)
 
 Every reading above draws its rows from owner calls in related tests. A test
@@ -636,6 +664,17 @@ text is display only and never feeds a decision:
   `python_try_handler_unentered_weakly_exposed` and
   `python_try_handler_entered_control` and their honesty corpus rows pin the
   pair end to end.
+
+- `analysis::language::python::loop_entry_tests` (#17965) covers the
+  fall-through return an observed input does and does not reach, and the
+  `if` arm inside a loop body no observed element satisfies, its
+  entering-element controls, the enumerated, reversed and equality
+  spellings, and the fail-open shapes (a statement before the `if`, an
+  in-place sequence change, a call/`or`/parameter-bound condition, an
+  undecided element kind, the arm's `else`, a non-literal row). Fixtures
+  `python_in_loop_if_unentered_weakly_exposed` and
+  `python_in_loop_if_entered_control` and their honesty corpus rows pin
+  the in-loop pair end to end.
 
 - `analysis::language::python::guard_atoms_tests` covers each understood guard
   form, its positive control, and the fail-open shapes.

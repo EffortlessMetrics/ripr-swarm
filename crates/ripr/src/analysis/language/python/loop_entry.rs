@@ -20,13 +20,20 @@
 //! that is not a parameter, a key the owner rebinds, a non-literal row, or
 //! an element comparison this reader does not decide. Only a proof that
 //! every observed input returns from inside the loop withholds credit.
+//!
+//! The same proof covers an `if` arm inside a loop body
+//! (`python_unentered_in_loop_if_gap`): when the loop's first statement is
+//! `if <element> <op> <literal>:`, a changed line in that arm runs only
+//! for an element satisfying the comparison, so it never runs when every
+//! element of every observed literal sequence provably fails it.
 
 use super::PythonOwner;
 use super::arm_activation::strip_comment;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{literals_equal, strong_owner_call_rows_with_gaps, unrebound_constants};
 use super::guard_activation::{
-    GuardedArmGap, leading_whitespace, owner_body_start, parameter_rebound_before,
+    GuardedArmGap, compare_literal_values, keyword_outside_quotes, leading_whitespace,
+    line_rebinds_parameter, owner_body_start, parameter_rebound_before,
 };
 use super::related_tests::PythonRelatedCandidate;
 use crate::domain::ValueContext;
@@ -338,6 +345,333 @@ fn read_search_loop(owner: &PythonOwner, lines: &[&str], for_index: usize) -> Op
         sequence: sequence.to_string(),
         key: key.to_string(),
     })
+}
+
+/// The readable `if` directly inside a loop, above the changed line.
+struct InLoopIf {
+    /// Zero-based index of the `for` header line.
+    for_index: usize,
+    /// Zero-based index of the `if` header line.
+    if_index: usize,
+    /// The owner parameter the loop iterates.
+    sequence: String,
+    /// The loop element variable the `if` compares.
+    element: String,
+    /// The `if` condition text, as written.
+    condition: String,
+    /// The single comparison operator in the condition.
+    operator: String,
+    /// The literal the element is compared against.
+    bound: String,
+    /// Whether the element is the left operand of the comparison.
+    element_on_left: bool,
+}
+
+/// Evidence that the changed line sits inside an `if` arm in a loop body
+/// that no strong related call enters: the arm runs only for an element
+/// satisfying its condition, and every element of every literal sequence
+/// a strong call binds provably fails it. Returns `None` when the line is
+/// not such an arm, when any observed element may satisfy the condition,
+/// or when static evidence cannot read the loop or the condition.
+pub(super) fn python_unentered_in_loop_if_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<GuardedArmGap> {
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let in_loop = enclosing_in_loop_if(owner, owner_source, &lines, changed_line)?;
+    if parameter_rebound_before(
+        owner_source,
+        owner.start_line,
+        in_loop.for_index,
+        &in_loop.sequence,
+    ) {
+        return None;
+    }
+    let body_start = owner_body_start(owner_source, owner);
+    let method_on_sequence = format!("{}.", in_loop.sequence);
+    let item_on_sequence = format!("{}[", in_loop.sequence);
+    // A preamble or loop-body statement that may change the sequence in
+    // place leaves the iterated elements unread: later elements need not
+    // be the display the row bound.
+    let for_indent = leading_whitespace(lines[in_loop.for_index]);
+    let mut body_end = lines.len();
+    for (index, raw) in lines.iter().enumerate().skip(in_loop.for_index + 1) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if leading_whitespace(raw) <= for_indent {
+            body_end = index;
+            break;
+        }
+    }
+    let touches_sequence = |raw: &str| {
+        raw.contains(&method_on_sequence)
+            || raw.contains(&item_on_sequence)
+            || line_rebinds_parameter(raw, &in_loop.sequence)
+            || line_rebinds_parameter(raw, &in_loop.element)
+    };
+    if lines
+        .get(body_start..in_loop.for_index)
+        .unwrap_or(&[])
+        .iter()
+        .any(|raw| raw.contains(&method_on_sequence) || raw.contains(&item_on_sequence))
+        || lines
+            .get(in_loop.for_index + 1..body_end)
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+            .any(|(offset, raw)| {
+                // The `if` header itself only reads the element; a name
+                // followed by its `:` is not a rebinding there.
+                in_loop.for_index + 1 + offset != in_loop.if_index && touches_sequence(raw)
+            })
+    {
+        return None;
+    }
+    let constants = unrebound_constants(owner, related_candidates);
+    let (rows, gaps) =
+        strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+    if rows.is_empty() || gaps {
+        return None;
+    }
+    for row in &rows {
+        let elements = row.elements.get(&in_loop.sequence)?;
+        for element in elements {
+            let (left, right) = if in_loop.element_on_left {
+                (element.as_str(), in_loop.bound.as_str())
+            } else {
+                (in_loop.bound.as_str(), element.as_str())
+            };
+            match compare_literal_values(left, &in_loop.operator, right) {
+                // An element that satisfies the condition, or one the
+                // literal reader cannot decide, keeps the credit.
+                Some(true) | None => return None,
+                Some(false) => {}
+            }
+        }
+    }
+    let subject = in_loop.sequence.as_str();
+    let mut observed_values: Vec<LocatedValueFact> = rows
+        .iter()
+        .flat_map(|row| {
+            row.bindings
+                .iter()
+                .filter(|(parameter, binding)| {
+                    !binding.from_default && parameter.as_str() == subject
+                })
+                .map(|(parameter, binding)| LocatedValueFact {
+                    file: Some(row.file.clone()),
+                    line: row.line,
+                    text: row.text.clone(),
+                    value: format!("{parameter} = {}", binding.value),
+                    context: ValueContext::FunctionArgument,
+                })
+        })
+        .collect();
+    observed_values.sort_by(|left, right| {
+        left.line
+            .cmp(&right.line)
+            .then(left.value.cmp(&right.value))
+            .then(left.text.cmp(&right.text))
+    });
+    observed_values.dedup();
+    let mut observed: Vec<String> = rows
+        .iter()
+        .filter_map(|row| {
+            row.bindings
+                .get(subject)
+                .map(|binding| binding.value.clone())
+        })
+        .collect();
+    observed.sort();
+    observed.dedup();
+    Some(GuardedArmGap {
+        discriminator: in_loop.condition.clone(),
+        observed_values,
+        reason: format!(
+            "every strong related test input binds {} to elements that all fail `{}` (observed {} values: {}); the line inside the `if` in the loop never runs under an observed input",
+            in_loop.sequence,
+            in_loop.condition,
+            in_loop.sequence,
+            observed.join(", ")
+        ),
+        chained_receiver: false,
+        no_input_runs: false,
+    })
+}
+
+/// The `if` arm directly inside a `for` loop that holds the changed line.
+/// `None` when the line is not directly in such an arm, when the `if` is
+/// not the loop body's first statement (an earlier statement may rebind
+/// the element before the condition reads it), or when the loop header or
+/// the condition is outside the closed readable shape.
+fn enclosing_in_loop_if(
+    owner: &PythonOwner,
+    owner_source: &str,
+    lines: &[&str],
+    changed_line: usize,
+) -> Option<InLoopIf> {
+    let changed_index = changed_line.checked_sub(1)?;
+    let changed = lines.get(changed_index)?;
+    if owner.start_line == 0 || changed.trim().is_empty() {
+        return None;
+    }
+    let body_start = owner_body_start(owner_source, owner);
+    let changed_indent = leading_whitespace(changed);
+    let mut indent = changed_indent;
+    let mut if_index = None;
+    let mut for_index = None;
+    for index in (body_start..changed_index).rev() {
+        let raw = lines[index];
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let line_indent = leading_whitespace(raw);
+        if line_indent >= indent {
+            continue;
+        }
+        indent = line_indent;
+        let text = strip_comment(trimmed).trim_end();
+        if if_index.is_none() {
+            if !text.starts_with("if ") {
+                return None;
+            }
+            if_index = Some(index);
+            continue;
+        }
+        if !text.starts_with("for ") {
+            return None;
+        }
+        for_index = Some(index);
+        break;
+    }
+    let (if_index, for_index) = (if_index?, for_index?);
+    // The `if` must be the loop body's first statement.
+    let first_body = (for_index + 1..if_index).find(|index| {
+        let trimmed = lines[*index].trim();
+        !trimmed.is_empty() && !trimmed.starts_with('#')
+    });
+    if first_body.is_some() {
+        return None;
+    }
+    let header = strip_comment(lines[for_index].trim()).trim_end();
+    let header = header.strip_prefix("for ")?.strip_suffix(':')?.trim();
+    let (targets, iterable) = header.split_once(" in ")?;
+    let iterable = iterable.trim();
+    let enumerated = iterable.starts_with("enumerate(");
+    let sequence = if let Some(args) = iterable
+        .strip_prefix("enumerate(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        if args.contains(',') {
+            return None;
+        }
+        args.trim()
+    } else {
+        iterable
+    };
+    if !is_identifier(sequence) || !owner.parameters.iter().any(|p| p.name == sequence) {
+        return None;
+    }
+    let targets: Vec<&str> = targets.split(',').map(str::trim).collect();
+    let element = match (enumerated, targets.as_slice()) {
+        (false, [element]) => *element,
+        (true, [_, element]) => *element,
+        _ => return None,
+    };
+    if !is_identifier(element)
+        || element == sequence
+        || owner.parameters.iter().any(|p| p.name == element)
+    {
+        return None;
+    }
+    let if_text = strip_comment(lines[if_index].trim()).trim_end();
+    let condition = if_text.strip_prefix("if ")?.strip_suffix(':')?.trim();
+    if condition.contains(":=")
+        || ["or", "and", "not", "if", "else"]
+            .iter()
+            .any(|keyword| keyword_outside_quotes(condition, keyword))
+    {
+        return None;
+    }
+    let (operator, operator_at) = single_comparison_operator(condition)?;
+    let left = condition[..operator_at].trim();
+    let right = condition[operator_at + operator.len()..].trim();
+    let (bound, element_on_left) = if left == element {
+        (right, true)
+    } else if right == element {
+        (left, false)
+    } else {
+        return None;
+    };
+    // The other operand must be one literal: no name (a parameter bound is
+    // a different shape), call, display or compound expression.
+    if bound.is_empty()
+        || bound.contains('(')
+        || bound.contains('[')
+        || bound.contains('{')
+        || (is_identifier(bound) && !matches!(bound, "True" | "False" | "None"))
+        || (bound.chars().any(char::is_whitespace)
+            && !((bound.starts_with('"') && bound.ends_with('"'))
+                || (bound.starts_with('\'') && bound.ends_with('\''))))
+    {
+        return None;
+    }
+    Some(InLoopIf {
+        for_index,
+        if_index,
+        sequence: sequence.to_string(),
+        element: element.to_string(),
+        condition: condition.to_string(),
+        operator: operator.to_string(),
+        bound: bound.to_string(),
+        element_on_left,
+    })
+}
+
+/// The condition's single comparison operator and its byte offset, when
+/// there is exactly one outside string literals.
+fn single_comparison_operator(condition: &str) -> Option<(&str, usize)> {
+    let bytes = condition.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut found: Option<(&str, usize)> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(_) if byte == b'\\' => index += 1,
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+            None => {
+                let operator = ["==", "!=", "<=", ">="]
+                    .iter()
+                    .find(|op| condition[index..].starts_with(**op))
+                    .map_or_else(
+                        || match byte {
+                            b'<' => Some("<"),
+                            b'>' => Some(">"),
+                            _ => None,
+                        },
+                        |op| Some(*op),
+                    );
+                if let Some(operator) = operator {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some((operator, index));
+                    index += operator.len() - 1;
+                }
+            }
+        }
+        index += 1;
+    }
+    found
 }
 
 fn is_identifier(text: &str) -> bool {
