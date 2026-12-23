@@ -45,6 +45,38 @@ index 1111111..2222222 100644
 ",
 };
 
+/// The two versions agree at 2 and differ elsewhere.
+const SUM_TO_PRODUCT: Owner = Owner {
+    changed: "pub fn dbl(qty: u32) -> u32 {\n    qty * 2\n}\n",
+    original: "pub fn dbl(qty: u32) -> u32 {\n    qty + 2\n}\n",
+    diff: "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn dbl(qty: u32) -> u32 {
+-    qty + 2
++    qty * 2
+ }
+",
+};
+
+/// The two versions agree below 9.
+const CAP: Owner = Owner {
+    changed: "pub fn cap(qty: u32) -> u32 {\n    qty.min(8)\n}\n",
+    original: "pub fn cap(qty: u32) -> u32 {\n    qty.min(9)\n}\n",
+    diff: "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn cap(qty: u32) -> u32 {
+-    qty.min(9)
++    qty.min(8)
+ }
+",
+};
+
 const OVER2: Owner = Owner {
     changed: "pub fn over2(a: u32, b: u32) -> bool {\n    a >= 10 && b > 10\n}\n",
     original: "pub fn over2(a: u32, b: u32) -> bool {\n    a > 10 && b > 10\n}\n",
@@ -486,6 +518,88 @@ fn residual_refusals() -> Vec<Case> {
         )
     };
     vec![
+        // #19988 row pins: a tuple whose owner element is folded, and a
+        // bound pin compared with the owner's own output, observe nothing.
+        case(
+            "row pin: tuple with a folded owner element",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, (0u32, 0u32)), (9, (0u32, 0u32))] {\n            assert_eq!((0u32, over(q) as u32 * 0), e);\n        }",
+        ),
+        case(
+            "row pin: let-bound pin against the owner's own output",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 10u32), (9, 9u32)] {\n            let a = over(q);\n            assert_eq!(a, over(e));\n        }",
+        ),
+        // #19988 review: a tuple around the call earns no credit the bare
+        // call does not, so each row stands beside its bare twin.
+        case(
+            "row pin: agreeing input against a literal, bare",
+            &SUM_TO_PRODUCT,
+            "",
+            "        assert_eq!(dbl(2), 4);",
+        ),
+        case(
+            "row pin: agreeing input against a literal, tuple",
+            &SUM_TO_PRODUCT,
+            "",
+            "        assert_eq!((0u32, dbl(2)), (0u32, 4));",
+        ),
+        case(
+            "row pin: agreeing input against a bound name, bare",
+            &SUM_TO_PRODUCT,
+            "",
+            "        let e = 4;\n        assert_eq!(dbl(2), e);",
+        ),
+        case(
+            "row pin: agreeing input against a bound name, tuple",
+            &SUM_TO_PRODUCT,
+            "",
+            "        let e = (0u32, 4);\n        assert_eq!((0u32, dbl(2)), e);",
+        ),
+        case(
+            "row pin: agreeing input in a constant row, bare",
+            &SUM_TO_PRODUCT,
+            "",
+            "        for (q, e) in [(2, 4)] {\n            assert_eq!(dbl(q), e);\n        }",
+        ),
+        case(
+            "row pin: agreeing input in a constant row, tuple",
+            &SUM_TO_PRODUCT,
+            "",
+            "        for (q, e) in [(2, 4)] {\n            assert_eq!((0u32, dbl(q)), (0u32, e));\n        }",
+        ),
+        case(
+            "row pin: agreeing input against a row's whole tuple",
+            &SUM_TO_PRODUCT,
+            "",
+            "        for (q, e) in [(2, (0u32, 4))] {\n            assert_eq!((0u32, dbl(q)), e);\n        }",
+        ),
+        case(
+            "row pin: zero input through a let, bare",
+            &DBL,
+            "",
+            "        let q = 0;\n        assert_eq!(dbl(q), 0);",
+        ),
+        case(
+            "row pin: zero input through a let, tuple",
+            &DBL,
+            "",
+            "        let q = 0;\n        assert_eq!((1u32, dbl(q)), (1u32, 0));",
+        ),
+        case(
+            "row pin: input below the changed cap, bare",
+            &CAP,
+            "",
+            "        assert_eq!(cap(3), 3);",
+        ),
+        case(
+            "row pin: input below the changed cap, tuple",
+            &CAP,
+            "",
+            "        assert_eq!((1u32, cap(3)), (1u32, 3));",
+        ),
         // (b) folded oracles.
         folded(
             "b: qualified owner call",
@@ -1131,6 +1245,48 @@ fn residual_controls() -> Vec<Case> {
         )
     };
     vec![
+        control(
+            "row pin: let-bound owner call over rows",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, true), (9, false)] {\n            let a = over(q);\n            assert_eq!(a, e);\n        }",
+        ),
+        control(
+            "row pin: tuple row with owner call",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, (0u32, true)), (9, (0u32, false))] {\n            assert_eq!((0u32, over(q)), e);\n        }",
+        ),
+        control(
+            "row pin: tuple row with owner call on the right",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, (0u32, true)), (9, (0u32, false))] {\n            assert_eq!(e, (0u32, over(q)));\n        }",
+        ),
+        control(
+            "row pin: tuple pin against a literal tuple",
+            &OVER,
+            BOTH,
+            "",
+            "        assert_eq!((0u32, over(10)), (0u32, true));\n        assert_eq!((0u32, over(9)), (0u32, false));",
+        ),
+        control(
+            "row pin: tuple around a separating input",
+            &SUM_TO_PRODUCT,
+            &["return_value"],
+            "",
+            "        assert_eq!((0u32, dbl(3)), (0u32, 6));",
+        ),
+        control(
+            "row pin: tuple rows with one separating input",
+            &SUM_TO_PRODUCT,
+            &["return_value"],
+            "",
+            "        for (q, e) in [(2, (0u32, 4)), (5, (0u32, 10))] {\n            assert_eq!((0u32, dbl(q)), e);\n        }",
+        ),
         // #19988: the fn-pointer hand-off keeps credit when the wrapper may
         // not call the argument, or the argument is quiet.
         control(
@@ -1918,7 +2074,6 @@ fn refusals() -> Vec<Case> {
 fn controls() -> Vec<Case> {
     const BOTH: &[&str] = &["predicate", "return_value"];
     const RETURN_VALUE: &[&str] = &["return_value"];
-    const PREDICATE: &[&str] = &["predicate"];
     vec![
         control(
             "for table",
@@ -1972,7 +2127,7 @@ fn controls() -> Vec<Case> {
         control(
             "owner re-imported by its own path in a nested for block",
             &OVER,
-            PREDICATE,
+            BOTH,
             "",
             "        for (q, e) in [(10, true), (9, false)] {\n            use super::over;\n            assert_eq!(over(q), e);\n        }",
         ),
