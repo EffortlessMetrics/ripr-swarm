@@ -71,11 +71,7 @@ pub(super) fn unrelated_literal_patch(
             // `MonkeyPatch` handed out by `.context()`) may substitute
             // the owner through that site, so it keeps the limit rather
             // than leaving the recognized sites to exempt the test.
-            if callee
-                .rsplit('.')
-                .next()
-                .is_some_and(|verb| is_mock_verb(verb))
-            {
+            if callee.rsplit('.').next().is_some_and(is_mock_verb) {
                 refused = true;
             }
             return;
