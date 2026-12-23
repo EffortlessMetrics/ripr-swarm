@@ -369,6 +369,7 @@ use classify::{
 mod bound_receiver_guard;
 mod call_variant;
 mod closure_argument;
+mod compound_atom_boundary;
 mod connective_swap;
 mod constant_arithmetic;
 mod constructor_raise;
@@ -3122,6 +3123,8 @@ mod source_facts_tests;
 mod call_variant_tests;
 #[cfg(test)]
 mod closure_argument_tests;
+#[cfg(test)]
+mod compound_atom_boundary_tests;
 #[cfg(test)]
 mod connective_swap_tests;
 #[cfg(test)]
