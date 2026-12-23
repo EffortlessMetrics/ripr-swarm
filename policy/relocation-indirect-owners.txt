@@ -18,6 +18,7 @@ crates/ripr/src/analysis/facts/build/streamed_source_bytes_tests.rs
 crates/ripr/src/analysis/facts/build/uninserted_facts_tests.rs
 crates/ripr/src/analysis/facts/index_build_probe_tests.rs
 crates/ripr/src/analysis/facts/index_tests.rs
+crates/ripr/src/analysis/facts/trybuild_pass/tests.rs
 crates/ripr/src/analysis/file_guidance_inventory_tests.rs
 crates/ripr/src/analysis/generator_header_tests.rs
 crates/ripr/src/analysis/language/perl/composition_tests.rs
@@ -55,6 +56,7 @@ crates/ripr/src/analysis/seam_inventory/moved_tree_store_tests.rs
 crates/ripr/src/analysis/seam_inventory/second_stage_budget_tests.rs
 crates/ripr/src/analysis/seam_inventory/shared_origin_tests.rs
 crates/ripr/src/analysis/seam_inventory/source_lifetime_probe_tests.rs
+crates/ripr/src/analysis/syntax/trybuild/tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/context_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/extraction_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs
