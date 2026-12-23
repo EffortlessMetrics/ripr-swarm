@@ -5,8 +5,8 @@ use crate::analysis::language::python as py;
 use py::PythonOwner;
 use py::assertion_selection::PythonAssertionFocus;
 use py::boundary::{
-    BoundaryActivation, CallRow, PythonBoundaryEvidence, strong_owner_call_rows_with_gaps,
-    unrebound_constants,
+    BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence,
+    strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use py::doctest_eval::{Value, literal};
 use py::related_tests::PythonRelatedCandidate;
@@ -88,7 +88,7 @@ pub(super) fn evidence(
         return None;
     }
     let discriminator = format!("{} {direction} {}", new.left, new.right);
-    let mut witnessed = std::collections::BTreeSet::new();
+    let mut witnessed = ObservedCalls::default();
     let mut unknown = gaps;
     let mut switched = false;
     for row in &rows {
@@ -143,14 +143,20 @@ pub(super) fn evidence(
         })();
         match distinguishes {
             Some(true) => {
-                witnessed.insert((row.file.clone(), row.line, row.text.trim().to_string()));
+                // Two calls on one line cannot be told apart by location.
+                let sole_call = rows
+                    .iter()
+                    .filter(|other| other.file == row.file && other.line == row.line)
+                    .count()
+                    == 1;
+                witnessed.record(&row.file, row.line, sole_call.then_some(row.text.as_str()));
             }
             Some(false) => {}
             None => unknown = true,
         }
     }
     let observed_values = observed_arguments(&rows);
-    let (activation, target, reason) = if !witnessed.is_empty() {
+    let (activation, target, reason) = if witnessed.has_locations() {
         (
             BoundaryActivation::Observed,
             Some(discriminator.clone()),
