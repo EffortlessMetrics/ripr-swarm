@@ -3630,6 +3630,14 @@ fn has_matching_added_line(
             {
                 return false;
             }
+            if *removed_family == ProbeFamily::CallDeletion
+                && !super::lexical::wildcard_discard_call_may_cover_removed_call(
+                    line.text.trim(),
+                    removed_line.text.trim(),
+                )
+            {
+                return false;
+            }
             let added_tokens = extract_identifier_tokens(&line.text);
             added_tokens
                 .iter()

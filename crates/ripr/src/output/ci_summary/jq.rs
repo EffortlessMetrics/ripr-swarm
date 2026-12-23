@@ -12,7 +12,6 @@ use crate::output::markdown::code_span;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::fmt;
-use std::fs;
 use std::ops::Deref;
 use std::path::Path;
 
@@ -33,7 +32,7 @@ pub(super) struct Doc {
 
 impl Doc {
     pub(super) fn read(path: &Path) -> Self {
-        match fs::read(path) {
+        match crate::bounded_input::read_repository_file_bytes(path) {
             Ok(bytes) => Self::parse(&bytes),
             Err(_) => Self {
                 values: Vec::new(),

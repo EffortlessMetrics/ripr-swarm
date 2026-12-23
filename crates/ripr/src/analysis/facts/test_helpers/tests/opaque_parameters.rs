@@ -152,6 +152,18 @@ fn lendable_names_admit_immutable_uncalled_parameters_and_for_bindings_over_them
         ),
         Some(vec!["p".to_string(), "q".to_string(), "t".to_string()])
     );
+    assert_eq!(
+        readable("fn h(cell: &std::cell::Cell<bool>, f: fn()) {}"),
+        Some(Vec::new())
+    );
+    assert!(
+        !readable("fn h(cell: &std::cell::Cell<bool>, value: u8, f: fn()) { let _ = cell; }")
+            .is_some_and(|names| names.contains(&"cell".to_string()))
+    );
+    assert_eq!(
+        readable("fn h(pair: &(std::cell::Cell<bool>, u32), f: fn()) {}"),
+        Some(Vec::new())
+    );
 }
 
 #[test]
@@ -226,5 +238,56 @@ fn a_value_stored_in_a_helper_local_is_never_lent() -> Result<(), Box<dyn Error>
             assertion_texts(test)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn assertion_reading_a_shared_cell_parameter_is_not_lent() -> Result<(), Box<dyn Error>> {
+    let helper = "    fn fill_cell<T: Flags>(cell: &std::cell::Cell<bool>, value: &T, input: T) {\n        cell.set(Flags::contains(value, input));\n    }\n\n    fn run<T: Flags>(cell: &std::cell::Cell<bool>, value: T, input: T, f: impl Fn(&std::cell::Cell<bool>, &T, T)) {\n        f(cell, &value, input);\n        assert_eq!(cell.get(), Flags::contains(&value, input));\n    }\n";
+    let index = index_for(&flags_source(
+        "        let cell = std::cell::Cell::new(false);\n        run(&cell, F(3), F(1), fill_cell);\n",
+        helper,
+    ))?;
+    let test = test_named(&index, "cases")?;
+    assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
+    Ok(())
+}
+
+#[test]
+fn assertion_reading_a_module_static_store_is_not_lent() -> Result<(), Box<dyn Error>> {
+    let helper = "    static STORE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);\n\n    fn store<T: Flags>(value: &T, input: T) {\n        *STORE.lock().unwrap() = Flags::contains(value, input);\n    }\n\n    fn run<T: Flags>(value: T, input: T, f: impl Fn(&T, T)) {\n        f(&value, input);\n        assert_eq!(*STORE.lock().unwrap(), Flags::contains(&value, input));\n    }\n";
+    let index = index_for(&flags_source("        run(F(3), F(1), store);\n", helper))?;
+    let test = test_named(&index, "cases")?;
+    assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
+    Ok(())
+}
+
+#[test]
+fn shared_reference_to_nested_interior_mutability_is_not_lent() -> Result<(), Box<dyn Error>> {
+    let helper = "    fn fill_arc<T: Flags>(slot: &std::sync::Arc<std::sync::Mutex<bool>>, value: &T, input: T) {\n        *slot.lock().unwrap() = Flags::contains(value, input);\n    }\n\n    fn run<T: Flags>(slot: &std::sync::Arc<std::sync::Mutex<bool>>, value: T, input: T, f: impl Fn(&std::sync::Arc<std::sync::Mutex<bool>>, &T, T)) {\n        f(slot, &value, input);\n        assert_eq!(*slot.lock().unwrap(), Flags::contains(&value, input));\n    }\n";
+    let index = index_for(&flags_source(
+        "        let slot = std::sync::Arc::new(std::sync::Mutex::new(false));\n        run(&slot, F(3), F(1), fill_arc);\n",
+        helper,
+    ))?;
+    let test = test_named(&index, "cases")?;
+    assert!(test.assertions.is_empty(), "{:?}", assertion_texts(test));
+    Ok(())
+}
+
+#[test]
+fn module_const_positive_control_still_lends() -> Result<(), Box<dyn Error>> {
+    let helper = "    const LIMIT: u32 = 4;\n\n    fn run<T: Flags>(value: T, input: T, f: impl Fn(&T, T)) {\n        f(&value, input);\n        assert!(Flags::contains(&value, input));\n        assert_eq!(LIMIT, value.bits());\n    }\n";
+    let index = index_for(&flags_source(
+        "        run(F(3), F(1), F::contains);\n",
+        helper,
+    ))?;
+    let test = test_named(&index, "cases")?;
+    assert_eq!(
+        assertion_texts(test),
+        vec![
+            "assert!(Flags::contains(&value, input));",
+            "assert_eq!(LIMIT, value.bits());"
+        ]
+    );
     Ok(())
 }

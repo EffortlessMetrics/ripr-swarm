@@ -1,0 +1,26 @@
+#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+pub fn pay(amount: u32) -> Result<u32, PayError> {
+    if amount == 0 {
+        return Err(PayError::Other);
+    }
+    if amount > 1000 {
+        return Err(PayError::Limit);
+    }
+    Ok(amount)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_is_the_other_error() {
+        assert_eq!(pay(0), Err(PayError::Other));
+    }
+}

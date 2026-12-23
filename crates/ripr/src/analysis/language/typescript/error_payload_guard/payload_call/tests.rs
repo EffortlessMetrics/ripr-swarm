@@ -33,6 +33,28 @@ fn a_payload_wrapping_another_function_does_not_reach_the_owner() {
 }
 
 #[test]
+fn a_builtin_error_instance_payload_follows_the_same_owner_call_rule() {
+    // #18876: the instance form of #18869's repro. The payload's own
+    // callback must call the owner; a `new TypeError(...)` payload gets no
+    // exemption from the rule that covers `{ message }` objects.
+    let test = test_with_body(
+        "assert.strictEqual(parse('Text/HTML'), 'text/html')\nassert.throws(() => parseStrict(''), new TypeError('invalid media type'))",
+    );
+    assert!(!payload_call_may_reach_owner(
+        &test,
+        Some("() => parseStrict('')"),
+        "parse",
+        &[]
+    ));
+    assert!(payload_call_may_reach_owner(
+        &test,
+        Some("() => parse('text')"),
+        "parse",
+        &[]
+    ));
+}
+
+#[test]
 fn a_test_that_never_names_the_owner_keeps_its_reading() {
     // Reach through another function or an alias is not read by this guard.
     let test = test_with_body("assert.throws(() => run(''), { message: 'bad' })");
@@ -171,5 +193,54 @@ fn a_direct_call_elsewhere_does_not_hide_an_aliased_payload_call() {
         Some("bad"),
         "parse",
         &["parseHeader"]
+    ));
+}
+
+#[test]
+fn a_rejection_forwarding_chain_keeps_the_bound_owner_call() {
+    // #19528 item 3: `.then(onFulfilled)` settles with the receiver's
+    // rejection, so the payload still observes `parse`.
+    let test = test_with_body(
+        "assert.strictEqual(parse('Text/HTML'), 'text/html')\nconst pending = parse('text')\nawait assert.rejects(pending.then(v => v), { message: 'invalid media type' })",
+    );
+    for observed in [
+        "pending.then(v => v)",
+        "pending.then((v) => { return f(v, 1) })",
+        "pending .then(v => v)",
+        "pending.then(v => v).then(w => w)",
+    ] {
+        assert!(
+            payload_call_may_reach_owner(&test, Some(observed), "parse", &[]),
+            "{observed}"
+        );
+    }
+    // Handlers that see the rejection can replace it, and a `finally`
+    // callback can throw or reject in its place.
+    for observed in [
+        "pending.finally(() => { throw new TypeError('invalid media type') })",
+        "pending.finally(() => done())",
+        "pending.then(v => v).finally(() => {})",
+        "pending.then(...handlers)",
+        "pending.then( ...handlers )",
+        "pending.then(v => v, e => { throw new Error('other') })",
+        "pending.catch(() => { throw new Error('other') })",
+        "pending.then(v => v).catch(e => e)",
+        "pending.then()",
+        "pending.other(v => v)",
+    ] {
+        assert!(
+            !payload_call_may_reach_owner(&test, Some(observed), "parse", &[]),
+            "{observed}"
+        );
+    }
+    // A local bound to another function stays unread behind the chain.
+    let other = test_with_body(
+        "assert.strictEqual(parse('Text/HTML'), 'text/html')\nconst pending = parseStrict('text')\nawait assert.rejects(pending.then(v => v), { message: 'invalid media type' })",
+    );
+    assert!(!payload_call_may_reach_owner(
+        &other,
+        Some("pending.then(v => v)"),
+        "parse",
+        &[]
     ));
 }

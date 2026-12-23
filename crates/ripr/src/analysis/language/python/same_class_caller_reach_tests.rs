@@ -91,6 +91,28 @@ fn assert_unrelated(finding: &Finding) {
     assert!(finding.related_tests.is_empty(), "{finding:?}");
 }
 
+/// A linear `run` -> `_a` -> ... chain with `hops` `self.` steps from `run`
+/// to the innermost method, which returns `42`.
+fn self_hop_chain_source(hops: usize) -> String {
+    let mut source = String::from(
+        "class Chain:\n    def run(self):\n        return self._a()\n\n    def _a(self):\n",
+    );
+    const NAMES: [&str; 8] = ["_b", "_c", "_d", "_e", "_f", "_g", "_h", "_i"];
+    for index in 0..hops.saturating_sub(1) {
+        let Some(next) = NAMES.get(index) else {
+            break;
+        };
+        source.push_str(&format!(
+            "        return self.{next}()\n\n    def {next}(self):\n"
+        ));
+    }
+    source.push_str("        return 42\n");
+    source
+}
+
+const CHAIN_TESTS: &str =
+    "from pkg.parser import Chain\n\n\ndef test_run():\n    assert Chain().run() == 42\n";
+
 const CALLS_PARSE: &str = "from pkg.parser import Parser\n\n\ndef test_parse():\n    parser = Parser('a')\n    assert parser.parse('x, y') == ['x', 'y']\n";
 
 #[test]
@@ -215,37 +237,45 @@ fn given_call_only_inside_nested_function_when_helper_changes_then_unrelated() -
 }
 
 #[test]
-fn given_six_self_hops_when_innermost_method_changes_then_unrelated() -> Result<(), String> {
-    let source = "class Chain:
+fn given_nine_self_hops_when_innermost_method_changes_then_unrelated() -> Result<(), String> {
+    let source = self_hop_chain_source(9);
+    let deepest = finding_at(&source, CHAIN_TESTS, "return 42")?;
+    assert_unrelated(&deepest);
+    // Eight hops (`run` -> `_a` ... -> `_h`) still relate through the entry.
+    let at_eight = finding_at(&source, CHAIN_TESTS, "return self._i()")?;
+    assert_related_through(&at_eight, "Chain.run");
+    Ok(())
+}
+
+#[test]
+fn given_six_seven_and_eight_self_hops_when_owner_changes_then_weakly_exposed() -> Result<(), String>
+{
+    for hops in [6usize, 7, 8] {
+        let source = self_hop_chain_source(hops);
+        let finding = finding_at(&source, CHAIN_TESTS, "return 42")?;
+        assert_related_through(&finding, "Chain.run");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_mutual_same_class_calls_when_leaf_changes_then_weakly_exposed() -> Result<(), String> {
+    let source = "class Loop:
     def run(self):
-        return self._a()
+        return self.a()
 
-    def _a(self):
-        return self._b()
+    def a(self):
+        return self.b()
 
-    def _b(self):
-        return self._c()
+    def b(self):
+        return self.a() if False else self.leaf()
 
-    def _c(self):
-        return self._d()
-
-    def _d(self):
-        return self._e()
-
-    def _e(self):
-        return self._f()
-
-    def _f(self):
-        return 42
+    def leaf(self):
+        return 1
 ";
-    let tests =
-        "from pkg.parser import Chain\n\n\ndef test_run():\n    assert Chain().run() == 42\n";
-
-    let six = finding_at(source, tests, "return 42")?;
-    assert_unrelated(&six);
-    // Five hops (`run` -> `_a` ... -> `_e`) still relate.
-    let five = finding_at(source, tests, "return self._f()")?;
-    assert_eq!(five.class, ExposureClass::WeaklyExposed, "{five:?}");
+    let tests = "from pkg.parser import Loop\n\n\ndef test_run():\n    assert Loop().run() == 1\n";
+    let finding = finding_at(source, tests, "return 1")?;
+    assert_related_through(&finding, "Loop.run");
     Ok(())
 }
 
