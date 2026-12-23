@@ -2469,7 +2469,7 @@ impl OmittedGateSources {
     /// declaration. Each is read as the index loader reads its files: a dirty
     /// file at its committed content under a committed-history diff. Every
     /// file read, with a gate or without, bears on what the findings say, so
-    /// `consumed` records it.
+    /// `consumed` records it as a gate read. It is not an analyzed source.
     pub(crate) fn read(
         root: &Path,
         index_files: &[PathBuf],
@@ -2489,7 +2489,7 @@ impl OmittedGateSources {
         {
             crate::analysis::cancellation::checkpoint()?;
             let read = crate::analysis::committed_source::read_source_bytes(root, path);
-            consumed.record(path, read.as_ref().ok().and_then(Option::as_deref));
+            consumed.record_gate_read(path, read.as_ref().ok().and_then(Option::as_deref));
             let bytes = match read {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => continue,

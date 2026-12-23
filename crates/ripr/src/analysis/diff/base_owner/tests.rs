@@ -1572,10 +1572,15 @@ fn omitted_files_are_read_at_the_analyzed_commit() -> Result<(), String> {
             OmittedGateSources::read(root.path(), &paths[..1], &paths, &mut consumed)
                 .map(|omitted| (omitted, consumed))
         };
-        let digest_of = |text: &str| {
-            let mut consumed = ConsumedRustSources::default();
-            consumed.record(wiring, Some(text.as_bytes()));
-            consumed.digest(wiring)
+        // The read is a recorded input at exactly these bytes, and never an
+        // analyzed source, with a gate or without.
+        let recorded_as = |consumed: &ConsumedRustSources, text: Option<&str>| {
+            assert_eq!(consumed.digest(wiring), None);
+            assert_eq!(consumed.is_captured_input(wiring), text.is_some());
+            let same = consumed.first_drift([wiring], |_| text.map(|text| text.into()));
+            assert_eq!(same, None);
+            let edited = consumed.first_drift([wiring], |_| Some(b"edited".to_vec()));
+            assert_eq!(edited.is_some(), text.is_some());
         };
         let overlay = CommittedSourceOverlay::from_entries(
             root.path(),
@@ -1584,13 +1589,13 @@ fn omitted_files_are_read_at_the_analyzed_commit() -> Result<(), String> {
         let (omitted, consumed) = with_overlay(Some(Arc::new(overlay)), read)?;
         assert_eq!(!omitted.sources.is_empty(), gated, "{worktree}");
         assert!(!omitted.incomplete);
-        assert_eq!(consumed.digest(wiring), committed.and_then(digest_of));
+        recorded_as(&consumed, committed);
         // An indexed file is the index loader's to record.
-        assert_eq!(consumed.digest(Path::new("src/lib.rs")), None);
+        assert!(!consumed.is_captured_input(Path::new("src/lib.rs")));
         // With no overlay the worktree is what the analysis reads.
         let (omitted, consumed) = read()?;
         assert_eq!(!omitted.sources.is_empty(), worktree == GATED_READY);
-        assert_eq!(consumed.digest(wiring), digest_of(worktree));
+        recorded_as(&consumed, Some(worktree));
     }
     Ok(())
 }
