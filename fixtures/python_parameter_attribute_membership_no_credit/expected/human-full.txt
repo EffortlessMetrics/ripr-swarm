@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_cache.py:4 test_cacheable_response uses strong exact value oracle: assert View().patch_cache_headers(Response(200))["Cache-Control"] == "public, max-age=30"
 
 Weakness
-  - A strong Python oracle reaches `patch_cache_headers`, but static evidence does not place a related test input at the changed predicate boundary `response.status_code == 500`. The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members. Add a test case whose `response` has `response.status_code` equal to 500
+  - A strong Python oracle reaches `patch_cache_headers`, but static evidence does not place a related test input at the changed predicate boundary `response.status_code == 500`. The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and no related test spells 500. Add a test case whose `response` has `response.status_code` equal to 500
 
 Next step
   Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `response.status_code == 500`

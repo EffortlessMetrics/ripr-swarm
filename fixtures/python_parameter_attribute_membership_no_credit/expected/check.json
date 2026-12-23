@@ -56,12 +56,12 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `patch_cache_headers`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: cacheable = response.status_code in (200,) and self.max_age (line 11)", "related test tests/test_cache.py:4 test_cacheable_response uses strong exact value oracle: assert View().patch_cache_headers(Response(200))[\"Cache-Control\"] == \"public, max-age=30\"", "missing discriminator response.status_code == 500: The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members. Add a test case whose `response` has `response.status_code` equal to 500"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `patch_cache_headers`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: cacheable = response.status_code in (200,) and self.max_age (line 11)", "related test tests/test_cache.py:4 test_cacheable_response uses strong exact value oracle: assert View().patch_cache_headers(Response(200))[\"Cache-Control\"] == \"public, max-age=30\"", "missing discriminator response.status_code == 500: The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and no related test spells 500. Add a test case whose `response` has `response.status_code` equal to 500"],
       "flow_sinks": [
         {"kind":"unknown","text":"cacheable = response.status_code in (200,) and self.max_age","line":11}
       ],
       "evidence": ["owner: View.patch_cache_headers", "owner_kind: method", "missing_discriminator: response.status_code == 500", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_cache.py", "suggested_test_name: test_cacheable_response", "suggested_test_node_id: tests/test_cache.py::test_cacheable_response", "suggested_verify_command: python -m pytest tests/test_cache.py::test_cacheable_response", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_cacheable_response)", "test_verify_command: python -m pytest tests/test_cache.py::test_cacheable_response (test_cacheable_response)", "related_test_relation: syntactic_call (test_cacheable_response)", "test_oracle: exact_value strong (test_cacheable_response)", "test_oracle_shape: field_assertion (test_cacheable_response)"],
-      "missing": ["A strong Python oracle reaches `patch_cache_headers`, but static evidence does not place a related test input at the changed predicate boundary `response.status_code == 500`. The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members. Add a test case whose `response` has `response.status_code` equal to 500."],
+      "missing": ["A strong Python oracle reaches `patch_cache_headers`, but static evidence does not place a related test input at the changed predicate boundary `response.status_code == 500`. The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and no related test spells 500. Add a test case whose `response` has `response.status_code` equal to 500."],
       "assertion_texts": {
       },
       "activation": {
@@ -70,7 +70,7 @@
         "missing_discriminators": [
           {
             "value": "response.status_code == 500",
-            "reason": "The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members. Add a test case whose `response` has `response.status_code` equal to 500",
+            "reason": "The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and no related test spells 500. Add a test case whose `response` has `response.status_code` equal to 500",
             "flow_sink": {"kind":"unknown","text":"cacheable = response.status_code in (200,) and self.max_age","line":11}
           }
         ]
@@ -80,7 +80,7 @@
       "missing_discriminators": [
         {
           "value": "response.status_code == 500",
-          "reason": "The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members. Add a test case whose `response` has `response.status_code` equal to 500",
+          "reason": "The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and no related test spells 500. Add a test case whose `response` has `response.status_code` equal to 500",
           "flow_sink": {"kind":"unknown","text":"cacheable = response.status_code in (200,) and self.max_age","line":11}
         }
       ],
