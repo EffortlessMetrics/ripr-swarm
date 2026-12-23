@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_effect_observer_fresh_literal_operands (3)
+
+Reason:
+RIPR-SPEC-0228: same-file helper form of the fresh-literal whole-object refusal (#20024)
+
+Command:
+`cargo xtask goldens bless rust_effect_observer_fresh_literal_operands --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
