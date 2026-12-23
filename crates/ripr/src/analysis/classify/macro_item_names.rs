@@ -171,17 +171,19 @@ impl MacroSites {
             Self::Parsed {
                 definitions,
                 invocations,
-            } => invocations.iter().any(
-                |(macro_name, _, item_position, statement_position, qualified)| {
-                    if !item_position && !statement_position {
-                        return false;
-                    }
-                    let trusted_unqualified_std = !qualified
-                        && STD_EXPRESSION_MACROS.contains(&macro_name.as_str())
-                        && !definitions.iter().any(|(defined, _)| defined == macro_name);
-                    !trusted_unqualified_std
-                },
-            ),
+            } => invocations.iter().any(|invocation| {
+                // Read by position, so a field added at the end changes nothing here.
+                let macro_name = &invocation.0;
+                let (item_position, statement_position) = (invocation.2, invocation.3);
+                let qualified = invocation.4;
+                if !item_position && !statement_position {
+                    return false;
+                }
+                let trusted_unqualified_std = !qualified
+                    && STD_EXPRESSION_MACROS.contains(&macro_name.as_str())
+                    && !definitions.iter().any(|(defined, _)| defined == macro_name);
+                !trusted_unqualified_std
+            }),
         }
     }
 
