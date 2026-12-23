@@ -38,7 +38,7 @@ fn an_argument_mixing_a_let_binding_with_another_variable_is_not_definite() {
 fn an_argument_that_reads_no_variable_is_not_definite() {
     let bound = bound_in(&["q"]);
     assert!(!is_definite("11", &bound));
-    assert!(!is_definite("LIMIT", &bound_in(&[])));
+    assert!(!is_definite("LIMIT", bound_in(&[])));
     assert!(!is_definite("big_order()", &bound));
 }
 
