@@ -562,7 +562,8 @@ implies but does not spell out:
   scrutinee's variants (a variant of the enum the owner's file declares for
   it, or `Some`/`None` and `Ok`/`Err` for an `Option`/`Result` scrutinee)
   and no `const` or `static` of that name sits in the test's file or the
-  owner's file, which would shadow a glob-imported variant. Otherwise the
+  owner's file, which would shadow a glob-imported variant (a raw
+  `const r#Zero` counts as `Zero`, #20056). Otherwise the
   input is not provable, so with `const Zero: Option<u32> = Some(0);` in the
   test file `reason(Zero)` neither rules out the `Some(_)` arm nor selects a
   later one. When the scrutinee's variants are not known (another enum the
@@ -591,7 +592,11 @@ implies but does not spell out:
   the declaration and every enclosing inline module must carry no `#[cfg]`
   or a `#[cfg]` that `test` makes true — so a disabled `#[cfg(any())]` twin
   of the mounted declaration does not make the real parent ambiguous
-  (#20074). `super::super::*`
+  (#20074). The same layout
+  declared under more than one crate root (`lib.rs` and `main.rs`) establishes
+  a single parent only when every root's parent scope chain binds the
+  same names; differing scopes anywhere in the chain are ambiguous, and a
+  bare input is not read as the variant through them (#20074). `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
   that itself globs `super::*` is read up the chain (at most four modules).
   When the parent is not established, the earlier reading stands. A known variant name is then not

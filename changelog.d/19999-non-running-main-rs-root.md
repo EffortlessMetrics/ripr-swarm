@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Rust: tests under a `tests/<name>/main.rs` root that libtest does not run — a renamed `[[test]]` table with `harness = false`, `test = false` or unmet `required-features` on the file, `autotests = false` with no running declared target, or a root declaring `#![no_main]` — no longer read `exposed`. Files a running test, library or binary target also loads keep their credit. (#19999)

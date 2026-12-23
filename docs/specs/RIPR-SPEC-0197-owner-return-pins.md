@@ -24,6 +24,8 @@ Linked issues:
 - #6675 (a binary bitwise `|` tail is unconditional; closures and `||` stay refused)
 - #7969 (a pure `&&`/`||` chain pins on a call that evaluates every operand)
 - #6692 (a hand-written `Clone` field pinned by `assert_eq!(recv.clone(), recv)` through derived equality)
+- #19467 (step 1: an inert nested `fn` in the test body does not refuse the
+  binding gate)
 - #6957 (the owner's own enclosing module is not a shadow: nested
   production declarations keep their pin)
 - #6950 (an out-of-line parent module declaring the receiver shadows it:
@@ -536,7 +538,14 @@ wrong credits.
    every later invocation; an exit some path can skip (one branch, a closure or
    nested function) does not count. Helpers are read beside the test, in its
    body, and in an enclosing module imported by `use super::*` or `use
-   super::name`, never from another file. A macro operand calling one refuses its own assertion. An asserted operand that discards the owner's value (`*
+   super::name`, never from another file. A macro operand calling one refuses its own assertion.
+   The same hand-off through a callable argument refuses: a same-file wrapper whose
+   fn-pointer (`fn(..) -> ..`) or generic `Fn`/`FnMut`/`FnOnce` parameter it calls
+   whenever it runs (`fn run(p: fn() -> u32) -> u32 { p() }`), given an exiting helper
+   in that position (`run(halt_u)`, a cast or qualified spelling included), ends the
+   run before any later invocation; a wrapper that never calls that position, calls
+   it on one branch only, or receives a quiet helper keeps the credit, and every
+   same-named definition must agree on the position (#19988). An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
    on the call or a name bound to it) is no boundary observation. A table cell
    reads like a plain literal: a cell both versions return alike (`[(0, 0)]`
@@ -653,7 +662,18 @@ wrong credits.
    be a literal. A blind comparison, a value computed from the pointer, any
    mutation, shadow, capture or forwarding of the pointer, and a deferred
    assertion supply no pointer pin. A `fn(..)` type is not a nested function
-   declaration; actual nested `fn` items retain the existing refusal. Async,
+   declaration; actual nested `fn` items retain the existing refusal, except
+   an inert one (#19467): a plain `fn name() ..` at the start of a statement,
+   with a body and no parameters, qualifier, generics, raw name or attribute
+   other than `#[cfg(..)]`, whose
+   name occurs nowhere else in the test (never called, passed or shadowed),
+   whose text does not mention the name being read, and whose body binds
+   nothing and invokes no macro (no `let`, `const`, `static`, `for`, `match`,
+   `use` or item keyword, no closure bar, no match arrow, no `!`). A test
+   body with an `impl` or `trait` block, or with any non-ASCII character
+   outside comments and literals, keeps the refusal for every nested
+   `fn`, since such functions run without being named. A test with an inert
+   nested `fn` reads as the same test without it. Async,
    associated, iterator and macro-generated owner credit is outside this rule.
    For a masked integer-cast tail, the selected pointer call must itself pass
    one unsigned literal that sets every nonzero mask bit the cast keeps. The
@@ -3341,7 +3361,17 @@ The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
   with `!`, `&&`, `||` and parentheses, and `LIT` is an integer, a float
   `digits.digits`, `true`, `false` or a plain string literal, optionally signed.
   A float needs the `f64` return type, and two float spellings are one value
-  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`);
+  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`). Two
+  float literals count as different values for a pin only when they also
+  differ after rounding to `f32` (#20058): a file can give the spelled `f64`
+  the meaning `f32` (a `type f64 = f32;` alias, a macro-emitted alias, or a
+  `use .. as f64` import, in the owner's file or another file of the crate),
+  and no alias scan closes every such route, so a change such as `1.0` to
+  `1.00000001` that collapses at `f32` width keeps its earlier reading (zero's
+  sign is folded at that width too, so a literal below `f32` range and `0.0`
+  are one value). This
+  same two-width rule applies to the integer-guard reading below, whose
+  float payloads share this pin rule;
 - the sequence of guards ends at the first statement that is not such a guard
   (a `let`, a macro, a loop, a call, an `else`, `.len() == 0`, `a == b`, a call
   inside the condition, a computed return); everything after is the tail, which
@@ -3387,7 +3417,8 @@ empty argument under `&&`, a negated guard that the input does not take, a
 guard changed in the same diff, a second early return the input takes first,
 `let` and macro statements before the guard, other parameter types, variable
 and const arguments, a user trait `is_empty`, a pinned literal neither version
-returns, equal float spellings, a non-exact assertion, an assertion inside a
+returns, equal float spellings, float literals that collapse at `f32` (with and
+without a spelled `type f64 = f32;` alias), a non-exact assertion, an assertion inside a
 branch or loop, `#[should_panic]`, `#[ignore]`, a test-local same-named
 function, two changed lines, a non-literal early return, a nested or `else`
 return, and the real strsim `sorensen_dice` shape). Fixtures
@@ -3545,6 +3576,51 @@ refused by code but have no control row. Controls, with the class each read
 before this reading, are in `crates/ripr/tests/early_return_tolerance_macro.rs`;
 fixture `rust_tolerance_macro_early_return_exposed` is the corpus case, and the
 `math_wide_delta_accepts_both` row pins a delta that accepts both versions.
+
+#### Rebuilt-parameter equality guards on the closed guard route (#19534 residual)
+
+strsim's `sorensen_dice` guards its early return on the equality of its two
+parameters after both are rebuilt by one whitespace-stripping `let`:
+
+```rust
+pub fn sorensen_dice(a: &str, b: &str) -> f64 {
+    let a: String = a.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    if a == b {
+        return 1.0;
+    }
+    // ...
+}
+```
+
+The `&str` reading above admits this one shape as a guard alongside the
+`is_empty()` guards. Before any guard, each parameter may be rebuilt by
+exactly that `let` (the bound name and the receiver the same parameter, at
+most one rebuild per parameter; the closure variable may have any one name,
+used in both places). A guard `if p == q { return LIT; }` with `p` and `q`
+distinct parameters that are both so rebuilt is then read from the pinned
+call's plain string-literal contents: each literal is rebuilt by dropping
+its `char::is_whitespace` characters (the same std predicate the owner
+spells), and the guard holds exactly when the rebuilt values are equal.
+Identical literals therefore always take the guard, and literals that
+differ only in whitespace (including `sorensen_dice("apple event",
+"apple    event")`, pinned at `1.0` by the real test) do too. The exact-pin
+and tolerance-macro decisions above then run unchanged over the two
+versions' returned literals. A call the guard does not take reaches the
+opaque tail and gives no evidence, so a distinct-literal pin never credits
+the changed early return, and a non-literal argument is not read.
+
+Every part fails closed: a statement before the rebuilds, any other `let`,
+a guard over an unrebuilt or self-compared parameter, and any other guard
+shape after the rebuilds keep the owner's earlier reading. The owner gate
+is the `&str` one plus a refusal when the owner's file binds `String` or
+`char` (declared, imported, or, for `char`, declared as a module), which
+could give the rebuild or `char::is_whitespace` another meaning. Recorded
+limit: a macro that expands to a `String`/`char` binding is not scanned
+for, the same residual the sibling guard readings record. Controls, with
+the classes they read before this reading, are in
+`crates/ripr/tests/early_return_param_eq_guard.rs` and the unit rows are in
+`crates/ripr/src/analysis/classify/owner_value/param_eq_tests.rs`.
 
 ### Manifest-rebound standard assertion roots (#10150)
 
@@ -4511,8 +4587,11 @@ assertions. This repair shares the existing callback without that larger migrati
     receiver (`.wrapping_mul(0)` and its siblings, `.pow(0)` and its
     siblings, `.clamp(5, 5)` with one literal spelled twice, `.min(0)` on an
     unsigned cast, `.checked_shl(8)` on a `u8`); a helper whose exit sits inside a
-    tuple, array, struct literal, cast or non-short-circuit operand (not an
-    `[x; n]` repeat or the right side of `&&` / `||`), a helper that ends in
+    tuple, array, struct literal, cast, range or non-short-circuit operand
+    (not an `[x; n]` repeat or the right side of `&&` / `||`), a helper
+    whose exit sits in the part a construct evaluates first (the left side
+    of `&&` / `||`, an `if` / `while` condition, an `if let` value, a
+    `match` scrutinee or a `for` iterable; #19988), a helper that ends in
     `while true { exit }` or in a labeled `loop { exit }` (a `break` out of
     it is read first), `Some(1).map(f)` and `Ok(1).and_then(f)` for an
     exiting `f` (an iterator adaptor is lazy and is not read), an associated
@@ -4522,7 +4601,11 @@ assertions. This repair shares the existing callback without that larger migrati
     imported by
     `use super::h::f` or `use m::f`, a function-pointer alias bound once by
     `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
-    (`let r: Result<(), &str> = Err("x"); r?;`). After a root `panic!`,
+    (`let r: Result<(), &str> = Err("x"); r?;`). An exiting method of a unit
+    struct called by its type name at the test root (`S.finish()`) does not
+    read `exposed` either, while a unit struct's quiet method or another unit
+    struct's method of the same name stays `exposed` (#19988). After a root
+    `panic!`,
     `unreachable!`, an always-failing `?`, a process exit, a root `return` or
     a call of an exiting helper, the return-value family no longer credits a
     boundary literal pinned in an assertion that follows it, as the predicate
@@ -4531,10 +4614,21 @@ assertions. This repair shares the existing callback without that larger migrati
     `unsafe` block whose own statements diverge (`{ std::process::exit(0); }`,
     `{ panic!("x"); }`, nested to any depth) and a root `let` whose
     initializer diverges (`let _x: u32 = std::process::exit(0);`) end the run
-    like a root statement; a block holding only quiet statements does not,
+    like a root statement, and so does a root formatting, `vec!` or `dbg!`
+    macro whose argument calls a process exit on a path that always runs
+    (`println!("{}", ::std::process::exit(0));`,
+    `let _v = vec![1u32, std::process::exit(0)];`; #19988). An assertion
+    macro's message runs only when it fails and is not read this way, nor is
+    a macro argument holding a `?`, `return`, `break`, closure, nested macro
+    or `async` block; a block holding only quiet statements does not,
     and a `let` bound to a `todo!()` or `unimplemented!()` placeholder that a
     later statement reads keeps the unfilled-placeholder reading
     (RIPR-SPEC-0231). Pins inside a plain block before its exit still run. A
+    free helper whose every path exits or calls itself again
+    (`if n == 0 { exit(0) } else { halt(n - 1) }`) ends the run too, while a
+    recursive helper with a path that returns or yields a value, an `impl`
+    function calling a free function of its own name, and a call of a
+    nested item that shadows the helper's name do not (#19988). A
     `?` or `return` inside a macro argument of a helper leaves it, so such a
     helper is no longer read as exiting, unless the outermost macro argument
     holds a closure-like token (`|`, `||`, `move`, `async`, `fn`, `static`)
@@ -4546,7 +4640,9 @@ assertions. This repair shares the existing callback without that larger migrati
     only on a branch, a function-pointer alias of a quiet helper, a labeled
     loop that breaks before its exit, `x && finish()` called with `false`, and
     a lazy iterator adaptor, a nested module's quiet function called next to
-    an exiting sibling, and a renamed module's quiet function (#19988).
+    an exiting sibling, a renamed module's quiet function, an exit right of
+    a `&&` whose left side is false, and an exit in the body of a `for` over
+    an empty slice or of a `while` whose condition is false (#19988).
     Residual limits that remain, each a missed refusal rather than a
     downgrade: the return-value family still credits a boundary literal
     pinned in an assertion that only a branch, a `match` arm, a loop or a
