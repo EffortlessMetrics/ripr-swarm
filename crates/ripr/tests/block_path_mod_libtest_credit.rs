@@ -589,6 +589,87 @@ fn item_level_path_mod_in_an_unindexed_included_fragment_keeps_credit() -> Resul
     ])
 }
 
+const X_RS: &str = "pub fn g(input: u32) -> bool {\n    input >= 10\n}\n";
+const DIFF_X: &str = "diff --git a/src/m/x.rs b/src/m/x.rs\nindex 0000000..1111111 100644\n--- a/src/m/x.rs\n+++ b/src/m/x.rs\n@@ -1,3 +1,3 @@\n pub fn g(input: u32) -> bool {\n-    input > 10\n+    input >= 10\n }\n";
+const STRONG_VIA_GATE: &str = "#[test]\nfn strong() {\n    assert_eq!(pkg::m::gate(10), true);\n    assert_eq!(pkg::m::gate(9), false);\n}\n";
+
+fn changed_g_finding(repo: &TempRepo) -> Result<ripr::Finding, String> {
+    std::fs::write(repo.root.join("diff.patch"), DIFF_X)
+        .map_err(|error| format!("diff: {error}"))?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })
+    .map_err(|error| format!("check: {error}"))?;
+    output
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.expression.contains("input >= 10"))
+        .ok_or_else(|| "no finding for `input >= 10`".to_string())
+}
+
+/// #20044 row 3: a production file loaded only by a block inside an inline
+/// module of an unindexed `src/` fragment is compiled, and the test that
+/// discriminates it through the fragment's `gate` reaches it the same way
+/// it does when the block is written directly in `src/lib.rs`
+/// (`weakly_exposed`). `cargo test` runs `strong` and it passes.
+#[test]
+fn production_file_loaded_by_a_nested_block_in_an_unindexed_fragment_is_reached()
+-> Result<(), String> {
+    let repo = repo(&[
+        ("src/lib.rs", "include!(\"frag.inc\");\n"),
+        (
+            "src/frag.inc",
+            "pub mod m {\n    pub fn gate(input: u32) -> bool {\n        #[path = \"x.rs\"]\n        mod y;\n        y::g(input)\n    }\n}\n",
+        ),
+        ("src/m/x.rs", X_RS),
+        ("tests/t.rs", STRONG_VIA_GATE),
+    ])?;
+    let finding = changed_g_finding(&repo)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+/// #20044 row 3 control: the same production layout with the block written
+/// directly in `src/lib.rs` reads the same.
+#[test]
+fn production_file_loaded_by_a_nested_block_in_lib_rs_is_reached() -> Result<(), String> {
+    let repo = repo(&[
+        (
+            "src/lib.rs",
+            "pub mod m {\n    pub fn gate(input: u32) -> bool {\n        #[path = \"x.rs\"]\n        mod y;\n        y::g(input)\n    }\n}\n",
+        ),
+        ("src/m/x.rs", X_RS),
+        ("tests/t.rs", STRONG_VIA_GATE),
+    ])?;
+    let finding = changed_g_finding(&repo)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+/// #20044 row 3 negative: the fragment loads the file but never calls the
+/// changed function, so no test path to it is invented.
+#[test]
+fn production_file_a_fragment_loads_but_never_calls_stays_without_a_path() -> Result<(), String> {
+    let repo = repo(&[
+        ("src/lib.rs", "include!(\"frag.inc\");\n"),
+        (
+            "src/frag.inc",
+            "pub mod m {\n    pub fn gate(input: u32) -> bool {\n        #[path = \"x.rs\"]\n        mod y;\n        input >= 10\n    }\n}\n",
+        ),
+        ("src/m/x.rs", X_RS),
+        ("tests/t.rs", STRONG_VIA_GATE),
+    ])?;
+    let finding = changed_g_finding(&repo)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
 /// #20044: an explicit `[[test]]` named `b` with another path shadows
 /// `tests/b.rs`, so nothing builds the block inside the inline module of its
 /// unindexed fragment. A mention of the name elsewhere (`mod x {}`, or the

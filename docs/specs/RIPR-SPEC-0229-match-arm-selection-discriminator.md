@@ -98,11 +98,12 @@ For a tuple scrutinee the call's input is the tuple of the arguments at
 those parameter positions, and a tuple alternative is judged component by
 component: it matches when every component provably matches, does not match
 when some component provably does not, and is otherwise unknown. An arity
-difference, or a component that cannot be read, stays unknown. A
-component has no scrutinee type, so an input component reads only as a
+difference, or a component that cannot be read, stays unknown. Without
+component-type evidence, an input component reads only as a
 literal or as the prelude's `Some`, `None`, `Ok` or `Err`; another bare
 name (`Zero`, `Make(1)`) may be a test-side constant or function and
-cannot be read. A tuple that
+cannot be read. The typed-component reading below (#19663) adds the
+component parameter's declared type when it is known. A tuple that
 repeats a parameter, names `self`, a field, a call or one element is not
 read as a tuple scrutinee, and its arms stay unknown.
 A tuple scrutinee's calls are read only in a test file whose bare
@@ -587,8 +588,16 @@ implies but does not spell out:
   inline module's own items are read, not the declaring file's root. A
   declaration inside an inline module records no provenance edge; then the
   parent is established only when exactly one indexed inline declaration's
-  default (or `#[path]`) file layout names the test file. The same layout
-  declared under more than one crate root (`lib.rs` and `main.rs`) establishes
+  default (or `#[path]`) file layout names the test file. That layout reads
+  the `#[path]` literal and the module name from the parsed declaration
+  (#20074): a doc comment mentioning `#[path = ".."]` is not a path
+  attribute, `#[path = "tz.rs"] mod tests;` names `tz.rs` under the name
+  `tests` (not the file stem), and `mod r#tests;` binds `tests`. A
+  declaration whose name matches the file is preferred; a declaration
+  of another name is read only when no own-name declaration names the
+  file, and its `#[path]` is not resolved against the declaring file's
+  parent. Raw-string `#[path]` literals (`r".."`, `r#".."#`) read their
+  inner text. The same layout declared under more than one crate root (`lib.rs` and `main.rs`) establishes
   a single parent only when every root's parent scope chain binds the
   same names; differing scopes anywhere in the chain are ambiguous, and a
   bare input is not read as the variant through them (#20074). `super::super::*`
@@ -952,11 +961,12 @@ pub fn g(k: Kind) -> u32 { match &k { Kind::Beta => 7, .. } }    // `&p`, p: T
   (`match (*k, n)`, `match (&k, n)`): that component reads under the same
   closed forms above (a shared-reference parameter and an argument that is
   exactly `&<expr>` for a deref; a by-value parameter whose arms do not see
-  through the borrow for a borrow), and its input is judged like any other
-  tuple component - without a scrutinee type, so only literal and prelude
-  variant components select, exactly as a plain tuple component does. A
-  second reference component, a projection behind one, or a name another
-  component uses leaves the scrutinee unread.
+  through the borrow for a borrow), and its input is judged without a
+  scrutinee type, so only literal and prelude variant components select
+  (unlike a plain component, which the typed-component reading below
+  judges against its declared type). A second reference component, a
+  projection behind one, or a name another component uses leaves the
+  scrutinee unread.
 
 A test that fed `f(&Beta)` with `const Beta: Kind = Kind::Alpha;` therefore
 no longer reads `exposed` for a changed `Kind::Beta` arm, and a wildcard arm
@@ -964,6 +974,29 @@ is credited when an input provably reaches it. A discriminating call whose
 argument is not exactly `&<expr>` (`f(&mut Kind::Beta)`, `f(&&Kind::Beta)`) or
 whose input is not readable under the plain rules (`Kind::Beta.clone()`) now
 reads `weakly_exposed`, the same as for a plain parameter.
+
+## Tuple scrutinee component types (#19663)
+
+For a plain tuple scrutinee (`match (k, n)`), each component parameter's
+declared type is recorded, and its enum variants are resolved from the
+owner's file (or the one workspace file its import names) exactly as for
+a plain scrutinee. An input component then also reads as a variant when
+it is qualified by that component's type (`Kind::Beta`, or
+`demo::Kind::Beta` from a workspace root) and names one of its variants,
+or when it is a bare name that is a variant of that type, subject to the
+same constant and import-ambiguity checks as a plain input (#19656): a
+test-side `const Beta: Kind = Kind::Alpha;` is that constant, not the
+variant, so `f(Beta, 0)` asserting the `Kind::Alpha` arm's value does
+not credit a changed `(Kind::Beta, _)` arm. A discriminating call
+(`f(Kind::Beta, 0)`, `f(Beta, 0)` under `use demo::Kind::*;`) keeps
+`exposed`. A component whose parameter type is written qualified
+(`remote::Kind`) records no type, as a plain scrutinee of that type
+does, and a test file that may bind the component type's name itself
+(its own `struct Kind` with an associated constant, or a glob import)
+leaves a qualified or uncased input at that position unreadable, the
+same rebinding distrust as for a plain input (#7620). Projected components (`a.1`), deref/borrow components
+(`*k`, `&k`) and components whose type or variants are unknown keep
+the untyped reading above.
 
 ## Direct record field inputs (#5500 / #5502)
 
