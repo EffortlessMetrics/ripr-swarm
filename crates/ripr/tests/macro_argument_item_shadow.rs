@@ -1,0 +1,141 @@
+//! An item declared inside a macro argument can give the owner's name another
+//! meaning for the calls beside it (#20180; RIPR-SPEC-0175). A macro argument
+//! is a token tree, so `assert_eq!({ fn owner(..) -> i32 { 777 } owner(100, 100)
+//! }, 777)` holds no `fn` node: the shadow facts read the tokens instead.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const MANIFEST: &str =
+    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+
+/// The class of the one changed-line finding of `family` when the workspace
+/// holds `library`, the integration test file `test` and the change `diff`.
+fn class_of(
+    library: &str,
+    diff: &str,
+    test: &str,
+    family: ProbeFamily,
+) -> Result<ExposureClass, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ripr-macro-argument-item-shadow-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
+    for (relative, text) in [
+        ("Cargo.toml", MANIFEST),
+        ("src/lib.rs", library),
+        ("tests/probe.rs", test),
+        ("diff.patch", diff),
+    ] {
+        let path = scratch.0.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(&path, text).map_err(|error| error.to_string())?;
+    }
+    let output = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(scratch.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let mut findings = output
+        .findings
+        .into_iter()
+        .filter(|finding| finding.probe.family == family);
+    let (Some(finding), None) = (findings.next(), findings.next()) else {
+        return Err(format!("expected one {family:?} finding for:\n{test}"));
+    };
+    Ok(finding.class)
+}
+
+const LIBRARY: &str = "pub fn owner(a: i32, t: i32) -> i32 {\n    if a >= t {\n        a - 10\n    } else {\n        a\n    }\n}\n\npub mod rival {\n    pub fn other(_a: i32, _t: i32) -> i32 {\n        777\n    }\n}\n";
+
+const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn owner(a: i32, t: i32) -> i32 {\n-    if a > t {\n+    if a >= t {\n         a - 10\n";
+
+fn class_with(imports: &str, body: &str) -> Result<ExposureClass, String> {
+    let test = format!("{imports}\n#[test]\nfn t() {{\n{body}}}\n");
+    class_of(LIBRARY, DIFF, &test, ProbeFamily::Predicate)
+}
+
+/// The call runs the block's own item, so the test passes on both versions.
+#[test]
+fn an_item_named_like_the_owner_inside_a_macro_argument_is_not_the_owner() -> Result<(), String> {
+    for (imports, body) in [
+        (
+            "use demo::owner;\n",
+            "    assert_eq!({ fn owner(_: i32, _: i32) -> i32 { 777 } owner(100, 100) }, 777);\n",
+        ),
+        (
+            "",
+            "    assert_eq!({ fn owner(_: i32, _: i32) -> i32 { 777 } owner(100, 100) }, 777);\n",
+        ),
+        (
+            "",
+            "    assert_eq!({ use demo::rival::other as owner; owner(100, 100) }, 777);\n",
+        ),
+        (
+            "use demo::owner;\n",
+            "    assert!({ fn owner(_: i32, _: i32) -> i32 { 777 } owner(100, 100) } == 777);\n",
+        ),
+        // The declaration and the call on separate lines of the argument.
+        (
+            "use demo::owner;\n",
+            "    assert_eq!(\n        {\n            fn owner(_: i32, _: i32) -> i32 {\n                777\n            }\n            owner(100, 100)\n        },\n        777\n    );\n",
+        ),
+    ] {
+        assert_ne!(
+            class_with(imports, body)?,
+            ExposureClass::Exposed,
+            "the block's own item runs, not the owner:\n{imports}{body}"
+        );
+    }
+    Ok(())
+}
+
+/// The owner still runs: nothing in the argument takes its name.
+#[test]
+fn an_unrelated_item_inside_a_macro_argument_keeps_the_owner_call() -> Result<(), String> {
+    for (imports, body) in [
+        (
+            "use demo::owner;\n",
+            "    assert_eq!(owner(100, 100), 90);\n",
+        ),
+        (
+            "use demo::owner;\n",
+            "    assert_eq!({ fn helper(x: i32) -> i32 { x } helper(owner(100, 100)) }, 90);\n",
+        ),
+        // The real owner imported inside the argument, under its own name.
+        (
+            "",
+            "    assert_eq!({ use demo::owner; owner(100, 100) }, 90);\n",
+        ),
+        // Another item renamed to another name.
+        (
+            "use demo::owner;\n",
+            "    assert_eq!({ use demo::rival::other as rival; rival(1, 1) - 777 + owner(100, 100) }, 90);\n",
+        ),
+    ] {
+        assert_eq!(
+            class_with(imports, body)?,
+            ExposureClass::Exposed,
+            "the assertion reads the changed owner:\n{imports}{body}"
+        );
+    }
+    Ok(())
+}

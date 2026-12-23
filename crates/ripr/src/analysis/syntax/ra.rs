@@ -1572,6 +1572,51 @@ fn collect_body_shadow_facts(
             nested_fn_names.push(name.text().to_string());
         }
     }
+    // #20180: a macro argument is an opaque token tree, so an item written
+    // inside it (`assert_eq!({ fn owner() -> i32 { 777 } owner() }, 777)`) is
+    // no `Fn` or `Use` node. Read the tokens: `fn <name>` declares a local
+    // function, and `use <path> as <name>;` binds the name to another item.
+    // Either one names something other than a same-named outer function for
+    // the calls beside it. Over-reading only withholds credit (fail closed).
+    let in_token_tree = |token: &ra_ap_syntax::SyntaxToken| {
+        token
+            .parent_ancestors()
+            .any(|node| node.kind() == ra_ap_syntax::SyntaxKind::TOKEN_TREE)
+    };
+    let next_word = |token: &ra_ap_syntax::SyntaxToken| {
+        let mut next = token.next_token();
+        while let Some(current) = next {
+            if !current.kind().is_trivia() {
+                return (current.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                    .then(|| current.text().trim_start_matches("r#").to_string());
+            }
+            next = current.next_token();
+        }
+        None
+    };
+    for token in function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(in_token_tree)
+    {
+        match token.kind() {
+            ra_ap_syntax::SyntaxKind::FN_KW => nested_fn_names.extend(next_word(&token)),
+            ra_ap_syntax::SyntaxKind::USE_KW => {
+                let mut next = token.next_token();
+                while let Some(current) = next {
+                    if current.kind() == ra_ap_syntax::SyntaxKind::SEMICOLON {
+                        break;
+                    }
+                    if current.kind() == ra_ap_syntax::SyntaxKind::AS_KW {
+                        nested_fn_names.extend(next_word(&current));
+                    }
+                    next = current.next_token();
+                }
+            }
+            _ => {}
+        }
+    }
     nested_fn_names.sort();
     nested_fn_names.dedup();
 
