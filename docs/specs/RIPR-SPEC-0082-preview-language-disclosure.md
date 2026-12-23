@@ -382,7 +382,7 @@ line as printed, runs `ripr config validate`, and reruns the check),
    probes (#2304) → a one-line stderr disclosure names the changed-file count
    and observed extensions and states that nothing was analyzed, so it says
    nothing about whether changed behavior is tested (the same line serves JSON
-   and explicit-scope runs, which get no headline). It is not a Finding, not an
+   and explicit-scope runs, which get no headline). It is not a Finding, not a
    `preview_languages` block, changes no JSON schema or golden, and the exit
    code stays 0. Any source-routed file, or an empty diff, suppresses it.
 
