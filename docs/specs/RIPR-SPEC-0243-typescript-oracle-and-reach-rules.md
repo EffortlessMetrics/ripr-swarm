@@ -2686,12 +2686,20 @@ vitest run that passes on the old source, the new source and a mutant of the cha
 - no owner element joins text from several pieces: Testing Library matches an element's own text
   nodes joined, so `<span>9{"+"}</span>` renders `9+` unspelled; a text run or `{...}` container
   counts only as the sole child of its element. The changed line is the owner's only `return`, a
-  `ByRole` name never comes from `aria-labelledby`, and the assertion's line starts with `expect(`
-  at the top level of the test callback (no block, braceless control keyword, `&&`/`?`, or earlier
-  top-level `return`/`throw`). A bare query destructured from `render(...)` is only ever called,
-  and a template substitution naming `screen` or `render`, or holding a `/` (a comment or regex
-  can hide a brace), withholds, as does a `/` before the assertion outside a one-line `render(<jsx>);` (or a JSX-only line after `render(`)
-  (CodeRabbit on #18729).
+  `ByRole` name never comes from `aria-labelledby`.
+- nothing in the test can rewrite the rendered page before the query (comment 8008253719 of
+  #18729; `document.querySelector("span")!.textContent = "9" + "+"` passes on both sides of the
+  edit). The assertion is a top-level `expect(` statement of an inline test callback, and every
+  statement up to it is a `render(`/`rerender(` call, a read (`expect` and its matchers, `screen`
+  or destructured queries, `querySelector`, `getAttribute`, member reads, literals and locals so
+  built) or a declaration of a read, a render result or an uncalled function. An assignment, an
+  unknown call, a function argument or any control flow withholds. So does the file when it names
+  `document` outside an `expect(` line, runs an unknown call or statement at module, `describe` or
+  hook scope (hooks may only call `vi.`/`jest.`/`cleanup` or assign a mock or literal to a
+  variable), or mocks `react`, `react-dom` or a subpath.
+
+Limits: RIPR does not read the runner's setup files (`setupFiles`, `setupFilesAfterEnv`) or what an
+imported module does on load. One that writes the page or replaces `render` is not seen.
 
 A regex or function matcher, `{ exact: false }`, `queryBy*` (whose meaning depends on a negation the
 assertion record does not carry), `getAllBy*`, and a literal another arm renders keep their reading.

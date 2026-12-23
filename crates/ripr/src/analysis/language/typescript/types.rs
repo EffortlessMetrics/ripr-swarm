@@ -366,7 +366,8 @@ pub(crate) struct TypeScriptTest {
     /// screen that no test body shows, so Testing Library screen-query pins
     /// (#17571) are not credited in that file. `true` also when a test body
     /// cannot be located in the file source, or when code outside the
-    /// imports rebinds `screen` or `render`. Populated once per file by
+    /// imports rebinds `screen` or `render`, names `document`, or runs an
+    /// unknown call in a hook or at suite scope. Populated once per file by
     /// `extract_tests`.
     #[serde(default)]
     pub(crate) screen_query_unsafe_in_file: bool,

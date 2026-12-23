@@ -2,6 +2,12 @@
 
 use super::*;
 
+fn names_rebound(source: &str) -> bool {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::tsx()).parse();
+    testing_library_names_rebound(&parsed.program, source)
+}
+
 #[test]
 fn screen_query_reads_literal_text_queries_only() {
     let query = parse_screen_query("screen.getByText(\"9+\")");
@@ -405,33 +411,17 @@ fn arm_selection_evaluates_literal_props() {
     use arm::{JsValue, Props, literal_arm_selected};
     let props = |n: f64| Props::from([("n".to_string(), JsValue::Num(n))]);
     let owner = "function Badge({ n }: { n: number }) {\n  return x;\n}";
+    let selected =
+        |old: &str, new: &str, props: &[Props]| literal_arm_selected(old, new, "9+", props, owner);
     let old = "  return <span>{n > 99 ? \"lots\" : n > 9 ? \"9+\" : \"few\"}</span>;";
     let new = "  return <span>{n > 99 ? \"lots\" : n > 9 ? \"10+\" : \"few\"}</span>;";
-    assert!(literal_arm_selected(old, new, "9+", &[props(10.0)], owner));
-    assert!(!literal_arm_selected(old, new, "9+", &[props(3.0)], owner));
-    assert!(!literal_arm_selected(
-        old,
-        new,
-        "9+",
-        &[props(100.0)],
-        owner
-    ));
+    assert!(selected(old, new, &[props(10.0)]));
+    assert!(!selected(old, new, &[props(3.0)]));
+    assert!(!selected(old, new, &[props(100.0)]));
     // Every rendered owner must select the arm.
-    assert!(!literal_arm_selected(
-        old,
-        new,
-        "9+",
-        &[props(10.0), props(3.0)],
-        owner
-    ));
+    assert!(!selected(old, new, &[props(10.0), props(3.0)]));
     // A missing prop, a default value or a reassignment leaves it undecided.
-    assert!(!literal_arm_selected(
-        old,
-        new,
-        "9+",
-        &[Props::new()],
-        owner
-    ));
+    assert!(!selected(old, new, &[Props::new()]));
     let defaulted = "function Badge({ n = 10 }: { n?: number }) {\n  return x;\n}";
     assert!(!literal_arm_selected(
         old,
@@ -451,49 +441,24 @@ fn arm_selection_evaluates_literal_props() {
     // An opaque arm the props select on the other side may render the text.
     let opaque_old = "  return <span>{n > 9 ? \"9+\" : String(n)}</span>;";
     let opaque_new = "  return <span>{n > 9 ? \"10+\" : String(n)}</span>;";
-    assert!(literal_arm_selected(
-        opaque_old,
-        opaque_new,
-        "9+",
-        &[props(10.0)],
-        owner
-    ));
-    assert!(!literal_arm_selected(
-        opaque_old,
-        opaque_new,
-        "9+",
-        &[props(9.0)],
-        owner
-    ));
+    assert!(selected(opaque_old, opaque_new, &[props(10.0)]));
+    assert!(!selected(opaque_old, opaque_new, &[props(9.0)]));
     // `&&` renders nothing when false; a numeric zero would render "0".
     let and_old = "  return <span>{n > 9 && \"9+\"}</span>;";
     let and_new = "  return <span>{n > 9 && \"10+\"}</span>;";
-    assert!(literal_arm_selected(
-        and_old,
-        and_new,
-        "9+",
-        &[props(10.0)],
-        owner
-    ));
-    assert!(!literal_arm_selected(
+    assert!(selected(and_old, and_new, &[props(10.0)]));
+    assert!(!selected(
         "  return <span>{n && \"9+\"}</span>;",
         "  return <span>{n && \"10+\"}</span>;",
-        "9+",
-        &[props(0.0)],
-        owner
+        &[props(0.0)]
     ));
     // A line inside a multi-line expression shows no condition to decide.
-    assert!(!literal_arm_selected(
-        "    ? \"9+\"",
-        "    ? \"10+\"",
-        "9+",
-        &[props(10.0)],
-        owner
-    ));
+    assert!(!selected("    ? \"9+\"", "    ? \"10+\"", &[props(10.0)]));
     // Plain JSX text needs no condition.
+    let (save, submit) = ("  return <b>Save</b>;", "  return <b>Submit</b>;");
     assert!(literal_arm_selected(
-        "  return <button>Save</button>;",
-        "  return <button>Submit</button>;",
+        save,
+        submit,
         "Save",
         &[Props::new()],
         owner
@@ -619,28 +584,23 @@ fn the_scanner_skips_attribute_expressions_and_screen_reads_members() {
         texts("  return <span>{n > 9 ? \"9+\" : \"few\"}</span>;"),
         Some(vec!["9+".to_string(), "few".to_string()])
     );
-    assert_eq!(
-        blank_line_strings("test(\"shows on screen\", () => { const s = 'x'"),
-        "test(\"               \", () => { const s = ' '"
-    );
-    assert!(!testing_library_names_rebound(
+    assert!(!names_rebound(
         "import {\n  render,\n  screen,\n} from \"@testing-library/react\";\ntest(\"shows on screen\", () => {\n  render(<Badge />);\n  screen.getByText(\"x\");\n});\n"
     ));
     // Comments never bind: a reviewer note on #18729 found `// render the
     // badge` withholding credit for the whole file.
-    assert!(!testing_library_names_rebound(
+    assert!(!names_rebound(
         "// render the badge and check it shows on screen\n/* screen\n   render */\ntest(\"x\", () => {\n  render(<Badge />); // then render again\n  screen.getByText(\"x\");\n});\n"
     ));
-    assert_eq!(strip_block_comments("a /* b */ c /* d"), "a   c /* d");
     // CodeRabbit on #18729 (c5c02a4a): code after an import on the same line
     // is still scanned, and an unrecognised import form stops the skipping.
-    assert!(testing_library_names_rebound(
+    assert!(names_rebound(
         "import { render, screen } from \"@testing-library/react\"; describe(\"b\", () => { const screen = {};\n});\n"
     ));
-    assert!(testing_library_names_rebound(
+    assert!(names_rebound(
         "import x = require(\"y\");\nconst screen = {};\n"
     ));
-    assert!(testing_library_names_rebound(
+    assert!(names_rebound(
         "import \"./setup\"; const render = () => null;\n"
     ));
     // Sibling rebinding shapes, each outside the test body.
@@ -661,21 +621,19 @@ fn the_scanner_skips_attribute_expressions_and_screen_reads_members() {
         "jest.mock('@testing-library/react');",
     ] {
         assert!(
-            testing_library_names_rebound(&format!(
+            names_rebound(&format!(
                 "import {{ render, screen }} from \"@testing-library/react\";\n{rebinding}\n"
             )),
             "{rebinding}"
         );
     }
-    assert!(!testing_library_names_rebound(
+    assert!(!names_rebound(
         "import { render, screen } from \"@testing-library/react\";\nexpect(screen.getByText(\"x\") == null).toBe(false);\nconst f = () => screen.getByText(\"x\");\n"
     ));
-    assert_eq!(import_end("} from \"x\"; rest"), Some(11));
-    assert_eq!(import_end("  render,"), None);
-    assert!(testing_library_names_rebound(
+    assert!(names_rebound(
         "describe(\"badge\", () => {\n  const screen = { getByText: () => document.body };\n});\n"
     ));
-    assert!(testing_library_names_rebound(
+    assert!(names_rebound(
         "vi.mock(\"@testing-library/react\", () => ({ screen: {} }));\n"
     ));
     let screen = |body: &str| rebound_in_body(body, "screen", '.');
@@ -816,13 +774,11 @@ fn an_assertion_the_test_can_skip_does_not_read_exposed() -> Result<(), String> 
             "{body}: {finding:?}"
         );
     }
-    // The same assertion at the top level, after an unrelated `if` block
-    // and a returning arrow, still reads exposed.
+    // The same assertion at the top level, after a returning arrow
+    // that nothing calls, still reads exposed.
     for body in [
         format!("  render(<Badge n={{10}} />);\n  {query}"),
-        format!(
-            "  if (flag) {{\n    log(\"x\");\n  }}\n  const f = () => {{ return 1; }};\n  render(<Badge n={{10}} />);\n  {query}"
-        ),
+        format!("  const f = () => {{ return 1; }};\n  render(<Badge n={{10}} />);\n  {query}"),
     ] {
         let finding = badge_finding_for(BUMPED, BUMPED_OLD, "\"10+\"", &rtl_test(&body))?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
@@ -911,22 +867,26 @@ fn a_reassigned_destructured_query_does_not_read_exposed() -> Result<(), String>
 /// elements.
 #[test]
 fn joined_text_or_a_labelledby_name_does_not_read_exposed() -> Result<(), String> {
-    assert!(owner_text_is_fragmented(
-        "  return <><span>9+{\" items\"}</span><span>9{\"+\"}</span></>;"
-    ));
-    assert!(owner_text_is_fragmented("  return <p>9<b>x</b>+</p>;"));
-    assert!(owner_text_is_fragmented("  return <span>{a} {b}</span>;"));
-    assert!(owner_text_is_fragmented(
-        "  return <p><b>Name:</b> {name}</p>;"
-    ));
-    assert!(owner_text_is_fragmented(
-        "  return <p><b>x</b>{n > 9 ? \"9\" : \"8\"}{\"+\"}</p>;"
-    ));
-    assert!(owner_text_is_fragmented("  return <p><b>x</b>9<i />+</p>;"));
-    assert!(!owner_text_is_fragmented(BUMPED));
-    assert!(!owner_text_is_fragmented(
-        "function B({ n }) {\n  if (!n) return <i />;\n  return (\n    <div className=\"x\">\n      <b>Sold out</b>\n      <em>{n > 9 ? \"many\" : \"few\"}</em>\n    </div>\n  );\n}"
-    ));
+    for (returned, joined) in [
+        (
+            "<><span>9+{\" items\"}</span><span>9{\"+\"}</span></>",
+            true,
+        ),
+        ("<p>9<b>x</b>+</p>", true),
+        ("<span>{a} {b}</span>", true),
+        ("<p><b>Name:</b> {name}</p>", true),
+        ("<p><b>x</b>{n > 9 ? \"9\" : \"8\"}{\"+\"}</p>", true),
+        ("<p><b>x</b>9<i />+</p>", true),
+        ("<span>{n > 9 ? \"10+\" : String(n)}</span>", false),
+        (
+            "<div className=\"x\">\n<b>Sold out</b>\n<em>{n > 9 ? \"many\" : \"few\"}</em>\n</div>",
+            false,
+        ),
+    ] {
+        let owner = format!("function B({{ n }}) {{ return {returned}; }}");
+        assert_eq!(owner_text_is_fragmented(&owner), joined, "{returned}");
+    }
+    assert!(owner_text_is_fragmented("function B( {"));
     let query = "  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     let badge = "export function Badge({ n }: { n: number }) {\n  return <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>;\n}\n";
     let finding = badge_finding_for(
@@ -953,17 +913,16 @@ fn joined_text_or_a_labelledby_name_does_not_read_exposed() -> Result<(), String
 /// so one that writes `screen` cannot hide behind the string blanking.
 #[test]
 fn a_template_substitution_that_names_screen_does_not_read_exposed() -> Result<(), String> {
-    assert!(substitution_names_testing_library(
-        "const s = `${(screen as any).getByText = () => document.body}`;"
-    ));
-    assert!(substitution_names_testing_library("`${render(<B />)}`"));
-    assert!(substitution_names_testing_library(
-        "`${/* } */ (screen as any).getByText = () => document.body}`"
-    ));
-    assert!(!substitution_names_testing_library(
-        "test(`badge ${n}`, () => {});"
-    ));
-    assert!(!substitution_names_testing_library("`${screenshot}`"));
+    for (source, rebound) in [
+        ("const s = `${(screen as any).getByText = () => 1}`;", true),
+        (
+            "const s = `${/* } */ (screen as any).getByText = () => 1}`;",
+            true,
+        ),
+        ("const s = `render the ${screenshot} screen`;", false),
+    ] {
+        assert_eq!(names_rebound(source), rebound, "{source}");
+    }
     let source = rtl_test(
         "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();",
     )
@@ -1016,5 +975,85 @@ fn another_return_in_the_owner_does_not_read_exposed() -> Result<(), String> {
         ),
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+/// Review comment 8008253719 of #18729: a test that rewrites the page itself
+/// passes on both sides of the edit (real Vitest), so it pins nothing.
+#[test]
+fn a_test_that_can_write_the_page_does_not_read_exposed() -> Result<(), String> {
+    let query = "  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
+    let badge = "  render(<Badge n={10} />);";
+    for write in [
+        "document.querySelector('span')!.textContent = ['9', '+'].join('');",
+        "document.body.innerHTML = `<i>9${'+'}</i>`;",
+        "document.querySelector('span')!.replaceChildren('9' + '+');",
+        "screen.getByText(/9/).textContent = '9' + '+';",
+        "screen.getByText(/9/).replaceChildren('9' + '+');",
+        "patch();",
+        "void Promise.resolve().then(patch);",
+        "const done = patch();",
+        "const { a = patch() } = { a: undefined };",
+        "if (flag) { patch(); }",
+        "expect(patch()).toBe(1);",
+        "expect(patch).not.toThrow();",
+        "expect(() => patch()).not.toThrow();",
+    ] {
+        let body = format!("{badge}\n  {write}\n{query}");
+        let finding = badge_finding_for(BUMPED, BUMPED_OLD, "\"10+\"", &rtl_test(&body))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{write}");
+    }
+    let container = "  const { container, getByText } = render(<Badge n={10} />);";
+    let bare = "  expect(getByText(\"9+\")).toBeInTheDocument();";
+    let write = "  container.firstElementChild!.textContent = '9' + '+';\n";
+    // Statements that only read keep the credit; the same body with the
+    // write loses it.
+    let reads = "  const label = \"x\";\n  const node = container.querySelector(\"span\");\n  expect.assertions(3);\n  expect(node).not.toBeNull();\n  expect(container.children).toHaveLength(1);\n";
+    for (extra, class) in [
+        ("", ExposureClass::Exposed),
+        (write, ExposureClass::WeaklyExposed),
+    ] {
+        let body = format!("{container}\n{reads}{extra}{bare}");
+        let finding = badge_finding_for(BUMPED, BUMPED_OLD, "\"10+\"", &rtl_test(&body))?;
+        assert_eq!(finding.class, class, "{body}");
+    }
+    // Code outside the test body, and a replaced React runtime.
+    for (outside, class) in [
+        (
+            "beforeEach(() => { patch(); });",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("beforeEach(patch);", ExposureClass::WeaklyExposed),
+        (
+            "describe(\"x\", () => { patch(); });",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("patch();", ExposureClass::WeaklyExposed),
+        (
+            "test(\"earlier\", () => { document.body.append('9' + '+'); });",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "vi.mock('react/jsx-dev-runtime', () => ({}));",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "vi.mock<typeof import('react')>('react', () => ({}));",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "vi.mock(import(\"react-dom\"), () => ({}));",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "let onClick;\nbeforeEach(() => { onClick = vi.fn(); vi.clearAllMocks(); });\nafterEach(cleanup);\nvi.mock('./api', () => ({}));\nvi.mock('react-router', () => ({}));",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let source = rtl_test(&format!("{badge}\n{query}"))
+            .replace("\ntest(\"badge\"", &format!("\n{outside}\ntest(\"badge\""));
+        let finding = badge_finding_for(BUMPED, BUMPED_OLD, "\"10+\"", &source)?;
+        assert_eq!(finding.class, class, "{outside}");
+    }
     Ok(())
 }

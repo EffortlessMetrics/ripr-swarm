@@ -5,5 +5,6 @@
   changed text the edit adds or removes. It stays `weakly_exposed` whenever
   anything else could render or name that text (another branch, component,
   render helper, attribute, label or `return`), the props do not decide the
-  changed branch, or the assertion might not run. A weak finding on returned
-  JSX now suggests a text query instead of `toBe` on the element (#17571).
+  changed branch, the test itself might rewrite the page, or the assertion
+  might not run. A weak finding on returned JSX now suggests a text query
+  instead of `toBe` on the element (#17571).

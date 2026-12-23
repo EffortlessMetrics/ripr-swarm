@@ -508,7 +508,8 @@ fn extract_tests_expanding_suite_factories(
         // scope) can put text on screen that no test body shows, and an
         // enclosing scope can rebind `screen` or `render`.
         if super::rtl_screen_query::renders_outside_test_bodies(source, &tests)
-            || super::rtl_screen_query::testing_library_names_rebound(source)
+            || super::rtl_screen_query::testing_library_names_rebound(&ret.program, source)
+            || super::rtl_screen_query::unknown_code_outside_tests(&ret.program.body)
         {
             for test in &mut tests {
                 test.screen_query_unsafe_in_file = true;

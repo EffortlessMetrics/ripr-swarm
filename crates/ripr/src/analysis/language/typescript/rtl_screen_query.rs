@@ -40,6 +40,8 @@
 //!   text or expression children; any other render-like call in the body
 //!   (`renderWithProviders(`, a `wrapper` option) and any render outside the
 //!   file's test bodies (a setup hook, a helper) withholds the credit;
+//! - nothing in the test can rewrite the page: every statement up to the
+//!   assertion only renders, reads or declares (`rtl_screen_query_page.rs`);
 //! - every rendered owner element's literal props decide the conditional
 //!   on the changed line: the literal's arm is selected on the side that
 //!   renders it, and a plain literal is selected on the other side (see
@@ -58,6 +60,8 @@
 //! existing reading.
 
 use super::*;
+use oxc_ast::ast::{JSXChild, Program};
+use oxc_ast_visit::Visit;
 
 /// Single-element queries that throw (`getBy*`) or reject (`findBy*`) when no
 /// element, or more than one, matches.
@@ -162,12 +166,8 @@ pub(crate) fn ts_rtl_screen_query_facts(
                 // (comments and strings aside) already set
                 // `screen_query_unsafe_in_file`.
                 QueryReceiver::Screen => screen_imported,
-                // A `let` destructure can be reassigned before the
-                // assertion (`getByText = () => document.body`).
-                QueryReceiver::Bare => {
-                    destructured_from_render(&test.body_text, query.name)
-                        && bare_query_bound_once(&test.body_text, query.name)
-                }
+                // `only_renders_before` refuses a reassigned query.
+                QueryReceiver::Bare => destructured_from_render(&test.body_text, query.name),
             };
             if !receiver_ok {
                 continue;
@@ -181,8 +181,9 @@ pub(crate) fn ts_rtl_screen_query_facts(
                 continue;
             }
             // An assertion the test can skip (`if (flag) { expect(..) }`)
-            // observes nothing on the run that skips it.
-            if !assertion_runs_unconditionally(test, assertion.line) {
+            // observes nothing on the run that skips it, and a test that
+            // writes the page itself can supply the text.
+            if !page::only_renders_before(test, assertion.line) {
                 continue;
             }
             let old_count = count_of(&old_texts, &query.text);
@@ -310,10 +311,6 @@ fn rebound_in_body(body: &str, name: &str, use_char: char) -> bool {
         if before.is_some_and(|ch| is_ident(ch) || ch == '.') || after.is_some_and(is_ident) {
             return false;
         }
-        // Inside a quoted string (`"screen"`) it is not a binding.
-        if before.is_some_and(|ch| matches!(ch, '"' | '\'' | '`')) {
-            return false;
-        }
         after != Some(use_char)
     })
 }
@@ -323,65 +320,49 @@ fn rebound_in_body(body: &str, name: &str, use_char: char) -> bool {
 /// an enclosing `describe` callback, a module-level helper parameter or a
 /// `vi.mock` factory key (`screen: {..}`). A test body alone does not show
 /// those scopes (CodeRabbit on #18729).
-pub(crate) fn testing_library_names_rebound(source: &str) -> bool {
-    let mut code = String::with_capacity(source.len());
-    let mut in_import = false;
-    for raw in source.lines() {
-        let mut line = raw;
-        let trimmed = line.trim_start();
-        if !in_import
-            && trimmed
-                .strip_prefix("import")
-                .is_some_and(|rest| rest.starts_with([' ', '{', '"', '\'', '`']))
-        {
-            in_import = true;
+pub(crate) fn testing_library_names_rebound(program: &Program<'_>, source: &str) -> bool {
+    // Imports, comments and string contents never bind a name; template
+    // substitutions run as code and stay readable.
+    let mut inert = InertSpans(
+        program
+            .comments
+            .iter()
+            .map(|comment| comment.span)
+            .collect(),
+    );
+    inert.visit_program(program);
+    let mut code = source.as_bytes().to_vec();
+    for byte in inert
+        .0
+        .iter()
+        .flat_map(|span| span.start as usize..span.end as usize)
+    {
+        if code[byte] != b'\n' {
+            code[byte] = b' ';
         }
-        if in_import {
-            match import_end(line) {
-                // Code after the import on the same line is still scanned
-                // (`import {..} from "x"; describe(.., () => { const screen`).
-                Some(end) => {
-                    in_import = false;
-                    line = &line[end..];
-                }
-                None if import_continuation(trimmed) => continue,
-                // `import x = require("y");` or anything else unrecognised:
-                // stop skipping and scan the line, which can only withhold.
-                None => in_import = false,
-            }
-        }
-        let line = blank_line_strings(line);
-        // A `//` comment (`// render the badge`) is not a binding; strings
-        // are already blanked, so a `//` in a URL literal is gone.
-        code.push_str(
-            line.split_once("//")
-                .map_or(line.as_str(), |(code, _)| code),
-        );
-        code.push('\n');
     }
-    let code = strip_block_comments(&code);
+    let code = String::from_utf8_lossy(&code);
     // A module mock (`vi.mock("@testing-library/react", ..)`) replaces the
     // imports themselves; its specifier is a string, so read it raw.
-    mocks_testing_library(source)
-        || substitution_names_testing_library(source)
+    mocks_rendering_module(source)
+        || writes_document(&code)
         || rebound_in_body(&code, "screen", '.')
         || rebound_in_body(&code, "render", '(')
         || member_written(&code, "screen")
 }
 
-/// Whether a template substitution (`${screen.getByText = f}`) names
-/// `screen` or `render`: the string blanking hides substitutions, which run
-/// as code, so any that names either withholds the credit.
-fn substitution_names_testing_library(source: &str) -> bool {
-    source.match_indices("${").any(|(idx, _)| {
-        let end = container_close(source, idx + 1).unwrap_or(source.len());
-        let expression = &source[idx + 2..end];
-        // A comment or regex can hide a `}` from the brace match
-        // (`${/* } */ screen.x = f}`), so any `/` withholds.
-        expression.contains('/')
-            || names_word(expression, "screen")
-            || names_word(expression, "render")
-    })
+struct InertSpans(Vec<oxc_span::Span>);
+
+impl<'a> Visit<'a> for InertSpans {
+    fn visit_import_declaration(&mut self, import: &oxc_ast::ast::ImportDeclaration<'a>) {
+        self.0.push(import.span);
+    }
+    fn visit_string_literal(&mut self, text: &oxc_ast::ast::StringLiteral<'a>) {
+        self.0.push(text.span);
+    }
+    fn visit_template_element(&mut self, text: &oxc_ast::ast::TemplateElement<'a>) {
+        self.0.push(text.span);
+    }
 }
 
 /// How often `text` holds `name` as a whole identifier.
@@ -408,332 +389,67 @@ fn returns_once(source: &str) -> bool {
     word_count(source, "return") == 1
 }
 
-/// Whether the destructured query `name` is bound once and never written:
-/// every whole-word use in the body other than the one destructure is a
-/// call (`getByText(`). A reassignment, a second declaration or a
-/// parameter of that name can replace the query.
-fn bare_query_bound_once(body: &str, name: &str) -> bool {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
-    let code: String = body
-        .lines()
-        .map(|line| blank_line_strings(line) + "\n")
-        .collect();
-    let non_calls = code
-        .match_indices(name)
-        .filter(|(idx, _)| {
-            let before = code[..*idx].chars().next_back();
-            let after = code[idx + name.len()..].chars().next();
-            !before.is_some_and(|ch| is_ident(ch) || ch == '.')
-                && !after.is_some_and(is_ident)
-                && !code[idx + name.len()..].trim_start().starts_with('(')
-        })
-        .count();
-    non_calls == 1
-}
-
-/// Whether the assertion on file line `line` runs whenever the test body
-/// does: its line starts with `expect(` (or `await expect(`) at the top
-/// level of the test callback (one `(` of the registration call and one
-/// `{` of the callback open), the statement before it is not a braceless
-/// control keyword or an open operator, and no top-level `return` or
-/// `throw` precedes it. `false` when the line cannot be located in the
-/// body (a named callback joins its text after the call).
-fn assertion_runs_unconditionally(test: &TypeScriptTest, line: usize) -> bool {
-    let Some(offset) = line.checked_sub(test.line) else {
-        return false;
-    };
-    let lines: Vec<String> = test
-        .body_text
-        .lines()
-        .map(|line| {
-            let blanked = blank_line_strings(line);
-            blanked
-                .split_once("//")
-                .map_or(blanked.as_str(), |(code, _)| code)
-                .to_string()
-        })
-        .collect();
-    let Some(target) = lines.get(offset) else {
-        return false;
-    };
-    let trimmed = target.trim_start();
-    let starts_with_expect = trimmed.starts_with("expect(")
-        || trimmed
-            .strip_prefix("await")
-            .is_some_and(|rest| rest.trim_start().starts_with("expect("));
-    if !starts_with_expect {
-        return false;
-    }
-    let before = strip_block_comments(&lines[..offset].join("\n"));
-    // A regex literal (`/}/.test(x)`, `0</a><b}/>0`) can hold braces the
-    // counter would read as blocks; a `/` is known only on a render line.
-    if !slashes_only_in_render_lines(&before) {
-        return false;
-    }
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
-    let (mut parens, mut braces) = (0isize, 0isize);
-    let mut top_level_exit = false;
-    for (idx, ch) in before.char_indices() {
-        match ch {
-            '(' | '[' => parens += 1,
-            ')' | ']' => parens -= 1,
-            '{' => braces += 1,
-            '}' => braces -= 1,
-            _ => {}
-        }
-        let at_word = !before[..idx].chars().next_back().is_some_and(is_ident);
-        if parens == 1 && braces == 1 && at_word {
-            top_level_exit |= ["return", "throw"].iter().any(|word| {
-                before[idx..].starts_with(word)
-                    && !before[idx + word.len()..]
-                        .chars()
-                        .next()
-                        .is_some_and(is_ident)
-            });
-        }
-    }
-    if parens != 1 || braces != 1 || top_level_exit {
-        return false;
-    }
-    // The statement before the assertion: text after the last `;`, `{` or
-    // `}`. A braceless control keyword (`if (flag)`) or an open operator
-    // (`flag &&`) makes the assertion conditional.
-    let previous = before
-        .rsplit([';', '{', '}'])
-        .next()
-        .unwrap_or_default()
-        .trim();
-    let control = [
-        "if", "else", "for", "while", "do", "switch", "case", "default", "try", "catch", "finally",
-        "with",
-    ]
-    .iter()
-    .any(|word| {
-        previous.starts_with(word)
-            && !previous[word.len()..]
-                .chars()
-                .next()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
-    });
-    let open_operator = previous.ends_with(['&', '|', '?', ':', ',', '=', '(', '!', '+', '-']);
-    !control && !open_operator
-}
-
-/// True when every line holding a `/` is a one-line `render(<jsx>);`
-/// statement or a JSX-only line inside a call opened by a line ending in
-/// `render(`. The render-tree check already limits those trees to literal
-/// props, so their braces are real; a `/` anywhere else may start a regex.
-fn slashes_only_in_render_lines(source: &str) -> bool {
-    let jsx_only = |text: &str| {
-        text.starts_with('<') && text.ends_with('>') && !text.contains(['(', ')', ';'])
-    };
-    let mut in_render = false;
-    for line in source
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        if in_render && line.starts_with(')') {
-            in_render = false;
-        } else if line.contains('/') {
-            let ok = if in_render {
-                jsx_only(line.strip_suffix(',').unwrap_or(line))
-            } else {
-                line.split_once("render(").is_some_and(|(prefix, rest)| {
-                    !prefix.contains(['(', ')', ';', '/', '<', '>'])
-                        && rest.strip_suffix(");").is_some_and(jsx_only)
-                })
-            };
-            if !ok {
-                return false;
-            }
-        }
-        in_render |= line.ends_with("render(");
-    }
-    true
-}
-
-/// Whether some element in `source` can join text from more than one
-/// piece: a JSX text run or `{...}` container that is not the sole child
-/// between an opening tag and a closing tag (`<span>9{"+"}</span>`,
-/// `<p>9<b>x</b>+</p>`). Whitespace between pieces is ignored; a run after
-/// a closing or self-closing tag that reads as code (`;`, `)`, `?`, `:`,
-/// `,`, `return`) is not a child.
+/// Whether some element in the owner function `source` can join text from
+/// more than one piece: a text run or `{...}` container beside any other
+/// child (`<span>9{"+"}</span>`, `<p>9<b>x</b>+</p>`). An unreadable owner
+/// counts as joined.
 fn owner_text_is_fragmented(source: &str) -> bool {
-    let bytes = source.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
-    // Inside a children run any `<` opens a tag (`Submit</button>`); in
-    // code it must not follow an identifier, so a generic (`useState<T>`)
-    // is not read as an element.
-    let opens_tag = |idx: usize| {
-        bytes[idx] == b'<'
-            && bytes
-                .get(idx + 1)
-                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, b'/' | b'>'))
-    };
-    let tag_start_at = |idx: usize| opens_tag(idx) && (idx == 0 || !is_ident(bytes[idx - 1]));
-    let mut run_ends = std::collections::BTreeSet::new();
-    // Strings are not skipped here: a JSX text apostrophe (`Don't`) would
-    // open one, and a tag read inside a string can only withhold more.
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if !tag_start_at(idx) && !run_ends.contains(&idx) {
-            idx += 1;
-            continue;
-        }
-        let Some(tag_end) = tag_close(source, idx) else {
-            return true;
-        };
-        let tag = &source[idx..=tag_end];
-        let opening = !tag.starts_with("</") && !tag.ends_with("/>");
-        // The children run up to the next tag start, `{...}` containers
-        // skipped whole.
-        let mut cursor = tag_end + 1;
-        while cursor < bytes.len() && !opens_tag(cursor) {
-            cursor = if bytes[cursor] == b'{' {
-                match container_close(source, cursor) {
-                    Some(close) => close + 1,
-                    None => return true,
-                }
-            } else {
-                cursor + 1
-            };
-        }
-        run_ends.insert(cursor);
-        let run = &source[tag_end + 1..cursor];
-        let next_closing = bytes.get(cursor + 1) == Some(&b'/');
-        if opening {
-            let pieces = merged_pieces(run);
-            if pieces > 1 || (pieces == 1 && !next_closing) {
-                return true;
-            }
-        } else {
-            // Judge code against the text outside `{...}` containers: a
-            // container's own `?`/`:` says nothing about its surroundings.
-            let outside = without_containers(run);
-            let code_like = outside.contains([';', ')', '(', '?', ':', ',', '='])
-                || names_word(&outside, "return");
-            if merged_pieces(run) > 0 && !code_like {
-                return true;
-            }
-        }
-        idx = tag_end + 1;
-    }
-    false
+    let allocator = Allocator::default();
+    let source = format!("({source})");
+    let parsed = Parser::new(&allocator, &source, SourceType::tsx()).parse();
+    let mut joins = JoinedText(!parsed.errors.is_empty());
+    joins.visit_program(&parsed.program);
+    joins.0
 }
 
-/// `run` with each `{...}` container removed (an unclosed one ends it).
-fn without_containers(run: &str) -> String {
-    let mut out = String::with_capacity(run.len());
-    let mut idx = 0;
-    while idx < run.len() {
-        let Some(ch) = run[idx..].chars().next() else {
-            break;
-        };
-        if ch == '{' {
-            idx = container_close(run, idx).map_or(run.len(), |close| close + 1);
-            out.push(' ');
-            continue;
-        }
-        out.push(ch);
-        idx += ch.len_utf8();
-    }
-    out
-}
+struct JoinedText(bool);
 
-/// The pieces of a JSX children run: each `{...}` container, and each
-/// stretch of non-whitespace text between containers (words of one text
-/// node count once).
-fn merged_pieces(run: &str) -> usize {
-    let mut pieces = 0usize;
-    let mut text = false;
-    let mut idx = 0;
-    while idx < run.len() {
-        let ch = run.as_bytes()[idx];
-        if ch == b'{' {
-            if text {
-                pieces += 1;
-                text = false;
+impl<'a> Visit<'a> for JoinedText {
+    fn visit_jsx_children(&mut self, children: &oxc_allocator::Vec<'a, JSXChild<'a>>) {
+        let mut pieces = 0;
+        let mut elements = false;
+        for child in children {
+            match child {
+                JSXChild::Text(text) => pieces += usize::from(!text.value.trim().is_empty()),
+                JSXChild::Element(_) | JSXChild::Fragment(_) => elements = true,
+                _ => pieces += 1,
             }
-            pieces += 1;
-            idx = container_close(run, idx).map_or(run.len(), |close| close + 1);
-            continue;
         }
-        if !ch.is_ascii_whitespace() {
-            text = true;
-        }
-        idx += 1;
+        self.0 |= pieces > 1 || (pieces == 1 && elements);
+        oxc_ast_visit::walk::walk_jsx_children(self, children);
     }
-    pieces + usize::from(text)
 }
 
-/// The index just past the string literal opening at `start` (or the end
-/// of `source` when it never closes).
-fn skip_string(source: &str, start: usize) -> usize {
-    let quote = source.as_bytes()[start];
-    let mut idx = start + 1;
-    while idx < source.len() {
-        match source.as_bytes()[idx] {
-            b'\\' => idx += 2,
-            byte if byte == quote => return idx + 1,
-            _ => idx += 1,
-        }
-    }
-    source.len()
+/// Whether a line other than an assertion names `document`: a helper or an
+/// earlier test can leave text on the page that this test then finds.
+fn writes_document(code: &str) -> bool {
+    code.lines().any(|line| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("await ").unwrap_or(line);
+        !line.starts_with("expect(") && names_word(line, "document")
+    })
 }
 
-/// The index of the `>` that ends the tag opening at `start`, skipping
-/// attribute strings and `{...}` expressions.
-fn tag_close(source: &str, start: usize) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut idx = start + 1;
-    while idx < bytes.len() {
-        match bytes[idx] {
-            b'"' | b'\'' | b'`' => {
-                idx = skip_string(source, idx);
-                continue;
+/// Whether a module-mock call names Testing Library or the React runtime
+/// that renders the owner (`react`, `react/jsx-dev-runtime`, `react-dom`),
+/// also as `vi.mock(import("react"), ..)` or `vi.mock<T>("react", ..)`.
+fn mocks_rendering_module(source: &str) -> bool {
+    ["ock(", "ock<", "ockModule("].iter().any(|call| {
+        source.match_indices(call).any(|(idx, _)| {
+            let mut rest = &source[idx + call.len()..];
+            if *call == "ock<" {
+                rest = rest.split_once(">(").map_or("", |(_, rest)| rest);
             }
-            b'{' => idx = container_close(source, idx)?,
-            b'>' => return Some(idx),
-            _ => {}
-        }
-        idx += 1;
-    }
-    None
-}
-
-/// The index of the `}` that closes the `{` at `open`, skipping strings.
-fn container_close(source: &str, open: usize) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut depth = 0usize;
-    let mut idx = open;
-    while idx < bytes.len() {
-        match bytes[idx] {
-            b'"' | b'\'' | b'`' => {
-                idx = skip_string(source, idx);
-                continue;
-            }
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(idx);
-                }
-            }
-            _ => {}
-        }
-        idx += 1;
-    }
-    None
-}
-
-/// Whether a module-mock call names a Testing Library module.
-fn mocks_testing_library(source: &str) -> bool {
-    source.match_indices("ock(").any(|(idx, _)| {
-        source[idx + "ock(".len()..]
-            .trim_start()
-            .trim_start_matches(['"', '\'', '`'])
-            .starts_with("@testing-library/")
+            let rest = rest.trim_start();
+            let rest = rest.strip_prefix("import(").unwrap_or(rest).trim_start();
+            let specifier = rest
+                .trim_start_matches(['"', '\'', '`'])
+                .split(['"', '\'', '`'])
+                .next()
+                .unwrap_or_default();
+            is_testing_library_source(specifier)
+                || matches!(specifier.split('/').next(), Some("react" | "react-dom"))
+        })
     })
 }
 
@@ -759,76 +475,6 @@ fn member_written(code: &str, name: &str) -> bool {
                 .iter()
                 .any(|op| rest.starts_with(op))
     })
-}
-
-/// The byte offset just past the module specifier that closes an import on
-/// `line` (`from "x"`, or a side-effect `import "x"`), and past a following
-/// `;`. `None` when no specifier closes on this line.
-fn import_end(line: &str) -> Option<usize> {
-    let start = ["from", "import"]
-        .iter()
-        .filter_map(|keyword| {
-            line.match_indices(keyword).find_map(|(idx, _)| {
-                let after = line[idx + keyword.len()..].trim_start();
-                after
-                    .starts_with(['"', '\'', '`'])
-                    .then(|| line.len() - after.len())
-            })
-        })
-        .min()?;
-    let quote = line[start..].chars().next()?;
-    let close = start + 1 + line[start + 1..].find(quote)?;
-    let rest = &line[close + 1..];
-    let after_semicolon = rest.trim_start().strip_prefix(';');
-    Some(after_semicolon.map_or(close + 1, |after| line.len() - after.len()))
-}
-
-/// Whether `line` can continue a multi-line import list: names, commas,
-/// braces, `*`, `as` and `type` only.
-fn import_continuation(line: &str) -> bool {
-    line.chars().all(|ch| {
-        ch.is_ascii_alphanumeric() || matches!(ch, ' ' | '\t' | ',' | '{' | '}' | '*' | '_' | '$')
-    })
-}
-
-/// `code` without its `/* ... */` comments; an unclosed one is kept, which
-/// can only withhold more credit.
-fn strip_block_comments(code: &str) -> String {
-    let mut out = String::with_capacity(code.len());
-    let mut rest = code;
-    while let Some(open) = rest.find("/*") {
-        let Some(close) = rest[open + 2..].find("*/") else {
-            break;
-        };
-        out.push_str(&rest[..open]);
-        out.push(' ');
-        rest = &rest[open + 2 + close + 2..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// `line` with the contents of each string literal that closes on the same
-/// line blanked (`test("shows on screen", ..)`), so a test title never reads
-/// as a binding. An unclosed quote stops the blanking: the rest stays
-/// visible, which can only withhold more credit.
-fn blank_line_strings(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.char_indices();
-    while let Some((idx, ch)) = chars.next() {
-        out.push(ch);
-        if !matches!(ch, '"' | '\'' | '`') {
-            continue;
-        }
-        let Some(len) = line[idx + 1..].find(ch) else {
-            out.push_str(&line[idx + 1..]);
-            break;
-        };
-        out.extend(std::iter::repeat_n(' ', len));
-        out.push(ch);
-        chars.nth(line[idx + 1..idx + 1 + len].chars().count());
-    }
-    out
 }
 
 /// Whether `text` holds an HTML character reference (`&#32;`, `&#x2B;`,
@@ -1278,6 +924,9 @@ fn count_of(texts: &[String], text: &str) -> usize {
 
 #[path = "rtl_screen_query_arm.rs"]
 mod arm;
+#[path = "rtl_screen_query_page.rs"]
+mod page;
+pub(crate) use page::unknown_code_outside_tests;
 
 #[cfg(test)]
 #[path = "rtl_screen_query_tests.rs"]

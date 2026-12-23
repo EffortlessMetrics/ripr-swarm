@@ -31,6 +31,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::a_template_substitution_that_names_screen_does_not_read_exposed",
   "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::the_advisory_never_names_a_duplicated_text",
   "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::another_return_in_the_owner_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::a_test_that_can_write_the_page_does_not_read_exposed",
 ]
 fixtures = [
   "fixtures/typescript_rtl_screen_query_changed_text",
