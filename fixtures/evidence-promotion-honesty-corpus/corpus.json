@@ -2070,7 +2070,7 @@
         },
         {
           "type": "expected_class",
-          "class": "propagation_unknown"
+          "class": "no_static_path"
         }
       ]
     },
@@ -2094,7 +2094,7 @@
         },
         {
           "type": "expected_class",
-          "class": "propagation_unknown"
+          "class": "no_static_path"
         }
       ]
     },
@@ -3425,6 +3425,54 @@
       "source_fixture": "fixtures/literal_row_folded_residuals",
       "vector": "an_asserted_value_folded_to_a_constant_however_it_is_spelled_observes_no_boundary",
       "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_const_fold_predicate",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_const_fold",
+      "vector": "an_asserted_value_folded_to_a_constant_by_a_closed_literal_fold_observes_no_boundary",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_const_fold_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_const_fold",
+      "vector": "an_asserted_value_folded_to_a_constant_by_a_closed_literal_fold_observes_no_boundary",
+      "probe_family": "return_value",
       "assertions": [
         {
           "type": "must_not_report_clean"
