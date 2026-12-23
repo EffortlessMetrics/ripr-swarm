@@ -550,7 +550,7 @@ pub(super) fn attach_changed_binding_return_evidence(
         ExposureClass::Exposed | ExposureClass::WeaklyExposed
     ) && matches!(
         flow.kind,
-        ReturnFlowKind::Whole | ReturnFlowKind::TupleElement
+        ReturnFlowKind::Whole | ReturnFlowKind::TupleElement | ReturnFlowKind::StructField
     ) {
         return;
     }

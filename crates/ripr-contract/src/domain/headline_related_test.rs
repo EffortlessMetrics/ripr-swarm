@@ -30,7 +30,18 @@ impl RelatedTest {
             .filter_map(|line| line.strip_prefix("related_test_uncertain: "))
             .find_map(|value| {
                 let (relation, name) = value.split_once(" (")?;
-                (name.strip_suffix(')')? == self.name).then_some(relation)
+                if name.strip_suffix(')') == Some(self.name.as_str()) {
+                    return Some(relation);
+                }
+                if !matches!(finding.language, Some(LanguageId::Python)) {
+                    return None;
+                }
+                let (name, location) = name.split_once(") at ")?;
+                let (file, line) = location.rsplit_once(':')?;
+                (name == self.name
+                    && self.line == line.parse::<usize>().ok()?
+                    && self.file.to_string_lossy().replace('\\', "/") == file)
+                    .then_some(relation)
             })
     }
 

@@ -181,7 +181,10 @@ fn assert_computed_arm_limit(output: &CheckOutput) -> Result<(), String> {
         .lines()
         .find(|line| line.starts_with("weakly_exposed|"))
         .ok_or("the record row names the line `stop=` is about")?;
-    assert!(record.contains("|missing=-|test=t1|id="), "{record}");
+    assert!(
+        record.contains("|limit=rust_computed_arm_input|test=t1|id="),
+        "{record}"
+    );
     assert!(agent.contains("\nt1="), "{agent}");
     assert!(agent.contains("limits=weakly_exposed:1"), "{agent}");
 

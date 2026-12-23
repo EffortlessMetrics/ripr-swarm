@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Property tests for the TypeScript preview actionability mapper (#13948).
 //!
 //! These properties characterize current behavior, not a permanent contract.
@@ -101,6 +102,7 @@ const STATIC_LIMIT_KINDS: [StaticLimitKind; 40] = [
     StaticLimitKind::ActivationBoundaryInputUnresolved,
     StaticLimitKind::RustGatedDoctestUnread,
     StaticLimitKind::RustUnownedLiteralReaderUnresolved,
+    StaticLimitKind::TestActivationUnresolved,
     StaticLimitKind::RustComputedArmInput,
 ];
 
@@ -145,13 +147,14 @@ fn static_limit_kind_ordinal(kind: StaticLimitKind) -> usize {
         StaticLimitKind::ActivationBoundaryInputUnresolved => 36,
         StaticLimitKind::RustGatedDoctestUnread => 37,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved => 38,
-        StaticLimitKind::RustComputedArmInput => 39,
+        StaticLimitKind::TestActivationUnresolved => 39,
+        StaticLimitKind::RustComputedArmInput => 40,
     }
 }
 
 /// The largest ordinal `static_limit_kind_ordinal` assigns. Keep it equal to
 /// the last arm; the test below checks the array reaches it.
-const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 39;
+const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 40;
 
 #[test]
 fn static_limit_kind_list_is_complete_and_ordered() {
