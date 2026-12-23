@@ -93,11 +93,18 @@ impl FunctionHeaders {
         self.absent_at_base_names.iter().map(String::as_str)
     }
 
-    /// Whether a removed `fn` line re-declares a function that still exists
-    /// with an unchanged header — a moved header, not a rename (#17432).
-    pub(super) fn removed_line_is_moved_header(&self, text: &str) -> bool {
-        function_name_declared_on_header_line(text)
-            .is_some_and(|name| self.unchanged_names.contains(&name))
+    /// Whether a removed `fn` line is the same physical header line git
+    /// re-aligned with an added line for a function that still exists with the
+    /// same header tokens (#17432). Attribute or cfg edits on the signature
+    /// line change the text and stay probed (#14175).
+    pub(super) fn removed_line_is_moved_header(
+        &self,
+        removed_text: &str,
+        added_same_trimmed_line: bool,
+    ) -> bool {
+        added_same_trimmed_line
+            && function_name_declared_on_header_line(removed_text)
+                .is_some_and(|name| self.unchanged_names.contains(&name))
     }
 }
 

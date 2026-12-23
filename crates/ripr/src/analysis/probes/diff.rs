@@ -1262,7 +1262,13 @@ pub(crate) fn probes_for_file_with_relations(
         if equal_constant_counterparts.contains(&removed.line) {
             continue;
         }
-        if file_function_headers.removed_line_is_moved_header(text) {
+        if file_function_headers.removed_line_is_moved_header(
+            text,
+            changed
+                .added_lines
+                .iter()
+                .any(|added| added.text.trim() == text.trim()),
+        ) {
             continue;
         }
         if removed_line_is_preserved_function_closer(
@@ -2866,7 +2872,14 @@ fn opens_new_function_with_added_body(
         && !changed.removed_lines.iter().any(|removed| {
             // #17432: git can pair a removed header of a function that still
             // exists unchanged; that is a move, not a rename beside this header.
-            if headers.is_some_and(|headers| headers.removed_line_is_moved_header(&removed.text)) {
+            if headers.is_some_and(|headers| {
+                headers.removed_line_is_moved_header(
+                    &removed.text,
+                    changed.added_lines.iter().any(|added| {
+                        added.text.trim() == removed.text.trim()
+                    }),
+                )
+            }) {
                 return false;
             }
             let in_span = if absent_at_base {

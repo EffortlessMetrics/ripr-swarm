@@ -69,14 +69,37 @@ fn ambiguous_or_unreadable_sides_judge_nothing() {
 #[test]
 fn a_removed_header_line_for_an_unchanged_function_is_a_move_not_a_rename() {
     let headers = FunctionHeaders::of(Some(EXTRACTED), Some(BASE));
-    assert!(headers.removed_line_is_moved_header("pub fn scaled<T>(value: T) -> u64"));
+    let scaled_header = "pub fn scaled<T>(value: T) -> u64";
+    assert!(headers.removed_line_is_moved_header(scaled_header, true));
     assert!(
-        !headers.removed_line_is_moved_header("pub fn scaled_by<T>(value: T, factor: u64) -> u64")
+        !headers.removed_line_is_moved_header(
+            "pub fn scaled_by<T>(value: T, factor: u64) -> u64",
+            false
+        )
     );
-    assert!(!headers.removed_line_is_moved_header("    v * 2"));
+    assert!(!headers.removed_line_is_moved_header("    v * 2", false));
     let renamed = BASE.replace("pub fn scaled<", "pub fn rescaled<");
     let headers = FunctionHeaders::of(Some(&renamed), Some(BASE));
-    assert!(!headers.removed_line_is_moved_header("pub fn scaled<T>(value: T) -> u64"));
+    assert!(!headers.removed_line_is_moved_header(scaled_header, false));
+}
+
+#[test]
+fn a_signature_line_attribute_edit_is_not_a_moved_header() {
+    const BASE: &str = "pub fn f(a: i32, t: i32) -> i32 {\n    a + t\n}\n";
+    for (added_signature, label) in [
+        ("#[must_use] pub fn f(a: i32, t: i32) -> i32 {", "must_use"),
+        (
+            "#[cfg(feature = \"x\")] pub fn f(a: i32, t: i32) -> i32 {",
+            "cfg",
+        ),
+    ] {
+        let changed = BASE.replacen("pub fn f(a: i32, t: i32) -> i32 {", added_signature, 1);
+        let headers = FunctionHeaders::of(Some(&changed), Some(BASE));
+        assert!(
+            !headers.removed_line_is_moved_header("pub fn f(a: i32, t: i32) -> i32 {", false),
+            "{label}"
+        );
+    }
 }
 
 #[test]
@@ -94,6 +117,6 @@ fn a_line_shared_with_body_code_or_another_item_is_not_a_header_line() {
 #[test]
 fn removed_lines_that_only_embed_fn_as_a_token_are_not_moved_headers() {
     let headers = FunctionHeaders::of(Some(EXTRACTED), Some(BASE));
-    assert!(!headers.removed_line_is_moved_header("let x = fnv_hash(value);"));
-    assert!(!headers.removed_line_is_moved_header("// fn scaled helper"));
+    assert!(!headers.removed_line_is_moved_header("let x = fnv_hash(value);", false));
+    assert!(!headers.removed_line_is_moved_header("// fn scaled helper", false));
 }
