@@ -36,7 +36,5 @@ probe:src_limits.py:python_preview:7266d8f3 -> weakly_exposed
 
 ## Must Not
 
-- Report the edit as `exposed`. Before #17881 the computed argument bound no
-  input, the boundary rule did not engage, and the exact-value oracle alone
-  credited the edit while the test passes on it.
+- Report the edit as `exposed`: the test passes on both versions.
 - Run any Python runtime; static preview evidence only.

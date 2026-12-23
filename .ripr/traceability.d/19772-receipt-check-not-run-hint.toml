@@ -1,0 +1,9 @@
+# #19772: receipt check names the rewrite step for a not_run receipt.
+[[extend]]
+id = "RIPR-SPEC-0079"
+tests = [
+  "crates/ripr/src/app/receipt/tests.rs::receipt_check_names_the_rewrite_for_a_not_run_receipt",
+]
+code = [
+  "crates/ripr/src/app/receipt.rs",
+]

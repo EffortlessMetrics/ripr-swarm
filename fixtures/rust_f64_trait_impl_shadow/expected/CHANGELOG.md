@@ -154,3 +154,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_f64_trait_impl_shadow (14)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless rust_f64_trait_impl_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -1,8 +1,9 @@
-//! #17881: an owner-call argument computed from integers the test spells out
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+//! #17881: an owner-call argument computed from the test's own integer locals
 //! places the input like the literal it evaluates to, and every shape the
 //! reader does not fold stays exactly as unread as before.
 
-use super::computed_argument::computed_integer_argument;
+use super::computed_argument::computed_integer;
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
 use std::path::Path;
@@ -45,10 +46,10 @@ fn folded(statements: &str) -> Result<Option<String>, String> {
     let close = test.body_text[open..]
         .find(") ==")
         .ok_or("expected a compared call")?;
-    Ok(computed_integer_argument(
+    Ok(computed_integer(
         test,
         &test.body_text[open..open + close],
-        Some(open),
+        open,
     ))
 }
 
@@ -57,9 +58,9 @@ fn a_computed_integer_argument_folds_to_its_value() -> Result<(), String> {
     for (statements, value) in [
         ("    x = 3\n    assert clamp(x + 2) == \"ok\"", "5"),
         ("    x = 1\n    assert clamp(x - 2) == \"low\"", "-1"),
-        ("    assert clamp(- -1) == \"ok\"", "1"),
-        ("    assert clamp(+5) == \"ok\"", "5"),
-        ("    assert clamp(2 * (3 - 4)) == \"low\"", "-2"),
+        ("    x = -1\n    assert clamp(-x) == \"ok\"", "1"),
+        ("    x = -2\n    assert clamp(x ** 2) == \"ok\"", "4"),
+        ("    x = 3\n    assert clamp(2 * (x - 4)) == \"low\"", "-2"),
         (
             "    x = 4\n    y = -2\n    assert clamp(x * y + 1_000) == \"ok\"",
             "992",
@@ -76,16 +77,16 @@ fn every_other_argument_shape_stays_unread() -> Result<(), String> {
         // A plain literal and a bare name belong to the existing readers.
         "    assert clamp(5) == \"ok\"",
         "    x = 5\n    assert clamp(x) == \"ok\"",
-        // Not integer arithmetic the reader folds.
-        "    assert clamp(3 + 2.0) == \"ok\"",
-        "    assert clamp(10 / 2) == \"ok\"",
-        "    assert clamp(10 // 2) == \"ok\"",
-        "    assert clamp(2 ** 3) == \"ok\"",
-        "    assert clamp(7 % 4) == \"ok\"",
-        "    assert clamp(~1) == \"ok\"",
-        "    assert clamp(True + 1) == \"ok\"",
-        "    assert clamp(abs(-1)) == \"ok\"",
-        "    assert clamp(len(\"ab\") + 1) == \"ok\"",
+        // An expression with no name belongs to the closed-integer reader.
+        "    assert clamp(2 + 3) == \"ok\"",
+        // Not integer arithmetic that reader folds.
+        "    x = 3\n    assert clamp(x + 2.0) == \"ok\"",
+        "    x = 10\n    assert clamp(x / 2) == \"ok\"",
+        "    x = 10\n    assert clamp(x // 2) == \"ok\"",
+        "    x = 7\n    assert clamp(x % 4) == \"ok\"",
+        "    x = 1\n    assert clamp(~x) == \"ok\"",
+        "    x = 1\n    assert clamp(True + x) == \"ok\"",
+        "    x = 1\n    assert clamp(-abs(x)) == \"ok\"",
         // A name the test does not bind once, to an integer literal, before
         // the call.
         "    assert clamp(x + 2) == \"ok\"",
@@ -96,8 +97,8 @@ fn every_other_argument_shape_stays_unread() -> Result<(), String> {
         "    x = \"3\"\n    assert clamp(x * 2) == \"ok\"",
         "    x = True\n    assert clamp(x + 2) == \"ok\"",
         // Past the evaluator's integer width.
-        "    assert clamp(170141183460469231731687303715884105727 + 1) == \"ok\"",
-        "    assert clamp(170141183460469231731687303715884105727 * 2) == \"ok\"",
+        "    x = 170141183460469231731687303715884105727\n    assert clamp(x + 1) == \"ok\"",
+        "    x = 170141183460469231731687303715884105727\n    assert clamp(x * 2) == \"ok\"",
     ] {
         assert_eq!(folded(statements)?, None, "{statements}");
     }
@@ -110,8 +111,8 @@ fn a_computed_input_away_from_the_boundary_does_not_credit() -> Result<(), Strin
     // on both versions.
     for statements in [
         "    x = 3\n    assert clamp(x + 2) == \"ok\"",
-        "    assert clamp(- -1) == \"ok\"",
-        "    assert clamp(2 * 3) == \"ok\"",
+        "    x = -1\n    assert clamp(-x) == \"ok\"",
+        "    x = 2\n    assert clamp(x * 3) == \"ok\"",
     ] {
         assert_eq!(
             class_with_test(&only(statements))?,
@@ -132,8 +133,8 @@ fn a_computed_input_on_the_boundary_keeps_its_credit() -> Result<(), String> {
     // `clamp(-1)` is `"ok"` before the edit and `"low"` after it.
     for statements in [
         "    x = 1\n    assert clamp(x - 2) == \"ok\"",
-        "    assert clamp(1 - 2) == \"ok\"",
-        "    assert clamp(-(3 - 2)) == \"ok\"",
+        "    x = 3\n    assert clamp(-(x - 2)) == \"ok\"",
+        "    x = 1\n    y = 2\n    assert clamp(x - y) == \"ok\"",
     ] {
         assert_eq!(
             class_with_test(&only(statements))?,
@@ -149,18 +150,16 @@ fn a_computed_input_on_the_boundary_keeps_its_credit() -> Result<(), String> {
 }
 
 #[test]
-fn an_unfolded_computed_argument_reads_as_it_did_before() -> Result<(), String> {
-    // With no other strong call binding an input, the boundary rule does not
-    // engage and the oracle verdict stands; these are the shapes the reader
-    // leaves open (#17881 item 3, `abs` and other calls).
+fn an_unfolded_computed_argument_places_no_input() -> Result<(), String> {
+    // The shapes the reader leaves open keep the reading of a call with no
+    // visible input: no credit, on or off the boundary (#15287).
     for statements in [
-        "    assert clamp(abs(-1)) == \"ok\"",
-        "    assert clamp(10 // 2) == \"ok\"",
-        "    assert clamp(3 + 2.0) == \"ok\"",
+        "    x = 1\n    assert clamp(-abs(x)) == \"ok\"",
+        "    x = 10\n    assert clamp(x // 2) == \"ok\"",
     ] {
         assert_eq!(
             class_with_test(&only(statements))?,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{statements}"
         );
     }

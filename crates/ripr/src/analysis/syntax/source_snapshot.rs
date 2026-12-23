@@ -265,6 +265,7 @@ pub(crate) struct SourceSnapshot {
     masked: OnceLock<String>,
     root_impl_lines: OnceLock<Vec<(usize, usize)>>,
     pattern_binders: OnceLock<Option<PatternBinders>>,
+    local_macro_calls: OnceLock<Vec<super::LocalMacroCall>>,
     #[cfg(test)]
     shadow_computations: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -274,6 +275,16 @@ pub(crate) struct SourceSnapshot {
 impl SourceSnapshot {
     pub(crate) fn tree(&self) -> Option<SourceFile> {
         self.parse.as_ref().map(Parse::tree)
+    }
+
+    /// The scope-resolved calls in this file. Several findings may name
+    /// different no-assertion rows from the same test file.
+    pub(crate) fn local_macro_calls(&self) -> &[super::LocalMacroCall] {
+        self.local_macro_calls.get_or_init(|| {
+            self.tree().map_or_else(Vec::new, |tree| {
+                super::local_assertion_macros::local_macro_calls_in(&tree, &self.lines)
+            })
+        })
     }
 
     /// The 1-based line of `offset` in this snapshot's source.
@@ -295,6 +306,7 @@ impl SourceSnapshot {
             masked: OnceLock::new(),
             root_impl_lines: OnceLock::new(),
             pattern_binders: OnceLock::new(),
+            local_macro_calls: OnceLock::new(),
             #[cfg(test)]
             shadow_computations: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -611,6 +623,62 @@ impl SourceSnapshot {
         for ancestor in imp.syntax().ancestors().skip(1) {
             if let Some(module) = ast::Module::cast(ancestor.clone()) {
                 if unestablished_cfg(&module) {
+                    return Some(false);
+                }
+            } else if !(ast::ItemList::can_cast(ancestor.kind())
+                || ast::SourceFile::can_cast(ancestor.kind()))
+            {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    /// RIPR-SPEC-0197 early-return literal guards: whether `function` is a plain
+    /// module-level free `fn` whose body the declaration cannot rewrite or
+    /// reinterpret. It carries no `async`/`const`/`unsafe`/`default`/ABI
+    /// qualifier, generic parameter, `where` clause or `self` receiver and no
+    /// attribute beyond `#[inline]`, `#[inline(always)]` and `#[must_use]`;
+    /// it sits directly in a source file or an inline module (not a block,
+    /// `impl`, `trait` or macro), and no enclosing module carries a `cfg`
+    /// other than `cfg(test)` or any `cfg_attr`. `None` when the declaration is
+    /// ambiguous or the file does not parse.
+    pub(crate) fn plain_free_fn_declaration(&self, function: &FunctionSummary) -> Option<bool> {
+        let item = self.declaration(function)?;
+        let attribute_text = |attr: &ast::Attr| -> String {
+            attr.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .map(|token| token.text().to_string())
+                .collect()
+        };
+        if item.async_token().is_some()
+            || item.const_token().is_some()
+            || item.unsafe_token().is_some()
+            || item.default_token().is_some()
+            || item.abi().is_some()
+            || item.generic_param_list().is_some()
+            || item.where_clause().is_some()
+            || item
+                .param_list()
+                .is_none_or(|list| list.self_param().is_some())
+            || item.attrs().any(|attr| {
+                !matches!(
+                    attribute_text(&attr).as_str(),
+                    "#[inline]" | "#[inline(always)]" | "#[must_use]"
+                )
+            })
+        {
+            return Some(false);
+        }
+        for ancestor in item.syntax().ancestors().skip(1) {
+            if let Some(module) = ast::Module::cast(ancestor.clone()) {
+                if module.attrs().any(|attr| {
+                    let text = attribute_text(&attr);
+                    text.starts_with("#[cfg_attr(")
+                        || (text.starts_with("#[cfg(") && text != "#[cfg(test)]")
+                }) {
                     return Some(false);
                 }
             } else if !(ast::ItemList::can_cast(ancestor.kind())
