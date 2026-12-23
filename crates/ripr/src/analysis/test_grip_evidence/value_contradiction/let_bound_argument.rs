@@ -79,6 +79,16 @@ fn bound_integer_literal(
     if keyword.bytes().next_back().is_some_and(is_ident_byte) {
         return None;
     }
+    // A `let` under a `cfg` attribute may be compiled out, and the name is
+    // then whatever else is in scope (#20188 review).
+    let mut attributed = keyword.trim_end();
+    while let Some(head) = attributed.strip_suffix(']') {
+        let open = head.rfind("#[")?;
+        if head.get(open..)?.contains("cfg") {
+            return None;
+        }
+        attributed = head.get(..open)?.trim_end();
+    }
     let after_name = binder + name.len();
     let statement_end = after_name + masked.get(after_name..)?.find(';')?;
     let declaration = masked.get(after_name..statement_end)?.trim_start();
@@ -157,14 +167,23 @@ fn is_copy_initializer(masked: &str, at: usize, name: &str) -> bool {
         Some(start) => head.get(start + 1..).unwrap_or(""),
         None => head,
     };
-    let Some(pattern) = statement.trim_start().strip_prefix("let ") else {
+    let Some(pattern) = statement
+        .trim_start()
+        .strip_prefix("let")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+    else {
         return false;
     };
     let pattern = pattern.trim();
     let pattern = pattern.strip_prefix("mut ").unwrap_or(pattern).trim();
     let binder = match pattern.split_once(':') {
         Some((binder, ty)) => {
-            if ty.trim().is_empty() || !ty.trim().bytes().all(is_ident_byte) {
+            if ty.trim().is_empty()
+                || !ty
+                    .trim()
+                    .bytes()
+                    .all(|byte| is_ident_byte(byte) || byte == b':')
+            {
                 return false;
             }
             binder.trim()

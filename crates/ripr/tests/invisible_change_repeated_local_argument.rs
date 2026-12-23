@@ -48,7 +48,7 @@ fn return_value_finding(body: &str) -> Result<Value, String> {
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     let lib = format!(
-        "pub fn price(q: u32, r: u32) -> u32 {{\n    q + r + 1\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+        "pub fn price(q: u32, r: u32) -> u32 {{\n    q + r + 1\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[allow(non_upper_case_globals)]\n    const k: u32 = 3;\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
     );
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
@@ -105,6 +105,7 @@ fn a_repeated_or_copied_local_is_folded_like_the_literal() -> Result<(), String>
             // #20188: a local copied from another local.
             "let a = 2;\n        let b = a;\n        assert_eq!(price(a, b), 5);",
             "let a = 2;\n        let b: u32 = a;\n        assert_eq!(price(b, b), 5);",
+            "let a = 2;\n        let b: std::primitive::u32 = a;\n        assert_eq!(price(a, b), 5);",
             "let a = 2;\n        let b = a;\n        let c = b;\n        assert_eq!(price(c, a), 5);",
         ],
         "weakly_exposed",
@@ -140,6 +141,8 @@ fn a_local_written_anywhere_else_keeps_its_verdict() -> Result<(), String> {
             "let b = 3;\n        {\n            let a = 2;\n            let b = a;\n            let _ = b;\n        }\n        assert_eq!(price(b, b), 7);",
             // A later `let` of the name is the one the call reads.
             "let a = 2;\n        let a = 3;\n        assert_eq!(price(a, a), 7);",
+            // The `let` is compiled out, so the call reads the module const.
+            "#[cfg(any())]\n        let k = 2;\n        assert_eq!(price(k, k), 7);",
             // The name as an operand, not a whole argument.
             "let a = 2;\n        assert_eq!(price(a + 1, a + 1), 7);",
         ],

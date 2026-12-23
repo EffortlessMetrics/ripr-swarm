@@ -5475,8 +5475,9 @@ unmet condition keeps today's reading:
    (`price(a, a)`: as many times as the call's arguments hold the name, in
    one flat argument list) or as the whole initializer of another plain `let`
    (`let b = a;`), which is read through to the literal for up to four
-   copies. Any other spelling leaves the fold unread (#17956, #20188). A
-   module `const` argument is not resolved.
+   copies. Any other spelling leaves the fold unread (#17956, #20188), and so
+   does a `let` under a `cfg` attribute, which may be compiled out. A module
+   `const` argument is not resolved.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
