@@ -281,7 +281,7 @@ fn single_raise_message_reads_only_one_literal_argument() {
 
 #[test]
 fn changed_message_reads_raise_from_none_when_unchanged() {
-    let source = "def load(fp):\n    raise TypeError(\"placeholder\") from None\n";
+    let source = "def check(fp):\n    raise TypeError(\"placeholder\") from None\n";
     let owner = owner_from(source);
     let old = "    raise TypeError(\"old\") from None";
     let new = "    raise TypeError(\"new\") from None";
