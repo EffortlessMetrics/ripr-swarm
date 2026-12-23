@@ -15,6 +15,10 @@
 //! established, a path call, a trait method, a type without its own method
 //! (it may reach the owner through `Deref`) and a method that calls anything
 //! with a name path to the owner all keep the existing reading.
+//!
+//! #20159 adds one more receiver: a number the test wrote (`5u32`, or a local
+//! bound once to a number literal) whose primitive defines the method itself,
+//! in an assertion made only of such numbers.
 
 use super::super::rust_index::{RustIndex, TestSummary};
 use super::helper_transfer::{impl_self_type, receiver_expression};
@@ -80,9 +84,10 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         };
         let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver) else {
             // #20159: a receiver the test wrote as a primitive number runs
-            // that primitive's method, which no workspace code can be.
+            // that primitive's own method, which wins over any trait's.
             if primitive_receiver(test, &receiver)
-                .is_some_and(|primitive| workspace_cannot_supply_method(index, name, primitive))
+                .is_some_and(|primitive| primitive_defines_method(primitive, name))
+                && assertion_reads_only_numbers(test, &masked, name)
             {
                 calls += 1;
                 continue;
@@ -239,7 +244,34 @@ fn primitive_receiver(test: &TestSummary, receiver: &str) -> Option<&'static str
     if let Some(primitive) = suffixed_literal(receiver) {
         return Some(primitive);
     }
-    let name = receiver.trim();
+    let (ascription, initializer) = sole_immutable_let(test, receiver.trim())?;
+    // The value is a number literal either way, so the local cannot carry
+    // the owner's result under a primitive ascription.
+    match ascription {
+        Some(written) => {
+            let primitive = PRIMITIVES
+                .iter()
+                .find(|primitive| **primitive == written.trim())
+                .copied()?;
+            // The literal's own kind matches the ascription, so the name
+            // written there cannot be an alias of another kind of type.
+            let float = matches!(primitive, "f32" | "f64");
+            (suffixed_literal(&initializer).is_none_or(|suffix| suffix == primitive)
+                && plain_number(&initializer)
+                && (initializer.contains('.') == float || suffixed_literal(&initializer).is_some()))
+            .then_some(primitive)
+        }
+        None => suffixed_literal(&initializer),
+    }
+}
+
+/// The type ascription and initializer of the one `let name [: T] = ..;` that
+/// binds `name` in the test function, when that is the only binding of the
+/// name the test can hold: immutable, by value, no `else`, no other
+/// declaration of the name in the syntax tree, no raw identifier or macro
+/// declaration in the test, and the name handed to no macro but a standard
+/// assertion (a macro can bind a name it is given, out of the tree's sight).
+fn sole_immutable_let(test: &TestSummary, name: &str) -> Option<(Option<String>, String)> {
     if name.is_empty()
         || !name
             .chars()
@@ -247,7 +279,7 @@ fn primitive_receiver(test: &TestSummary, receiver: &str) -> Option<&'static str
     {
         return None;
     }
-    if test.body.contains("macro_rules") {
+    if test.body.contains("macro_rules") || test.body.contains("r#") {
         return None;
     }
     let parse = crate::analysis::syntax::parse_clean_source_file_memoized(&test.body)?;
@@ -265,8 +297,6 @@ fn primitive_receiver(test: &TestSummary, receiver: &str) -> Option<&'static str
     {
         return None;
     }
-    // Any other declaration of the name (a parameter, a nested item) leaves
-    // the receiver unread.
     let declared = root
         .syntax()
         .descendants()
@@ -276,27 +306,45 @@ fn primitive_receiver(test: &TestSummary, receiver: &str) -> Option<&'static str
     if declared != 1 {
         return None;
     }
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let hands_name_to_other_macro = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|call| {
+            let standard = call.path().is_some_and(|path| {
+                STANDARD_ASSERTIONS.contains(&path.syntax().text().to_string().as_str())
+            });
+            !standard
+                && call.token_tree().is_some_and(|tree| {
+                    tree.syntax()
+                        .text()
+                        .to_string()
+                        .split(|ch: char| !is_word(ch))
+                        .any(|word| word == name)
+                })
+        });
+    if hands_name_to_other_macro {
+        return None;
+    }
     let statement = pattern.syntax().parent().and_then(ast::LetStmt::cast)?;
     if statement.let_else().is_some() {
         return None;
     }
-    // The value is a number literal either way, so the local cannot carry
-    // the owner's result under a primitive ascription.
-    let initializer = statement.initializer()?.syntax().text().to_string();
-    match statement.ty() {
-        Some(ty) => {
-            let written = ty.syntax().text().to_string();
-            let primitive = PRIMITIVES
-                .iter()
-                .find(|primitive| **primitive == written.trim())
-                .copied()?;
-            (suffixed_literal(&initializer).is_none_or(|suffix| suffix == primitive)
-                && plain_number(&initializer))
-            .then_some(primitive)
-        }
-        None => suffixed_literal(&initializer),
-    }
+    Some((
+        statement.ty().map(|ty| ty.syntax().text().to_string()),
+        statement.initializer()?.syntax().text().to_string(),
+    ))
 }
+
+const STANDARD_ASSERTIONS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+];
 
 /// Whether `text` is one decimal number literal, suffixed or not, with an
 /// optional leading minus.
@@ -314,40 +362,118 @@ fn plain_number(text: &str) -> bool {
         && characters.all(|ch| ch.is_ascii_digit() || ch == '_' || ch == '.')
 }
 
-/// #20159: whether no workspace code can be the method `name` called on a
-/// value of `primitive`. An inherent method cannot be added to a primitive,
-/// so only a trait method could be workspace code: the answer is `true` when
-/// the index holds no function of that name outside an inherent `impl`, no
-/// source can generate one out of sight (a macro that declares a `fn`, an
-/// `include!`), and no source rebinds the primitive's name to another type.
-/// Any doubt answers `false`.
-fn workspace_cannot_supply_method(index: &RustIndex, name: &str, primitive: &str) -> bool {
-    let functions = index.functions();
-    let only_inherent = index
-        .call_identity_memos
-        .function_positions_named(index, name)
-        .iter()
-        .filter_map(|&position| functions.get(position))
-        .all(|function| matches!(function.item.container, FunctionContainer::Inherent { .. }));
-    only_inherent
-        && index.files().values().all(|file| {
-            let source: &str = file.data().source.as_ref();
-            !(source.contains("include!")
-                || source.contains("no_implicit_prelude")
-                || source.contains("no_core")
-                || source.contains(&format!("r#{primitive}"))
-                || source.contains(&format!("r#{name}"))
-                || (source.contains("macro_rules")
-                    && super::absorbing_tail::word_follows(source, "fn", |_| true))
-                || (source.contains("macro_rules") && source.contains("fn $"))
-                || ["type", "struct", "enum", "union", "trait", "mod"]
-                    .iter()
-                    .any(|keyword| {
-                        super::absorbing_tail::word_follows(source, keyword, |next| {
-                            next == primitive
-                        })
-                    })
-                || super::absorbing_tail::use_renames_to(source, primitive))
+/// Methods every primitive integer type defines inherently. An inherent
+/// method is chosen before any trait method, so no workspace or external
+/// trait can be what `<integer>.name(..)` runs.
+const INTEGER_METHODS: &[&str] = &[
+    "wrapping_add",
+    "wrapping_sub",
+    "wrapping_mul",
+    "wrapping_div",
+    "wrapping_rem",
+    "wrapping_neg",
+    "wrapping_shl",
+    "wrapping_shr",
+    "wrapping_pow",
+    "checked_add",
+    "checked_sub",
+    "checked_mul",
+    "checked_div",
+    "checked_rem",
+    "checked_neg",
+    "checked_shl",
+    "checked_shr",
+    "checked_pow",
+    "saturating_add",
+    "saturating_sub",
+    "saturating_mul",
+    "saturating_pow",
+    "overflowing_add",
+    "overflowing_sub",
+    "overflowing_mul",
+    "overflowing_neg",
+    "overflowing_shl",
+    "overflowing_shr",
+    "overflowing_pow",
+    "pow",
+    "count_ones",
+    "count_zeros",
+    "leading_zeros",
+    "trailing_zeros",
+    "leading_ones",
+    "trailing_ones",
+    "rotate_left",
+    "rotate_right",
+    "swap_bytes",
+    "reverse_bits",
+    "to_be",
+    "to_le",
+    "to_be_bytes",
+    "to_le_bytes",
+    "to_ne_bytes",
+    "div_euclid",
+    "rem_euclid",
+    "abs_diff",
+];
+
+/// Methods both float types define inherently, in `core`.
+const FLOAT_METHODS: &[&str] = &[
+    "min",
+    "max",
+    "clamp",
+    "is_nan",
+    "is_finite",
+    "is_infinite",
+    "to_bits",
+    "total_cmp",
+];
+
+/// Whether `primitive` itself defines a method `name`.
+fn primitive_defines_method(primitive: &str, name: &str) -> bool {
+    if matches!(primitive, "f32" | "f64") {
+        FLOAT_METHODS.contains(&name)
+    } else {
+        INTEGER_METHODS.contains(&name)
+    }
+}
+
+/// #20159: whether the masked assertion (its local initializers written in)
+/// is made of nothing but number literals, locals the test wrote as number
+/// literals, calls of `name` and punctuation, under a standard assertion
+/// macro. Any other word (a local that may hold the owner's result, a helper
+/// or closure call, a path, a nested macro, a block) answers `false`, so an
+/// owner result reaching the number method as an argument keeps the earlier
+/// reading.
+fn assertion_reads_only_numbers(test: &TestSummary, masked: &str, name: &str) -> bool {
+    let text = masked.trim_start();
+    let Some((macro_name, rest)) = text.split_once('!') else {
+        return false;
+    };
+    STANDARD_ASSERTIONS.contains(&macro_name.trim()) && reads_only_numbers(test, rest, name, 0)
+}
+
+/// Whether `text` holds only number literals, number locals, calls of `name`,
+/// punctuation, and locals bound once to an initializer of the same kind
+/// (`let got = b.wrapping_add(5);`).
+fn reads_only_numbers(test: &TestSummary, text: &str, name: &str, depth: usize) -> bool {
+    // `!=` is the one bang a number comparison spells.
+    if text.replace("!=", "").contains(['{', '#', '|', '!'])
+        || text.contains("::")
+        || text.contains("=>")
+    {
+        return false;
+    }
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .all(|word| {
+            word == name
+                || word.starts_with(|first: char| first.is_ascii_digit())
+                || primitive_receiver(test, word).is_some()
+                || (depth < 4
+                    && sole_immutable_let(test, word).is_some_and(|(_, initializer)| {
+                        let initializer = mask_comments_and_strings(&initializer);
+                        reads_only_numbers(test, &initializer, name, depth + 1)
+                    }))
         })
 }
 

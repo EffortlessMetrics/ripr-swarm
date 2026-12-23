@@ -285,7 +285,7 @@ fn workspace_keeps_std_dispatch<'a>(
 
 /// Whether a whole-word `first` is followed, after whitespace, by an
 /// identifier `accept` takes.
-pub(super) fn word_follows(source: &str, first: &str, accept: impl Fn(&str) -> bool) -> bool {
+fn word_follows(source: &str, first: &str, accept: impl Fn(&str) -> bool) -> bool {
     let bytes = source.as_bytes();
     let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     source.match_indices(first).any(|(start, found)| {
@@ -303,7 +303,7 @@ pub(super) fn word_follows(source: &str, first: &str, accept: impl Fn(&str) -> b
 /// Whether a `use` or `extern crate` statement renames something to
 /// `primitive` (`use other::Thing as u32;`, `extern crate other as u32;`). A
 /// cast `x as u32` outside those statements is not a rename.
-pub(super) fn use_renames_to(source: &str, primitive: &str) -> bool {
+fn use_renames_to(source: &str, primitive: &str) -> bool {
     let bytes = source.as_bytes();
     let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     ["use", "extern"].iter().any(|keyword| {

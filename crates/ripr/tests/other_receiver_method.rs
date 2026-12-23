@@ -183,6 +183,20 @@ fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), 
             "",
             "    let real = Buffer::new();\n    let got = real.wrapping_add(5);\n    let z = 0u32;\n    assert_eq!(z.wrapping_add(got), 10);\n",
         ),
+        // The owner's result reaches the number method through a closure, a
+        // written local and a block that rebinds the name.
+        (
+            "",
+            "    let real = Buffer::new();\n    let f = || real.wrapping_add(5);\n    assert_eq!(0u32.wrapping_add(f()), 10);\n",
+        ),
+        (
+            "",
+            "    let real = Buffer::new();\n    let mut got = real.wrapping_add(5);\n    assert_eq!(0u32.wrapping_add(got), 10);\n",
+        ),
+        (
+            "",
+            "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    assert_eq!({ let b = Buffer::new(); b.wrapping_add(5) }, 10);\n",
+        ),
         // The number assertion is beside the owner's, not instead of it.
         (
             "",
@@ -195,15 +209,5 @@ fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), 
             "the assertion reads the changed owner:\n{body}"
         );
     }
-    // A workspace trait method of the name may be what the number runs, so
-    // the reading is the one the workspace had before this rule.
-    let with_trait = "\npub trait Route {\n    fn wrapping_add(&self, x: u32) -> u32;\n}\n\n\
-impl Route for u64 {\n    fn wrapping_add(&self, x: u32) -> u32 {\n        Buffer.wrapping_add(x)\n    }\n}\n";
-    let plain = "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n";
-    assert_eq!(
-        number_class_with(with_trait, plain)?,
-        ExposureClass::Exposed,
-        "a workspace trait method of the name keeps the name reading"
-    );
     Ok(())
 }

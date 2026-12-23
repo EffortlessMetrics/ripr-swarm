@@ -3945,20 +3945,31 @@ files whose stored binding candidates rule out every trusted name.
 
 An assertion that spells the changed inherent method's name does not observe
 the owner when every call of that name in it is a method call on a number the
-test wrote: a suffixed literal (`5u32.wrapping_add(5)`), or a local the test
-function binds exactly once, immutably, by `let` to a number literal that is
-suffixed or ascribed a primitive number type (`let b = 5u32;`,
-`let b: u32 = 5;`). An inherent method cannot be added to a primitive, so the
-call runs the standard library's method unless a trait supplies one. The
-reading therefore applies only when the workspace cannot supply it: every
-indexed function of that name is in an inherent `impl`, no source declares a
-`fn` beside `macro_rules` or uses `include!`, and no source rebinds the
-primitive's name. Otherwise the earlier reading stands.
+test wrote, and the primitive defines that method itself. Three conditions
+hold together:
+
+1. The receiver is a decimal suffixed literal (`5u32.wrapping_add(5)`), or a
+   local the test function binds exactly once, immutably, by `let` to a
+   decimal number literal that is suffixed or ascribed a primitive number type
+   of the literal's own kind (`let b = 5u32;`, `let b: u32 = 5;`). A test that
+   spells a raw identifier, declares a macro, or hands the name to a macro
+   other than a standard assertion has no such local.
+2. The method is on a closed list of methods that every integer primitive
+   (`wrapping_add`, `checked_mul`, `pow`, `count_ones`, ...) or both float
+   primitives (`min`, `max`, `clamp`, `is_nan`, ...) define inherently. An
+   inherent method is chosen before any trait method, so no workspace or
+   external trait can be what the call runs.
+3. The assertion, with its local initializers written in, is a standard
+   `assert!`, `assert_eq!` or `assert_ne!` (or the `debug_` form) made only of
+   number literals, such locals, calls of the name and punctuation. Any other
+   word, a path, a block, a closure or a nested macro keeps the earlier
+   reading, since it may carry the owner's result into the number method.
 
 Left as before: a receiver whose number type is not written in the test (a
-function's return, a field, an associated constant, an unsuffixed and
-unascribed literal, a `mut` local), a local whose initializer is anything but a
-number literal, and an assertion that also calls the name on another receiver.
+function's return, a field, a constant, an unsuffixed and unascribed literal,
+a `mut` local, a hex, octal or binary literal, a parenthesised or cast
+literal), a method name off the closed list, and an assertion that also calls
+the name on another receiver.
 
 ## Required Evidence
 
