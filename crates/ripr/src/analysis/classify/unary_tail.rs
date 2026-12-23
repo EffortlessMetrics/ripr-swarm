@@ -27,6 +27,7 @@
 //!
 //! Every other shape is `None` and keeps today's reading.
 
+use super::activation::UnreadItems;
 use super::owner_pin::{OwnerPinSyntax, builtin_type_unshadowed};
 use crate::analysis::diff::{ChangedFile, ModuleDeclarations};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
@@ -129,7 +130,7 @@ pub(in crate::analysis) fn unary_tail_change(
     {
         return None;
     }
-    if another_definition_may_answer_the_name(owner, index) {
+    if another_definition_may_answer_the_name(owner, index, UnreadItems::Refuse) {
         return None;
     }
     Some(UnaryTailChange {
@@ -267,9 +268,14 @@ pub(super) fn base_item_is_the_restored_owner(
 /// a `macro_rules!` whose body emits a `mod`, a `fn $name` or a `fn` of the
 /// owner's name. A file that matches the lexical prefilter but does not parse
 /// refuses too.
+///
+/// #16197: with [`UnreadItems::LookPast`] an `include!` does not refuse. Only
+/// a reading that can do no more than withhold credit may ask it that way,
+/// where the owner-value pin already looks past the same `include!`.
 pub(super) fn another_definition_may_answer_the_name(
     owner: &FunctionSummary,
     index: &RustIndex,
+    unread: UnreadItems,
 ) -> bool {
     let name = owner.name.as_str();
     let mut same_name = index
@@ -298,11 +304,12 @@ pub(super) fn another_definition_may_answer_the_name(
                 return macro_body_may_emit(&rules, name);
             }
             if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                return call
-                    .path()
-                    .and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|macro_name| macro_name.text() == "include");
+                return unread == UnreadItems::Refuse
+                    && call
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|macro_name| macro_name.text() == "include");
             }
             ast::Rename::cast(node)
                 .is_some_and(|rename| rename.name().is_some_and(|renamed| renamed.text() == name))

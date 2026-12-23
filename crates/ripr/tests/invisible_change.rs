@@ -265,6 +265,13 @@ pub fn fee(a: Money, b: Money) -> Money {
             "let mut v = Vec::new();\n        add(&mut v, 1);\n        assert_eq!(v.len(), 0);",
             "let mut v = Vec::new();\n        add(&mut v, 6);\n        assert_eq!(v[0], 8);",
         ),
+        (
+            "pub fn either(a: u32, b: u32) -> bool {\n    a > 1 || b > 1\n}\n",
+            2,
+            "    a > 1 && b > 1",
+            "assert_eq!(either(0, 0), false);",
+            "assert_eq!(either(0, 2), true);",
+        ),
     ];
     let hidden = "include!(env!(\"HIDDEN_MACROS\"));";
     let inline = format!("mod macros {{ {hidden} }}\n");

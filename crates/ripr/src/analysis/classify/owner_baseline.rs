@@ -21,6 +21,7 @@
 //! equivalent rewrite, which no input separates, is not claimed, since the
 //! gap statement would send the reader after a test that cannot exist.
 
+use super::activation::{UnreadItems, unread_expansion_looked_past};
 use super::unary_tail::{
     SoleReplacedLine, another_definition_may_answer_the_name, base_item_is_the_restored_owner,
     sole_replaced_line,
@@ -233,7 +234,14 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         }
     };
     // Last, since it scans the index: the bare call must name this owner.
-    if another_definition_may_answer_the_name(owner, index) {
+    // The answer only withholds credit, so it looks past the unread `include!`
+    // the owner-value pin looks past (#16197).
+    let unread = if unread_expansion_looked_past(index, tests) {
+        UnreadItems::LookPast
+    } else {
+        UnreadItems::Refuse
+    };
+    if another_definition_may_answer_the_name(owner, index, unread) {
         return None;
     }
     Some(StageEvidence::new(

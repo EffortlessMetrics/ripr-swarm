@@ -508,8 +508,10 @@ infection reads `unknown`: the expansion may run the owner with other inputs,
 but the credit would not be these tests'. The readings also follow a
 `#[macro_use]` module to its indexed file, as the same-value reading does
 (#17911), so a module that binds no assertion macro no longer refuses them.
+The agreeing-inputs reading of RIPR-SPEC-0197 (#15272), which compares both
+versions at every asserted input, looks past the same `include!`.
 `crates/ripr/tests/invisible_change.rs::an_unread_include_does_not_credit_inputs_where_both_versions_agree`
-covers both readings.
+covers these readings.
 
 ## Amendment (#18328): a neighbour test that never names the owner does not lift the reading
 
