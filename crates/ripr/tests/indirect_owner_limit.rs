@@ -937,6 +937,76 @@ fn a_generated_owner_beside_a_rival_macro_stays_withheld() -> Result<(), String>
     )
 }
 
+/// #19550: skipping the owner's own template and `r#` prefix never lends an
+/// assertion on another generated or same-named function to the changed one.
+/// Each row's test passes with and without the edit.
+#[test]
+fn an_assertion_on_another_function_of_the_generated_name_stays_withheld() -> Result<(), String> {
+    let template = "macro_rules! def_add {
+    ($n:expr) => {
+        pub fn add_five(x: u32) -> u32 {
+            x + $n
+        }
+    };
+}
+";
+    let named = "macro_rules! def_add {
+    ($name:ident, $n:expr) => {
+        pub fn $name(x: u32) -> u32 {
+            x + $n
+        }
+    };
+}
+";
+    let row = |setup: &str, local: &str| {
+        format!(
+            "{setup}
+#[cfg(test)]
+mod tests {{
+    {local}
+
+    #[test]
+    fn five_is_added() {{
+        assert_eq!(add_five(1), 6);
+    }}
+}}
+"
+        )
+    };
+    let rows = [
+        (
+            "the template invoked again in the test module",
+            row(&format!("{template}\ndef_add!(7);\n"), "def_add!(5);"),
+            "def_add!(7);",
+            "def_add!(9);",
+        ),
+        (
+            "the template invoked again in a module the test imports",
+            row(
+                &format!("{template}\ndef_add!(7);\npub mod other {{\n    def_add!(5);\n}}\n"),
+                "use super::other::*;",
+            ),
+            "def_add!(7);",
+            "def_add!(9);",
+        ),
+        (
+            "a hand-written namesake in another raw module",
+            row(
+                &format!(
+                    "pub mod r#type {{\n{named}\ndef_add!(add_five, 7);\n}}\npub mod r#match {{\n    pub fn add_five(x: u32) -> u32 {{ x + 5 }}\n}}\n"
+                ),
+                "use super::r#match::*;",
+            ),
+            "def_add!(add_five, 7);",
+            "def_add!(add_five, 9);",
+        ),
+    ];
+    for (label, lib, line, new_line) in &rows {
+        not_credited(lib, line, new_line, label)?;
+    }
+    Ok(())
+}
+
 /// #9478: without an assertion that pins the generated function's return,
 /// the expanded owner stays withheld and its advice says ripr read it.
 #[test]
