@@ -455,10 +455,14 @@ impl PointerReturnChange {
         if before == after || owner.body.matches(after).count() != 1 {
             return None;
         }
+        // #19705: byte literals are read as their `u8` integers on both
+        // versions, and at each call in [`Self::refuses_call`].
+        let current = byte_literal::read_byte_literals(owner.body.as_str())
+            .map_or_else(|| owner.body.clone(), Into::into);
         Some(Self {
-            current: owner.body.clone(),
-            before: before.to_string(),
-            after: after.to_string(),
+            current,
+            before: byte_literal::read_byte_literals(before).unwrap_or_else(|| before.to_string()),
+            after: byte_literal::read_byte_literals(after).unwrap_or_else(|| after.to_string()),
             baseline: OnceLock::new(),
             integer_names_trusted,
             reads_module_constants: false,
@@ -591,6 +595,8 @@ impl PointerReturnChange {
     /// of `call`.
     fn versions_at_call(&self, call: &str, test_body: Option<&str>) -> Option<(i128, i128)> {
         let baseline = self.folded_baseline()?;
+        let read_call = byte_literal::read_byte_literals(call);
+        let call = read_call.as_deref().unwrap_or(call);
         let open = call.find('(')?;
         let inside = super::delimited_contents_at(call, open)?;
         let arguments = super::split_top_level_commas(&inside);
@@ -858,6 +864,23 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     integer_names_trusted: bool,
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
+    // #19705: a byte literal in the owner or in a test is the `u8` integer
+    // it spells; the reading below runs once on the rewritten texts, with
+    // the same receiver readings.
+    if let Some((owner, before, after, tests)) =
+        byte_literal::read_in_change(owner, before, after, tests)
+    {
+        let tests: Vec<&TestSummary> = tests.iter().collect();
+        return change_is_invisible_at_receiver(
+            &owner,
+            &before,
+            &after,
+            &tests,
+            receiver,
+            integer_names_trusted,
+            index,
+        );
+    }
     let ReceiverReadings {
         discriminants,
         constructors,
@@ -3501,6 +3524,7 @@ impl FoldPlan {
 
 mod branch_index;
 mod branch_line;
+mod byte_literal;
 mod call_wrapper_peel;
 mod constructor_receiver;
 mod enum_cast_receiver;
