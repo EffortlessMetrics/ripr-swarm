@@ -495,7 +495,7 @@ mod tests {
     fn reads_only_attributes_that_rewrite_no_body_as_inert() {
         use super::attributes_inert;
         assert!(attributes_inert(
-            "#[inline]\n#[must_use = \"x\"]\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n#![allow(dead_code)]\n#[derive(Clone)]\nstruct S;"
+            "#[inline]\n#[must_use = \"x\"]\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n#![warn(missing_docs)]\n#[derive(Clone)]\nstruct S;"
         ));
         // A comment or string that spells an attribute is not one.
         assert!(attributes_inert(
@@ -508,7 +508,7 @@ mod tests {
             "#[ inline ] #[tokio::main]",
             "# [double]",
             "#![double]",
-            "#[allow(unused)] #[double]",
+            "#[inline] #[double]",
         ] {
             assert!(!attributes_inert(rewriting), "{rewriting}");
         }
