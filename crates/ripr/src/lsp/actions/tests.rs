@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::agent::command_specs::{agent_receipt_command_spec, agent_verify_command_spec};
 
@@ -687,6 +688,7 @@ fn action_artifact() -> ValidatedGapArtifact {
             related_paths: vec!["tests/test_pricing.py".to_string()],
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd: None,
         },
         corpus_currentness: GapArtifactCorpusCurrentness::PreviewOrMixedUnavailable,
         identities: vec![GapArtifactIdentity {

@@ -132,7 +132,7 @@ pub(crate) fn typescript_actionability_for(
             gap_state: EvidenceState::Unknown.as_str(),
             category: "missing_context",
             why_not_actionable:
-                "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+                "no trusted related test or observer is available for a bounded TypeScript repair route"
                     .to_string(),
             repair_route:
                 "add trusted related-test matching for this owner shape before emitting a repair packet"

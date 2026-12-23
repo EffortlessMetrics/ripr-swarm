@@ -190,6 +190,7 @@ pub(crate) fn plain_static_limit(token: &str) -> String {
         "metaprogramming" => "code generated at run time",
         "missing_import_graph" => "imports not followed",
         "decorator_indirection" => "a decorator or framework wrapper in between",
+        "test_activation_unresolved" => "a skip mark or collection setting on the test",
         "dynamic_route_registration" => "route registered at run time",
         "mocked_module" => "a test mocks or replaces the module",
         "opaque_custom_assertion_helper" => "a custom assertion helper ripr cannot read",
@@ -539,11 +540,20 @@ fn evidence_path<T>(
     let related_tests_total = finding.related_tests_total();
     let related_tests_shown = finding.related_tests.len().min(MAX_RELATED_TESTS_SHOWN);
     if related_tests_total > related_tests_shown {
-        let json_pointer = if finding.related_tests.len() > related_tests_shown {
+        let kept = finding.related_tests.len();
+        let json_pointer = if kept > related_tests_shown {
             match wording {
                 JsonPointerWording::CheckFlag => "; more in --format json",
+                // #18348: `explain` lists every kept row under "Why this
+                // verdict" below, so point there rather than at check JSON.
+                // When ripr kept fewer rows than it matched, only the kept
+                // ones are listed there, so say so. No count: these are
+                // assertion rows, and Why this verdict groups them by test.
+                JsonPointerWording::ExplainNamesCheck if kept == related_tests_total => {
+                    "; the rest are under Why this verdict"
+                }
                 JsonPointerWording::ExplainNamesCheck => {
-                    "; more via ripr check, using its JSON format"
+                    "; the rest ripr kept are under Why this verdict"
                 }
             }
         } else {

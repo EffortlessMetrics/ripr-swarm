@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::evidence_summaries;
 use super::owner_local_binding_names;
 use super::trailing_path_segments;
@@ -507,9 +508,12 @@ fn proximity_tests_beside_a_helper_behind_a_tested_caller_are_not_a_revealed_gap
 
 /// #8084: a sibling element field built from a block may exit before the
 /// test reaches its assertion, so `return_value` on the array must not
-/// stay exposed through the generic oracle path.
+/// stay exposed through the generic oracle path. Since #19595 the owner is
+/// read as an exiting helper (its exit sits in a struct-literal operand that
+/// always runs), so the assertion after the call is unreached and the
+/// return value reads `reachable_unrevealed`.
 #[test]
-fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), String> {
+fn a_sibling_field_that_may_exit_keeps_return_value_below_exposed() -> Result<(), String> {
     use crate::domain::ExposureClass;
 
     let class_for = |array_tail: &str| -> Result<ExposureClass, String> {
@@ -565,6 +569,13 @@ fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), Strin
     };
     assert_eq!(
         class_for("[Row { total: { std::process::exit(0) } }, Row { total: a + b }]")?,
+        ExposureClass::ReachableUnrevealed
+    );
+    // A field that only may exit keeps the #8084 demotion.
+    assert_eq!(
+        class_for(
+            "[Row { total: { if a > 100 { std::process::exit(0) } 0 } }, Row { total: a + b }]"
+        )?,
         ExposureClass::WeaklyExposed
     );
     assert_eq!(
@@ -1358,6 +1369,7 @@ fn preferred_refusal_note_puts_a_non_limit_owner_call_first() {
         reason: String::new(),
         calls_owner,
         is_analyzer_limit,
+        is_always_failing: false,
     };
     let pick =
         |notes: Vec<AssertionRefusalNote>| preferred_refusal_note(notes).map(|note| note.location);

@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_argument_shape_guard.rs|Command::new|1|typescript-preview|#17978: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare literal arguments that enter and do not enter a length or null guard; no shell, network, or user-repository mutation.
