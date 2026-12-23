@@ -23186,6 +23186,14 @@ tests = [
   "crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/tests.rs::a_macro_argument_hop_carries_no_formatting_reach",
   "crates/ripr/src/analysis/classify/propagation_witness/tests.rs::fmt_owner_tail_line_reads_only_a_write_into_the_formatter_parameter",
   "crates/ripr/src/analysis/classify/propagation_witness/tests.rs::format_tail_witness_completes_a_fmt_write_tail_and_refuses_a_rebound_write",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::the_else_block_of_a_width_is_none_guard_needs_a_width",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::then_blocks_of_set_option_guards_need_the_option",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::other_guards_and_shapes_are_not_read",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::a_line_sharing_the_guard_or_the_closing_brace_is_not_flagged",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::plain_placeholders_set_no_option",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::any_format_spec_may_set_an_option",
+  "crates/ripr/tests/fmt_option_branch_reach.rs::formatting_without_a_width_does_not_reach_the_width_branch",
+  "crates/ripr/tests/fmt_option_branch_reach.rs::formatting_with_a_width_still_reaches_the_width_branch",
 ]
 fixtures = [
   "fixtures/rust-verdict-corpus/cases/idiom-display-string-pin.json",
