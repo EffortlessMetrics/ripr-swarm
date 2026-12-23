@@ -4796,8 +4796,19 @@ fn analyze_related_assertions(
             // kept as text no pin can equal, so only a wildcard pin reads it.
             variant_payload(before, qualifier, variant).unwrap_or_else(|| Some("?".to_string()))
         });
+    // #20083: both texts, since the analysis expression may be the whole
+    // enclosing literal of a changed field, and the removed text, since a
+    // pin of the old value discriminates as well.
+    // Sorted: `confirming_digit_words` looks values up by binary search.
+    let mut changed_floats: Vec<f64> = [probe.expression.as_str(), analysis_expression]
+        .into_iter()
+        .chain(probe.before.as_deref())
+        .flat_map(changed_number_values)
+        .collect();
+    changed_floats.sort_by(f64::total_cmp);
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
+        changed_floats: &changed_floats,
         effect_literals: &effect_literals,
         match_arm_variants: &match_arm_variants,
         match_arm_literals: &match_arm_literals,
@@ -6738,6 +6749,10 @@ fn identifier_names_error_observer(token: &str) -> bool {
 /// (grouped so the per-assertion matcher stays under the argument limit).
 struct RevealMatchContext<'a> {
     probe_tokens: &'a [String],
+    /// #20083: the values of the float literals in the changed expression.
+    /// A digit-run token found inside a float literal of the assertion
+    /// confirms only when that literal is one of these values.
+    changed_floats: &'a [f64],
     effect_literals: &'a [String],
     match_arm_variants: &'a [String],
     match_arm_literals: &'a [String],
@@ -8023,6 +8038,7 @@ fn assertion_matches_probe_detail_with_literals(
 ) -> (bool, bool) {
     let RevealMatchContext {
         probe_tokens,
+        changed_floats,
         effect_literals,
         match_arm_variants,
         match_arm_literals,
@@ -8061,9 +8077,10 @@ fn assertion_matches_probe_detail_with_literals(
         ..assertion.clone()
     });
     let assertion = scoped_assertion.as_ref().unwrap_or(assertion);
+    let assertion_floats = std::cell::OnceCell::new();
     let token_match = probe_tokens
         .iter()
-        .any(|token| contains_as_whole_word(&assertion.text, token));
+        .any(|token| names_token(&assertion.text, token, &assertion_floats, changed_floats));
     // #5830: the subset of `token_match` that can confirm observation. An
     // owner-scoped token counts only when the assertion is bound to the
     // owner's result: it calls the owner, or names a test `let` bound from
@@ -8074,9 +8091,15 @@ fn assertion_matches_probe_detail_with_literals(
         .then(|| return_confirmation_operands(&assertion.text))
         .flatten();
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
+    let confirmation_floats = std::cell::OnceCell::new();
     let confirming_token_match = probe_tokens.iter().any(|token| {
         !(proximity_token_withheld && super::argument_fold::is_const_like(token))
-            && contains_as_whole_word(confirmation_text, token)
+            && names_token(
+                confirmation_text,
+                token,
+                &confirmation_floats,
+                changed_floats,
+            )
             && (owner_bound || !owner_scoped_tokens.contains(token))
             && (!operand_literal_tokens.contains(token)
                 || owner_callee.is_some_and(|owner| {
@@ -8344,6 +8367,7 @@ fn assertion_matches_probe_detail(
     assertion_matches_probe_detail_with_literals(
         &RevealMatchContext {
             probe_tokens,
+            changed_floats: &[],
             effect_literals: &[],
             match_arm_variants,
             match_arm_literals,
@@ -9147,6 +9171,239 @@ pub(in crate::analysis) fn last_top_level_map_err_dot(expression: &str) -> Optio
         index += 1;
     }
     last
+}
+
+/// The float literals of a text, in text order: span and value.
+type FloatLiterals = Vec<(std::ops::Range<usize>, Option<f64>)>;
+
+/// The float literals in `text` (`100.25`, `1_000.5`, `2.5f32`, `1.0e-3`):
+/// each one's byte range and its value when the spelling parses. A field or
+/// tuple access (`pair.0`, `x.len`) and a range (`1..100`) are not literals:
+/// digits that start a token, a point, then a digit.
+fn float_literals(text: &str) -> FloatLiterals {
+    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(&(start, ch)) = chars.get(at) {
+        let previous = at
+            .checked_sub(1)
+            .and_then(|before| chars.get(before))
+            .map(|(_, ch)| *ch);
+        // A `.` before a digit is a field access (`x.0`) unless it closes a
+        // range operator (`..100.25`), whose end is a literal of its own.
+        let range_end = at
+            .checked_sub(2)
+            .and_then(|before| chars.get(before))
+            .is_some_and(|(_, ch)| *ch == '.');
+        let starts_token =
+            previous.is_none_or(|before| !(word(before) || (before == '.' && !range_end)));
+        if !(starts_token && ch.is_ascii_digit()) {
+            at += 1;
+            continue;
+        }
+        let run = |from: usize, keep: &dyn Fn(char) -> bool| {
+            chars
+                .iter()
+                .skip(from)
+                .take_while(|(_, ch)| keep(*ch))
+                .count()
+        };
+        let point = at + run(at, &|ch| ch.is_ascii_digit() || ch == '_');
+        let is_point = chars.get(point).is_some_and(|(_, ch)| *ch == '.');
+        let fraction_led = chars
+            .get(point + 1)
+            .is_some_and(|(_, ch)| ch.is_ascii_digit());
+        if !(is_point && fraction_led) {
+            at = point.max(at + 1);
+            continue;
+        }
+        let mut end = point + 1 + run(point + 1, &word);
+        // A signed exponent: `1.0e-3`.
+        let exponent_open = chars
+            .get(end.saturating_sub(1))
+            .is_some_and(|(_, ch)| matches!(ch, 'e' | 'E'));
+        let signed = chars
+            .get(end)
+            .is_some_and(|(_, ch)| matches!(ch, '+' | '-'));
+        if exponent_open && signed {
+            let digits = run(end + 1, &word);
+            if digits > 0 {
+                end += 1 + digits;
+            }
+        }
+        // A dotted run (`192.168.1.10`, `1.2.3`) is not a float: its digit
+        // words stay outside every float literal, as on main.
+        let dotted = chars.get(end).is_some_and(|(_, ch)| *ch == '.')
+            && chars
+                .get(end + 1)
+                .is_some_and(|(_, ch)| ch.is_ascii_digit());
+        if dotted {
+            at = end + run(end, &|ch| ch.is_ascii_digit() || ch == '.' || ch == '_');
+            continue;
+        }
+        let stop = chars.get(end).map_or(text.len(), |(offset, _)| *offset);
+        let spelled: String = text
+            .get(start..stop)
+            .unwrap_or("")
+            .chars()
+            .filter(|ch| *ch != '_')
+            .collect();
+        found.push((start..stop, float_prefix_value(&spelled)));
+        at = end;
+    }
+    found
+}
+
+/// The value of the float a spelling starts with, whatever follows it: a
+/// type suffix (`100.5f64`) or, inside a string, a unit (`100.5ms`). An
+/// `f32` literal holds its value at `f32` precision: `16777216.5f32` is
+/// `16777216.0`.
+fn float_prefix_value(spelled: &str) -> Option<f64> {
+    let (number, suffix) = float_prefix_split(spelled)?;
+    if suffix.starts_with("f32") {
+        return number.parse::<f32>().ok().map(f64::from);
+    }
+    number.parse::<f64>().ok()
+}
+
+/// The decimal number a float spelling starts with, read as `f64` whatever
+/// its suffix: an `f32` owner pinned `100.1` is compared at `f32` by the
+/// test, so a changed `100.1f32` also spells `100.1`.
+fn float_decimal_value(spelled: &str) -> Option<f64> {
+    float_prefix_split(spelled)?.0.parse::<f64>().ok()
+}
+
+/// A float spelling split into its number and whatever follows it.
+fn float_prefix_split(spelled: &str) -> Option<(&str, &str)> {
+    let digits = |text: &str| text.chars().take_while(char::is_ascii_digit).count();
+    let whole = digits(spelled);
+    let fraction = digits(spelled.get(whole + 1..)?);
+    if whole == 0 || fraction == 0 {
+        return None;
+    }
+    let mut end = whole + 1 + fraction;
+    let tail = spelled.get(end..).unwrap_or("");
+    if tail.starts_with(['e', 'E']) {
+        let sign = usize::from(
+            tail.get(1..)
+                .is_some_and(|rest| rest.starts_with(['+', '-'])),
+        );
+        let exponent = digits(tail.get(1 + sign..).unwrap_or(""));
+        if exponent > 0 {
+            end += 1 + sign + exponent;
+        }
+    }
+    Some((spelled.get(..end)?, spelled.get(end..).unwrap_or("")))
+}
+
+/// The numbers a changed expression spells: its float literals, and its
+/// integer literals as floats (`105 as f64` is pinned as `105.0`).
+fn changed_number_values(text: &str) -> Vec<f64> {
+    let literals = float_literals(text);
+    let mut values: Vec<f64> = literals
+        .iter()
+        .filter_map(|(range, _)| {
+            let spelled: String = text
+                .get(range.clone())?
+                .chars()
+                .filter(|ch| *ch != '_')
+                .collect();
+            float_decimal_value(&spelled)
+        })
+        .collect();
+    // An `f32` value read as `f64` (`100.1f32 as f64`) is pinned at its
+    // widened value, `100.0999984741211`.
+    let widened: Vec<f64> = values
+        .iter()
+        .map(|value| f64::from(*value as f32))
+        .filter(|value| value.is_finite())
+        .collect();
+    values.extend(widened);
+    // The text with its float literals taken out, in one pass.
+    let mut rest = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (range, _) in &literals {
+        rest.push_str(text.get(copied..range.start).unwrap_or(""));
+        rest.push(' ');
+        copied = range.end;
+    }
+    rest.push_str(text.get(copied..).unwrap_or(""));
+    values.extend(extract_identifier_tokens(&rest).iter().filter_map(|token| {
+        let digits: String = token
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit() || *ch == '_')
+            .filter(|ch| *ch != '_')
+            .collect();
+        digits.parse::<f64>().ok()
+    }));
+    values
+}
+
+/// The digit-led words of `text` that can name a digit run of the changed
+/// expression (#20083). A word outside every float literal always can. A
+/// word inside a float literal (`100` in `100.25`) is part of that literal's
+/// value, and can only when the literal is one of `changed_floats` (sorted by
+/// `f64::total_cmp`).
+fn confirming_digit_words(
+    text: &str,
+    changed_floats: &[f64],
+) -> std::collections::BTreeSet<String> {
+    let literals = float_literals(text);
+    let ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let mut words = std::collections::BTreeSet::new();
+    let mut offset = 0;
+    for piece in text.split(|ch: char| !ident(ch)) {
+        let start = offset;
+        let end = start + piece.len();
+        offset = text
+            .get(end..)
+            .and_then(|rest| rest.chars().next())
+            .map_or(end, |separator| end + separator.len_utf8());
+        if !piece.starts_with(|ch: char| ch.is_ascii_digit()) {
+            continue;
+        }
+        // The literals are in text order and do not overlap.
+        let next = literals.partition_point(|(range, _)| range.end < end);
+        let confirms = match literals
+            .get(next)
+            .filter(|(range, _)| range.start <= start && end <= range.end)
+        {
+            // A spelling with no readable value is matched as text.
+            Some((_, value)) => value.is_none_or(|value| {
+                changed_floats
+                    .binary_search_by(|changed| changed.total_cmp(&value))
+                    .is_ok()
+            }),
+            None => true,
+        };
+        if confirms {
+            words.insert(piece.to_string());
+        }
+    }
+    words
+}
+
+/// Whether `text` names `token` as a whole word. A token that starts with a
+/// digit is a digit run of the changed expression and is looked up in
+/// `digit_words`, the [`confirming_digit_words`] of `text`, read once per
+/// text and only when such a token is present.
+fn names_token(
+    text: &str,
+    token: &str,
+    digit_words: &std::cell::OnceCell<std::collections::BTreeSet<String>>,
+    changed_floats: &[f64],
+) -> bool {
+    let digit_run = token.starts_with(|ch: char| ch.is_ascii_digit())
+        && token
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    if !digit_run {
+        return contains_as_whole_word(text, token);
+    }
+    digit_words
+        .get_or_init(|| confirming_digit_words(text, changed_floats))
+        .contains(token)
 }
 
 /// Establish the wrapper-to-variant binding for a wrapper error seam.

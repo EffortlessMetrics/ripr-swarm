@@ -3575,6 +3575,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
     ] {
         let context = RevealMatchContext {
             probe_tokens: &empty,
+            changed_floats: &[],
             effect_literals: &empty,
             match_arm_variants: &empty,
             match_arm_literals: &pattern_literals,

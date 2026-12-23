@@ -1920,10 +1920,14 @@ impl ClosedChange {
         // passes the pin on both versions under the alias.
         let floats_separate = match (&after, &before) {
             (Outcome::Lit(Lit::Float(after_bits)), Outcome::Lit(Lit::Float(before_bits))) => {
-                // Bit comparison: the literals are finite and zero is
-                // canonical, so one `f32` bit pattern is one value.
-                (f64::from_bits(*after_bits) as f32).to_bits()
-                    != (f64::from_bits(*before_bits) as f32).to_bits()
+                // Bit comparison: the literals are finite, so one `f32` bit
+                // pattern is one value once zero's sign is folded. A literal
+                // below `f32` range rounds to `-0.0`, which equals `0.0`.
+                let narrow = |bits: u64| {
+                    let value = f64::from_bits(bits) as f32;
+                    (if value == 0.0 { 0.0f32 } else { value }).to_bits()
+                };
+                narrow(*after_bits) != narrow(*before_bits)
             }
             _ => true,
         };
