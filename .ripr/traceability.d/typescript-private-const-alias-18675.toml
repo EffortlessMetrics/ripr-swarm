@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::an_unexported_reader_or_a_shadowing_parameter_relates_nothing",
   "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::a_same_name_rebinding_in_the_module_fails_closed",
   "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::an_allowlisted_read_keeps_its_value_read_edge",
+  "crates/ripr/src/analysis/language/typescript/tests/private_value_alias_tests.rs::an_export_list_or_dynamic_code_adds_no_closure_entry",
   "crates/ripr/src/analysis/language/typescript/tests/module_value_read_tests.rs::non_read_mentions_get_only_a_closure_entry",
 ]
 code = [

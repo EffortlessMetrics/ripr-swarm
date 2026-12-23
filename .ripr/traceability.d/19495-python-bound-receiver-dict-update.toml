@@ -1,0 +1,12 @@
+# Registers the instance-dict call replacement form (#19495) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard.rs",
+]
+fixtures = [
+  "fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::replacement_is_read_from_the_test_body",
+]

@@ -59,6 +59,7 @@ fn write_pilot_repo_exposure_json(
     context: Option<&crate::agent::artifact::RepoExposureArtifactContext>,
     byte_bound: Option<&output::repo_exposure::RepoExposureByteBound>,
     evidence_limitations: &[crate::analysis_outcome::AnalysisLimitation],
+    config: &RiprConfig,
 ) -> Result<(), String> {
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, classified);
     let python_guidance =
@@ -75,12 +76,19 @@ fn write_pilot_repo_exposure_json(
                 generated_skip,
                 byte_bound,
                 evidence_limitations,
+                Some(config),
             ),
         );
     };
     let mut render_error = None;
+    // The renderer reports a failed write as text; keep the OS error kind so
+    // a full disk still gets its next step (#17623).
+    let mut io_error_kind = None;
     output::file_write::write_with(path, |file| {
-        let mut writer = std::io::BufWriter::new(file);
+        let mut writer = std::io::BufWriter::new(ErrorKindRecorder {
+            inner: file,
+            kind: &mut io_error_kind,
+        });
         if let Err(err) = output::repo_exposure::write_repo_exposure_json_with_context(
             classified,
             limit_info.map(RepoExposureLimit::info),
@@ -97,7 +105,46 @@ fn write_pilot_repo_exposure_json(
         }
         std::io::Write::flush(&mut writer)
     })
-    .map_err(|err| write_failed(render_error.take().unwrap_or_else(|| err.to_string())))
+    .map_err(|err| {
+        let kind = io_error_kind.unwrap_or_else(|| err.kind());
+        let mut message = write_failed(render_error.take().unwrap_or_else(|| err.to_string()));
+        if let Some(step) =
+            crate::atomic_file::write_destination_next_step(&std::io::Error::from(kind))
+        {
+            message.push_str("; ");
+            message.push_str(step);
+        }
+        message
+    })
+}
+
+/// Passes writes through and remembers the kind of the first failed one.
+struct ErrorKindRecorder<'a, W> {
+    inner: W,
+    kind: &'a mut Option<std::io::ErrorKind>,
+}
+
+impl<W: std::io::Write> ErrorKindRecorder<'_, W> {
+    fn record<T>(&mut self, result: std::io::Result<T>) -> std::io::Result<T> {
+        if let Err(err) = &result
+            && self.kind.is_none()
+        {
+            *self.kind = Some(err.kind());
+        }
+        result
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for ErrorKindRecorder<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let result = self.inner.write(buf);
+        self.record(result)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let result = self.inner.flush();
+        self.record(result)
+    }
 }
 
 pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
@@ -106,19 +153,51 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let mut options = parse_pilot_options(args)?;
+    run_pilot(parse_pilot_options(args)?, PilotOutput::Packet)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PilotOutput {
+    Packet,
+    Snapshot,
+}
+
+/// A canonical comparison consumes the exposure snapshot only. Keep temporary
+/// packet paths and next commands out of the user's terminal.
+pub(super) fn write_canonical_snapshot(root: &Path, out: &Path) -> Result<(), String> {
+    let options = PilotOptions {
+        root: root.to_owned(),
+        root_explicit: true,
+        // The snapshot is repo-wide exposure at a pinned commit; no
+        // `--base` keeps pilot's default-branch detection (#17423).
+        base: None,
+        out_dir: out.to_owned(),
+        out_explicit: true,
+        mode: Mode::Ready,
+        explicit: CheckInputExplicit {
+            mode: true,
+            ..Default::default()
+        },
+        max_seams: 2000,
+        timeout_ms: 120_000,
+        timeout_explicit: true,
+        quiet: true,
+        format: PilotStdoutFormat::Human,
+        unbounded_seam_limits: true,
+    };
+    run_pilot(options, PilotOutput::Snapshot)
+}
+
+fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), String> {
     // #8767: same implicit root `ripr check` uses; `--root .` opts out. The
     // default packet directory follows the resolved root.
     super::check::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
     if !options.root_explicit && !options.out_explicit {
         options.out_dir = default_pilot_out_dir(&options.root);
     }
-    if !options.root.is_dir() {
-        return Err(format!(
-            "pilot root {} is not a directory; pass the directory that contains the workspace (for a Cargo.toml path, its parent directory)",
-            options.root.display()
-        ));
-    }
+    // Under `--format json` a bad root is also the shared `cli_refusal`
+    // document on stdout, as on the other `--root` commands.
+    crate::cli::commands_context::ensure_command_root_dir_noted(&options.root, "pilot")?;
 
     // #9922: refuse a root with nothing to inspect before any output dir or
     // cache is created under it.
@@ -131,9 +210,24 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // Refuse an invalid RIPR_PILOT_SEAM_BUDGET (#4529) before the analysis
     // it would bound, not after it.
     // The same guard bounds the built-in inventory cap by that budget (#10726).
-    let _pilot_inventory_default = analysis::PilotInventoryDefault::enter()?;
+    // Canonical snapshot materialization opts out of interactive caps (#18668).
+    let _interactive_pilot_inventory = match options.unbounded_seam_limits {
+        false => Some(analysis::PilotInventoryDefault::enter()?),
+        true => None,
+    };
+    let _canonical_snapshot_limits = match options.unbounded_seam_limits {
+        true => Some(analysis::PilotCanonicalSnapshotSeamLimits::enter()?),
+        false => None,
+    };
     // Refuse an invalid RIPR_PILOT_REPO_EXPOSURE_BYTES (#12108) the same way.
-    let repo_exposure_byte_budget = output::repo_exposure::pilot_repo_exposure_byte_budget()?;
+    // Canonical snapshot materialization opts out of the interactive byte cap
+    // as well as seam caps (#18668).
+    let repo_exposure_byte_budget = if options.unbounded_seam_limits {
+        let _ = output::repo_exposure::pilot_repo_exposure_byte_budget()?;
+        None
+    } else {
+        output::repo_exposure::pilot_repo_exposure_byte_budget()?
+    };
     // RIPR_GIT_TIMEOUT bounds pilot's current-change git calls as it bounds
     // check's (#2613): seconds, `0` disables the deadline, and an invalid
     // value fails closed here rather than running with the default.
@@ -199,6 +293,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 let input = input.clone();
                 let cfg = config.clone();
                 let sink = progress.as_ref().map(Arc::clone);
+                let canonical_snapshot = output == PilotOutput::Snapshot;
                 move || {
                     // The loaded change selects both the generated-source view
                     // and later change-first ranking, inside the same deadline.
@@ -216,6 +311,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                             &cfg,
                             &change.changed_files(),
                             sink.as_ref(),
+                            canonical_snapshot,
                         )
                     };
                     let (report, phases) = if crate::is_verbose() {
@@ -245,6 +341,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                portable_workspace_identity: None,
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,
@@ -272,6 +369,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     let PilotAnalysisResult::Complete((report, current_change, rescope_check, stage_times)) =
         analysis_result
     else {
+        if output == PilotOutput::Snapshot {
+            return Err(format!(
+                "canonical snapshot analysis timed out after {spent_timeout_ms} ms"
+            ));
+        }
         // #7425: a timeout overwrites only the two summaries. Remove leftover
         // repo-exposure and seam-packet files from an earlier complete run so
         // the packet directory does not present them as this run's outputs.
@@ -282,6 +384,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             options.format,
             output::pilot::PilotSummaryContext {
                 root: &input.root,
+                config: Some(&config),
                 mode: &input.mode,
                 config_path: config.source_path(),
                 max_seams: options.max_seams,
@@ -294,6 +397,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 seam_limit: None,
                 repo_exposure_byte_bound: None,
                 inventory_evidence_limitations: &[],
+                requested_base: options.base.as_deref(),
             },
         )?;
         return Ok(());
@@ -331,6 +435,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // the inventory limit is the outer bound.
     let mut classified = report.classified;
     let corpus_key = report.corpus_key;
+    let portable_workspace_identity = report.portable_workspace_identity;
     let analyzed_production_files = report.analyzed_production_files;
     let diff_bound_corpus = report.diff_bound_corpus;
     let mut inventory_limit_info = report.limit_info;
@@ -442,9 +547,13 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     );
     let current_change = current_change.with_check_reads_open(check_reads_open);
     let budget_started = Instant::now();
-    let mut pilot_budget_info = analysis::apply_pilot_seam_budget(&mut classified, |entry| {
-        current_change.keeps_past_budget(entry)
-    })?;
+    let mut pilot_budget_info = if options.unbounded_seam_limits {
+        None
+    } else {
+        analysis::apply_pilot_seam_budget(&mut classified, |entry| {
+            current_change.keeps_past_budget(entry)
+        })?
+    };
     // The pilot-scoped default inventory cap (#10726) is the pilot budget cut
     // earlier. Disclose it as the budget, naming `RIPR_PILOT_SEAM_BUDGET`, and
     // not as an inventory cut whose repair route would not lift the budget.
@@ -453,8 +562,9 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // capped inventory plus the folded seams). The population is also not what
     // `ripr check` analyzes, so the snapshot carries no comparable identity,
     // exactly as for a budget cut.
-    if let Some(default_cut) =
-        analysis::PilotInventoryDefault::as_budget_cut(inventory_limit_info.as_ref())
+    if !options.unbounded_seam_limits
+        && let Some(default_cut) =
+            analysis::PilotInventoryDefault::as_budget_cut(inventory_limit_info.as_ref())
     {
         pilot_budget_info = Some(match pilot_budget_info {
             Some(budget) => analysis::SeamLimitInfo {
@@ -463,6 +573,9 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             },
             None => default_cut,
         });
+        inventory_limit_info = None;
+    }
+    if options.unbounded_seam_limits {
         inventory_limit_info = None;
     }
     timings.record("seam_budget", budget_started, Some(classified.len()));
@@ -474,7 +587,12 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // The cut keeps the current change first, then the pilot ranking (#12152),
     // so the ranked list is only built when a byte budget applies.
     let ranked_for_byte_bound = if repo_exposure_byte_budget.is_some() {
-        output::pilot::top_actionable_seams(&classified, usize::MAX, Some(&current_change))
+        output::pilot::top_actionable_seams(
+            &classified,
+            usize::MAX,
+            Some(&current_change),
+            Some(&config),
+        )
     } else {
         Vec::new()
     };
@@ -483,6 +601,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         repo_exposure_byte_budget,
         |entry| current_change.keeps_past_budget(entry),
         &ranked_for_byte_bound,
+        Some(&config),
     );
     // The summary's disclosure counts from the outermost population: when
     // both caps fired, the pilot budget's total is the already-capped
@@ -503,12 +622,69 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         (None, Some(inventory), _) => Some(RepoExposureLimit::Inventory(inventory)),
         _ => None,
     };
-    let (causal_projection, causal_projection_warning) =
-        crate::app::causal_projection::CausalDeltaArtifact::load_optional(&input.root);
+    let (causal_projection, causal_projection_warning) = match output {
+        PilotOutput::Packet => crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+            &input.root,
+            crate::app::causal_projection::CausalDeltaSubject::checkout_head(&input.root).as_ref(),
+        ),
+        PilotOutput::Snapshot => (None, None),
+    };
     if let Some(warning) = causal_projection_warning {
         eprintln!("{}", terminal_safe(format!("ripr pilot: {warning}")));
     }
 
+    // The existing context is available only for the check-comparable full
+    // population. Keep base None, matching pilot's printed after command.
+    let snapshot_context = if output == PilotOutput::Snapshot && options.unbounded_seam_limits {
+        Some(
+            crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
+                input.root.clone(),
+                input.mode.as_str().to_string(),
+                None,
+                &config,
+            )?
+            .with_rust_inventory(
+                corpus_key.as_ref(),
+                portable_workspace_identity.as_deref(),
+                &analyzed_production_files,
+            ),
+        )
+    } else if pilot_budget_truncated
+        || change_seams_added
+        || diff_bound_corpus
+        || repo_exposure_byte_bound.is_some()
+    {
+        None
+    } else {
+        Some(
+            crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
+                input.root.clone(),
+                input.mode.as_str().to_string(),
+                None,
+                &config,
+            )?
+            .with_rust_inventory(
+                corpus_key.as_ref(),
+                portable_workspace_identity.as_deref(),
+                &analyzed_production_files,
+            ),
+        )
+    };
+    let write_started = Instant::now();
+    write_pilot_repo_exposure_json(
+        &artifacts.repo_exposure_json,
+        &input,
+        &classified,
+        repo_exposure_limit,
+        generated_skip.as_ref(),
+        snapshot_context.as_ref(),
+        repo_exposure_byte_bound.as_ref(),
+        &inventory_evidence_limitations,
+        &config,
+    )?;
+    if output == PilotOutput::Snapshot {
+        return Ok(());
+    }
     let scan_started = Instant::now();
     let python_first_use =
         collect_pilot_python_first_use(&input, &config, current_change.is_working_tree());
@@ -533,6 +709,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     timings.record("language_scan", scan_started, None);
     let context = output::pilot::PilotSummaryContext {
         root: &input.root,
+        config: Some(&config),
         mode: &input.mode,
         config_path: config.source_path(),
         max_seams: options.max_seams,
@@ -545,41 +722,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         seam_limit: summary_limit.as_ref(),
         repo_exposure_byte_bound: repo_exposure_byte_bound.as_ref(),
         inventory_evidence_limitations: &inventory_evidence_limitations,
+        requested_base: options.base.as_deref(),
     };
-
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, &classified);
     let python_guidance =
         output::render::detect_python_repo_exposure_guidance_pub(&input.root, &classified);
-    // The existing context is available only for the check-comparable full
-    // population. Keep base None, matching pilot's printed after command.
-    let snapshot_context = if pilot_budget_truncated
-        || change_seams_added
-        || diff_bound_corpus
-        || repo_exposure_byte_bound.is_some()
-    {
-        None
-    } else {
-        Some(
-            crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
-                input.root.clone(),
-                input.mode.as_str().to_string(),
-                None,
-                &config,
-            )?
-            .with_rust_inventory(corpus_key.as_ref(), &analyzed_production_files),
-        )
-    };
-    let write_started = Instant::now();
-    write_pilot_repo_exposure_json(
-        &artifacts.repo_exposure_json,
-        &input,
-        &classified,
-        repo_exposure_limit,
-        generated_skip.as_ref(),
-        snapshot_context.as_ref(),
-        repo_exposure_byte_bound.as_ref(),
-        &inventory_evidence_limitations,
-    )?;
     write_pilot_file(
         &artifacts.repo_exposure_md,
         output::repo_exposure::render_repo_exposure_md_with_limit(
@@ -603,6 +750,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             &declined_rust_files,
             packet_bound,
             &inventory_evidence_limitations,
+            Some(&config),
         ),
     )?;
 
@@ -932,10 +1080,17 @@ fn run_pilot_inventory(
     config: &RiprConfig,
     changed_paths: &[PathBuf],
     sink: Option<&Arc<CliProgressSink>>,
+    canonical_snapshot: bool,
 ) -> Result<analysis::ClassifiedSeamsReport, String> {
     app::repo_inventory_with_progress(
         sink.map(|sink| &**sink as &dyn crate::app::AnalysisProgressSink),
-        || analysis::inventory_pilot_seams_report_at_with_config(root, config, changed_paths),
+        || {
+            if canonical_snapshot {
+                analysis::inventory_classified_seams_report_at_with_config(root, config)
+            } else {
+                analysis::inventory_pilot_seams_report_at_with_config(root, config, changed_paths)
+            }
+        },
         Ok,
     )
 }
@@ -1173,6 +1328,7 @@ fn parse_pilot_options(args: &[String]) -> Result<PilotOptions, String> {
         timeout_explicit: false,
         quiet: false,
         format: PilotStdoutFormat::Human,
+        unbounded_seam_limits: false,
     };
     let mut out_explicit = false;
     let mut i = 0usize;
@@ -1407,8 +1563,10 @@ fn pilot_artifacts(out_dir: &Path) -> output::pilot::PilotArtifacts {
 fn write_pilot_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), String> {
     output::file_write::write(path, contents.as_ref()).map_err(|err| {
         format!(
-            "write output {} failed: {err}; check you can write to that path, then rerun",
-            path.display()
+            "write output {} failed: {err}; {}",
+            path.display(),
+            crate::atomic_file::write_destination_next_step(&err)
+                .unwrap_or("check you can write to that path, then rerun")
         )
     })
 }

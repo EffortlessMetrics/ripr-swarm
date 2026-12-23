@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 // Argv entry points live in the CLI adapter; these tests drive the same
 // end-to-end path through it. The only output -> cli edge left is this
 // cfg(test) wrapper plus `detect_languages` (tracked in #5193).
@@ -57,7 +58,11 @@ fn resolve_path_drops_the_roots_own_cur_dir() {
     );
 }
 
+use super::git_support::{command_problem, fetch_base_command, git_rev_exists, run_git_within};
 use super::*;
+use crate::config::{detect_python_project, detect_typescript_project};
+use crate::domain::LanguageId;
+use std::time::Duration;
 
 fn start_here_cli_summary(packet: &Value, json_path: &Path, markdown_path: &Path) -> String {
     super::start_here_cli_summary("first-pr", packet, json_path, markdown_path)
@@ -985,8 +990,17 @@ fn missing_gap_ledger_writes_recovery_packet_after_repo_exposure_exists() -> Res
     cleanup(&repo)
 }
 
-/// A pilot report with the producer identity pilot stamps on a complete run.
-const PILOT_REPORT: &str = r#"{"artifact":{"kind":"repo-exposure"}}"#;
+/// A pilot report with the producer identity pilot stamps on a complete run,
+/// recorded for `head`.
+fn pilot_report_for(head: &str) -> String {
+    json!({"artifact": {"kind": "repo_exposure", "repository": {"head": head}}}).to_string()
+}
+
+/// A pilot report written for the repository's current `HEAD`.
+fn pilot_report(repo: &Path) -> Result<String, String> {
+    let head = run_git(repo, &git_args(&["rev-parse", "HEAD"]))?;
+    Ok(pilot_report_for(head.stdout.trim()))
+}
 
 /// #3905: `ripr pilot` writes its own repo-exposure report, so the
 /// `pilot` then `first-pr` route must not call that input missing. The
@@ -996,7 +1010,7 @@ fn pilot_repo_exposure_satisfies_first_pr_repo_exposure_input() -> Result<(), St
     let repo = temp_repo("first-pr-pilot-repo-exposure")?;
     fs::create_dir_all(repo.join("target/ripr/pilot"))
         .map_err(|err| format!("mkdir pilot dir: {err}"))?;
-    fs::write(repo.join(PILOT_REPO_EXPOSURE), PILOT_REPORT)
+    fs::write(repo.join(PILOT_REPO_EXPOSURE), pilot_report(&repo)?)
         .map_err(|err| format!("write pilot repo exposure: {err}"))?;
     let options = FirstPrOptions::default();
     write_first_pr(&repo, &options)?;
@@ -1034,12 +1048,13 @@ fn default_repo_exposure_wins_and_existing_ledger_keeps_default() -> Result<(), 
     let repo = temp_repo("first-pr-default-over-pilot")?;
     let options = FirstPrOptions::default();
     assert_eq!(available_repo_exposure(&repo, &options), None);
+    let report = pilot_report(&repo)?;
     let write = |path: &str| -> Result<(), String> {
         let file = repo.join(path);
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent).map_err(|err| format!("mkdir {path}: {err}"))?;
         }
-        fs::write(&file, PILOT_REPORT).map_err(|err| format!("write {path}: {err}"))
+        fs::write(&file, &report).map_err(|err| format!("write {path}: {err}"))
     };
     // A truncated pilot run writes no identity: that snapshot stays missing.
     fs::create_dir_all(repo.join("target/ripr/pilot")).map_err(|err| format!("mkdir: {err}"))?;
@@ -1072,6 +1087,51 @@ fn default_repo_exposure_wins_and_existing_ledger_keeps_default() -> Result<(), 
         command.contains(&format!("--repo-exposure {default_arg}"))
             && !command.contains("pilot/repo-exposure.json"),
         "default report must win: {command}"
+    );
+    cleanup(&repo)
+}
+
+/// #17727: pilot's report describes the commit pilot analyzed. Once `HEAD`
+/// moves (a repair test is committed), that report still lists the repaired
+/// gap as open, so first-pr stops naming it as the ledger input and asks for
+/// a fresh repo-exposure report instead. A report with no recorded commit is
+/// not reused either.
+#[test]
+fn pilot_repo_exposure_from_an_earlier_commit_is_not_reused() -> Result<(), String> {
+    let repo = temp_repo("first-pr-stale-pilot-repo-exposure")?;
+    let options = FirstPrOptions::default();
+    fs::create_dir_all(repo.join("target/ripr/pilot"))
+        .map_err(|err| format!("mkdir pilot dir: {err}"))?;
+    let write = |report: String| {
+        fs::write(repo.join(PILOT_REPO_EXPOSURE), report)
+            .map_err(|err| format!("write pilot repo exposure: {err}"))
+    };
+    // Control: the report for the current commit is the reused input.
+    write(pilot_report(&repo)?)?;
+    assert_eq!(
+        available_repo_exposure(&repo, &options),
+        Some(PILOT_REPO_EXPOSURE)
+    );
+    // A report that records no commit cannot be tied to this tree.
+    write(json!({"artifact": {"kind": "repo_exposure"}}).to_string())?;
+    assert_eq!(available_repo_exposure(&repo, &options), None);
+    // The same report after a commit moves HEAD.
+    write(pilot_report(&repo)?)?;
+    fs::write(repo.join("repair.txt"), "repair\n").map_err(|err| format!("write: {err}"))?;
+    run_git_setup(&repo, &["add", "repair.txt"])?;
+    run_git_setup(&repo, &["commit", "-m", "repair test"])?;
+    assert_eq!(available_repo_exposure(&repo, &options), None);
+
+    write_first_pr(&repo, &options)?;
+    let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
+    assert_eq!(packet["selected"]["state"], "missing_artifact");
+    assert_eq!(packet["selected"]["artifact"]["id"], "repo_exposure");
+    let command = packet["selected"]["regeneration_command"]
+        .as_str()
+        .ok_or_else(|| "regeneration command missing".to_string())?;
+    assert!(
+        command.contains("repo-exposure-json") && !command.contains("pilot/repo-exposure.json"),
+        "a stale pilot report must not be the named input: {command}"
     );
     cleanup(&repo)
 }
@@ -1261,8 +1321,8 @@ fn typescript_root_with_nested_python_package_still_names_the_missing_marker() -
     let repo = write_temp_root(&env::temp_dir(), "first-pr-ts-nested-python")?;
     fs::write(repo.join("package.json"), r#"{"devDependencies":{}}"#)
         .map_err(|err| format!("write package.json: {err}"))?;
-    fs::create_dir_all(repo.join("lib")).map_err(|err| format!("create lib: {err}"))?;
-    fs::write(repo.join("lib/pricing.ts"), "export const p = 1;\n")
+    fs::create_dir_all(repo.join("app")).map_err(|err| format!("create app: {err}"))?;
+    fs::write(repo.join("app/pricing.ts"), "export const p = 1;\n")
         .map_err(|err| format!("write pricing.ts: {err}"))?;
     fs::create_dir_all(repo.join("tools/py")).map_err(|err| format!("create py: {err}"))?;
     fs::write(
@@ -1272,7 +1332,7 @@ fn typescript_root_with_nested_python_package_still_names_the_missing_marker() -
     .map_err(|err| format!("write pyproject: {err}"))?;
     init_git_repo_with_initial_files(
         &repo,
-        &["package.json", "lib/pricing.ts", "tools/py/pyproject.toml"],
+        &["package.json", "app/pricing.ts", "tools/py/pyproject.toml"],
     )?;
     let doctor_languages = crate::config::language_detection::detect_languages(&repo);
     assert!(
@@ -1301,20 +1361,20 @@ fn package_json_only_typescript_root_names_the_missing_marker_not_wrong_root() -
         r#"{"devDependencies":{"jest":"^30"}}"#,
     )
     .map_err(|err| format!("write package.json: {err}"))?;
-    // Source below an undetected directory (`lib/`): root-level or
+    // Source below an undetected directory (`app/`): root-level or
     // `src/`/`test/` source with a `package.json` is detected since
     // #11336, so this is the manifest-without-marker shape that remains.
-    fs::create_dir_all(repo.join("lib")).map_err(|err| format!("create lib: {err}"))?;
+    fs::create_dir_all(repo.join("app")).map_err(|err| format!("create app: {err}"))?;
     fs::write(
-        repo.join("lib/pricing.ts"),
+        repo.join("app/pricing.ts"),
         "export const p = (x: number) => x;\n",
     )
     .map_err(|err| format!("write pricing.ts: {err}"))?;
-    fs::write(repo.join("lib/pricing.test.ts"), "test('p', () => {});\n")
+    fs::write(repo.join("app/pricing.test.ts"), "test('p', () => {});\n")
         .map_err(|err| format!("write pricing.test.ts: {err}"))?;
     init_git_repo_with_initial_files(
         &repo,
-        &["package.json", "lib/pricing.ts", "lib/pricing.test.ts"],
+        &["package.json", "app/pricing.ts", "app/pricing.test.ts"],
     )?;
     let doctor_languages = crate::config::language_detection::detect_languages(&repo);
     assert!(
@@ -2603,16 +2663,21 @@ fn check_output_no_action_keeps_unavailable_and_source_identity_explicit() -> Re
     fs::create_dir_all(&reports).map_err(|e| e.to_string())?;
     fs::create_dir_all(root.join("target/ripr/other")).map_err(|e| e.to_string())?;
     fs::write(reports.join("check.json"), b"{}").map_err(|e| e.to_string())?;
-    let mut spellings = vec![
+    let spellings = vec![
         "target/ripr/other/../reports/check.json".to_string(),
         "target/ripr/reports/CHECK.json".to_string(),
     ];
+    // A symlink is a Unix-only spelling of the same file; the two spellings
+    // above are the whole set Windows can produce.
     #[cfg(unix)]
-    {
+    let spellings = {
         std::os::unix::fs::symlink(reports.join("check.json"), root.join("alias.json"))
             .map_err(|e| e.to_string())?;
-        spellings.push("alias.json".to_string());
-    }
+        spellings
+            .into_iter()
+            .chain(["alias.json".to_string()])
+            .collect::<Vec<_>>()
+    };
     for spelling in spellings {
         let respelled = FirstPrOptions {
             check_output: Some(spelling.clone()),
@@ -2982,7 +3047,9 @@ fn python_finding_without_repair_card_names_limitation_and_manual_step() -> Resu
         "{reason}"
     );
     assert!(
-        reason.contains("add or strengthen a test by hand, then rerun `ripr check`"),
+        reason.contains(
+            "inspect the related test inputs and run the focused test, then rerun `ripr check`"
+        ),
         "{reason}"
     );
     assert!(packet["commands"].get("agent_packet").is_none(), "{packet}");
@@ -2993,6 +3060,10 @@ fn python_finding_without_repair_card_names_limitation_and_manual_step() -> Resu
 /// id: the non-default `--root` makes any rebuilt command differ.
 const CARD_REPAIR_COMMAND: &str =
     "ripr agent repair --root crates/pricing --seam-id seam-b --phase before";
+
+/// How human surfaces show [`CARD_REPAIR_COMMAND`]: the public `ripr repair`
+/// spelling `ripr check` prints (#17620).
+const CARD_REPAIR_DISPLAY: &str = "ripr repair seam-b --root crates/pricing";
 
 /// A ledger whose only actionable record is repo-scoped, as generated CI
 /// builds it from repo-exposure: first-pr selects no top gap from it.
@@ -3352,7 +3423,7 @@ fn review_card_repair_start_is_carried_when_the_ledger_selects_nothing() -> Resu
     let after_phase = format!("{REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n");
     let start = position(
         &summary,
-        &format!("Start repair: `{CARD_REPAIR_COMMAND}`\n{after_phase}"),
+        &format!("Start repair: `{CARD_REPAIR_DISPLAY}`\n{after_phase}"),
     )?;
     assert!(start < position(&summary, &format!("{MANUAL_VERIFY_LABEL}: `"))?);
     assert!(start < position(&summary, &format!("{MANUAL_RECEIPT_LABEL}: `"))?);
@@ -3360,12 +3431,12 @@ fn review_card_repair_start_is_carried_when_the_ledger_selects_nothing() -> Resu
     assert!(!summary.contains("Receipt command:"), "{summary}");
     let bullet = position(
         &markdown,
-        &format!("- Start repair: `{CARD_REPAIR_COMMAND}`\n- {after_phase}"),
+        &format!("- Start repair: `{CARD_REPAIR_DISPLAY}`\n- {after_phase}"),
     )?;
     assert!(bullet < position(&markdown, &format!("- {MANUAL_VERIFY_LABEL}: `"))?);
     let block = position(
         &markdown,
-        &format!("Start repair:\n`{CARD_REPAIR_COMMAND}`\n"),
+        &format!("Start repair:\n`{CARD_REPAIR_DISPLAY}`\n"),
     )?;
     let block_after_phase = position(&markdown, &format!("\n{after_phase}\n"))?;
     assert!(block < block_after_phase);
@@ -5079,9 +5150,29 @@ fn first_successful_pr_fixture_corpus_matches_expected_outputs() -> Result<(), S
         if cfg!(not(feature = "lang-typescript")) && case_id.starts_with("typescript-") {
             continue;
         }
+        let ledger = corpus
+            .join(&case_id)
+            .join("inputs/reports/gap-decision-ledger.json");
+        let before = checked_in_stamp(&ledger)?;
         assert_first_successful_pr_case(&corpus, &case_id)?;
+        // #19398: the gap ledger tests embed a corpus ledger, so a touched
+        // checkout makes the next library test build start over.
+        assert_eq!(
+            checked_in_stamp(&ledger)?,
+            before,
+            "{case_id}: the corpus run must leave the checked-in ledger untouched"
+        );
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn checked_in_stamp(path: &Path) -> Result<(SystemTime, Vec<u8>), String> {
+    let modified = fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .map_err(|err| format!("stat {}: {err}", path.display()))?;
+    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    Ok((modified, bytes))
 }
 
 fn ledger_with_repairable_gap() -> Value {
@@ -5669,22 +5760,38 @@ fn read_packet(path: &Path) -> Result<Value, String> {
 
 #[cfg(not(windows))]
 fn assert_first_successful_pr_case(corpus: &Path, case_id: &str) -> Result<(), String> {
-    let case = corpus.join(case_id);
+    let copy = write_temp_root(&env::temp_dir(), &format!("first-pr-corpus-{case_id}"))?;
+    let result = assert_first_successful_pr_case_copy(&corpus.join(case_id), &copy, case_id);
+    cleanup(&copy)?;
+    result
+}
+
+/// Renders one corpus case from a private copy (#19398). The checked-in
+/// ledger stands for evidence generated just now, but a checkout writes
+/// files in no fixed order, so a test file can look newer than the ledger
+/// and trip the stale-evidence guard. Refreshing the copy's ledger models
+/// fresh evidence without touching the checkout: the gap ledger tests embed
+/// one of these ledgers with `include_str!`, and a newer timestamp on it
+/// makes Cargo rebuild the whole library test executable.
+#[cfg(not(windows))]
+fn assert_first_successful_pr_case_copy(
+    fixture: &Path,
+    case: &Path,
+    case_id: &str,
+) -> Result<(), String> {
+    copy_fixture_tree(fixture, case)?;
     let options = FirstPrOptions {
         root: format!("fixtures/first_successful_pr/{case_id}"),
         gap_ledger: "inputs/reports/gap-decision-ledger.json".to_string(),
         ..FirstPrOptions::default()
     };
-    // The checked-in ledger stands for evidence generated just now. A
-    // checkout writes files in no fixed order, so without this a test file
-    // can look newer than the ledger and trip the stale-evidence guard.
     let ledger = case.join(&options.gap_ledger);
     fs::File::options()
         .write(true)
         .open(&ledger)
-        .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+        .and_then(|file| file.set_modified(SystemTime::now()))
         .map_err(|err| format!("refresh ledger mtime {}: {err}", ledger.display()))?;
-    let mut actual_json = render_start_here_packet(&case, &options);
+    let mut actual_json = render_start_here_packet(case, &options);
     if case_id == "typescript-preview-gap" {
         // This historical, portable ledger does not record its producer
         // root. It must be limited as-is. Bind a separate in-memory test
@@ -5696,10 +5803,10 @@ fn assert_first_successful_pr_case(corpus: &Path, case_id: &str) -> Result<(), S
         );
         let mut bound_ledger = read_packet(&ledger)?;
         bound_ledger["input_root"] = json!(case.canonicalize().map_err(|e| e.to_string())?);
-        let selection = select_from_gap_ledger(&bound_ledger, &case, &options);
+        let selection = select_from_gap_ledger(&bound_ledger, case, &options);
         let warnings = selection.warning().into_iter().collect();
         actual_json =
-            render_start_here_packet_with_selection(&case, &options, selection, warnings, None);
+            render_start_here_packet_with_selection(case, &options, selection, warnings, None);
     }
     // The new context names the physical selected fixture root, which
     // can differ from the renderer CWD used by historical output paths.
@@ -5707,7 +5814,7 @@ fn assert_first_successful_pr_case(corpus: &Path, case_id: &str) -> Result<(), S
     // identity and the existing projection remain unchanged.
     if let Some(context) = actual_json.pointer_mut("/selected/command_context") {
         let text = serde_json::to_string(context).map_err(|error| error.to_string())?;
-        *context = serde_json::from_str(&project_root_text(&text, &case))
+        *context = serde_json::from_str(&project_root_text(&text, case))
             .map_err(|error| error.to_string())?;
     }
     let actual_md = render_start_here_markdown(&actual_json);
@@ -5740,6 +5847,24 @@ fn assert_first_successful_pr_case(corpus: &Path, case_id: &str) -> Result<(), S
         expected_md.replace("\r\n", "\n"),
         "start-here Markdown drift in {case_id}"
     );
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_fixture_tree(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|err| format!("mkdir {}: {err}", to.display()))?;
+    let entries = fs::read_dir(from).map_err(|err| format!("read {}: {err}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("read {}: {err}", from.display()))?;
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        if source.is_dir() {
+            copy_fixture_tree(&source, &target)?;
+        } else {
+            fs::copy(&source, &target)
+                .map_err(|err| format!("copy {}: {err}", source.display()))?;
+        }
+    }
     Ok(())
 }
 
@@ -6022,4 +6147,15 @@ fn javascript_gap_record_is_selected_with_javascript_wording() -> Result<(), Str
         assert!(!why.contains(other) && !strength.contains(other));
     }
     Ok(())
+}
+
+#[test]
+fn a_selected_saved_ledger_is_recorded_with_stable_slashes_on_windows() {
+    let pushed = r"target/ripr/reports\first-run-gap-decision-ledger.json";
+    assert_eq!(
+        super::recorded_locator(pushed, true),
+        "target/ripr/reports/first-run-gap-decision-ledger.json"
+    );
+    // A Unix backslash is a literal file byte, not a separator.
+    assert_eq!(super::recorded_locator(pushed, false), pushed);
 }

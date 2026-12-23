@@ -139,3 +139,18 @@ fn an_allowlisted_read_keeps_its_value_read_edge() {
     );
     assert_eq!(splitter_entries(&read), [("split".to_string(), false)]);
 }
+
+#[test]
+fn an_export_list_or_dynamic_code_adds_no_closure_entry() {
+    // The name leaves the module another way, or `eval` may do anything with
+    // it, so the value stays with the read-only rule, which refuses an alias.
+    for (label, extra) in [
+        ("export list", "export { SPLITTERS };\n"),
+        ("renamed export", "export { SPLITTERS as splitters };\n"),
+        ("default export", "export default SPLITTERS;\n"),
+        ("dynamic code", "eval(data);\n"),
+    ] {
+        let source = format!("{}{extra}", source(COALESCE_READER));
+        assert!(splitter_entries(&source).is_empty(), "{label}");
+    }
+}
