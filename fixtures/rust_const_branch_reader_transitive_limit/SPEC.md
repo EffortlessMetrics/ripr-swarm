@@ -9,7 +9,10 @@ Issue: #19011
 A private `count(text, depth)` declares `const MAX_ITEMS: usize = 3;` and
 reads it in a branch condition (`if depth + 1 == MAX_ITEMS`). The only test is
 an integration test in `tests/req.rs` that calls the public `Req::parse`,
-which calls `count`. The diff changes the constant to `4`.
+which calls `count`. The test file imports the crate with a glob
+(`use reqs::*;`), so the spelled associated-function entry of RIPR-SPEC-0159
+(#5334) cannot bind `Req` to the library type and the path stays unresolved.
+The diff changes the constant to `4`.
 
 ## When
 
@@ -40,6 +43,9 @@ Re-bless this fixture on Linux when the classifier wording or the digest changes
 ## Must Not
 
 - Change the class from `static_unknown`, relate the witness test, or add
-  reach credit.
+  reach credit while the import is a glob. With a named `use reqs::Req;` the
+  associated-function entry relates the test (true reach: it runs `count`);
+  that positive shape is pinned in
+  `crates/ripr/tests/assoc_fn_entry_chain_reach.rs`, not here.
 - Read a bare unknown that names no test while a call chain from a test
   reaches the owner (#19011).

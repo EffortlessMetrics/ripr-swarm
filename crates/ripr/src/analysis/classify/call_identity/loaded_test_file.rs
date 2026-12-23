@@ -131,12 +131,24 @@ fn parent_edge(index: &RustIndex, file: &Path) -> ParentEdge {
     {
         return ParentEdge::Doubt;
     }
-    match module_edges {
-        [] if facts.role_provenance.edges.is_empty() => ParentEdge::Root,
-        [edge] if edge.kind == SourceRoleProvenanceEdgeKind::Module => {
+    let mut non_block_module_edges = module_edges
+        .iter()
+        .filter(|edge| edge.kind == SourceRoleProvenanceEdgeKind::Module && !edge.block_level);
+    match non_block_module_edges.next() {
+        Some(edge) if non_block_module_edges.next().is_none() => {
             ParentEdge::Loaded(edge.parent.clone())
         }
-        _ => ParentEdge::Doubt,
+        Some(_) => ParentEdge::Doubt,
+        None => {
+            let has_module_edge = module_edges
+                .iter()
+                .any(|edge| edge.kind == SourceRoleProvenanceEdgeKind::Module);
+            if !has_module_edge && facts.role_provenance.edges.is_empty() {
+                ParentEdge::Root
+            } else {
+                ParentEdge::Doubt
+            }
+        }
     }
 }
 
@@ -200,6 +212,21 @@ fn parent_loads_unconditionally(index: &RustIndex, parent: &Path, child: &Path) 
             .any(|candidate| super::super::related_tests::normalize_path(candidate) == child_text)
         })
     };
+    let mut loaders = parent_facts
+        .module_declarations
+        .iter()
+        .filter(|declaration| {
+            matches!(&declaration.path_target, ModulePathTarget::Literal(literal) if {
+                crate::analysis::facts::resolve_relative_module_path(directory, literal)
+                    .is_some_and(|target| {
+                        super::super::related_tests::normalize_path(&target) == child_text
+                    })
+            })
+        });
+    let block_only_path = match loaders.next() {
+        Some(first) => first.block_level && loaders.all(|declaration| declaration.block_level),
+        None => false,
+    };
     let named = loads
         .loads
         .iter()
@@ -219,7 +246,7 @@ fn parent_loads_unconditionally(index: &RustIndex, parent: &Path, child: &Path) 
             }
         })
         .count();
-    named == 1
+    named == 1 && !block_only_path
 }
 
 /// The file is a real file (no symbolic link on its path) and its own inner

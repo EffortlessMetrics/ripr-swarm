@@ -19,6 +19,51 @@ mod partial;
 #[path = "workload_tests.rs"]
 mod workload_tests;
 
+#[test]
+fn scoreboard_json_compacts_only_dimensioned_case_contributions() -> Result<(), String> {
+    let legacy = json!({"cases": [{
+        "case_id": "case-1",
+        "definition_sha256": "a".repeat(64),
+        "denominator": 1,
+        "numerator": 1,
+    }]});
+    assert_eq!(
+        scoreboard_json_text(&legacy)?,
+        serde_json::to_string_pretty(&legacy).map_err(|err| err.to_string())?,
+        "legacy undimensioned evidence keeps the established layout"
+    );
+
+    let dimensioned = json!({"cases": [{
+        "abstention_expected": false,
+        "case_id": "case-1",
+        "classification_cluster": [],
+        "definition_sha256": "a".repeat(64),
+        "denominator": 1,
+        "numerator": 1,
+        "origin": "upstream",
+        "outcome": "abstained",
+        "stop_reasons": ["static_probe_unknown"],
+        "truth": "discriminated",
+    }]});
+    let rendered = scoreboard_json_text(&dimensioned)?;
+    let case_line = rendered
+        .lines()
+        .find(|line| line.contains("\"case_id\":\"case-1\""))
+        .ok_or("missing compact case line")?;
+    assert!(case_line.contains("\"stop_reasons\":[\"static_probe_unknown\"]"));
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.contains("\"definition_sha256\""))
+            .count(),
+        1,
+        "the dimensioned case is one line"
+    );
+    let reparsed: Value = serde_json::from_str(&rendered).map_err(|err| err.to_string())?;
+    assert_eq!(reparsed, dimensioned);
+    Ok(())
+}
+
 /// The committed config, resolved from the crate root so a test that moves
 /// the working directory cannot break the lookup.
 fn committed_config() -> PathBuf {
@@ -4677,8 +4722,8 @@ fn verdict_corpus_sources_derive_each_rate_from_the_committed_rows() -> Result<(
         );
     }
     assert_eq!(
-        seen, 19,
-        "the six Rust verdict rates (with avoidable abstention), two Rust oracle rates, three TypeScript, three Python and five Perl trust rates read the corpus rows"
+        seen, 26,
+        "the Rust, TypeScript, Python and Perl verdict/oracle trust rates read the corpus rows"
     );
 
     // A corpus that cannot be read is not measured, never a perfect rate.

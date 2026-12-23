@@ -5,7 +5,6 @@ use crate::app::causal_projection::{
 use crate::domain::DeltaAttribution;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 /// The gate's narrow authority view over the producer-owned canonical delta.
@@ -30,7 +29,7 @@ impl CausalDeltaAuthority {
         subject: Option<&CausalDeltaSubject>,
     ) -> Result<CanonicalDeltaLoad<Self>, String> {
         let path = root.join(DEFAULT_CANONICAL_DELTA);
-        let text = match fs::read_to_string(&path) {
+        let text = match crate::bounded_input::read_repository_artifact(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(CanonicalDeltaLoad::Absent);
