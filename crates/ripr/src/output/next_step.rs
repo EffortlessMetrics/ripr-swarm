@@ -83,13 +83,7 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     ) {
         return None;
     }
-    let detail = |prefix: &str| {
-        finding
-            .evidence
-            .iter()
-            .find_map(|line| line.trim().strip_prefix(prefix).map(str::trim))
-            .filter(|value| !value.is_empty())
-    };
+    let detail = |prefix: &str| limitation_detail(finding, prefix);
     // The proc-macro abstention names its own cause and next step; the helper
     // path retained beside it must not offer a second explanation (#15309).
     if finding
@@ -106,10 +100,7 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     // #18998: when the test that reaches the entry lives in the owner's own
     // file, a test beside it can call the owner directly, and ripr reads a
     // direct call. Saying tests cannot close the limit would be false there.
-    if finding.static_limit_kind
-        == Some(crate::domain::StaticLimitKind::RustTransitiveReachUnresolved)
-        && let Some(route) = detail(crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX)
-    {
+    if let Some(route) = direct_test_route(finding) {
         return Some(format!(
             "ripr cannot trace {edge}{boundary}, so it cannot tell whether the existing tests notice this change. {route}: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test."
         ));
@@ -119,17 +110,43 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     ))
 }
 
+/// The trimmed, non-empty text after `prefix` in the finding's evidence.
+fn limitation_detail<'a>(finding: &'a Finding, prefix: &str) -> Option<&'a str> {
+    finding
+        .evidence
+        .iter()
+        .find_map(|line| line.trim().strip_prefix(prefix).map(str::trim))
+        .filter(|value| !value.is_empty())
+}
+
+/// The direct test the producer says can close a helper-path limit, when the
+/// test that reaches the entry lives in the owner's own file (#18998).
+fn direct_test_route(finding: &Finding) -> Option<&str> {
+    if finding.static_limit_kind
+        != Some(crate::domain::StaticLimitKind::RustTransitiveReachUnresolved)
+    {
+        return None;
+    }
+    limitation_detail(finding, crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX)
+}
+
 /// The guidance a finding's own next step leads with when ripr cannot trace a
-/// named edge on a candidate-side finding ([`reconcile_next_step`]): a test
-/// cannot close that limitation. Every surface that would otherwise prescribe a
-/// test takes this one predicate: the agent `stop=` lines (#17221) and the
-/// human closing `Note:` (#17336). A base-side finding never takes it; it is
+/// named edge on a candidate-side finding ([`reconcile_next_step`]). The agent
+/// `stop=` lines carry it (#17221). A base-side finding never takes it; it is
 /// not a current edit target.
 pub(crate) fn analyzer_limitation_guidance(finding: &Finding) -> Option<String> {
     if finding.source_currentness.is_base_side() {
         return None;
     }
     unresolved_edge_guidance(finding)
+}
+
+/// Whether that guidance says a test cannot close the limitation, so a surface
+/// that would otherwise prescribe one (the human closing `Note:`, #17336) must
+/// not. False when the guidance names a direct test that ripr can read
+/// (#18998): there a co-located test is the right advice.
+pub(crate) fn tests_cannot_close_limitation(finding: &Finding) -> bool {
+    analyzer_limitation_guidance(finding).is_some() && direct_test_route(finding).is_none()
 }
 
 #[cfg(test)]

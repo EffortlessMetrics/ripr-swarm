@@ -1616,7 +1616,7 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
     let analyzer_limited_count = output
         .findings
         .iter()
-        .filter(|finding| crate::output::next_step::analyzer_limitation_guidance(finding).is_some())
+        .filter(|finding| crate::output::next_step::tests_cannot_close_limitation(finding))
         .count();
     let tail = if analyzer_limited_count == output.findings.len() && analyzer_limited_count > 0 {
         "tests through the public API cannot close ripr's tracing limitation, so add a test only if an independent check (for example running the real tests) confirms none does".to_string()
