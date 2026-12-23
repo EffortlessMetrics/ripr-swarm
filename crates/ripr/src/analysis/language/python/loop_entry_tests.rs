@@ -46,7 +46,12 @@ fn test_of(import: &str, assertion: &str) -> String {
     format!("from src.m import {import}\n\n\ndef test_k():\n    {assertion}\n")
 }
 
-const FIND_AFTER: &str = "def find(xs, t):\n    for i, x in enumerate(xs):\n        if x == t:\n            return i\n    return -2\n";
+const FIND_AFTER: &str = "def find(xs, t):
+    for i, x in enumerate(xs):
+        if x == t:
+            return i
+    return -2
+";
 const FIND_AFTER_OLD: &str = "    return -1";
 
 #[test]
@@ -80,7 +85,13 @@ fn a_fallthrough_an_observed_input_reaches_keeps_credit() -> Result<(), String> 
     Ok(())
 }
 
-const FIND_ELSE: &str = "def find(xs, t):\n    for i, x in enumerate(xs):\n        if x == t:\n            return i\n    else:\n        return -2\n";
+const FIND_ELSE: &str = "def find(xs, t):
+    for i, x in enumerate(xs):
+        if x == t:
+            return i
+    else:
+        return -2
+";
 
 #[test]
 fn a_for_else_no_observed_input_reaches_does_not_credit() -> Result<(), String> {
@@ -103,7 +114,12 @@ fn a_for_else_no_observed_input_reaches_does_not_credit() -> Result<(), String> 
 
 #[test]
 fn a_plain_iteration_and_reversed_comparison_read_the_same() -> Result<(), String> {
-    let plain = "def find(xs, t):\n    for x in xs:\n        if x == t:\n            return x\n    return -2\n";
+    let plain = "def find(xs, t):
+    for x in xs:
+        if x == t:
+            return x
+    return -2
+";
     let class = classify_at(
         plain,
         5,
@@ -111,7 +127,12 @@ fn a_plain_iteration_and_reversed_comparison_read_the_same() -> Result<(), Strin
         &test_of("find", "assert find([1, 2], 2) == 2"),
     )?;
     assert_eq!(class, ExposureClass::WeaklyExposed);
-    let reversed = "def find(xs, t):\n    for x in xs:\n        if t == x:\n            return x\n    return -2\n";
+    let reversed = "def find(xs, t):
+    for x in xs:
+        if t == x:
+            return x
+    return -2
+";
     let class = classify_at(
         reversed,
         5,
@@ -125,7 +146,13 @@ fn a_plain_iteration_and_reversed_comparison_read_the_same() -> Result<(), Strin
 #[test]
 fn a_loop_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
     // An extra statement in the loop body.
-    let extra = "def find(xs, t):\n    for i, x in enumerate(xs):\n        if x == t:\n            return i\n        print(x)\n    return -2\n";
+    let extra = "def find(xs, t):
+    for i, x in enumerate(xs):
+        if x == t:
+            return i
+        print(x)
+    return -2
+";
     let class = classify_at(
         extra,
         6,
@@ -134,7 +161,14 @@ fn a_loop_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
     )?;
     assert_eq!(class, ExposureClass::Exposed);
     // A `while` loop is not read.
-    let while_loop = "def find(xs, t):\n    i = 0\n    while i < len(xs):\n        if xs[i] == t:\n            return i\n        i += 1\n    return -2\n";
+    let while_loop = "def find(xs, t):
+    i = 0
+    while i < len(xs):
+        if xs[i] == t:
+            return i
+        i += 1
+    return -2
+";
     let class = classify_at(
         while_loop,
         7,
@@ -143,7 +177,15 @@ fn a_loop_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
     )?;
     assert_eq!(class, ExposureClass::Exposed);
     // The sequence is not an owner parameter.
-    let module_seq = "ITEMS = [1, 2]\n\n\ndef find(t):\n    for x in ITEMS:\n        if x == t:\n            return x\n    return -2\n";
+    let module_seq = "ITEMS = [1, 2]
+
+
+def find(t):
+    for x in ITEMS:
+        if x == t:
+            return x
+    return -2
+";
     let class = classify_at(
         module_seq,
         8,
@@ -152,7 +194,13 @@ fn a_loop_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
     )?;
     assert_eq!(class, ExposureClass::Exposed);
     // The key is rebound before the loop.
-    let rebound = "def find(xs, t):\n    t = 9\n    for x in xs:\n        if x == t:\n            return x\n    return -2\n";
+    let rebound = "def find(xs, t):
+    t = 9
+    for x in xs:
+        if x == t:
+            return x
+    return -2
+";
     let class = classify_at(
         rebound,
         6,
@@ -161,7 +209,12 @@ fn a_loop_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
     )?;
     assert_eq!(class, ExposureClass::Exposed);
     // The `if` body is not a return, so the loop does not exit on a match.
-    let stored = "def find(xs, t):\n    for x in xs:\n        if x == t:\n            return_value = x\n    return -2\n";
+    let stored = "def find(xs, t):
+    for x in xs:
+        if x == t:
+            return_value = x
+    return -2
+";
     let class = classify_at(
         stored,
         5,
@@ -170,7 +223,13 @@ fn a_loop_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
     )?;
     assert_eq!(class, ExposureClass::Exposed);
     // A preamble that may change the sequence in place.
-    let mutated = "def find(xs, t):\n    xs.remove(9)\n    for x in xs:\n        if x == t:\n            return x\n    return -2\n";
+    let mutated = "def find(xs, t):
+    xs.remove(9)
+    for x in xs:
+        if x == t:
+            return x
+    return -2
+";
     let class = classify_at(
         mutated,
         6,
@@ -179,7 +238,13 @@ fn a_loop_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
     )?;
     assert_eq!(class, ExposureClass::Exposed);
     // A changed line that is not the fall-through return.
-    let counted = "def count(xs, t):\n    c = 0\n    for x in xs:\n        if x == t:\n            c += 1\n    return c\n";
+    let counted = "def count(xs, t):
+    c = 0
+    for x in xs:
+        if x == t:
+            c += 1
+    return c
+";
     let class = classify_at(
         counted,
         5,
