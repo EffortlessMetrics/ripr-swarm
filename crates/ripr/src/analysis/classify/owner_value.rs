@@ -1253,7 +1253,7 @@ impl ClosedOwner {
             return None;
         }
         let returned = |ret: &Ret| match ret {
-            Ret::Plain(expr) | Ret::Ok(expr) | Ret::Some(expr) => {
+            Ret::Plain(expr) | Ret::Ok(expr) | Ret::Some(expr) | Ret::SelectedErr(expr) => {
                 self.strict(expr, arguments).err().flatten()
             }
             // A literal cannot panic and the opaque tail is never evaluated.
