@@ -2468,8 +2468,8 @@ impl OmittedGateSources {
     /// `index_files` holds a file of, that may hold a gate outside a `mod`
     /// declaration. Each is read as the index loader reads its files: a dirty
     /// file at its committed content under a committed-history diff. Every
-    /// file read, with a gate or without, bears on what the findings say, so
-    /// `consumed` records it.
+    /// omitted file whose text may hold an outside gate is recorded in
+    /// `consumed`; index-only companions without a gate shape are skipped.
     pub(crate) fn read(
         root: &Path,
         index_files: &[PathBuf],
@@ -2489,7 +2489,6 @@ impl OmittedGateSources {
         {
             crate::analysis::cancellation::checkpoint()?;
             let read = crate::analysis::committed_source::read_source_bytes(root, path);
-            consumed.record(path, read.as_ref().ok().and_then(Option::as_deref));
             let bytes = match read {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => continue,
@@ -2502,6 +2501,7 @@ impl OmittedGateSources {
             if !ModuleDeclarations::may_hold_outside_gate(&text) {
                 continue;
             }
+            consumed.record(path, Some(bytes.as_ref()));
             if omitted.sources.len() == OMITTED_GATE_SOURCE_BUDGET {
                 omitted.incomplete = true;
                 return Ok(omitted);
