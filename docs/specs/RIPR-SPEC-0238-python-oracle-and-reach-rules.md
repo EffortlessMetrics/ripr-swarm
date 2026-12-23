@@ -1485,11 +1485,15 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     change, a changed value is observed only when it appears in the
     assertion as a whole literal token: a number not adjacent to a digit,
     letter, `_` or `.`; a string as a complete quoted literal with the
-    same content.     A changed key is observed by a literal subscript or
+    same content. A changed key is observed by a literal subscript or
     `.get(` of that key, and a changed list index by a literal subscript
-    of that index (unchanged). Method-result locals use the same typed
-    `#<index>` selector scheme as integer dict keys for list-literal
-    return edits (#18735). A changed value literal counts only when
+    of that index (unchanged). A method-result local reads a changed list
+    index the same way only when the method returns the list as the changed
+    line writes it: `return [...]`, or `name = [...]` followed at the same
+    depth by a plain `return name`, with nothing between them that names
+    the list except a store into another literal index (#18735). A call on
+    the list, a slice, a wrapping, a rebinding, a comprehension or a branch
+    keeps the reading of the whole result. A changed value literal counts only when
     the same assertion does not subscript, by literal or `.get(`, a key
     or index of that collection other than a changed one; an equal value
     held by an unchanged sibling is not the changed element. A

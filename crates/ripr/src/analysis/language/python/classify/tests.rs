@@ -155,7 +155,7 @@ fn unittest_list_equal_preserves_ast_call_identity() -> Result<(), String> {
 fn method_result_local_list_index_subscript_observes_changed_index() -> Result<(), String> {
     let source = "class View:\n    def pairs(self):\n        return [10, 7]\n";
     let exposed = "from src.subject import View\n\n\ndef test_pairs():\n    response = View().pairs()\n    assert response[0] == 10\n";
-    let finding = classify_case(
+    let finding = classify_case_with_source(
         source,
         exposed,
         3,
@@ -164,7 +164,7 @@ fn method_result_local_list_index_subscript_observes_changed_index() -> Result<(
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed);
     let weak = "from src.subject import View\n\n\ndef test_pairs():\n    response = View().pairs()\n    assert response[1] == 7\n";
-    let finding = classify_case(
+    let finding = classify_case_with_source(
         source,
         weak,
         3,
@@ -175,12 +175,89 @@ fn method_result_local_list_index_subscript_observes_changed_index() -> Result<(
     Ok(())
 }
 
+/// #18735 review: a list the method changes or wraps before it returns moves
+/// its elements, so index 0 of the result is not element 0 of the changed
+/// line. Each assertion passes before and after the edit.
+#[test]
+fn method_result_local_moved_list_index_is_not_the_changed_element() -> Result<(), String> {
+    for (after, assertion) in [
+        ("        out.reverse()\n        return out\n", "r[0] == 7"),
+        ("        out.sort()\n        return out\n", "r[0] == 7"),
+        ("        return sorted(out)\n", "r[0] == 7"),
+        (
+            "        out.insert(0, 1)\n        return out\n",
+            "r[0] == 1",
+        ),
+        ("        out.pop(0)\n        return out\n", "r[0] == 7"),
+        ("        del out[0]\n        return out\n", "r[0] == 7"),
+        ("        return out[1:]\n", "r[0] == 7"),
+        ("        return out[::-1]\n", "r[0] == 7"),
+        ("        return [1] + out\n", "r[0] == 1"),
+        ("        return [1, out]\n", "r[0] == 1"),
+        ("        return [out[1], out[0]]\n", "r[0] == 7"),
+        ("        out = [1, 2]\n        return out\n", "r[0] == 1"),
+        (
+            "        if xs:\n            out = [1, 2]\n        return out\n",
+            "r[0] == 1",
+        ),
+        ("        out[0] = 1\n        return out\n", "r[0] == 1"),
+        (
+            "        if not xs:\n            return out\n        out.reverse()\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        if not xs:\n            return out\n        return [1, 2]\n",
+            "r[0] == 1",
+        ),
+        (
+            "        if xs == 0:\n            return out\n        return list(reversed(out))\n",
+            "r[0] == 7",
+        ),
+        (
+            "        def g(): return out\n        g().reverse()\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        try:\n            return out\n        finally:\n            out.reverse()\n",
+            "r[0] == 7",
+        ),
+        (
+            "        if xs: out[0] = 5\n        return out\n",
+            "r[0] == 5",
+        ),
+        ("        out[-2] = 5\n        return out\n", "r[0] == 5"),
+    ] {
+        let source =
+            format!("class View:\n    def pairs(self, xs):\n        out = [10, 7]\n{after}");
+        let tests = format!(
+            "from src.subject import View\n\n\ndef test_pairs():\n    r = View().pairs([1])\n    assert {assertion}\n"
+        );
+        let finding = classify_case_with_source(
+            &source,
+            &tests,
+            3,
+            "        out = [20, 7]",
+            "        out = [10, 7]",
+        )?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{after}");
+    }
+    let finding = classify_case_with_source(
+        "class View:\n    def pairs(self, xs):\n        out = [10, 7]\n        return out\n",
+        "from src.subject import View\n\n\ndef test_pairs():\n    r = View().pairs([1])\n    assert r[0] == 10\n",
+        3,
+        "        out = [20, 7]",
+        "        out = [10, 7]",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
 /// #18735: list-index credit does not survive mutating uses before `return name`.
 #[test]
 fn method_result_local_list_index_withholds_after_mutation() -> Result<(), String> {
     let source = "class View:\n    def pairs(self):\n        out = [10, 7]\n        out.reverse()\n        return out\n";
     let test = "from src.subject import View\n\n\ndef test_pairs():\n    response = View().pairs()\n    assert response[0] == 7\n";
-    let finding = classify_case(
+    let finding = classify_case_with_source(
         source,
         test,
         3,
@@ -191,7 +268,7 @@ fn method_result_local_list_index_withholds_after_mutation() -> Result<(), Strin
     let comprehension =
         "class View:\n    def squares(self, xs):\n        return [x * x for x in xs]\n";
     let comp_test = "from src.subject import View\n\n\ndef test_squares():\n    r = View().squares([2])\n    assert r[0] == 4\n";
-    let finding = classify_case(
+    let finding = classify_case_with_source(
         comprehension,
         comp_test,
         3,
@@ -537,6 +614,29 @@ fn classify_case(
     let tests = extract_tests(Path::new("tests/test_subject.py"), tests);
     classify_change_with_old(file, line, after, Some(before), &owners, &tests)
         .ok_or_else(|| "behavioral fixture must produce a finding".to_string())
+}
+
+/// [`classify_case`] with the changed file's text, as production passes it.
+fn classify_case_with_source(
+    source: &str,
+    tests: &str,
+    line: usize,
+    before: &str,
+    after: &str,
+) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_subject.py"), tests);
+    classify_change_with_source(
+        file,
+        line,
+        after,
+        Some(before),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "behavioral fixture must produce a finding".to_string())
 }
 
 #[test]
