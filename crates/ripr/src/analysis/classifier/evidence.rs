@@ -2666,12 +2666,22 @@ impl ClassifiedProbeEvidence {
             })
             .flatten();
         // #19139: a moved threshold pairs at its separating input, not at
-        // the new threshold; the two pairing views above are `return_value`
-        // probes, which have no moved-threshold stand-in.
-        let pairing_probe = returned_comparison_pairing
+        // the new threshold. #19799: the returned-comparison view pairs at
+        // the stand-in the classifier built from it.
+        let moved_return_view = returned_comparison_pairing
             .as_ref()
-            .or(adaptor_return_pairing.as_ref())
-            .unwrap_or(context.boundary_probe());
+            .and(context.moved_threshold_probe.as_ref())
+            .and_then(returned_comparison_view)
+            .map(|mut view| {
+                view.family = ProbeFamily::Predicate;
+                view
+            });
+        let pairing_probe = match &returned_comparison_pairing {
+            Some(view) => moved_return_view.as_ref().unwrap_or(view),
+            None => adaptor_return_pairing
+                .as_ref()
+                .unwrap_or(context.boundary_probe()),
+        };
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
