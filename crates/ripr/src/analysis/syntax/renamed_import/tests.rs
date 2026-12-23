@@ -270,6 +270,7 @@ fn a_macro_input_that_may_bind_the_alias_drops_it() {
         "assert_eq!(dt (100), h.dt, \"dt\");",
         "assert_eq!(dt(100), m::dt(1) + dt::<u8>(1)); // |dt|",
         "assert_eq!((|x: i32| dt(x))(100), 90);",
+        "assert_eq!(S { dt: dt(100) }.dt, 90);",
         "assert_eq!({ use fakes::x; dt(100) * x }, 90);",
         "assert!(my_dt != dt_2 && dt(1) == 2);",
         "let ok = !(dt == other); assert_eq!(dt(100), 90);",

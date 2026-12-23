@@ -208,12 +208,15 @@ pub(crate) fn drop_aliases_macro_input_may_bind(aliases: &mut Vec<Alias>, text: 
         return;
     }
     let masked = mask_comments_and_strings(text);
-    let inputs = macro_inputs(&masked);
-    aliases.retain(|alias| {
-        !inputs
-            .iter()
-            .any(|input| macro_input_may_bind(input, &alias.bound))
-    });
+    aliases.retain(|alias| !macro_inputs_may_bind(&masked, &alias.bound));
+}
+
+/// Whether a macro input in `masked` (comments and strings blanked) may bind
+/// `name`; see [`drop_aliases_macro_input_may_bind`].
+pub(crate) fn macro_inputs_may_bind(masked: &str, name: &str) -> bool {
+    macro_inputs(masked)
+        .iter()
+        .any(|input| macro_input_may_bind(input, name))
 }
 
 /// The delimited input of each outermost macro call in `masked`.
@@ -255,8 +258,9 @@ fn macro_inputs(masked: &str) -> Vec<&str> {
 }
 
 /// Whether `input` holds a glob import, or mentions `name` other than as a
-/// call, a method or field after `.`, a path segment before `::`, or a macro's
-/// own name.
+/// call, a method or field after `.`, a path segment before `::`, a macro's
+/// own name, or the first field name of a struct literal (`S { dt: .. }`; no
+/// closure parameter follows a `{` directly).
 fn macro_input_may_bind(input: &str, name: &str) -> bool {
     let bytes = input.as_bytes();
     let globs = input
@@ -275,8 +279,9 @@ fn macro_input_may_bind(input: &str, name: &str) -> bool {
             let after = input[end..].trim_start();
             let member = before.ends_with('.') && !before.ends_with("..");
             let macro_name = after.starts_with('!') && !after.starts_with("!=");
+            let field = before.ends_with('{') && after.starts_with(':');
             let called = after.starts_with('(') && !names_a_fn_item(before);
-            !(member || macro_name || called || after.starts_with("::"))
+            !(member || macro_name || field || called || after.starts_with("::"))
         })
 }
 

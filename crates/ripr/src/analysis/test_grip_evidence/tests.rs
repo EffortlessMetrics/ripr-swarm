@@ -26711,6 +26711,38 @@ fn given_direct_owner_alias_when_a_closure_in_a_macro_token_tree_shadows_it_then
 }
 
 #[test]
+fn given_direct_owner_alias_when_a_macro_input_or_a_body_import_rebinds_it_then_owner_gets_no_related_test()
+-> Result<(), String> {
+    // #14508: the parser builds no item or pattern inside a macro input, and
+    // line-based import scopes read neither a glob nor the order of an import
+    // and a call on one line.
+    let lib_src =
+        "pub fn owner(amount: i32) -> i32 { if amount >= 100 { amount - 10 } else { amount } }\n";
+    for rebound in [
+        "assert_eq!({ fn dt(_: i32) -> i32 { 0 } dt(100) }, 0);",
+        "assert_eq!({ use crate::fakes::other as dt; dt(100) }, 0);",
+        "assert_eq!({ use crate::fakes::*; dt(100) }, 0);",
+        "assert_eq!(match Some(fake) { Some(dt) => dt(100), None => 0 }, 0);",
+        "assert_eq!({ let mut r = 0; for dt in [fake] { r = dt(100); } r }, 0);",
+        "use crate::fakes::other as dt; assert_eq!(dt(100), 0);",
+        "use crate::fakes::*;\n    assert_eq!(dt(100), 0);",
+        "use crate::fakes::{self, *};\n    assert_eq!(dt(100), 0);",
+        "use crate::fakes::{other as dt}; assert_eq!(dt(100), 0);",
+    ] {
+        let tests_src = format!(
+            "use lib_proptest::owner as dt;\n\n#[test]\nfn rebound() {{\n    {rebound}\n}}\n\n#[test]\nfn genuine() {{\n    assert_eq!(dt(100), 90);\n}}\n"
+        );
+        let evidence = alias_evidence_for_lib_and_test(lib_src, &tests_src)?;
+        assert_eq!(
+            direct_owner_call_tests(&evidence),
+            vec!["genuine"],
+            "{rebound}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn given_direct_owner_alias_when_the_test_function_parameter_shadows_it_then_owner_gets_no_related_test()
 -> Result<(), String> {
     // #14508 review: a `#[rstest]` fixture parameter named like the alias

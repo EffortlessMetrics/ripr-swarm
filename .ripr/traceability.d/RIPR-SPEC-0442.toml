@@ -22,6 +22,7 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_free_and_an_associated_owner_share_the_name_then_associated_takes_no_value",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_qualified_call_shares_the_alias_then_owner_takes_no_value_from_it",
   "crates/ripr/src/analysis/syntax/renamed_import/tests.rs::a_macro_input_that_may_bind_the_alias_drops_it",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_direct_owner_alias_when_a_macro_input_or_a_body_import_rebinds_it_then_owner_gets_no_related_test",
   "crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs::scoped_shadow_table_covers_each_scanned_form",
   "crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs::scoped_shadow_ignores_a_genuine_call_in_the_last_match_arm",
   "crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs::scoped_shadow_keeps_a_real_match_arm_binding",

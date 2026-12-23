@@ -470,13 +470,21 @@ impl<'a> CompactGripContext<'a> {
             return true;
         }
         let body_line = call_line.saturating_sub(test.test.start_line);
+        // The parser builds no pattern or item inside a macro input, and the
+        // line-based import scopes read neither a glob nor the order of an
+        // import and a call on one line. Each may rebind the name.
+        let masked = crate::analysis::extract::mask_comments_and_strings(&test.test.body);
+        if crate::analysis::syntax::renamed_import::macro_inputs_may_bind(&masked, call_name)
+            || body_import_may_rebind(&masked, body_line, call_name)
+        {
+            return true;
+        }
         let lexical = self
             .index
             .files()
             .get(&test.test.file)
             .is_some_and(|facts| facts.used_lexical_fallback);
         if lexical {
-            let masked = crate::analysis::extract::mask_comments_and_strings(&test.test.body);
             crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
                 .body_shadows_callee_at_line(&masked, call_name, body_line)
         } else {
@@ -2673,6 +2681,26 @@ enum UseCfg {
     /// A predicate names a feature or target this reader cannot evaluate,
     /// so whether the import binds is not settled.
     Unsettled,
+}
+
+/// Whether a `use` in the masked test body may rebind `name` for the call on
+/// `line` in a way line-based import scopes do not show: a glob anywhere in
+/// the body, which wins over an import outside it, or an import of the name
+/// on the call's own line.
+fn body_import_may_rebind(masked: &str, line: usize, name: &str) -> bool {
+    let globs = masked
+        .split(';')
+        .filter_map(|statement| statement.rsplit_once("use "))
+        .any(|(_, tree)| tree.trim_end().ends_with(['*', '}']) && tree.contains('*'));
+    globs
+        || masked.lines().nth(line).is_some_and(|text| {
+            text.split(';')
+                .filter_map(|statement| statement.rsplit_once("use "))
+                .any(|(_, tree)| {
+                    tree.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .any(|word| word == name)
+                })
+        })
 }
 
 /// Whether `body` declares a `const` or `static` item named `name`

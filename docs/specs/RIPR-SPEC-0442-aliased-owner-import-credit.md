@@ -83,6 +83,8 @@ The alias does not credit the owner when:
   node. Any mention there other than a call, a member after `.` or a path
   segment before `::` keeps the alias unread for the whole test. So does a
   nested `fn` of that name or a glob import inside the input.
+- The test body holds a glob import, which wins over the alias's import
+  outside the body, or imports the name again on the call's own line.
 - A local function of the alias's name is declared in the import's own
   module or a nested module (at least as deep as the import) and in the
   call's module chain, or a lexical binding of the name is in scope at the
