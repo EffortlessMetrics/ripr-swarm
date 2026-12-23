@@ -1328,7 +1328,8 @@ lowering any gate:
    test registered under a condition or loop that may never run), so the line
    says whether a test notices the change is not established and asks for that
    hand check before a test is added or strengthened (#19440). A
-   production-side limit keeps its own ending (#17693), and every other
+   production-side limit keeps its own ending (#17693), a finding whose calls
+   skip the changed input still asks for that missing input, and every other
    TypeScript or JavaScript finding keeps `add or strengthen the test by hand
    as the Next step above says`.
 

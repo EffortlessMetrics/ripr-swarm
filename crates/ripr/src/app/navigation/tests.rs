@@ -496,6 +496,19 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
          not established, so check it by hand as the Next step above says before adding or \
          strengthening a test, then rerun `ripr check`"
     );
+    // A named missing input is the more specific recovery, so it wins.
+    let unknown_missed_input = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: true,
+        language: "TypeScript".to_string(),
+        reason: "its repair packet is not complete".to_string(),
+        production_side_limit: false,
+        exposure_not_established: true,
+    }
+    .advisory(gate);
+    assert!(
+        unknown_missed_input.contains("add the missing input described in the Next step above"),
+        "{unknown_missed_input}"
+    );
     // Control: the same refusal for an established gap keeps the test advice.
     assert!(
         preview.contains("add or strengthen the test by hand as the Next step above says"),
