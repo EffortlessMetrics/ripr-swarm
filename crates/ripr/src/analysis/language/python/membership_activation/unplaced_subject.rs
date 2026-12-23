@@ -15,6 +15,7 @@
 
 use super::super::PythonOwner;
 use super::super::PythonTest;
+use super::super::admission::PYTEST_BUILTIN_FIXTURES;
 use super::super::boundary::{BoundaryActivation, PythonBoundaryEvidence};
 use super::super::guard_activation::owner_binding_lines;
 use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
@@ -90,6 +91,10 @@ impl Spelled {
         texts.extend(test.fixture_defs.iter().map(|def| def.body_text.as_str()));
         texts.extend(test.value_helpers.iter().map(|def| def.body_text.as_str()));
         texts.extend(test.replacing_helpers.iter().map(String::as_str));
+        self.opaque |= inputs_outside_text(test);
+        // The case rows sit in the decorator, outside `body_text`.
+        let rows = test.parametrize.iter().flat_map(|table| &table.cases);
+        texts.extend(rows.flat_map(|case| case.values().map(String::as_str)));
         let texts: Vec<String> = texts.into_iter().map(dedent).collect();
         let modules: Vec<_> = texts
             .iter()
@@ -186,6 +191,65 @@ impl Spelled {
             _ => {}
         });
     }
+}
+
+/// Whether something this read cannot see may hand `test` an input: a case
+/// table that is not all literals, a decorator other than a pytest mark
+/// (`@mock.patch.dict(os.environ, {"X": "y"})`), a fixture whose definition is
+/// not attached, or setup the runner performs without the test naming it.
+fn inputs_outside_text(test: &PythonTest) -> bool {
+    let attached = |name: &str| {
+        PYTEST_BUILTIN_FIXTURES.contains(&name)
+            || test.fixture_defs.iter().any(|def| def.name == name)
+    };
+    let tabled = test.parametrized || !test.parametrize_argnames.is_empty();
+    let rebinding = &test.constant_rebinding;
+    let in_class = test.qualified_name != test.name;
+    (tabled
+        && test
+            .parametrize
+            .as_ref()
+            .is_none_or(|table| table.dropped_expected_failures))
+        || !test.generated_inputs.is_empty()
+        || !test.unsettled_indirect.is_empty()
+        || test
+            .decorators
+            .iter()
+            .any(|name| !name.starts_with("pytest.mark.") || name == "pytest.mark.usefixtures")
+        || test
+            .fixtures
+            .iter()
+            .any(|name| !test.direct_parametrized.contains(name) && !attached(name))
+        || test.fixture_defs.iter().any(|def| {
+            def.extra_decorators
+                || !fixture_parameters(&def.body_text)
+                    .is_some_and(|names| names.iter().all(|name| attached(name)))
+        })
+        || rebinding.setup_reach
+        || rebinding.opaque
+        || rebinding.module_opaque
+        || (in_class && rebinding.header_reach)
+}
+
+/// The parameter names of the fixture `body` defines; None when unread.
+fn fixture_parameters(body: &str) -> Option<Vec<String>> {
+    let source = dedent(body);
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("test.py"), &source) else {
+        return None;
+    };
+    let args = match module.body.as_slice() {
+        [Stmt::FunctionDef(def)] => &def.args,
+        [Stmt::AsyncFunctionDef(def)] => &def.args,
+        _ => return None,
+    };
+    Some(
+        args.posonlyargs
+            .iter()
+            .chain(&args.args)
+            .chain(&args.kwonlyargs)
+            .map(|arg| arg.def.arg.to_string())
+            .collect(),
+    )
 }
 
 fn span(expr: &Expr) -> (usize, usize) {

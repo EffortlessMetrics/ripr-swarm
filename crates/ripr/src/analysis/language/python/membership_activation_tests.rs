@@ -705,6 +705,54 @@ fn the_advised_environment_case_clears_the_gap() -> Result<(), String> {
 }
 
 #[test]
+fn an_environment_value_set_outside_the_test_body_names_no_member() -> Result<(), String> {
+    // Each of these already runs the owner with the removed `"y"`, from text
+    // the test body does not show: no case is advised.
+    let body = "    assert disabled() is True\n";
+    for (name, tests) in [
+        (
+            "a named case table",
+            format!(
+                "CASES = [\"1\", \"y\"]\n\n\n@pytest.mark.parametrize(\"flag\", CASES)\ndef test_disabled(flag, monkeypatch):\n    monkeypatch.setenv(\"PKG_DISABLED\", flag)\n{body}"
+            ),
+        ),
+        (
+            "a patch decorator",
+            format!(
+                "@mock.patch.dict(os.environ, {{\"PKG_DISABLED\": \"y\"}})\ndef test_disabled():\n{body}"
+            ),
+        ),
+        (
+            "an autouse fixture",
+            format!(
+                "@pytest.fixture(autouse=True)\ndef flag(monkeypatch):\n    monkeypatch.setenv(\"PKG_DISABLED\", \"y\")\n\n\ndef test_disabled():\n{body}"
+            ),
+        ),
+        (
+            "a fixture named by a mark",
+            format!("@pytest.mark.usefixtures(\"disabled_flag\")\ndef test_disabled():\n{body}"),
+        ),
+        (
+            "a fixture with no attached definition",
+            format!("def test_disabled(disabled_flag):\n{body}"),
+        ),
+    ] {
+        let tests = format!(
+            "import os\nfrom unittest import mock\n\nimport pytest\nfrom src.conv import disabled\n\n\n{tests}"
+        );
+        let finding = finding_at(ENV_OWNER, 6, ENV_OLD, &tests)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{name}");
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.contains("\"y\"")),
+            "{name}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_environment_value_from_unread_text_names_no_member() -> Result<(), String> {
     // The table, the constant or the computed value may already be `"y"`:
     // credit is withheld and no case is advised.
