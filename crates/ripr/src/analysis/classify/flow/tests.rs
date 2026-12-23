@@ -1032,6 +1032,7 @@ fn a_returned_tuple_a_call_may_bypass_is_told_apart() {
             2,
             true,
         ),
+        ("    if a > 0 { return (a, a >= 0); } (0, true)", 2, true),
         (
             "    match a { 1 => return (a, a >= 0), _ => {} }\n    (0, true)",
             2,

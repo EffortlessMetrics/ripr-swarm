@@ -1293,12 +1293,13 @@ fn returned_tuple_component_on_probe_line(
     expression: &str,
     code: &dyn Fn(&str) -> String,
 ) -> Option<(ra_ap_syntax::ast::TupleExpr, usize, usize)> {
-    let (tuple, line) = returned_tuple_on_probe_line(function, owner, probe.location.line)?;
-    let component_index = tuple.fields().enumerate().find_map(|(index, field)| {
-        predicate_comparison_matches_probe(probe, &field, owner, line, expression, code)
-            .then_some(index)
-    })?;
-    Some((tuple, line, component_index))
+    returned_tuples_on_probe_line(function, owner, probe.location.line).find_map(|(tuple, line)| {
+        let matched = tuple.fields().enumerate().find_map(|(index, field)| {
+            predicate_comparison_matches_probe(probe, &field, owner, line, expression, code)
+                .then_some(index)
+        })?;
+        Some((tuple, line, matched))
+    })
 }
 
 /// Whether evaluating `expr` for its value is statically effect-free: no call,
@@ -1343,32 +1344,40 @@ fn returned_tuple_line(owner: &FunctionSummary, node: &ra_ap_syntax::SyntaxNode)
     )
 }
 
-fn returned_tuple_on_probe_line(
+fn peel_expr_to_tuple(expr: ra_ap_syntax::ast::Expr) -> Option<ra_ap_syntax::ast::TupleExpr> {
+    use ra_ap_syntax::ast;
+
+    let mut current = expr;
+    while let ast::Expr::ParenExpr(parenthesized) = current.clone() {
+        current = parenthesized.expr()?;
+    }
+    match current {
+        ast::Expr::TupleExpr(tuple) => Some(tuple),
+        _ => None,
+    }
+}
+
+/// Every returned tuple on `probe_line`: the body's tail expression first,
+/// then each owner-body `return` on that line. Callers pick the tuple whose
+/// component matches the probe (#16006: do not stop at `(0, true)` when the
+/// comparison lives in a same-line conditional `return (a, a >= 0)`).
+fn returned_tuples_on_probe_line(
     function: &ra_ap_syntax::ast::Fn,
     owner: &FunctionSummary,
     probe_line: usize,
-) -> Option<(ra_ap_syntax::ast::TupleExpr, usize)> {
+) -> impl Iterator<Item = (ra_ap_syntax::ast::TupleExpr, usize)> {
     use ra_ap_syntax::{AstNode, ast};
 
-    fn peel_to_tuple(expr: ast::Expr) -> Option<ast::TupleExpr> {
-        let mut current = expr;
-        while let ast::Expr::ParenExpr(parenthesized) = current.clone() {
-            current = parenthesized.expr()?;
-        }
-        match current {
-            ast::Expr::TupleExpr(tuple) => Some(tuple),
-            _ => None,
-        }
-    }
-
-    let body = function.body()?;
-    if let Some(tail) = body.tail_expr() {
-        let line = returned_tuple_line(owner, tail.syntax())?;
-        if line == probe_line
-            && let Some(tuple) = peel_to_tuple(tail)
-        {
-            return Some((tuple, line));
-        }
+    let mut candidates = Vec::new();
+    let Some(body) = function.body() else {
+        return candidates.into_iter();
+    };
+    if let Some(tail) = body.tail_expr()
+        && let Some(line) = returned_tuple_line(owner, tail.syntax())
+        && line == probe_line
+        && let Some(tuple) = peel_expr_to_tuple(tail)
+    {
+        candidates.push((tuple, line));
     }
     for return_expr in body
         .syntax()
@@ -1378,18 +1387,21 @@ fn returned_tuple_on_probe_line(
         if !return_expr_reaches_owner_body(&return_expr, &body) {
             continue;
         }
-        let line = returned_tuple_line(owner, return_expr.syntax())?;
+        let Some(line) = returned_tuple_line(owner, return_expr.syntax()) else {
+            continue;
+        };
         if line != probe_line {
             continue;
         }
         let Some(value) = return_expr.expr() else {
             continue;
         };
-        if let Some(tuple) = peel_to_tuple(value) {
-            return Some((tuple, line));
-        }
+        let Some(tuple) = peel_expr_to_tuple(value) else {
+            continue;
+        };
+        candidates.push((tuple, line));
     }
-    None
+    candidates.into_iter()
 }
 
 /// The `return` leaves the owner's body itself, not a nested closure, `async`
