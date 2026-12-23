@@ -55,6 +55,13 @@ fn a_type_inside_another_macros_call_is_counted() {
         ),
         ["Buffer", "Other"]
     );
+    // A multi-byte whitespace character between `!` and the name.
+    assert_eq!(
+        declared_type_names(
+            "define!\u{2028}shape {\n    impl Shape {\n        type Buffer = u8;\n    }\n}\n"
+        ),
+        ["Buffer"]
+    );
 }
 
 #[test]

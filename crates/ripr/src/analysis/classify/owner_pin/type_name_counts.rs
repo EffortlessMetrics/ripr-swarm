@@ -222,8 +222,9 @@ fn heads_opaque_macro_call(header: &str) -> bool {
     }
     // `macro_rules! name {`: the definition's own name follows the `!`.
     let name_start = header
-        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-        .map_or(0, |index| index + 1);
+        .char_indices()
+        .rfind(|&(_, ch)| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
     let before_name = header.get(..name_start).unwrap_or("").trim_end();
     match before_name.strip_suffix('!') {
         Some(callee) => !callee.trim_end().ends_with("macro_rules"),
