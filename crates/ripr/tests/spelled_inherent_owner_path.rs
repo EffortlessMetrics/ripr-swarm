@@ -518,3 +518,183 @@ pub struct C;\n\
     )?;
     Ok(())
 }
+
+/// The owner's type and its one method, at the crate root.
+const TYPE_C: &str = "\
+pub struct C;\n\
+impl C {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n";
+
+/// Another crate's or module's `C`, whose method the change does not touch.
+const RIVAL_C: &str = "\
+pub struct C;\n\
+impl C {\n    pub fn check(qty: u32) -> bool {\n        qty > 10\n    }\n}\n";
+
+/// A trait that answers `C::check` when the inherent method cannot.
+const TRAIT_K: &str = "\
+pub trait K {\n    fn check(_q: u32) -> bool {\n        false\n    }\n}\nimpl K for C {}\n";
+
+fn module(name: &str, body: &str) -> String {
+    format!("pub mod {name} {{\n{body}}}\n")
+}
+
+fn test_calling(prelude: &str, call: &str) -> String {
+    format!("{prelude}#[test]\nfn t() {{\n    assert_eq!({call}, false);\n}}\n")
+}
+
+fn with_unit_test(lib: &str, prelude: &str, call: &str) -> String {
+    let body = test_calling(prelude, call);
+    format!("{lib}#[cfg(test)]\nmod tests {{\n{body}}}\n")
+}
+
+/// Each test turns red on the edit, and nothing else could answer the call,
+/// so the spelling of the path must not cost the credit.
+#[test]
+fn a_path_nothing_else_can_answer_keeps_the_owner_exposed() -> Result<(), String> {
+    let api = module("api", TYPE_C);
+    let private = TYPE_C.replace("pub fn", "fn");
+    let unix = TYPE_C.replace("impl C", "#[cfg(unix)]\nimpl C");
+    let elsewhere = "\
+pub struct C;\n\
+mod imp {\n    use super::C;\n    impl C {\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }\n}\n";
+    let docs_gate = TYPE_C.replace(
+        "    pub fn",
+        "    #[cfg_attr(docsrs, doc(cfg(feature = \"x\")))]\n    pub fn",
+    );
+    let unrelated_trait = "\
+pub trait Z {\n    fn check(q: u32) -> bool {\n        q > 1\n    }\n}\npub struct Q;\nimpl Z for Q {}\n";
+    let same_name_without_method = module("b", "pub struct C;\n") + &api;
+    for (label, lib, prelude, call) in [
+        ("super", TYPE_C, "", "super::C::check(10)"),
+        ("super, private", &private, "", "super::C::check(10)"),
+        ("super module", &api, "", "super::api::C::check(10)"),
+        (
+            "imported module",
+            &api,
+            "use crate::api;\n",
+            "api::C::check(10)",
+        ),
+        ("glob import", &api, "use super::*;\n", "api::C::check(10)"),
+        (
+            "another type of the name without the method",
+            &same_name_without_method,
+            "",
+            "super::api::C::check(10)",
+        ),
+        (
+            "a trait of the method name beside a public owner",
+            &(unrelated_trait.to_string() + TYPE_C),
+            "",
+            "super::C::check(10)",
+        ),
+        (
+            "cfg on the module",
+            &format!("#[cfg(unix)]\n{api}"),
+            "",
+            "crate::api::C::check(10)",
+        ),
+    ] {
+        keeps_exposed(label, &with_unit_test(lib, prelude, call), "")?;
+    }
+    for (label, lib, prelude, call) in [
+        (
+            "imported module",
+            api.as_str(),
+            "use demo::api;\n",
+            "api::C::check(10)",
+        ),
+        (
+            "renamed module",
+            &api,
+            "use demo::api as x;\n",
+            "x::C::check(10)",
+        ),
+        (
+            "renamed crate",
+            TYPE_C,
+            "use demo as d;\n",
+            "d::C::check(10)",
+        ),
+        (
+            "extern crate as",
+            TYPE_C,
+            "extern crate demo as d;\n",
+            "d::C::check(10)",
+        ),
+        (
+            "impl in another module",
+            elsewhere,
+            "",
+            "demo::C::check(10)",
+        ),
+        ("cfg on the impl", &unix, "", "demo::C::check(10)"),
+        ("cfg inside doc", &docs_gate, "", "demo::C::check(10)"),
+        (
+            "unrelated macro",
+            TYPE_C,
+            "macro_rules! ok {\n    () => {\n        assert!(!demo::C::check(3))\n    };\n}\n",
+            "demo::C::check(10)",
+        ),
+        (
+            "include_str",
+            TYPE_C,
+            "const SOURCE: &str = include_str!(\"t.rs\");\n",
+            "demo::C::check(10)",
+        ),
+    ] {
+        keeps_exposed(label, lib, &test_calling(prelude, call))?;
+    }
+    Ok(())
+}
+
+/// Each test stays green on the edit: another function answers the call.
+#[test]
+fn a_path_something_else_answers_is_not_owner_exposed() -> Result<(), String> {
+    let hidden = TYPE_C.replace("pub fn", "fn");
+    let hidden_api = module("api", &format!("{hidden}{TRAIT_K}"));
+    let feature_off = TYPE_C.replace("impl C", "#[cfg(feature = \"x\")]\nimpl C") + TRAIT_K;
+    let aliased = "pub struct Q;\nimpl Q {\n    pub fn check(qty: u32) -> bool {\n        qty > 10\n    }\n}\n"
+        .to_string()
+        + &module("n", "pub type C = super::Q;\n")
+        + &module("api", TYPE_C);
+    for (label, lib, prelude, call) in [
+        (
+            "private owner behind a trait default",
+            &hidden_api,
+            "use crate::api::K;\n",
+            "super::api::C::check(10)",
+        ),
+        (
+            "alias of another type",
+            &aliased,
+            "",
+            "super::n::C::check(10)",
+        ),
+    ] {
+        withhold(label, &with_unit_test(lib, prelude, call), "")?;
+    }
+    withhold(
+        "feature that is off",
+        &feature_off,
+        &test_calling("use demo::K;\n", "demo::C::check(10)"),
+    )?;
+    let local = |spelled: &str| format!("mod {spelled} {{\n{RIVAL_C}}}\n");
+    for (label, prelude) in [
+        ("module named like the crate", local("demo")),
+        ("raw module name", local("r#demo")),
+        ("two spaces", local(" demo")),
+        ("import as the crate", local("z") + "use z as demo;\n"),
+        (
+            "self import as the crate",
+            local("z") + "use z::{self as demo};\n",
+        ),
+        (
+            "macro-made module",
+            format!(
+                "macro_rules! g {{\n    ($n:ident) => {{\n        mod $n {{\n{RIVAL_C}        }}\n    }};\n}}\ng!(demo);\n"
+            ),
+        ),
+    ] {
+        withhold(label, TYPE_C, &test_calling(&prelude, "demo::C::check(10)"))?;
+    }
+    Ok(())
+}
