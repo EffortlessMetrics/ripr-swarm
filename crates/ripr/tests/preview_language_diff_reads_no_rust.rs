@@ -561,7 +561,10 @@ fn materialize_api_web_qa_monorepo(label: &str) -> Result<(TempDirGuard, PathBuf
             "[project]\nname = \"web\"\nversion = \"0.0.0\"\n",
         ),
         ("qa/unit/test_m.py", "def test_value():\n    assert True\n"),
-        ("ripr.toml", "[languages]\nenabled = [\"rust\", \"python\"]\n"),
+        (
+            "ripr.toml",
+            "[languages]\nenabled = [\"rust\", \"python\"]\n",
+        ),
     ] {
         let file = root.join(path);
         if let Some(parent) = file.parent() {
