@@ -222,6 +222,15 @@ tool ran to completion, so this is a notification, not a refusal
 alert with no source location). A healthy run emits no `invocations` and is
 byte-identical to before.
 
+A seam cut alone is disclosed the same way in standard SARIF fields (#17411):
+`tool.driver.notifications[]` declares `repo_seam_limit_applied`, and
+`runs[0].invocations[0]` (`executionSuccessful: true`) carries one
+warning-level entry naming `seams_analyzed` of `seams_total` and the shared
+repo-exposure repair route. When the evidence pass also failed, its
+`seam_evidence_limited` entries follow in the same invocation. Warning, not
+error: the run executed and its results are valid, matching the diff-scoped
+incomplete-analysis notification (#17337).
+
 `ripr agent status` (the pilot withheld-every-seam stop) reads the retained
 pilot `repo-exposure.json` by `limitations[]` category as well as `run_status`.
 A pass-wide `producer_failure` (or `limited_seam_evidence`) replaces the
@@ -309,8 +318,8 @@ second tuple element via `let (classified, _) = ...`.
   seams and returns no limit metadata. At 10,001, both paths retain 10,000
   and return the exact total and default source used by the JSON renderer.
 - Unit tests in `crates/ripr/src/analysis/seam_inventory.rs`:
-  - `apply_repo_exposure_seam_limit_default_applies_when_above_cap`
-  - `apply_repo_exposure_seam_limit_configured_source_when_env_set`
+  - `apply_repo_exposure_seam_limit_above_cap_returns_some_with_default_source`
+  - `apply_repo_exposure_seam_limit_above_cap_returns_some_with_configured_source`
   - `apply_repo_exposure_seam_limit_opt_out_none_returns_none_for_any_size`
 - Unit tests in `crates/ripr/src/analysis/seam_cache.rs`:
   - `cache_envelope_with_limit_info_round_trips`
@@ -437,10 +446,10 @@ truncated scan.
 
 **Slice B**:
 
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_default_applies_when_above_cap`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::apply_repo_exposure_seam_limit_above_cap_returns_some_with_default_source`
 - `crates/ripr/src/analysis/seam_inventory/tests.rs::apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_configured_source_when_env_set`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_opt_out_none_returns_none_for_any_size`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::apply_repo_exposure_seam_limit_above_cap_returns_some_with_configured_source`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::apply_repo_exposure_seam_limit_opt_out_none_returns_none_for_any_size`
 - `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::below_default_cap_is_complete_cold_and_warm`
 - `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::at_default_cap_is_complete_cold_and_warm`
 - `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::above_default_cap_is_bounded_cold_and_warm`

@@ -250,7 +250,13 @@ import plausibly targets the owner but could not be resolved.
 Amendment (#4550): when the finding has no related test, the disclosure also
 replaces the generic "No test references `owner(`" missing summary and next
 step. Both name the importing test, the specifier, and the limitation's own
-typed cause and recovery hint. The class stays `no_static_path`.
+typed cause and recovery hint.
+
+Amendment (#16971): when the finding has no related test **and** the disclosure
+names a name-matched owner import (`typescript_path_alias_unresolved`), the
+finding reads `static_unknown` rather than `no_static_path`. Third-party
+imports that do not name-match the owner (for example `lodash` vs owner
+`applyDiscount`) keep `no_static_path` with no disclosure.
 
 Scope: name-matched non-relative imports only. Third-party imports (e.g.
 `lodash`, `react`) whose imported symbol name does NOT match the owner's
@@ -276,7 +282,7 @@ NO `typescript_path_alias_unresolved` limitation in evidence.
 
 Identical setup, `resolve_tsconfig_paths = false` (explicit opt-out; originally the omitted default):
 
-Then: `finding.class == NoStaticPath`, `related_tests.is_empty()`,
+Then: `finding.class == StaticUnknown`, `related_tests.is_empty()`,
 AND `typescript_limitation: typescript_path_alias_unresolved` IS present
 in `finding.evidence`.
 
@@ -289,7 +295,7 @@ Given:
 - `resolve_tsconfig_paths = true`.
 
 Then: the fallback walk stops at the first target it cannot rule out; the key stays a blocker â†’ resolution returns `None` â†’
-`finding.class == NoStaticPath`, AND
+`finding.class == StaticUnknown`, AND
 `typescript_limitation: typescript_path_alias_unresolved` IS emitted.
 
 ### AC-4 (NON-MATCH NEGATIVE)
@@ -408,7 +414,15 @@ override any extended value, so they are read even when `extends` is
 present. Both must be the root file's own: without an own `rootDir`, `tsc`
 infers the common directory of its inputs or inherits one, which this reader
 does not model, so no mapping is made. A built tree (a real emitted file at
-the import) also disables the mapping for that import. An absent,
+the import) also disables the mapping for that import, unless every entry at
+the join is a regular file the repository both ignores and does not track
+(#17559): that is build output nobody committed, so it reads as absent. The
+ignore state is read once per run from one `git status --ignored=matching`
+and one `ls-files` call; a force-added file inside an ignored directory is
+tracked and still wins, and when the repository cannot answer (no
+repository, the tool unavailable) the emitted file still wins. The package
+build-entry relation applies the same rule to an emitted `main` under a
+build directory the workspace walk indexes (`lib/`, `out/`). An absent,
 unreadable or unparseable config, an absent `outDir` or `rootDir`, an
 absolute, root-escaping or root-identical `outDir`, an absolute or
 root-escaping `rootDir`, a real emitted file, or a missing or ambiguous
@@ -435,13 +449,13 @@ Unit tests in `crates/ripr/src/analysis/language/typescript/tests.rs`:
    (AC-1): tsconfig with single-`*` alias, unique file on disk, flag ON â†’
    `class: exposed`, 1 related test, NO alias limitation.
 
-2. `tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure`
+2. `tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure`
    â€” EXPLICIT-FALSE CONTROL (AC-2): identical setup, no alias map â†’ `class:
-   no_static_path`, `typescript_path_alias_unresolved` present in evidence.
+   static_unknown`, `typescript_path_alias_unresolved` present in evidence.
 
 3. `tsconfig_alias_resolution_multi_entry_value_fails_closed` â€” AMBIGUOUS
    FAIL-CLOSED (AC-3): fallback list whose first target cannot be ruled out, flag ON â†’ alias blocked
-   without falling back to a broader key â†’ `class: no_static_path`, disclosure present.
+   without falling back to a broader key â†’ `class: static_unknown`, disclosure present.
 
 4. `tsconfig_alias_non_owner_import_emits_no_limitation` â€” NON-MATCH
    NEGATIVE (AC-4): third-party import `lodash/cloneDeep`, name mismatch â†’
@@ -504,7 +518,7 @@ result:    class: exposed
 
 ```
 resolve_tsconfig_paths = false  (explicit opt-out)
-result:    class: no_static_path  (unchanged)
+result:    class: static_unknown
            evidence includes: typescript_limitation: typescript_path_alias_unresolved
 ```
 
@@ -518,7 +532,7 @@ result:    NO typescript_path_alias_unresolved limitation emitted
 ## Test Mapping
 
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_flag_on_credits_test_as_exposed`
-- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_multi_entry_value_fails_closed`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_non_owner_import_emits_no_limitation`
 
@@ -586,6 +600,6 @@ applied.
 ## Metrics
 
 - `tsconfig_alias_flag_on_exposed` â€” flag ON + unique resolution â†’ `exposed` (AC-1)
-- `tsconfig_alias_flag_off_disclosure` â€” flag OFF â†’ `no_static_path` + disclosure limitation (AC-2)
-- `tsconfig_alias_multi_entry_fail_closed` â€” multi-entry value â†’ fail-closed + disclosure (AC-3)
+- `tsconfig_alias_flag_off_disclosure` â€” flag OFF â†’ `static_unknown` + disclosure limitation (AC-2)
+- `tsconfig_alias_multi_entry_fail_closed` â€” multi-entry value â†’ fail-closed + `static_unknown` + disclosure (AC-3)
 - `tsconfig_alias_non_owner_no_disclosure` â€” third-party import â†’ no disclosure (AC-4)

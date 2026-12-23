@@ -22,6 +22,7 @@
 //! the callers leave a differing receiver call or tuple unread, so the
 //! readings can withhold credit and cannot grant it.
 
+use super::constructor_receiver::ReceiverConstructors;
 use super::{
     Value, bool_payload_operand_range, fold_expression, fold_function_value_within, strip_parens,
 };
@@ -236,6 +237,12 @@ impl OwnerFold {
     /// The receiver fields this version reads; empty without a receiver.
     pub(super) fn receiver_fields(&self) -> &[String] {
         self.receiver_fields.as_deref().unwrap_or_default()
+    }
+
+    /// Whether this version's return and parameter types are all fixed-width
+    /// integers whose range the fold enforces (#19069).
+    pub(super) fn has_fixed_width_integer_signature(&self) -> bool {
+        super::has_fixed_width_integer_signature(&self.text)
     }
 
     pub(super) fn has_receiver(&self) -> bool {
@@ -556,10 +563,23 @@ fn tuple_tail_components(text: &str) -> Option<Vec<TupleComponent>> {
 /// literal reads the same. `None` for any
 /// other receiver: a binding, a constructor call or a nested expression may
 /// hold field values the assertion does not show.
+#[cfg(test)]
 pub(super) fn literal_receiver_call(
     operand: &str,
     self_type: &str,
     name: &str,
+) -> Option<(BTreeMap<String, i128>, Vec<String>)> {
+    receiver_call(operand, self_type, name, None)
+}
+
+/// [`literal_receiver_call`], also reading a receiver built by one of the
+/// self type's own `constructors` at literal arguments (`Type::new(2)`,
+/// #18865), whose fields are the constructor's folded at those arguments.
+pub(super) fn receiver_call(
+    operand: &str,
+    self_type: &str,
+    name: &str,
+    constructors: Option<&ReceiverConstructors>,
 ) -> Option<(BTreeMap<String, i128>, Vec<String>)> {
     let wrapped = format!("fn ripr_operand() {{ let _ = {operand}\n; }}");
     let parse = parse_clean_source_file_memoized(&wrapped)?;
@@ -578,7 +598,9 @@ pub(super) fn literal_receiver_call(
     let record = match strip_parens(call.receiver()?)? {
         ast::Expr::RecordExpr(record) => record,
         ast::Expr::CallExpr(constructor) => {
-            let fields = tuple_literal_fields(&constructor, self_type)?;
+            let fields = tuple_literal_fields(&constructor, self_type).or_else(|| {
+                constructors.and_then(|constructors| constructors.fields_at(&constructor))
+            })?;
             return Some((fields, call_argument_texts(&call)?));
         }
         _ => return None,

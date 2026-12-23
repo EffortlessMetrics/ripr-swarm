@@ -213,6 +213,15 @@ then the causal_projection outcome is failed with kind
 and the run status is limited, and the client sees one WARNING log message.
 ```
 
+```text
+Given a canonical delta artifact whose recorded head.commit is not the
+  checkout's HEAD (or that records no head commit) (#18061),
+when the refresh commits,
+then the causal_projection outcome is failed with kind
+  causal_projection_stale, naming both heads and a recovery route,
+and no causal field from that artifact reaches a diagnostic or hover.
+```
+
 ### Diff-component guard stops (timeout and oversized scope)
 
 Raw Git-timeout and diff-scope error recognizers require their exact tag

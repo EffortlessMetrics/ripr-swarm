@@ -97,5 +97,5 @@ the 32 re-blessed goldens.
 
 ## Implementation Mapping
 
-- `output/human/sections.rs` — `classification_hint` and the header
+- `crates/ripr/src/output/human/sections.rs` — `classification_hint` and the header
   label switch.

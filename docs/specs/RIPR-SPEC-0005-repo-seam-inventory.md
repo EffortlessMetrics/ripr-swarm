@@ -232,6 +232,13 @@ CR shifts nothing while each CRLF pair before the seam shifts the hashed
 coordinate by one. The stored raw offset keeps rendering, span geometry and
 placement indexed to the actual file bytes; only the ID reads the normalized
 coordinate.
+When two seams of one file, owner and kind start at the same origin (a
+one-line `a > 0 && b < 3` condition and its first comparison `a > 0`), the
+one with the shortest expression keeps the origin-only coordinate. Each
+enclosing seam hashes `origin+extent`, where the extent counts the
+non-whitespace characters of its expression, so both seams stay in the
+inventory with distinct IDs (#16996). A seam that shares no origin never uses
+the extended form, so its ID is unchanged.
 5. **Hash**: a deterministic hash (e.g. FxHash) of the concatenation of the
 above fields, encoded as a fixed-length lowercase hex string.
 
@@ -372,7 +379,20 @@ what test is missing and why:
   diff-mode rule, `weak` when something could run the owner unseen (a
   doctest or caller names it, a trait impl, a test macro, an unresolved
   transitive path) and `no` otherwise, so the seam never reads
-  `strongly_gripped` from them (#5335). A test whose name or file matches
+  `strongly_gripped` from them (#5335). For a free function, a mention on a
+  line that starts with a plain `//` (with no `*/`, `"` or `\` before the
+  mention and no `\` continuation above, which could make the line code
+  inside a block doc comment), or on a doc-comment line directly after one
+  opening backtick (`` /// See `kb()` ``, `` [`crate::kb()`] ``; a backtick is
+  not a Rust token, so such a name is never code, in or out of a doctest),
+  names nothing that can run, and a primitive-type spelling with no call
+  paren where a type stands (`-> f32`, `as f32`, `x: f32 =`, `Vec<f32>`,
+  `f32::MAX`) does not name a function called `f32`; a call in any position
+  (`x < f32()`), any turbofish (`f32::<T>`), a spelling with a comment
+  directly before or after it, every other doc-line mention (prose without
+  the backtick as much as a doctest call), a string or block-comment line
+  that does not start with `//`, a comment trailing code and every other position still count (#19141). A
+  test whose name or file matches
   the owner keeps that proximity relation even when it also captures a call
   to a wrapper seam's converted callee: the callee call runs the callee, not
   the wrapper, so it must not lift a proximity test onto the callee-only
@@ -652,7 +672,12 @@ headline seam-native unresolved-gap count.
 
 ## Test Mapping
 
-Tests for this spec will be added as the implementation work items land:
+The inventory tests check identity across line endings and traversal order.
+
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::inventory_seam_ids_are_stable_across_crlf_and_lf_line_endings`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::given_same_files_in_different_walk_order_when_repo_inventory_runs_then_seam_ids_are_stable`
+
+The original work items grouped tests by concern.
 
 - `analysis/repo-seam-model-v1`: unit tests for `SeamId` stability,
 `SeamKind` round-trips, `RequiredDiscriminator` construction.
@@ -722,6 +747,9 @@ classification rules and headline mapping.
   pins it end to end from source.
 
 ## Implementation Mapping
+
+- `crates/ripr/src/analysis/seams.rs` defines seam evidence.
+- `crates/ripr/src/analysis/seam_inventory.rs` builds the inventory.
 
 Planned implementation work items (historical; retired from `.ripr/goals/active.toml` in #1701):
 

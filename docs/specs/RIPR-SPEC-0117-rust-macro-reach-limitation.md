@@ -299,6 +299,99 @@ the refusal (#12876). `core` and `alloc` paths stay refused, because a Cargo
 dependency renamed to either can stand in for that path unseen, and a
 crate-root rebinding in another file is not seen.
 
+A call through a renaming import is the call of the imported function only
+when the alias names one item and its path settles on one indexed function
+(#14558). `use crate::pricing::owner as dt;` in the test or in the module
+(or file root) that directly holds the test, with a single binding of `dt`
+there and no local binding, item, block-scoped item or `cfg`-gated import of
+it anywhere in the test, makes each bare `dt(..)` read as
+`crate::pricing::owner(..)` when the index is built, provided call identity
+settles that spelled path on one function: the path names the module that
+declares a function of that name, from that function's own crate, through
+`crate::`, `self::`, `super::`, the package's own crate name, inline modules
+or file modules, no same-named definition ripr could not place competes
+for it, and every same-named free function of the package sits in that same
+crate target (a `main.rs` twin of a library function keeps the earlier
+reading). The call then observes the same input and oracle as the spelled
+path. A path that settles on nothing keeps the earlier reading, where a
+renaming import never becomes the owner: a re-export module (by glob or by
+name), a dependency's function, a module ripr does not index, and a flat bin
+root's sibling file, which call identity does not place. An unsettled
+spelled path is credited by name; the alias does not borrow that reading.
+Examples: `crate::pricing::owner as dt` credits a changed `pricing::owner`;
+`crate::other::owner as dt` does not, nor does a sibling inline module's
+same-named function, `crate::facade::owner as dt` through `pub use`, or
+`extdep::owner as dt`; `let dt = |x| ..;` in the test, or a second import of
+`dt`, keeps the earlier reading. A test is rewritten whole or not at all:
+when any alias it calls does not settle, every call in it keeps its
+spelling. Only a bare `dt(..)` is rewritten, never `x.dt(..)`, `m::dt(..)`,
+`dt!(..)` or a declaration `fn dt`, and a path whose first segment (other
+than `crate`, `self` or `super`) a local item, import or binding inside the
+test could capture is refused, because the rewritten path would resolve
+there differently from the import. Known limits: an alias imported at the
+file root and called from an inline test module is not read; an item or
+binding of the alias name that only a macro expansion introduces is not
+seen; evidence text quotes the rewritten call
+(`assert_eq!(crate::pricing::owner(100), 90)`) where the source spells
+`dt(100)`.
+
+A call `Alias::owner(..)` through a renaming import of the owner's type (#19634)
+is read the same way, positively and only for a plain `pub` inherent
+associated function that takes no `self`, in an `impl` that names its type
+without a path: `use demo::C as D;` in the test or in the module (or
+file root) that directly holds it makes `D::check(10)` the call of the
+spelled path `demo::C::check(10)`, credited when that spelling is, so
+it keeps the credit when the test file also declares a same-named `fn check`
+(a free function, a method of an unrelated type, or its own `impl C`). The
+path's last segment must be the owner's impl type and the rest must settle on
+the owner's module from the owner's crate, through the package's own crate
+name (or `crate::` from a unit test of the same crate target). Every call of
+the owner's name in the test must be such an alias call, so an assertion
+cannot pin a bare, method or other-path call that an alias call would lend
+reach to. The alias reads nothing when it is bound twice, or by a local item,
+module, `let`, generic parameter or block-scoped item; when the import sits in
+a nested block, a nested function, a macro argument or another function, has
+any attribute, or is a glob, `self` rename, `::`-led or alias-of-alias path;
+when a glob import, `mod`, item or import of the path's first segment is in
+scope; when a same-named twin impl of the type sits in the same module; when
+the type is reached through a `type` alias or a re-export the spelled path
+does not settle; or when the test file defines a macro, invokes an
+item-position macro or `include!`, or remaps a module with `#[path]`. A
+macro's expansion may rebind the alias unseen, so the test is read only when
+every macro call in it, parsed from its syntax tree (spacing or a comment
+before `!` included), is a bare single-segment call of an allow-list of std
+macros that declare nothing into the caller's scope (`assert`, `assert_eq`,
+`assert_ne`, the `debug_assert` family, `dbg`, `print`/`println`,
+`eprint`/`eprintln`, `format`, `matches`, `panic`, `todo`, `unimplemented`,
+`unreachable`, `vec`, `write`, `writeln`), its tokens hold no `use` or item
+keyword and no nested call of another macro, the body defines no macro (a
+doc example may), every attribute inside the test body is a lint level (attributes on the test function itself, such as
+`#[test]`, are not read), and no allow-listed name may be rebound where the
+test calls it: a macro definition or an import of that name, a macro called in item
+position (it may expand to such a definition), an attributed
+`extern crate`, or a glob import from a crate other than `std`, `core`,
+`alloc`, the crate itself or the alias's crate, in the test file or a
+non-integration-test file of the owner's or the test's package, withholds the
+credit. A private or restricted owner (invisible at the call, where a trait's
+same-named function in scope wins), an `impl crate::model::C` (whose block's
+module is not its type's), and an owner whose `fn`, `impl`, enclosing inline
+module or file carries a `cfg` or `cfg_attr` (outer or inner, such as
+`impl C { #![cfg(..)] .. }`; a raw `#[r#cfg(..)]` anywhere in the owner's
+package withholds too), or whose `impl` is not a
+module-level item (in a function body or a `const _` block), also read
+nothing: a build may compile that impl out, and a trait's same-named function
+then runs. The whole module chain from the owner's file up to its package's
+`src/lib.rs` is read: every `mod x;` declaration and enclosing inline module
+on the way must be the only module of its name in its parent and carry no
+`cfg`/`cfg_attr`, no file on the way may carry an inner `cfg`/`cfg_attr`, and
+a chain that cannot be followed uniquely (two `mod api` alternatives under
+opposite `cfg`s, a `#[path]` remap, a custom `[lib]` root or a binary module)
+withholds the credit. A trait
+impl or trait default owner, a method called with method syntax, a
+method taking `self`, a test that holds a nested function (an assertion in
+one is not credited by a direct call, so settling the call would only lower
+the reading) and a turbofish call keep the earlier reading.
+
 A generator that is a table, itoa's `test! { name(value, expected) ... }`
 (#6925), is the one repetition shape: the whole matcher is
 `$( row ) sep? *` (or `+`), where a row is `$name:ident`, `literal`, `tt`
@@ -315,7 +408,7 @@ of a longer punct (`==>`, `..=>`), while a punct directly followed by another
 is never bound as one `tt` row element, and a literal `:` is never matched against half of a `::`, in the matcher or in
 the invocation (`::` is one token to rustc, so `:` and `: :` do not match it,
 and a matcher `::` is refused whole). An arrow-row table is indexed only when each substituted row (written in the transcriber or supplied by a bound `tt`) parses as exactly one top-level `#[test] fn`: no other attribute, generics, `where` clause, return type or parameters, and no sibling item such as a macro invocation beside it, and a body whose statements are all unqualified `assert!`, `assert_eq!`, `assert_ne!` or their `debug_` forms, with no macro call nested in an argument. A row that declares a `mod`, `use`, `let`, `static`, `const`, item keyword, `for`, `match`, a closure `|` or a second `fn` is refused too, because the registered test keeps
-no lexical scope and could call a different function of the same name (#9967). Full macro name resolution is not modeled. The existing context-ambiguity, generated-test refusal and macro-binding checks detect recognized rebinding of an admitted assertion name and withhold oracle credit; they do not establish complete macro resolution or remove the remaining legacy generated-test scope limits tracked in #9967. Any other
+no lexical scope and could call a different function of the same name (#9967). That scan skips the content of string, raw string, byte string and C string literals, which is data: `"ABCD!"` invokes no macro and `"let it"` binds nothing, so a row that passes such a string is still indexed, while a macro call, scope word or `|` beside the string is still refused (#18979). Full macro name resolution is not modeled. The existing context-ambiguity, generated-test refusal and macro-binding checks detect recognized rebinding of an admitted assertion name and withhold oracle credit; they do not establish complete macro resolution or remove the remaining legacy generated-test scope limits tracked in #9967. Any other
 row layout (`=>` as the repetition separator, nested repetition, a trailing
 separator, a leftover token, a group of the wrong arity) indexes nothing. A
 matcher that ends in a literal `,`, or an invocation that ends in one the

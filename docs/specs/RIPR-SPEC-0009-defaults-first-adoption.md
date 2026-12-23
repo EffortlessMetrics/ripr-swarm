@@ -746,6 +746,12 @@ then ripr cancels promptly and writes the timeout partial summary without
 running for multiples of the stated budget alone,
 and `ripr help pilot` states the total default wall budget including the
 extension and cancel grace.
+
+Given a run that completes only inside the automatic extension,
+when ripr writes the complete pilot summaries,
+then terminal and Markdown name the default plus extension separately and the
+JSON summary records `timeout_extension_ms`; an explicit budget of the same
+total keeps the plain control wording and omits that field (#16532).
 ```
 
 ### Pilot names languages its Rust scan did not rank
@@ -1117,6 +1123,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/src/cli/commands/pilot_tests.rs::remove_unwritten_timeout_packet_siblings_unlinks_a_symlink_and_keeps_its_target`
 - `crates/ripr/src/cli/commands/pilot_tests.rs::remove_unwritten_timeout_packet_siblings_refuses_a_directory`
 - `crates/ripr/src/output/pilot/tests.rs::timeout_summary_json_is_partial_and_points_to_retry`
+- `crates/ripr/src/output/pilot/tests.rs::complete_summary_discloses_an_automatic_timeout_extension`
 - `crates/ripr/src/output/pilot/tests/timeout_retry.rs::timeout_json_retry_preserves_format_and_unknown_analysis`
 - `crates/ripr/tests/cli_smoke/pilot_timeout_retry.rs::timeout_json_retry_replays_as_json_from_a_foreign_directory`
 - `crates/ripr/src/cli/commands/pilot_tests.rs::pilot_default_extension_wall_clock_stays_within_total_budget`
@@ -1184,8 +1191,9 @@ Current implementation pieces:
 - `crates/ripr/src/output/mutation_calibration.rs` imports supplied
   cargo-mutants JSON, joins it to repo-exposure snapshots, and renders the
   public advisory calibration report.
-- `editors/vscode/package.json` exposes `ripr.check.mode` with the same
-  `draft` default as the CLI and LSP missing-config path.
+- `editors/vscode/package.json` exposes `ripr.check.mode` with an `inherit`
+  default that forwards nothing, so `ripr.toml` or the CLI and LSP
+  missing-config default (`draft`) applies (#15930).
 - `.github/workflows/publish-extension.yml` packages the version-normalized VSIX
   and waits for matching server assets before marketplace publishing.
 - `xtask/src/main.rs` currently owns repo-local mutation calibration, LSP

@@ -352,15 +352,20 @@ user's own system or global configuration gives it, or to nothing, and sets
 `log.showSignature=false` so `gpg.program` is not run on `git log`. A driver
 the user installed globally keeps working, including a `required` key
 written with no value, which stays true. The listing is read before each
-call and is not cached, runs inside the caller's deadline (a zero deadline
-starts no process), and an inherited `GIT_CONFIG` is removed so the listing
+call and is not cached, and runs inside the caller's deadline (a zero deadline
+starts no listing). A call that cannot run a filter driver starts no listing
+at all: the root probes and the `cat-file --batch` object session are among
+them, so each waits no longer than its own deadline, and a zero-budget object
+session enforces zero itself. An inherited `GIT_CONFIG` is removed so the listing
 reads the same configuration the call does. When the filter listing cannot be
 read, is ended by a signal, is truncated, or names a driver that cannot be reset on the command
 line, ripr does not run Git in that repository (Unix proof).
 
 The same reset covers the programs a partial clone's on-demand fetch of a
 missing object reads (#17489): a repository-defined `core.sshCommand` becomes
-the user's value or plain `ssh`, `core.askPass` the user's value or none, and
+the user's value, else the user's exported `GIT_SSH` program (single-quoted for
+the shell, since `core.sshCommand` outranks `GIT_SSH`), else plain `ssh`;
+`core.askPass` becomes the user's value or none, and
 repository credential helpers are cleared before the user's own
 `credential.helper` and `credential.<url>.helper` entries are added back in
 their original order. Every call also sets `GIT_ALLOW_PROTOCOL=https:http:ssh`
@@ -558,6 +563,7 @@ does not echo the configured value.
 - `crates/ripr/src/git_helper_pin_tests.rs::inherited_git_config_selector_is_removed_from_every_call`
 - `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_added_to_an_included_file_does_not_run`
 - `crates/ripr/src/git_helper_pin_tests.rs::filter_listing_runs_inside_the_callers_deadline`
+- `crates/ripr/src/git_helper_pin_tests.rs::root_probes_and_the_object_session_start_no_filter_listing`
 - `crates/ripr/src/git_helper_pin_tests.rs::submodule_examining_calls_get_pointers_only`
 - `crates/ripr/tests/hostile_repos.rs::submodule_repository_helper_does_not_run`
 - `crates/ripr/tests/cli_smoke/offline_network.rs::offline_partial_clone_names_the_missing_download_not_object_damage`
@@ -565,11 +571,12 @@ does not echo the configured value.
 
 ## Implementation Mapping
 
-- `crates/ripr/src/analysis/diff/load.rs` — `resolve_default_base`,
-  `git_symbolic_ref_quiet`, `git_ref_exists` helpers; modified `load_diff`
-  to call `resolve_default_base` when `base` is `None`.
-- `policy/process_allowlist.txt` — updated `Command::new` count for
-  `load.rs` to cover the three production helpers plus test-module setup.
+- `crates/ripr/src/analysis/diff/load.rs` resolves an omitted base through
+  `resolve_default_base_typed`. Its `default_base_ref_exists` and
+  `default_base_probe` helpers preserve a Git timeout as a typed failure.
+  A timeout stops the search before any lower-priority candidate.
+- `crates/ripr/src/git.rs` owns `run_git_output_with_deadline`, the shared
+  Git subprocess boundary used by these probes.
 - `crates/ripr/src/cli/parse.rs` (#4319) —
   `attached_terminal_stdin_note` pure decision, the verbatim note const,
   and the single `disclose_attached_terminal_stdin_read` emission site;
