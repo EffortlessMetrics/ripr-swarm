@@ -49,7 +49,7 @@ Evidence
   - related test tests/test_core.py:16 test_disabled_setenv uses strong exact value oracle: assert disabled() is True
 
 Weakness
-  - A strong Python oracle reaches `disabled`, but static evidence does not place a related test input at the changed predicate boundary `value.casefold() == "y"`. The edit changes the members of a literal `value.casefold() in` collection whose subject `value` is read from the environment, and the environment values tests set are not read as inputs, so no test input is placed on the altered members. Add a test case whose environment makes `value.casefold()` equal "y"
+  - A strong Python oracle reaches `disabled`, but static evidence does not place a related test input at the changed predicate boundary `value.casefold() == "y"`. The edit changes the members of a literal `value.casefold() in` collection whose subject `value` is read from the environment, and no related test spells "y". Add a test case whose environment makes `value.casefold()` equal "y"
 
 Next step
   Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `value.casefold() == "y"`
