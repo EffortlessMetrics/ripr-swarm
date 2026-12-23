@@ -1777,6 +1777,10 @@ values defined in RIPR-SPEC-0026:
   undecorated top-level function that runs only code of its own file: every
   call in it, and in the functions of that file it names, is of such a
   function or of a value builtin, and it reads no attribute or imported name.
+  The values it works on are literals too: the test calls the owner by name
+  with literal arguments, defaults are literals, and a module variable it reads
+  is bound once, at the top level, to an immutable literal. Any other value can
+  bring another file's code along, as in `map(fs, [x])` or `t[x]`.
   The substitution then cannot stand in for the owner. An owner that leaves
   its file keeps this limit, because code there may reach the patched name.
   Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,

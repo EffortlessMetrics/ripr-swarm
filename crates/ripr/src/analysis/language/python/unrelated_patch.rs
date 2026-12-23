@@ -6,7 +6,7 @@
 //! a single-line literal dotted target and no segment of any target is a
 //! name the owner's file mentions (its identifiers, callees, imports,
 //! re-exporting modules or module stem), and the owner runs only code of its
-//! own file ([`own_file`]), the substitution cannot stand in for the owner.
+//! own file on literals ([`own_file`]), the substitution cannot stand in for the owner.
 //! An owner that calls into another file keeps the limit, because that code
 //! may reach the patched name. So does every ambiguous shape (a non-literal
 //! or concatenated target, `patch.dict`, `patch.multiple`, a
@@ -113,7 +113,8 @@ pub(super) fn unrelated_literal_patch(
             && !segments
                 .iter()
                 .any(|segment| owner_names.contains(*segment))
-    }) && own_file::stays_in_own_file(owner, owner_source)
+    }) && own_file::called_with_literals(owner, test, &module.body)
+        && own_file::stays_in_own_file(owner, owner_source, test)
 }
 
 fn mentions_patch(decorator: &str) -> bool {

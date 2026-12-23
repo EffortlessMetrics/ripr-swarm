@@ -168,11 +168,98 @@ fn an_owner_that_leaves_its_file_indirectly_stays_limited() -> Result<(), String
 #[test]
 fn an_owner_that_stays_in_its_file_is_exempt() -> Result<(), String> {
     for source in [
-        "import json\n\nSTEPS = [1, 2]\n\n\ndef rate_for(region):\n    return max(len(region), STEPS[0])\n\n\ndef tax_for(amount, region):\n    if amount < 0:\n        raise ValueError(f\"bad {amount}\")\n    total = 0\n    for step in range(amount):\n        total += step * rate_for(region)\n    return total\n\n\ndef dump(value):\n    return json.dumps(value)\n",
+        "import json\n\nSTEPS = (1, 2)\n\n\ndef rate_for(region):\n    return max(len(region), STEPS[0])\n\n\ndef tax_for(amount, region):\n    if amount < 0:\n        raise ValueError(f\"bad {amount}\")\n    total = 0\n    for step in range(amount):\n        total += step * rate_for(region)\n    return total\n\n\ndef dump(value):\n    return json.dumps(value)\n",
         "def tax_for(amount, region):\n    return amount if amount < 2 else tax_for(amount - 1, region)\n",
         "def tax_for(amount, region):\n    return sum(int(x) for x in region) + amount\n",
     ] {
         assert!(exempt_owner(source, &patched("config.rate"))?, "{source}");
+    }
+    Ok(())
+}
+
+/// #20109 review: a builtin or an operator runs the code a value brings along,
+/// so the test's arguments and the defaults must be literals.
+#[test]
+fn a_value_that_can_carry_code_stays_limited() -> Result<(), String> {
+    let call = |arguments: &str| {
+        format!(
+            "import helpers\nfrom subject import tax_for\n\ndef test_tax():\n    with patch(\"config.rate\", return_value=0):\n        assert tax_for({arguments}) == 0\n"
+        )
+    };
+    let map = "def tax_for(amount, region):\n    return sum(map(region, [amount]))\n";
+    for (source, arguments) in [
+        (map, "10, helpers.surcharge"),
+        (map, "10, region=helpers.surcharge"),
+        (map, "10, *helpers.ARGS"),
+        (map, "10, **helpers.KEYS"),
+        (map, "10, [helpers.surcharge]"),
+        (map, "10, make()"),
+        (
+            "import helpers\n\n\ndef tax_for(amount, region=helpers.surcharge):\n    return sum(map(region, [amount]))\n",
+            "10",
+        ),
+        (
+            "import helpers\n\n\ndef tax_for(amount, *, region=helpers.surcharge):\n    return sum(map(region, [amount]))\n",
+            "10",
+        ),
+        (
+            "import helpers\n\n\ndef local(x, f=helpers.surcharge):\n    return sum(map(f, [x]))\n\n\ndef tax_for(amount, region):\n    return local(amount)\n",
+            "10, 1",
+        ),
+    ] {
+        assert!(
+            !exempt_owner(source, &call(arguments))?,
+            "{source}{arguments}"
+        );
+    }
+    let source = "def tax_for(amount, region=(1, -2)):\n    return amount * len(region)\n";
+    for arguments in ["10", "-1.5, [1, \"a\"]", "10, region={\"a\": (None, True)}"] {
+        assert!(exempt_owner(source, &call(arguments))?, "{arguments}");
+    }
+    // The owner must be called, by its name and nothing else.
+    for body in [
+        "quote(10)",
+        "list(map(tax_for, [helpers.TAB]))",
+        "tax_for(10) + tax_for(helpers.TAB)",
+    ] {
+        let test = call("10").replace("tax_for(10) ==", &format!("{body} =="));
+        assert!(!exempt_owner(source, &test)?, "{body}");
+    }
+    Ok(())
+}
+
+/// A module variable counts only when one top-level assignment sets it to an
+/// immutable literal and nothing else can bind it.
+#[test]
+fn a_module_variable_that_can_carry_code_stays_limited() -> Result<(), String> {
+    let source = |binding: &str| {
+        format!(
+            "import helpers\n{binding}\n\ndef tax_for(amount, region):\n    return sum(map(T, [amount]))\n"
+        )
+    };
+    let test = patched("config.rate");
+    for binding in [
+        "T = helpers.surcharge\n",
+        "if True:\n    T = helpers.surcharge\n",
+        "try:\n    T = helpers.surcharge\nexcept AttributeError:\n    T = None\n",
+        "for T in [helpers.surcharge]:\n    pass\n",
+        "(T := helpers.surcharge)\n",
+        "T, U = helpers.surcharge, 1\n",
+        "T = None\n\ndef setup():\n    global T\n    T = helpers.surcharge\n",
+        "T = []\nT.append(helpers.surcharge)\n",
+        "T = None\nglobals()[\"T\"] = helpers.surcharge\n",
+        "T = None\nT = helpers.surcharge\n",
+        "T = None\nimport helpers as T\n",
+        "T = None\nmatch helpers.surcharge:\n    case T:\n        pass\n",
+        "class T(int):\n    pass\n",
+    ] {
+        assert!(!exempt_owner(&source(binding), &test)?, "{binding}");
+    }
+    for binding in ["T = None\n", "T = (1, \"a\", -2)\n", "T: int = 5\n"] {
+        assert!(exempt_owner(&source(binding), &test)?, "{binding}");
+        let assigned = test.replace("    with", "    subject.T = helpers.surcharge\n    with");
+        assert_ne!(assigned, test);
+        assert!(!exempt_owner(&source(binding), &assigned)?, "{binding}");
     }
     Ok(())
 }
