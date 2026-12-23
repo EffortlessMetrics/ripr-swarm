@@ -183,32 +183,23 @@ Updated:
 ## Pending — manual_let_else_pairing (17)
 
 Reason:
-RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
+RIPR-SPEC-0114: two static_unknown findings with no related test now name the transitive witness test_basic -> assert_match_all (#19011)
 
 Command:
 `cargo xtask goldens bless manual_let_else_pairing --reason "..."`
 
 Updated:
 - `expected/check.json`
+- `expected/human.txt`
 
 ## Pending — manual_let_else_pairing (18)
 
 Reason:
-RIPR-SPEC-0114: #18010 review repair - the limitation suffix names where the owner's helper chain stops, not a first failing edge
+RIPR-SPEC-0159: default-build view (#19134 row 6): the test file's imports gated on the declared custom cfg test_node_semver are read as a plain cargo test compiles them, so the VersionReq tests relate to src/eval.rs through the public matches method (reach only, no exposed)
 
 Command:
 `cargo xtask goldens bless manual_let_else_pairing --reason "..."`
 
 Updated:
 - `expected/check.json`
-
-## Pending — manual_let_else_pairing (19)
-
-Reason:
-RIPR-SPEC-0114: #18010 helper-chain stop suffix re-blessed on main's public-API next-step wording (#17789)
-
-Command:
-`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
-
-Updated:
-- `expected/check.json`
+- `expected/human.txt`

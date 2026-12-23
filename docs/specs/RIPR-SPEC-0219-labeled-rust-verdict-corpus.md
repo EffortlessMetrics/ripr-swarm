@@ -99,8 +99,13 @@ the edit keeps tests green and each listed mutant of the edited expression
 was applied on top; for a `behavior_change` the edit is its own single
 mutant. A mutant counts as detected (`tests_failed`) when the test command
 fails after compiling.
-Each mutant carries a written equivalence review and the one test that
-failed, named exactly (other failing tests go in the review). A mutant of a
+Each mutant carries a written equivalence review. A test kill names the
+failing test exactly (other failing tests go in the review). Existing
+`tests_failed` labels default to this kind. A compiled test command that
+exits on an unhandled failure before the runner reports a failing test may
+instead record `kill_kind: "process"`, a null `failing_test`, and the
+observed process failure in the review. It counts as command-level
+discrimination. A compiler diagnostic supplies no runtime outcome. A mutant of a
 `behavior_preserving_rewrite` also carries `mutated_line`: the trimmed anchor
 line with the mutant applied, empty when the mutant removes the statement.
 `replacement` stays the human-readable description; `mutated_line` is what a
@@ -281,19 +286,35 @@ mutants.
 
 The report states false-verdict, false-actionable (over discriminated
 cases), false-exposed and false-silent (over the rest), ideal, abstention,
-and contradiction rates as exact fractions, the verdict rates again per
-subject origin, and one row per case with its origin and a
-`changed_since_labeling` flag.
+avoidable-abstention, missed-credit (discriminated rows that abstain, over
+discriminated rows), and contradiction rates as exact fractions, the verdict
+rates again per subject origin, and one row per case with its origin, sorted
+anchored-finding stop reasons (an explicit empty array when there are none),
+and a `changed_since_labeling` flag.
 
 Every consumer deriving a report from committed rows first checks each row's
 subject, truth, origin, anchor, ideal verdict, packet provenance and scored
 outcome against its case and subject definitions. Missing or extra rows and
 missing subjects fail; inconsistent rows are rejected, never silently corrected
 or excluded from denominators. Public-proof receipts and scoreboard populations
-use this same corpus-owned check. It establishes record consistency, not fresh
-analyzer execution, retained-byte validation or independent re-adjudication of
-jointly changed definitions and observations. The scoreboard retains its
-additional source-byte, oracle and comparison-identity validation.
+use this same corpus-owned check.
+
+Scoreboard case populations carry the case's `origin`, `truth`, `outcome`,
+`abstention_expected`, sorted `classification_cluster`, and sorted
+RIPR-SPEC-0411 `stop_reasons` tuple as additive slice metadata. An explicit
+empty classification or stop-reason tuple is observed evidence; a missing field
+is incomplete metadata.
+Baseline comparison reports origin, classification-cluster and stop-reason
+cluster rates separately for unchanged fixed-cohort cases and for added or
+removed cases. The unchanged cohort stays anchored to its baseline slice: when
+an analyzer improvement moves a case out of a cluster, its current contribution
+still counts in the baseline cohort rather than shrinking that cohort's
+denominator. Added cases must never replace or dilute the fixed cohort; when
+either side lacks complete slice metadata, the comparison says so rather than
+fabricating a slice. It establishes record consistency, not fresh analyzer
+execution, retained-byte validation or independent re-adjudication of jointly
+changed definitions and observations. The scoreboard retains its additional
+source-byte, oracle and comparison-identity validation.
 
 The report splits abstentions into abstention-expected and avoidable
 (#12766). A case expects its abstention when its tests catch the change

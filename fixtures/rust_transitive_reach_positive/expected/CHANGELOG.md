@@ -895,38 +895,10 @@ Updated:
 ## Pending — rust_transitive_reach_positive (43)
 
 Reason:
-RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
+RIPR-SPEC-0088: a reach-family static limitation's Next replaces the generic transitive_reach_unresolved Next (#18905)
 
 Command:
 `cargo xtask goldens bless rust_transitive_reach_positive --reason "..."`
 
 Updated:
-- `expected/check.json`
-- `expected/human.txt`
-- `expected/human-full.txt`
-
-## Pending — rust_transitive_reach_positive (44)
-
-Reason:
-RIPR-SPEC-0114: #18010 review repair - the limitation suffix names where the owner's helper chain stops, not a first failing edge
-
-Command:
-`cargo xtask goldens bless rust_transitive_reach_positive --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
-- `expected/human-full.txt`
-
-## Pending — rust_transitive_reach_positive (45)
-
-Reason:
-RIPR-SPEC-0114: #18010 helper-chain stop suffix re-blessed on main's public-API next-step wording (#17789)
-
-Command:
-`cargo xtask goldens bless rust_transitive_reach_positive --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
 - `expected/human-full.txt`

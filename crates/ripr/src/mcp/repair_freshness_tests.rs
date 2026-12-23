@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 //! #5399: genuine durable attempts, not hand-authored currentness flags.
 
 use super::*;
@@ -175,8 +176,9 @@ fn parity(root: &Path, id: &RepairAttemptId, expected: &str) -> Result<(Value, V
     let attempt = session
         .repair_attempt_document(id.as_str(), Some(root), None)
         .map_err(|failure| failure.detail)?;
+    let receipt_id = super::receipt_id_for_test_wire(id.as_str())?;
     let receipt = session
-        .receipt_status_document(id.as_str(), Some(root), None)
+        .receipt_status_document(&receipt_id, Some(root), None)
         .map_err(|failure| failure.detail)?;
     let cli = crate::app::agent_status::build_agent_attempt_status(root, root, None, id)?;
     // Decision assertions come before additive metadata. The old implementation
@@ -214,8 +216,9 @@ fn parity(root: &Path, id: &RepairAttemptId, expected: &str) -> Result<(Value, V
 }
 
 fn receipt_document(root: &Path, id: &RepairAttemptId) -> Result<Value, String> {
+    let receipt_id = super::receipt_id_for_test_wire(id.as_str())?;
     WorkspaceSession::default()
-        .receipt_status_document(id.as_str(), Some(root), None)
+        .receipt_status_document(&receipt_id, Some(root), None)
         .map_err(|failure| failure.detail)
 }
 
@@ -485,8 +488,9 @@ fn durable_currentness_keeps_tampered_terminal_evidence_invalid_at_historical_he
     write(&root.join(&verify.path), "{\"tampered\":true}")?;
     git(&root, &["add", "tests/target.rs"])?;
     git(&root, &["commit", "--no-gpg-sign", "-m", "later head"])?;
+    let receipt_id = super::receipt_id_for_test_wire(id.as_str())?;
     let receipt = WorkspaceSession::default()
-        .receipt_status_document(id.as_str(), Some(&root), None)
+        .receipt_status_document(&receipt_id, Some(&root), None)
         .map_err(|failure| failure.detail)?;
     assert_eq!(receipt["status"], "invalid");
     assert_eq!(receipt["receipt"]["status"], "unavailable");
@@ -968,6 +972,7 @@ fn retained_baseline_artifact_failures_never_offer_continuation() -> Result<(), 
             );
         }
         let session = WorkspaceSession::default();
+        let receipt_id = super::receipt_id_for_test_wire(id.as_str())?;
         for (route, result) in [
             (
                 "repair attempt",
@@ -975,7 +980,7 @@ fn retained_baseline_artifact_failures_never_offer_continuation() -> Result<(), 
             ),
             (
                 "receipt status",
-                session.receipt_status_document(id.as_str(), Some(&root), None),
+                session.receipt_status_document(&receipt_id, Some(&root), None),
             ),
         ] {
             assert!(
@@ -1263,6 +1268,43 @@ fn durable_command_routes_report_an_unreadable_or_non_json_packet_without_routes
         limitations[0].contains("could not be read; command routes stay unprojected"),
         "{limitations:?}"
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn durable_command_routes_refuse_fifo_packet_without_blocking() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (root, id) = prepared("routes-fifo")?;
+    let (manifest, path, _) = retained_packet(&root, &id)?;
+    std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+    let made = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .map_err(|error| format!("mkfifo: {error}"))?;
+    assert!(made.success(), "mkfifo failed");
+    let (tx, rx) = mpsc::channel();
+    let manifest_probe = manifest.clone();
+    let root_probe = root.0.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(durable_command_routes(&root_probe, &manifest_probe));
+    });
+    let (routes, limitations) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|error| format!("fifo packet route projection blocked: {error}"))?;
+    assert!(routes.is_empty());
+    assert_eq!(limitations.len(), 1);
+    assert!(
+        limitations[0].contains("could not be read; command routes stay unprojected"),
+        "{limitations:?}"
+    );
+    std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+    write(&path, &json!({"command_specs": []}).to_string())?;
+    let (routes, limitations) = durable_command_routes(&root, &manifest);
+    assert!(routes.is_empty());
+    assert!(limitations.is_empty());
     Ok(())
 }
 

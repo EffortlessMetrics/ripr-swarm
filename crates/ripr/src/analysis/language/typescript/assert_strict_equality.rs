@@ -79,7 +79,7 @@ pub(crate) fn strict_equality_truthiness_assertion(
         return None;
     }
     let oracle_strength = OracleStrength::Strong;
-    let oracle_confidence = derive_oracle_confidence(&oracle_strength, &expected_value, method);
+    let oracle_confidence = derive_oracle_confidence(&oracle_strength, &expected_value, None);
     Some(TypeScriptAssertion {
         matcher: method.to_string(),
         argument_count: call.arguments.len(),
@@ -97,6 +97,7 @@ pub(crate) fn strict_equality_truthiness_assertion(
         rendered_call: Some(format!("{callee_text}(... === ...)")),
         loose_number_expected: false,
         expected_object_const: None,
+        loose_literal_pin: false,
         // `===` is the comparison `assert.strictEqual` makes.
         compares_reference_identity: true,
     })

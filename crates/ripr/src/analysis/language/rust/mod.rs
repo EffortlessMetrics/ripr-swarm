@@ -17,6 +17,7 @@
 //! returned findings.
 
 mod boundary_input;
+mod default_build_view;
 mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
@@ -293,7 +294,9 @@ fn selection_with_open_files(selected: &[PathBuf], open: &BTreeSet<PathBuf>) -> 
 /// for suspects: test files whose module name no loaded file of their
 /// package declares outside comments/strings, and no loaded file spells as a
 /// path, and target roots in a package that turns Cargo's
-/// target discovery off. Anything else keeps its tests without a walk.
+/// target discovery off. A declaration counts only from a file that is
+/// itself a target root or declared the same way (#19651). Anything else
+/// keeps its tests without a walk.
 ///
 /// The drop inherits the walk's unmodeled cases (module_graph.rs header): a
 /// package outside the analyzed root that reaches in through `#[path]` or a
@@ -327,18 +330,73 @@ fn drop_unreached_test_files(
     let mut mentioned = None;
     let mut manifests = BTreeMap::new();
     let mut target_manifests = BTreeMap::new();
-    let suspects = loaded_files
-        .iter()
-        .filter(|(path, bytes)| {
-            !changed.contains(&workspace::normalize_path(path)) && holds_tests(bytes)
-        })
-        .filter(|(path, _)| {
-            let mentioned = mentioned
-                .get_or_insert_with(|| mentioned_module_names(root, &loaded_files, &mut manifests));
-            may_be_unreached(root, path, mentioned, &mut manifests, &mut target_manifests)
-        })
-        .map(|(path, _)| path.as_path())
-        .collect::<Vec<_>>();
+    // A shadowed integration-test root and every file its fully resolved
+    // module tree loads are asked whatever they hold (#19642): while an
+    // unbuilt root stays indexed its `mod` items still claim their children,
+    // so a child a built target also loads has two parents.
+    let shadowed_trees = workspace::loaded_files_in_shadowed_test_root_trees(
+        root,
+        loaded_files.iter().map(|(path, _)| path.as_path()),
+    );
+    let in_shadowed_tree = |path: &Path| shadowed_trees.iter().any(|tree| tree.contains(path));
+    // What the walk is asked without the #19642 rule: an unchanged
+    // test-holding file nothing visibly declares.
+    let mut plain_suspect = |path: &PathBuf, bytes: &[u8]| {
+        if changed.contains(&workspace::normalize_path(path)) || !holds_tests(bytes) {
+            return false;
+        }
+        // A mention spares a file the walk, and a spared file stays indexed.
+        // What a shadowed tree spells is no declaration any build reads, so
+        // it spares nothing: a file only such a tree names is asked like
+        // one nothing names.
+        let mentioned = mentioned.get_or_insert_with(|| {
+            mentioned_module_names(
+                root,
+                loaded_files
+                    .iter()
+                    .filter(|(path, _)| !in_shadowed_tree(path)),
+                &mut manifests,
+            )
+        });
+        may_be_unreached(root, path, mentioned, &mut manifests, &mut target_manifests)
+    };
+    // Whether the walk would be asked about a plain suspect if no tree were
+    // set aside, that is, with what the trees spell counted as mentions.
+    let mut all_mentioned = None;
+    let mut all_manifests = BTreeMap::new();
+    let mut all_target_manifests = BTreeMap::new();
+    let mut asked_without_trees = |path: &PathBuf| {
+        shadowed_trees.is_empty() || {
+            let mentioned = all_mentioned.get_or_insert_with(|| {
+                mentioned_module_names(root, loaded_files.iter(), &mut all_manifests)
+            });
+            may_be_unreached(
+                root,
+                path,
+                mentioned,
+                &mut all_manifests,
+                &mut all_target_manifests,
+            )
+        }
+    };
+    let mut plain_suspects = BTreeSet::new();
+    let mut suspects = Vec::new();
+    // Files asked only because a shadowed tree exists: they sit in one, or
+    // only a tree names them. Without that root the run would not walk for
+    // them, so their walk stays inside the workspace: an input the unbuilt
+    // root alone brings in is not read.
+    let mut tree_only_suspects = Vec::new();
+    for (path, bytes) in &loaded_files {
+        let plain = plain_suspect(path, bytes);
+        if plain {
+            plain_suspects.insert(workspace::normalize_path(path));
+        }
+        if plain && asked_without_trees(path) {
+            suspects.push(path.as_path());
+        } else if plain || in_shadowed_tree(path) {
+            tree_only_suspects.push(path.as_path());
+        }
+    }
     // A changed file the #4435 walk already proved unreached seeds no
     // probe, but its tests would still relate to the other changed files:
     // a new test file whose `mod` was forgotten is the common case.
@@ -356,16 +414,62 @@ fn drop_unreached_test_files(
             })
         })
         .collect::<BTreeSet<_>>();
-    if !suspects.is_empty() {
+    if !suspects.is_empty() || !tree_only_suspects.is_empty() {
         let mut probe = source_role_context.clone();
         probe.module_graph_orphans.clear();
-        workspace::apply_module_graph_evidence(root, &mut probe, suspects);
-        orphans.extend(
-            probe
-                .module_graph_orphans
-                .iter()
-                .map(|path| workspace::normalize_path(path)),
-        );
+        if !suspects.is_empty() {
+            workspace::apply_module_graph_evidence(root, &mut probe, suspects);
+        }
+        if !tree_only_suspects.is_empty() {
+            workspace::apply_module_graph_evidence_inside_workspace(
+                root,
+                &mut probe,
+                tree_only_suspects,
+            );
+        }
+        let reached = shadowed_trees
+            .iter()
+            .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))
+            .map(workspace::normalize_path)
+            .collect::<BTreeSet<_>>();
+        let mut unreached = probe
+            .module_graph_orphans
+            .iter()
+            .map(|path| workspace::normalize_path(path))
+            // A changed file is asked only so its tree can be judged.
+            .filter(|path| !changed.contains(path))
+            .collect::<BTreeSet<_>>();
+        // Dropping an unbuilt root also removes the parent of every file it
+        // loads, and a test file left indexed without a parent reads as a
+        // target of its own. So a shadowed tree is settled only as a whole:
+        // each of its files is either dropped here or loaded by a test
+        // target `cargo test` runs, which then is its parent. Any other
+        // outcome (a changed file, an incomplete walk elsewhere, a loader
+        // that is a bench, an example, a library or a switched-off test)
+        // leaves the tree as it was before the #19642 rule.
+        // Trees can share a file, so a retraction in one can unsettle
+        // another: repeat until none moves.
+        loop {
+            let mut retracted = false;
+            for tree in &shadowed_trees {
+                let settled = tree.iter().all(|path| {
+                    let path = workspace::normalize_path(path);
+                    unreached.contains(&path) || orphans.contains(&path) || reached.contains(&path)
+                });
+                if !settled {
+                    for path in tree {
+                        let path = workspace::normalize_path(path);
+                        if !plain_suspects.contains(&path) {
+                            retracted |= unreached.remove(&path);
+                        }
+                    }
+                }
+            }
+            if !retracted {
+                break;
+            }
+        }
+        orphans.extend(unreached);
     }
     orphans.extend(cargo_skipped_test_files(
         root,
@@ -373,6 +477,30 @@ fn drop_unreached_test_files(
         &loaded_files,
         &holds_tests,
     ));
+    // #19999: a test-holding file in the tree of an integration-test root
+    // libtest does not run (a renamed harness-less or switched-off table on
+    // a `tests/<name>/main.rs`, discovery off, or a `#![no_main]` root)
+    // keeps no credit from that root, even though the switched target's own
+    // walk reaches it. A file a running test, library or binary target
+    // loads keeps its reading.
+    if !shadowed_trees.is_empty() {
+        let reached = shadowed_trees
+            .iter()
+            .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))
+            .map(workspace::normalize_path)
+            .collect::<BTreeSet<_>>();
+        for (path, bytes) in &loaded_files {
+            let normalized = workspace::normalize_path(path);
+            if shadowed_trees
+                .iter()
+                .any(|tree| tree.contains(path.as_path()))
+                && holds_tests(bytes)
+                && !reached.contains(&normalized)
+            {
+                orphans.insert(normalized);
+            }
+        }
+    }
     if orphans.is_empty() {
         return loaded_files;
     }
@@ -476,7 +604,8 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 /// skip the walk, so a miss costs a walk and never a verdict.
 #[derive(Default)]
 struct MentionedModules {
-    declared: BTreeMap<Option<PathBuf>, BTreeSet<String>>,
+    /// Per package, each declared module name and the files declaring it.
+    declared: BTreeMap<Option<PathBuf>, BTreeMap<String, BTreeSet<PathBuf>>>,
     path_stems: BTreeSet<String>,
 }
 
@@ -486,8 +615,86 @@ impl MentionedModules {
             || self
                 .declared
                 .get(package)
-                .is_some_and(|names| names.contains(name))
+                .is_some_and(|names| names.contains_key(name))
     }
+
+    /// Whether a mention that a built file could make spares `name`: a path
+    /// stem, or a `mod name` in a file that is itself a target root or is
+    /// spared the same way. A mention only from files nothing mentions in
+    /// turn (`tests/common/mod.rs` with no `mod common;`, a stray
+    /// `notes/x.rs`) spares nothing (#19651): rustc never loads such a
+    /// declarer, so its `mod` text cannot keep a test file built. A cycle
+    /// spares nothing; the walk then decides, which costs a parse and never
+    /// a verdict.
+    fn spared_by_reachable_mention(
+        &self,
+        root: &Path,
+        package: &Option<PathBuf>,
+        name: &str,
+        manifests: &mut BTreeMap<PathBuf, bool>,
+        visiting: &mut BTreeSet<(Option<PathBuf>, String)>,
+    ) -> bool {
+        if self.path_stems.contains(name) {
+            return true;
+        }
+        let Some(declarers) = self.declared.get(package).and_then(|names| names.get(name)) else {
+            return false;
+        };
+        if !visiting.insert((package.clone(), name.to_string())) {
+            return false;
+        }
+        declarers.iter().any(|declarer| {
+            let Some(declarer_name) = non_root_module_name(root, declarer, manifests) else {
+                return true;
+            };
+            // Every `mod.rs` shares the stem `mod`, so a `"x/mod.rs"` literal
+            // names no particular declarer; the walk resolves real paths.
+            let stem = declarer.file_stem().and_then(|stem| stem.to_str());
+            stem.is_some_and(|stem| stem != "mod" && self.path_stems.contains(stem))
+                || self.spared_by_reachable_mention(
+                    root,
+                    &owning_manifest_dir(root, declarer, manifests),
+                    &declarer_name,
+                    manifests,
+                    visiting,
+                )
+        })
+    }
+}
+
+/// The module name a `mod` must spell to load `path`, or `None` when `path`
+/// may be a target root that rustc loads without one: a `lib.rs`,
+/// `main.rs` or `build.rs`, a file directly in `src/bin/`, or a file
+/// directly in a `tests/`, `benches/` or `examples/` directory beside a
+/// manifest. Reading too many files as roots only spares a file the walk,
+/// as before #19651.
+fn non_root_module_name(
+    root: &Path,
+    path: &Path,
+    manifests: &mut BTreeMap<PathBuf, bool>,
+) -> Option<String> {
+    let file_name = path.file_name()?.to_str()?;
+    if matches!(file_name, "lib.rs" | "main.rs" | "build.rs") {
+        return None;
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let parent_name = parent.file_name().and_then(|name| name.to_str());
+    let grandparent = parent.parent().unwrap_or_else(|| Path::new(""));
+    let grandparent_name = grandparent.file_name().and_then(|name| name.to_str());
+    if parent_name == Some("bin") && grandparent_name == Some("src") {
+        return None;
+    }
+    if matches!(parent_name, Some("tests" | "benches" | "examples"))
+        && *manifests
+            .entry(grandparent.to_path_buf())
+            .or_insert_with(|| root.join(grandparent).join("Cargo.toml").is_file())
+    {
+        return None;
+    }
+    Some(match file_name {
+        "mod.rs" => parent_name?.to_string(),
+        _ => file_name.trim_end_matches(".rs").to_string(),
+    })
 }
 
 /// The nearest directory at or above `path`'s parent that holds a
@@ -505,9 +712,9 @@ fn owning_manifest_dir(
     })
 }
 
-fn mentioned_module_names(
+fn mentioned_module_names<'a>(
     root: &Path,
-    loaded_files: &[(PathBuf, Vec<u8>)],
+    loaded_files: impl IntoIterator<Item = &'a (PathBuf, Vec<u8>)>,
     manifests: &mut BTreeMap<PathBuf, bool>,
 ) -> MentionedModules {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -553,7 +760,9 @@ fn mentioned_module_names(
                     .declared
                     .entry(package.clone())
                     .or_default()
-                    .insert(String::from_utf8_lossy(&name).into_owned());
+                    .entry(String::from_utf8_lossy(&name).into_owned())
+                    .or_default()
+                    .insert(path.clone());
             }
         }
         for (at, _) in bytes.windows(4).enumerate().filter(|(_, w)| *w == b".rs\"") {
@@ -708,20 +917,23 @@ fn may_be_unreached(
         // `auto* = false`, or edition 2015 with a declared target of that
         // kind (#15877), turns discovery off.
         return manifest.is_some_and(|manifest| {
-            [
-                ("autotests", "test"),
-                ("autobenches", "bench"),
-                ("autoexamples", "example"),
-            ]
-            .iter()
-            .any(|(key, section)| {
-                !workspace::discovers_targets(
-                    &manifest,
-                    || committed_inherited_edition(root, &manifest, package_dir),
-                    key,
-                    section,
-                )
-            })
+            // A `tests/<name>.rs` that an explicit `[[test]]` of that name
+            // with another `path` shadows is never built either (#19189).
+            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, path)
+                || [
+                    ("autotests", "test"),
+                    ("autobenches", "bench"),
+                    ("autoexamples", "example"),
+                ]
+                .iter()
+                .any(|(key, section)| {
+                    !workspace::discovers_targets(
+                        &manifest,
+                        || committed_inherited_edition(root, &manifest, package_dir),
+                        key,
+                        section,
+                    )
+                })
         });
     }
     // A binary root: `src/main.rs`, `src/bin/x.rs` or `src/bin/x/main.rs`.
@@ -758,12 +970,38 @@ fn may_be_unreached(
             )
         });
     }
+    // A file below `tests/<name>/` whose `tests/<name>/main.rs` an explicit
+    // `[[test]]` shadows: the mention that would keep it may come only from
+    // that unbuilt root, so the walk decides (#19212). A built target that
+    // declares the file still reaches it there.
+    let below_shadowed_main = path.ancestors().skip(1).any(|dir| {
+        let Some(tests_dir) = dir.parent() else {
+            return false;
+        };
+        if tests_dir.file_name().and_then(|name| name.to_str()) != Some("tests") {
+            return false;
+        }
+        let package_dir = tests_dir.parent().unwrap_or(Path::new(""));
+        manifest_at(package_dir).flatten().is_some_and(|manifest| {
+            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, &dir.join("main.rs"))
+        })
+    });
+    if below_shadowed_main {
+        return true;
+    }
     let module_name = match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
         "mod.rs" => parent_name.unwrap_or_default(),
         _ => file_name.trim_end_matches(".rs"),
     };
-    !mentioned.mentions(&owning_manifest_dir(root, path, manifests), module_name)
+    let package = owning_manifest_dir(root, path, manifests);
+    !mentioned.spared_by_reachable_mention(
+        root,
+        &package,
+        module_name,
+        manifests,
+        &mut BTreeSet::new(),
+    )
 }
 
 /// The `[workspace.package] edition` a target manifest inherits, read
@@ -1974,6 +2212,7 @@ fn apply_probe_and_oracle_limits(
     binding_relation: Option<&crate::analysis::probes::ChangedBindingPredicateUse>,
     pre_cap_syntax_only: Option<bool>,
     changed: Option<&ChangedFile>,
+    workspace_complete: bool,
 ) {
     // #7089 matches a bare `owner(` call, which for a method owner
     // (`impl Cart::total`) or a trait default method can only be some other
@@ -2034,7 +2273,7 @@ fn apply_probe_and_oracle_limits(
     // RIPR-SPEC-0240: an owner passed as a function value, generated by an
     // item macro, or called inside an executor helper has no call ripr can
     // pair with the assertion; that is a limit, not a missing assertion.
-    classify::withhold_indirect_owner_gap(finding, index);
+    classify::withhold_indirect_owner_gap(finding, index, workspace_complete);
     // RIPR-SPEC-0240 / #13843: string-literal text outside every function,
     // related only by file or name token, has no reader ripr follows. After
     // the generated-owner rule above, which names an item macro's own limit.
@@ -2063,6 +2302,21 @@ fn needs_no_static_path_limit(finding: &Finding) -> bool {
     finding.class == ExposureClass::NoStaticPath
         && finding.oracle_related_tests().next().is_none()
         && finding.static_limit_kind.is_none()
+}
+
+/// #19011: a `static_unknown` finding with no related test and no limit yet.
+/// Its reach stage reads no test path, the same unresolved negative a
+/// `no_static_path` finding has, so a transitive witness names the limit.
+fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
+    finding.class == ExposureClass::StaticUnknown
+        && finding.related_tests.is_empty()
+        && finding.static_limit_kind.is_none()
+        // #18829: a helper-name clash already names its reason and its
+        // definition sites, and a name-only walk cannot tell the same-named
+        // functions apart, so that finding keeps its own next step.
+        && !finding
+            .stop_reasons
+            .contains(&StopReason::HelperIdentityUnresolved)
 }
 
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
@@ -2135,6 +2389,19 @@ fn apply_rust_no_static_path_limit(
         {
             apply_rust_macro_reach_limit(finding, &owner, &witness);
             unresolved_reach_next_step(finding, &witness.test_name, &witness.entry_symbol, &owner);
+        }
+        return;
+    }
+    if needs_static_unknown_reach_limit(finding) {
+        // #19011: a `static_unknown` change with no related test, such as a
+        // changed `const` read by a branch condition, names the test a
+        // name-only call chain reaches its owner from. The class stays.
+        if let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file)
+            && let Some(witness) = transitive_reach
+                .transitive_witness(&owner_name)
+                .or_else(|| transitive_reach.deep_transitive_witness(&owner_name))
+        {
+            apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         }
         return;
     }
@@ -2220,7 +2487,7 @@ fn apply_repo_classified_finding(
         Some(dependency_edges),
     );
     classifier::withhold_proc_macro_no_path_as_unknown(finding, index);
-    apply_probe_and_oracle_limits(finding, probe, index, None, pre_cap_syntax_only, None);
+    apply_probe_and_oracle_limits(finding, probe, index, None, pre_cap_syntax_only, None, true);
     probes::apply_verus_macro_region_limit_in_repo_file(finding, probe, index, path);
 }
 
@@ -2416,6 +2683,23 @@ fn apply_rust_transitive_reach_limit(
             owner_name,
             failing_edge.as_deref(),
         ));
+    // #18998: a test in the owner's own file can call the owner directly,
+    // whatever its visibility. A derive witness names no such test call.
+    if witness.via_derive.is_none()
+        && finding
+            .probe
+            .owner
+            .as_ref()
+            .and_then(|owner| transitive_reach.owner_file(owner, owner_name))
+            .is_some_and(|file| file == witness.test_file.as_path())
+    {
+        finding.evidence.push(format!(
+            "{}`{owner_name}` is declared in {}, where the test `{}` already lives",
+            crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX,
+            witness.test_file.display().to_string().replace('\\', "/"),
+            witness.test_name
+        ));
+    }
     if let Some(boundary) = finding.probe.owner.as_ref().and_then(|owner| {
         transitive_reach.private_helper_boundary(owner, owner_name, &witness.entry_symbol)
     }) {
@@ -3249,6 +3533,9 @@ impl RustAdapter {
             &format!("loaded_files_{}", loaded_files.len()),
             unreached_started.elapsed(),
         );
+        // #19134: integration-test sources are read the way a plain
+        // `cargo test` compiles them for a declared custom `cfg` nothing sets.
+        let loaded_files = default_build_view::apply(&options.root, loaded_files);
         // #8547: when the dependent-scope admission probe already built
         // the changed packages' index, reuse it as the main index: only
         // the admitted extras (and any file whose bytes moved since the
@@ -3497,6 +3784,20 @@ impl RustAdapter {
         // Index of each seeded probe's changed file in `analyzable_changed_files`.
         let mut seeded_file_indices: Vec<usize> = Vec::new();
         let mut verification_only_files: Vec<(String, usize)> = Vec::new();
+        // #18038: changed files that seed no probe because of their source
+        // role (tests, benches, examples, loose files outside `src`), and
+        // whether any other changed file was in scope (seeded, orphaned,
+        // absent or unnameable). When every changed file is evidence by role,
+        // the run names them instead of reading "no changed behavior" with no
+        // reason.
+        let mut evidence_only_files: Vec<(String, EvidenceOnlyRole)> = Vec::new();
+        // A bounded partition left changed files out, and a generated file is
+        // skipped before this loop: either way a changed Rust file is not
+        // seen here, so "every changed file is evidence" cannot be claimed.
+        let mut any_non_evidence_file = partial_scope.is_some()
+            || changed_files.iter().any(|file| {
+                self.accepts_path(&file.path) && generated_sources.contains(&file.path)
+            });
         let mut panicked_files: BTreeSet<PathBuf> = BTreeSet::new();
         for (changed_index, changed) in analyzable_changed_files
             .iter()
@@ -3518,15 +3819,37 @@ impl RustAdapter {
             // and seed too. `seeds_diff_probes` is shared with
             // the LSP scope partition so the editor keeps what this loop
             // reports.
-            if non_utf8_changed_rust_paths.contains(&changed.path)
-                || !workspace::seeds_diff_probes(&changed.path, &source_role_context)
-            {
+            if non_utf8_changed_rust_paths.contains(&changed.path) {
+                any_non_evidence_file = true;
                 continue;
             }
             // #4586: a changed file the working tree does not contain has no
             // owner in the disk-built index. Building a probe from the diff
             // text alone yields a false `no_static_path`.
-            if absent_changed_set.contains(&workspace::normalize_path(&changed.path)) {
+            let absent = absent_changed_set.contains(&workspace::normalize_path(&changed.path));
+            if !workspace::seeds_diff_probes(&changed.path, &source_role_context) {
+                // An orphan the layout would seed keeps its own incomplete
+                // `language_scope_unsupported` record, and an absent file its
+                // absent-file record; neither is evidence by role.
+                let orphan = layout_seeded_rust_paths.contains(&changed.path)
+                    && source_role_context
+                        .module_graph_orphans
+                        .contains(&changed.path);
+                if orphan || absent {
+                    any_non_evidence_file = true;
+                } else {
+                    evidence_only_files.push((
+                        changed.path.to_string_lossy().replace('\\', "/"),
+                        EvidenceOnlyRole::File(workspace::classify_with(
+                            &changed.path,
+                            &source_role_context,
+                        )),
+                    ));
+                }
+                continue;
+            }
+            if absent {
+                any_non_evidence_file = true;
                 continue;
             }
             // RIPR-SPEC-0367: lines changed inside a proof harness seed no
@@ -3553,6 +3876,7 @@ impl RustAdapter {
             if single_file_patch
                 && classify::reversed_integer_guard(&options.root, changed, &index).is_some()
             {
+                any_non_evidence_file = true;
                 continue;
             }
             let probes = analysis_probes::probes_for_file_with_relations(
@@ -3563,6 +3887,19 @@ impl RustAdapter {
             );
             if !probes.is_empty() {
                 files_with_findings.insert(changed.path.clone());
+            }
+            // #18055: a production file whose changed lines all sit in inline
+            // test code (`#[cfg(test)]` modules, `#[test]` fns) seeds nothing
+            // for the same reason a test file does; name it beside them.
+            match (probes.is_empty() && verification_lines == 0)
+                .then(|| analysis_probes::changed_lines_only_in_test_code(&index, changed))
+                .flatten()
+            {
+                Some(lines) => evidence_only_files.push((
+                    changed.path.to_string_lossy().replace('\\', "/"),
+                    EvidenceOnlyRole::InlineTestLines(lines),
+                )),
+                None => any_non_evidence_file = true,
             }
             for seeded in probes {
                 seeded.record_span(&mut parser_spans);
@@ -3577,6 +3914,9 @@ impl RustAdapter {
         }
 
         limitations.extend(verification_only_limitation(&verification_only_files)?);
+        if !any_non_evidence_file {
+            limitations.extend(evidence_only_limitation(&evidence_only_files)?);
+        }
 
         // Classifying a probe reads the immutable index and the run-shared
         // candidate index, whose memos are thread-safe and pure in their keys
@@ -3589,6 +3929,14 @@ impl RustAdapter {
         let classified: Vec<ClassifiedProbe> = if seeded_probes.is_empty() {
             Vec::new()
         } else {
+            // #15037: a scoped index leaves package files out, and a gated
+            // re-export in one of them can swap the owner a test reaches.
+            let omitted_gates = crate::analysis::diff::OmittedGateSources::read(
+                &options.root,
+                &index_files,
+                &analyzable_rust_files,
+                &mut rust_consumed_sources,
+            )?;
             let related_test_candidate_index = classify::RelatedTestCandidateIndex::new(&index)
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
@@ -3606,31 +3954,34 @@ impl RustAdapter {
                 // changed file's declarations on both sides, for the shared
                 // base-owner identity. #14952: also every file that may hold
                 // a gated `use`, an `include!` or a module-emitting macro.
-                .with_module_declarations(crate::analysis::diff::ModuleDeclarations::read(
-                    index
-                        .files()
-                        .iter()
-                        .filter(|(_, facts)| {
-                            // The facts list every parsed declaration; the
-                            // lexical test keeps a file the index could not
-                            // parse, which then reads as unreadable. A gate
-                            // outside a declaration has its own lexical
-                            // superset, owned beside the scanner.
-                            !facts.module_declarations.is_empty()
+                .with_module_declarations(
+                    crate::analysis::diff::ModuleDeclarations::read_with_omitted(
+                        index
+                            .files()
+                            .iter()
+                            .filter(|(_, facts)| {
+                                // The facts list every parsed declaration; the
+                                // lexical test keeps a file the index could not
+                                // parse, which then reads as unreadable. A gate
+                                // outside a declaration has its own lexical
+                                // superset, owned beside the scanner.
+                                !facts.module_declarations.is_empty()
                                 || crate::analysis::diff::may_declare_module(&facts.source)
                                 || crate::analysis::diff::ModuleDeclarations::may_hold_outside_gate(
                                     &facts.source,
                                 )
-                        })
-                        .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
-                    changed_files.iter().map(|changed| {
-                        (
-                            changed,
-                            crate::analysis::rust_index::find_file_facts(&index, &changed.path)
-                                .map(|facts| facts.data().source.as_ref()),
-                        )
-                    }),
-                ));
+                            })
+                            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+                        changed_files.iter().map(|changed| {
+                            (
+                                changed,
+                                crate::analysis::rust_index::find_file_facts(&index, &changed.path)
+                                    .map(|facts| facts.data().source.as_ref()),
+                            )
+                        }),
+                        &omitted_gates,
+                    ),
+                );
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
             let graph_counter = classify::InheritedGraphCounter::capture();
@@ -3665,6 +4016,7 @@ impl RustAdapter {
                                             &transitive_reach,
                                             seeded.propagation_origin.as_ref(),
                                             Some(&value_origins),
+                                            seeded.whole_function_arm,
                                             Some(changed),
                                         )
                                     }));
@@ -3700,6 +4052,13 @@ impl RustAdapter {
                                 #[cfg(test)]
                                 injected_classify_panic::fire(&options.root, &options.root);
                                 related_test_candidate_index.prime_workspace_macro_scan(&index);
+                                // The call-identity shape scan has the same
+                                // shape: one worker scans, the rest wait. A
+                                // run cancelled by now drops every probe, so
+                                // it skips the scan.
+                                if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                                    classify::prime_call_identity_shapes(&index);
+                                }
                             });
                         });
                     }));
@@ -4033,6 +4392,7 @@ impl RustAdapter {
                     binding_relation.as_ref(),
                     pre_cap_syntax_only,
                     Some(changed),
+                    workspace_index_complete,
                 );
                 // #16302: the enclosing unsafe boundary this probe replaced on
                 // its line hands over its `unsafe_obligation` note.
@@ -4504,6 +4864,87 @@ fn verification_only_limitation(
             .collect::<String>(),
         )?,
     ))
+}
+
+/// Why a changed Rust file seeded no probe and reads as test evidence
+/// (#18038, #18055).
+enum EvidenceOnlyRole {
+    /// The whole file is test, bench, example or loose evidence by role.
+    File(workspace::SourceRole),
+    /// A production file whose changed lines all sit in inline test code;
+    /// carries how many changed lines that was.
+    InlineTestLines(usize),
+}
+
+/// One aggregate disclosure for a run whose changed Rust files are all test,
+/// bench or example code, loose files outside any `src` layout (#18038), or
+/// production files whose edit stayed inside inline test code (#18055).
+/// ripr reads those as test evidence for production code and seeds no probe
+/// from them, so the run checked no behavior. The disclosure says so and
+/// names the files, so the empty result does not read as "checked and
+/// clean". It is not an incomplete analysis: the whole changed scope was read.
+fn evidence_only_limitation(
+    files: &[(String, EvidenceOnlyRole)],
+) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+    use workspace::SourceRole;
+    let role_count = |role: SourceRole| {
+        files
+            .iter()
+            .filter(|(_, file)| matches!(file, EvidenceOnlyRole::File(found) if *found == role))
+            .count()
+    };
+    let inline_files = files
+        .iter()
+        .filter(|(_, file)| matches!(file, EvidenceOnlyRole::InlineTestLines(_)))
+        .count();
+    let inline_lines: usize = files
+        .iter()
+        .map(|(_, file)| match file {
+            EvidenceOnlyRole::InlineTestLines(lines) => *lines,
+            EvidenceOnlyRole::File(_) => 0,
+        })
+        .sum();
+    let mut kinds = Vec::new();
+    for (label, count) in [
+        ("test", role_count(SourceRole::TestEvidence)),
+        ("bench", role_count(SourceRole::BenchEvidence)),
+        ("example", role_count(SourceRole::ExampleEvidence)),
+        (
+            "outside a Cargo source layout",
+            role_count(SourceRole::FixtureOrReceiptEvidence),
+        ),
+    ] {
+        if count > 0 {
+            kinds.push(format!("{label}: {count}"));
+        }
+    }
+    if inline_files > 0 {
+        kinds.push(format!(
+            "inline test code: {inline_files} file(s), {inline_lines} line(s)"
+        ));
+    }
+    let wording = if inline_files > 0 {
+        crate::analysis::evidence_only::EvidenceOnlyWording {
+            language: "Rust",
+            every_file_is: "is test, bench or example code, sits outside a Cargo source \
+                            layout, or changed only inside inline test code (`#[cfg(test)]` \
+                            modules or `#[test]` functions)",
+            files_are: "are test, bench or example code, sit outside a Cargo source layout, \
+                        or changed only inside inline test code",
+        }
+    } else {
+        crate::analysis::evidence_only::EvidenceOnlyWording {
+            language: "Rust",
+            every_file_is: "is test, bench or example code, or sits outside a Cargo source \
+                            layout",
+            files_are: "are test, bench or example code or sit outside a Cargo source layout",
+        }
+    };
+    let paths = files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
+    crate::analysis::evidence_only::evidence_only_limitation(&wording, &paths, &kinds)
 }
 
 /// One typed limitation per changed Rust file whose facts came from the

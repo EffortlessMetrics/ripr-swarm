@@ -8,6 +8,7 @@ Created: 2026-06-15
 
 Linked issues:
 
+- [#19011](https://github.com/EffortlessMetrics/ripr-swarm/issues/19011) - a `static_unknown` const change with no related test names its transitive test path.
 - [#11719](https://github.com/EffortlessMetrics/ripr-swarm/issues/11719) - trait-dispatch ambiguity limit for a helper called from `impl Trait for X { fn fmt }` (semver `display::pad`).
 - dtolnay/semver dogfood: `pub(crate) matches_greater` reached only via `VersionReq::matches`
   (pub → pub(crate) helper chain) — ripr returned bare `no_static_path` with empty stop_reasons,
@@ -134,6 +135,22 @@ all proximity-only; RIPR-SPEC-0117 states the rule. The class stays
 
 #11481 extends it to `infection_unknown` findings with `weak` reach whose related tests are all proximity-only or related only by an owner-named test (`owner_named_test`, which never has to call the owner). A private helper reached only through a public entry (the `numeric_identifier` -> `Version::from_str` -> `Version::parse` shape) now names the same limit. The class stays `infection_unknown`; reach stays `weak`; the witness is a candidate path, not a related test. No witness leaves the finding unchanged. RIPR-SPEC-0117 ("`infection_unknown` with an owner-named test") states the admission rule. `weakly_exposed` with only `owner_named_test` is deliberately not limited (decided under #11481: its credited weak assertion is a real gap the repo-wide witness cannot replace), and a mixed set holding a non-proximity relation stays unlimited. Known limit: the witness walk is name-only, so a same-named function in another module can name the limit (advisory only).
 
+#19011 extends it to `static_unknown` findings with no related test and no
+limit yet: a change the probe layer cannot map to a change type, such as a
+changed `const` whose reader is a branch condition
+(`const MAX_COMPARATORS: usize = 32;` in dtolnay/semver's `version_req`).
+Such a finding used to read a bare unknown that named no test. The bounded
+walk (and past it the deep walk) from the owner now names the witness test,
+its entry and the owner, so the user has a path to inspect. The class stays
+`static_unknown`, nothing is related and no credit is added; the finding no
+longer carries a canonical gap, as for every other witnessed limit. Fixture:
+`fixtures/rust_const_branch_reader_transitive_limit/`.
+A finding that is `static_unknown` because a helper name is not unique
+(stop reason `helper_identity_unresolved`, RIPR-SPEC-0159) is not admitted
+(#18829): it already names its reason and its definition sites, and the
+name-only walk cannot tell the same-named functions apart, so it keeps its
+own next step.
+
 For a weak-reach `infection_unknown` finding, the human digest labels the transitive witness's limitation description **Analyzer limit**. Direct-call and unwitnessed findings keep their existing guidance.
 
 #11719 adds a witness-less trait-dispatch ambiguity limit for `no_static_path` findings (dtolnay/semver `display::pad`: a private helper called from `impl Display for Version { fn fmt }` while the crate has many `fmt` impls). A test reaches such an impl through `format!`, `==` or `to_string`, which leave no call fact, and the by-name walk cannot tell which of several same-named trait-impl methods a test reaches. It is the last reach witness tried, after the facade witness, so no traced or structural witness is displaced:
@@ -209,6 +226,21 @@ which ripr does not follow.
 | `static_limit_kind` | `"rust_transitive_reach_unresolved"` | omitted / null |
 | `stop_reasons` | includes `"transitive_reach_unresolved"` | unchanged |
 | `evidence` | includes the limitation message | unchanged |
+
+#### A reaching test in the owner's own file (#18998)
+
+When the witness test (not a derive witness) is indexed in the same file as
+the changed owner, the evidence also carries
+``limitation_direct_test_route: `owner` is declared in <file>, where the test `name` already lives``.
+A test in that file can call the owner directly whatever its visibility, and
+ripr reads a direct call, so the next step no longer says tests cannot close
+the limitation. Every surface (human, human-full, explain, agent `stop=`,
+MCP) instead names the untraced edge, says a test there that calls the owner
+directly and asserts its result is one ripr can read, and keeps the
+non-claim: the limitation does not establish a missing test. Class,
+`static_limit_kind`, stop reasons and actionability are unchanged. A witness
+in another file, and the integration public-API limit, keep the earlier
+wording.
 
 ## Non-Goals
 

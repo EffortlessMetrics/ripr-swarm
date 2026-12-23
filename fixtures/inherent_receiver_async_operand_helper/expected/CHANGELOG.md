@@ -249,31 +249,18 @@ Updated:
 ## Pending — inherent_receiver_async_operand_helper (22)
 
 Reason:
-RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless inherent_receiver_async_operand_helper --reason "..."`
 
 Updated:
-- `expected/check.json`
 - `expected/human.txt`
 
 ## Pending — inherent_receiver_async_operand_helper (23)
 
 Reason:
-RIPR-SPEC-0114: #18010 review repair - the limitation suffix names where the owner's helper chain stops, not a first failing edge
-
-Command:
-`cargo xtask goldens bless inherent_receiver_async_operand_helper --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
-
-## Pending — inherent_receiver_async_operand_helper (24)
-
-Reason:
-RIPR-SPEC-0114: #18010 helper-chain stop suffix re-blessed on main's public-API next-step wording (#17789)
+RIPR-SPEC-0114: #18998 the reaching test lives in the owner's own file, so the next step names the direct-test route instead of saying tests through the public API cannot close the limitation; class unchanged
 
 Command:
 `cargo xtask goldens bless inherent_receiver_async_operand_helper --reason "..."`
