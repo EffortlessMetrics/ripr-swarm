@@ -886,11 +886,15 @@ impl ClassifiedProbeEvidence {
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
             (Some(owner), Some(baseline))
-                if matches!(infect.state, StageState::Yes)
+                if (matches!(infect.state, StageState::Yes)
                     && (!assertion_rebinding.after_module_resolution
                         || matches!(
                             baseline,
                             crate::analysis::classify::OwnerBaseline::EquivalentRangeCount
+                        )))
+                    || (!assertion_rebinding.after_module_resolution
+                        && crate::analysis::classify::is_operator_edit_agreeing_at_equality(
+                            &infect,
                         )) =>
             {
                 // An identical range is independent of how a related test
@@ -4290,6 +4294,7 @@ fn forwarding_wrapper_invisibility(
         &after,
         test_summaries,
         !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
+        Some(index),
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
             Some(StageEvidence::new(
@@ -4301,6 +4306,13 @@ fn forwarding_wrapper_invisibility(
                 ),
             ))
         }
+        crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput {
+            every_input_zero,
+        } => Some(
+            crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(
+                every_input_zero,
+            ),
+        ),
         crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
             Some(StageEvidence::new(
                 StageState::Weak,

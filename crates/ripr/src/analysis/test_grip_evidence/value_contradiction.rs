@@ -619,12 +619,12 @@ impl PointerReturnChange {
 /// or any refusal there applies.
 pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
     owner: &FunctionSummary,
-    before: &str,
-    after: &str,
+    (before, after): (&str, &str),
     tests: &[&TestSummary],
     file_source: impl FnOnce() -> Option<&'s str>,
     changed_new_lines: &[usize],
     integer_names_trusted: bool,
+    index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
     let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
         owner,
@@ -633,7 +633,14 @@ pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
         file_source,
         changed_new_lines,
     )?;
-    change_is_invisible_to_every_assertion(&inlined, &before, &after, tests, integer_names_trusted)
+    change_is_invisible_to_every_assertion(
+        &inlined,
+        &before,
+        &after,
+        tests,
+        integer_names_trusted,
+        index,
+    )
 }
 
 /// Whether the changed expression is invisible to every call the related
@@ -643,12 +650,11 @@ pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
 /// `after` (the current text) or `before`, while a small input grid does find
 /// a call where the two differ (an equivalent rewrite is not reported). Such a test passes on the baseline
 /// and on the change, so it cannot reveal the difference even though its
-/// exact assertion shares the owner. Every other shape (a call outside an
-/// assertion, a case table, a value that does not fold, a body where `after`
-/// is not found exactly once) is `None` and keeps today's credit.
-/// Why every related test failed to tell the changed expression from its
-/// baseline. The honest gap statement differs between the two, so the caller
-/// turns the reason into the matching infection summary (#8659, #10916).
+/// exact assertion shares the owner. For a changed integer multiplier, a local
+/// binding or constant table may also establish the input. An unread binding
+/// or nullary helper leaves that input unestablished (#17988). Calls outside
+/// assertions and other unevaluable owner shapes retain their existing reading.
+/// The reason selects the matching infection summary (#8659, #10916).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::analysis) enum InvisibilityReason {
     /// Every equality assertion folds the owner to the same value at its
@@ -661,6 +667,29 @@ pub(in crate::analysis) enum InvisibilityReason {
     /// asserted inputs may evaluate differently, yet no assertion's outcome
     /// distinguishes them.
     RelationalTruthUnchanged,
+    /// At least one input to a changed multiplier comes through a binding.
+    /// No readable input separates the versions, but some may be unread.
+    BoundMultiplierInput { every_input_zero: bool },
+}
+
+impl InvisibilityReason {
+    pub(in crate::analysis) fn bound_multiplier_stage(
+        every_input_zero: bool,
+    ) -> crate::domain::StageEvidence {
+        use crate::domain::{Confidence, StageEvidence, StageState};
+        let (confidence, summary) = if every_input_zero {
+            (
+                Confidence::Medium,
+                "Every asserted multiplier input is zero, so the changed expression and its baseline evaluate to the same value",
+            )
+        } else {
+            (
+                Confidence::Low,
+                "A zero input hides the changed multiplier. No asserted input was established to distinguish the two versions",
+            )
+        };
+        StageEvidence::new(StageState::Weak, confidence, summary)
+    }
 }
 
 pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
@@ -669,6 +698,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     after: &str,
     tests: &[&TestSummary],
     integer_names_trusted: bool,
+    index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
     change_is_invisible_at_receiver(
         owner,
@@ -677,7 +707,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         tests,
         ReceiverReadings::default(),
         integer_names_trusted,
-        None,
+        index,
     )
 }
 
@@ -857,6 +887,8 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     // "no input reaches a difference" does not survive a relational
     // assertion that calls the owner at two different inputs.
     let mut relational_seen = false;
+    let mut bound_inputs_zero = None;
+    let multiplier_type = std::cell::OnceCell::new();
     let self_type = match &owner.impl_context {
         crate::analysis::facts::FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
         _ => None,
@@ -938,7 +970,8 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         if body_owner_mentions != resolved_mentions + relational_mentions + operator_assertions {
             return None;
         }
-        let all_fold_equal = resolved.iter().all(|operands| {
+        let mut assertions = resolved.iter().zip(equality_assertions);
+        let all_fold_equal = assertions.all(|(operands, oracle)| {
             let mut holding = operands
                 .iter()
                 .map(|operand| operand.text.as_str())
@@ -1007,6 +1040,89 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
             // `owner(0)`.
             let call_arguments =
                 let_bound_argument::with_let_bound_literals(test.body.as_str(), call_arguments);
+            // An argument neither version flattens may be a bound spelling of
+            // an absorbing zero (#17988). `None` leaves the call to the row
+            // table reading below.
+            let bound = 'bound: {
+                if current_fold.call_values(&call_arguments).is_some()
+                    && baseline_fold.call_values(&call_arguments).is_some()
+                {
+                    break 'bound None;
+                }
+                // A spelling such as `let i = 0; f(i)` carries the same
+                // absorbing zero as `f(0)`. A table contributes every row.
+                // Keep an unread row distinct from a row known to be zero.
+                let [input] = call_arguments.as_slice() else {
+                    break 'bound None;
+                };
+                let Some(ty) =
+                    multiplier_type.get_or_init(|| changed_multiplier_type(owner, before, after))
+                else {
+                    break 'bound None;
+                };
+                let Some(tokens) = tokenize(input) else {
+                    break 'bound None;
+                };
+                let inputs = match tokens.as_slice() {
+                    // `.iter()` hands a `for_each` closure references, so a
+                    // borrowed row reaches the owner as `*i` (#14215).
+                    [Token::Ident(name)] | [Token::Symbol("*"), Token::Ident(name)] => {
+                        bound_multiplier_inputs(test, name, actual, oracle.line, ty, index)
+                    }
+                    [Token::Ident(_), Token::Symbol("("), Token::Symbol(")")] => {
+                        BoundInputs::Unread
+                    }
+                    // A block such as `{ return; 4 }` can skip the call
+                    // itself. Execution has its own evidence for that shape.
+                    _ => break 'bound None,
+                };
+                // An input that is not read says nothing by itself: a `const`,
+                // a reassigned local or a destructured tuple may hold any
+                // value. Only an asserted product of zero places a zero at the
+                // call, because a nonzero expected value cannot hold at both
+                // factors: there the versions are separated, whatever a row
+                // table would read. Table rows carry their own expected column.
+                let expected_product = || {
+                    // A wrapper's zero is not the product's: `12 - f(i)`
+                    // is zero at a nonzero product. Only an assertion on
+                    // the owner call itself carries the inference.
+                    if owner_call_arguments(actual, &owner.name).is_none()
+                        && qualified_owner_call_arguments(actual, &owner.name).is_none()
+                    {
+                        return None;
+                    }
+                    let mut expected = operands
+                        .iter()
+                        .map(|operand| operand.text.as_str())
+                        .filter(|operand| count_name_tokens(operand, &owner.name) == 0);
+                    let (Some(expected), None) = (expected.next(), expected.next()) else {
+                        return None;
+                    };
+                    multiplier_literal(expected, ty)
+                };
+                match inputs {
+                    BoundInputs::Zero => {
+                        bound_inputs_zero.get_or_insert(true);
+                        Some(true)
+                    }
+                    BoundInputs::Separated => Some(false),
+                    BoundInputs::Unread => match expected_product() {
+                        Some(0) => {
+                            bound_inputs_zero = Some(false);
+                            Some(true)
+                        }
+                        Some(_) => Some(false),
+                        None => None,
+                    },
+                    BoundInputs::UnreadRow => {
+                        bound_inputs_zero = Some(false);
+                        Some(true)
+                    }
+                }
+            };
+            if let Some(invisible) = bound {
+                return invisible;
+            }
             // #19523: a call whose arguments are columns of a constant-row
             // table runs once per row, so the versions are invisible only
             // when every row folds equal (`for (q, e) in [(0, 0)] {
@@ -1042,11 +1158,186 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
             return None;
         }
     }
-    Some(if relational_seen {
-        InvisibilityReason::RelationalTruthUnchanged
-    } else {
-        InvisibilityReason::SameValueAtEveryAssertedInput
+    Some(match (bound_inputs_zero, relational_seen) {
+        (Some(false), _) => InvisibilityReason::BoundMultiplierInput {
+            every_input_zero: false,
+        },
+        (_, true) => InvisibilityReason::RelationalTruthUnchanged,
+        (Some(true), _) => InvisibilityReason::BoundMultiplierInput {
+            every_input_zero: true,
+        },
+        (None, _) => InvisibilityReason::SameValueAtEveryAssertedInput,
     })
+}
+
+/// The sole primitive integer parameter of a whole-tail product whose
+/// literal factor changed. Other unread calls retain the existing fold.
+fn changed_multiplier_type(owner: &FunctionSummary, before: &str, after: &str) -> Option<String> {
+    if !before.contains('*') || !after.contains('*') {
+        return None;
+    }
+    let parse = crate::analysis::syntax::parse_clean_source_file_memoized(&owner.body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let parameters = function.param_list()?;
+    let mut params = parameters.params();
+    let param = params.next()?;
+    if parameters.self_param().is_some() || params.next().is_some() {
+        return None;
+    }
+    let ast::Pat::IdentPat(pattern) = param.pat()? else {
+        return None;
+    };
+    let name = pattern.name()?;
+    let ty = param.ty()?.syntax().text().to_string();
+    declared_integer_range(&ty)?;
+    let body = function.body()?.stmt_list()?;
+    if body.statements().next().is_some()
+        || body.tail_expr()?.syntax().text().to_string().trim() != after.trim()
+    {
+        return None;
+    }
+    let factor = |expression| match tokenize(expression)?.as_slice() {
+        [Token::Ident(operand), Token::Symbol("*"), Token::Int(value)]
+        | [Token::Int(value), Token::Symbol("*"), Token::Ident(operand)]
+            if operand.as_str() == name.text() =>
+        {
+            Some(*value)
+        }
+        _ => None,
+    };
+    (factor(before)? != factor(after)?).then_some(ty)
+}
+
+/// What the values supplied to a multiplier's argument establish.
+enum BoundInputs {
+    /// Every supplied value is zero.
+    Zero,
+    /// At least one supplied value is a known nonzero, even beside an
+    /// unread row.
+    Separated,
+    /// A table supplies the input and a row's cell is not read.
+    UnreadRow,
+    /// No binding of the input is read.
+    Unread,
+}
+
+/// The values supplied to the named argument at `call`.
+fn bound_multiplier_inputs(
+    test: &TestSummary,
+    name: &str,
+    call: &str,
+    line: usize,
+    ty: &str,
+    index: Option<&RustIndex>,
+) -> BoundInputs {
+    bound_multiplier_inputs_at(test, name, call, line, ty, index).unwrap_or(BoundInputs::Unread)
+}
+
+fn bound_multiplier_inputs_at(
+    test: &TestSummary,
+    name: &str,
+    call: &str,
+    line: usize,
+    ty: &str,
+    index: Option<&RustIndex>,
+) -> Option<BoundInputs> {
+    let at = single_occurrence(&test.body, call).or_else(|| {
+        // Repeated calls may sit in different scopes. Use the assertion's
+        // source line only when it identifies a single occurrence.
+        let mut occurrences = test.body.match_indices(call).filter(|(offset, _)| {
+            test.start_line + line_of_offset(&test.body, *offset) - 1 == line
+        });
+        let (position, _) = occurrences.next()?;
+        occurrences.next().is_none().then_some(position)
+    })?;
+    if crate::analysis::syntax::earlier_macro_takes_binding(&test.body, name, at) {
+        return None;
+    }
+    let source = || {
+        crate::analysis::rust_index::find_file_facts(index?, &test.file)
+            .map(|facts| facts.data().source.as_ref())
+    };
+    if let Some(column) =
+        crate::analysis::syntax::table_input_column_around(&test.body, name, at, source)
+    {
+        let mut inputs = BoundInputs::Zero;
+        for cell in column {
+            match cell
+                .as_deref()
+                .and_then(|text| multiplier_literal(text, ty))
+            {
+                Some(0) => {}
+                Some(_) => return Some(BoundInputs::Separated),
+                None => inputs = BoundInputs::UnreadRow,
+            }
+        }
+        return Some(inputs);
+    }
+    // Rows that are not readable still supply the input: an array that
+    // may exit while it is built never reaches the assertion.
+    if crate::analysis::syntax::table_binds_input_around(&test.body, name, at) {
+        return Some(BoundInputs::UnreadRow);
+    }
+    // The let reader checks sole immutable ownership, while the anchored
+    // initializer also checks source order, scope and intervening writes.
+    if !crate::analysis::value_resolution::test_has_one_immutable_let_before(&test.body, name, at) {
+        return None;
+    }
+    let initializer = let_initializer_at(&test.body, name, Some(at))?;
+    let value = multiplier_literal(&initializer, ty).or_else(|| {
+        // Unsuffixed integer arithmetic inherits the parameter's type. Refuse
+        // casts, methods, suffixes and any intermediate outside that width.
+        initializer
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch.is_ascii_whitespace() || "+-*/%()".contains(ch))
+            .then_some(())?;
+        fold_expression_with_width(
+            &initializer,
+            &BTreeMap::new(),
+            Some(declared_integer_range(ty)?),
+        )
+    })?;
+    Some(if value == 0 {
+        BoundInputs::Zero
+    } else {
+        BoundInputs::Separated
+    })
+}
+
+/// Read a single Rust integer literal with its radix, suffix and sign.
+fn multiplier_literal(text: &str, ty: &str) -> Option<i128> {
+    let parsed = ast::Expr::parse(text, ra_ap_syntax::Edition::CURRENT)
+        .ok()
+        .ok()?;
+    let (expr, negative) = match strip_parens(parsed)? {
+        ast::Expr::PrefixExpr(prefix)
+            if prefix.op_kind() == Some(ast::UnaryOp::Neg) && ty.starts_with('i') =>
+        {
+            (strip_parens(prefix.expr()?)?, true)
+        }
+        other => (other, false),
+    };
+    let ast::Expr::Literal(literal) = expr else {
+        return None;
+    };
+    let ast::LiteralKind::IntNumber(number) = literal.kind() else {
+        return None;
+    };
+    if number.suffix().is_some_and(|suffix| suffix != ty) {
+        return None;
+    }
+    let magnitude = i128::try_from(number.value().ok()?).ok()?;
+    let value = if negative {
+        magnitude.checked_neg()?
+    } else {
+        magnitude
+    };
+    let (low, high) = declared_integer_range(ty)?;
+    (low..=high).contains(&value).then_some(value)
 }
 
 /// The argument lists a call runs with (#19523): the call's own arguments
@@ -2062,6 +2353,10 @@ struct ResolvedOperand {
 /// (`let got = got.unwrap();`) is not resolved. Without a single anchor, only
 /// a sole plain binding resolves, as before.
 fn let_initializer(body: &str, name: &str, assertion: &str) -> Option<String> {
+    let_initializer_at(body, name, single_occurrence(body, assertion.trim()))
+}
+
+fn let_initializer_at(body: &str, name: &str, anchor: Option<usize>) -> Option<String> {
     if name.is_empty()
         || !name
             .chars()
@@ -2096,7 +2391,6 @@ fn let_initializer(body: &str, name: &str, assertion: &str) -> Option<String> {
     if mutated {
         return None;
     }
-    let anchor = single_occurrence(body, assertion.trim());
     // Braces inside comments, strings and char literals (`'{'`, `// }`) do
     // not open or close a block; the mask keeps byte offsets.
     let masked = anchor.map(|_| crate::analysis::mask_comments_and_strings(body));
@@ -2106,15 +2400,8 @@ fn let_initializer(body: &str, name: &str, assertion: &str) -> Option<String> {
     // (`// let got = owner(2);`), so candidates come from the masked body;
     // the initializer text is still read from `body` at the same offsets.
     let scan = masked.as_deref().unwrap_or(body);
-    for (at, _) in scan.match_indices("let ") {
-        if body[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        {
-            continue;
-        }
-        let rest = body[at + 4..].trim_start();
+    for at in crate::analysis::value_resolution::let_keyword_offsets(scan) {
+        let rest = body[at + "let".len()..].trim_start();
         let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
         // A non-plain pattern (`let (got,) = ..`, `if let Some(got) = ..`)
         // binds `name` to a different value, so an earlier plain initializer
