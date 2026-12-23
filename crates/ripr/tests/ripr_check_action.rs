@@ -1063,7 +1063,7 @@ fn recording_git(bin: &Path) -> TestResult {
         bin,
         "git",
         &format!(
-            "printf '%s|%s|%s\\n' \"$1\" \"${{GIT_CONFIG_KEY_0:-}}\" \"${{GIT_CONFIG_VALUE_0:-}}\" >> \"$PWD/git.env\"; exec {real_git} \"$@\""
+            "printf '%s|%s|%s\\n' \"$1\" \"${{GIT_CONFIG_KEY_0:-}}\" \"${{GIT_CONFIG_VALUE_0:-}}\" >> \"$PWD/git.env\"; printf '%s|%s|%s|%s\\n' \"$1\" \"${{GIT_CONFIG_COUNT:-}}\" \"${{GIT_CONFIG_KEY_1:-}}\" \"${{GIT_CONFIG_VALUE_1:-}}\" >> \"$PWD/git.env.next\"; exec {real_git} \"$@\""
         ),
     )
 }
@@ -1204,6 +1204,100 @@ fn fetch_base_leaves_a_kept_credential_alone() -> TestResult {
     assert!(calls.contains("fetch||"), "{calls}");
     assert!(!calls.contains("x-access-token") && !calls.contains(FETCH_TOKEN));
     assert_eq!(calls.matches("extraheader").count(), 0, "{calls}");
+    assert!(
+        git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+        "{}",
+        run.text()
+    );
+    Ok(())
+}
+
+#[test]
+fn fetch_base_judges_a_kept_header_by_its_server() -> TestResult {
+    // A header kept for some other server (a runner's own configuration can
+    // hold one) is not a credential for this fetch: the job token is passed.
+    let root = scratch("fetch-base-other-server")?;
+    let bin = tool_dir(&root)?;
+    let work = one_commit_checkout(&root, "feature")?;
+    git(
+        &work,
+        &[
+            "config",
+            "http.https://git.example.invalid/.extraheader",
+            "AUTHORIZATION: basic elsewhere",
+        ],
+    )?;
+    recording_git(&bin)?;
+    let encoded = fetch_credential(&root, &bin)?;
+    let run = fetch_base_step(&work, &bin, &[("GITHUB_BASE_REF", "main")])?;
+    assert!(run.ok(), "{}", run.text());
+    let calls = fs::read_to_string(work.join("git.env"))?;
+    assert!(
+        calls.contains(&format!(
+            "fetch|http.https://github.com/.extraheader|AUTHORIZATION: basic {encoded}\n"
+        )),
+        "{calls}"
+    );
+    assert!(!calls.contains("fetch||"), "{calls}");
+
+    // Alternate: a header kept for every server applies to this one too, so
+    // the step adds none.
+    let any_root = scratch("fetch-base-any-server")?;
+    let any_bin = tool_dir(&any_root)?;
+    let any = one_commit_checkout(&any_root, "feature")?;
+    git(
+        &any,
+        &["config", "http.extraheader", "AUTHORIZATION: basic kept"],
+    )?;
+    recording_git(&any_bin)?;
+    let run = fetch_base_step(&any, &any_bin, &[("GITHUB_BASE_REF", "main")])?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(!run.text().contains("::add-mask::"), "{}", run.text());
+    let calls = fs::read_to_string(any.join("git.env"))?;
+    assert!(calls.contains("fetch||"), "{calls}");
+    assert_eq!(calls.matches("extraheader").count(), 0, "{calls}");
+    Ok(())
+}
+
+#[test]
+fn fetch_base_keeps_git_settings_the_job_passed() -> TestResult {
+    // A job can pass Git settings (a proxy, a certificate file) through the
+    // same environment variables. The token goes after them, and the count
+    // covers both.
+    let root = scratch("fetch-base-job-settings")?;
+    let bin = tool_dir(&root)?;
+    recording_git(&bin)?;
+    let work = one_commit_checkout(&root, "feature")?;
+    let encoded = fetch_credential(&root, &bin)?;
+    let run = fetch_base_step(
+        &work,
+        &bin,
+        &[
+            ("GITHUB_BASE_REF", "main"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "ripr.job-setting"),
+            ("GIT_CONFIG_VALUE_0", "kept"),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+    let first = fs::read_to_string(work.join("git.env"))?;
+    let next = fs::read_to_string(work.join("git.env.next"))?;
+    let fetches: Vec<&str> = next
+        .lines()
+        .filter(|line| line.starts_with("fetch|"))
+        .collect();
+    assert!(!fetches.is_empty(), "{next}");
+    for fetch in &fetches {
+        assert_eq!(
+            *fetch,
+            format!("fetch|2|http.https://github.com/.extraheader|AUTHORIZATION: basic {encoded}"),
+            "{next}"
+        );
+    }
+    assert!(first.contains("fetch|ripr.job-setting|kept\n"), "{first}");
+    assert!(!first.contains("fetch|http."), "{first}");
+    // Git itself reads both entries during the step.
     assert!(
         git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
         "{}",

@@ -222,9 +222,9 @@ runs:
             refspec="+refs/heads/$RIPR_DEFAULT_BRANCH:refs/remotes/$base"
           fi
         fi
-        # `fetch-base`: a checkout that kept no credential gets the job token from this step's environment only (not its config or a command line); a kept credential is left alone, since a second authorization header is refused.
-        if [ -n "${RIPR_FETCH_TOKEN:-}" ] && [ -n "${GITHUB_SERVER_URL:-}" ] && ! git config --get-regexp '^http\..*\.extraheader$' >/dev/null 2>&1; then
-          auth="$(printf 'x-access-token:%s' "$RIPR_FETCH_TOKEN" | base64 | tr -d '\n')"; echo "::add-mask::$auth"; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+        # `fetch-base`: a checkout that kept no credential gets the job token from this step's environment only (not its config or a command line), after any Git settings the job passed the same way; a header already kept for this server is left alone, since a second authorization header is refused.
+        if [ -n "${RIPR_FETCH_TOKEN:-}" ] && [ -n "${GITHUB_SERVER_URL:-}" ] && ! git config --get-urlmatch http.extraheader "$GITHUB_SERVER_URL/${GITHUB_REPOSITORY:-}" >/dev/null 2>&1; then
+          auth="$(printf 'x-access-token:%s' "$RIPR_FETCH_TOKEN" | base64 | tr -d '\n')"; echo "::add-mask::$auth"; n=0; [[ ! "${GIT_CONFIG_COUNT:-}" =~ ^[0-9]+$ ]] || n=$((10#$GIT_CONFIG_COUNT)); export "GIT_CONFIG_KEY_$n=http.$GITHUB_SERVER_URL/.extraheader" "GIT_CONFIG_VALUE_$n=AUTHORIZATION: basic $auth" GIT_CONFIG_COUNT=$((n + 1))
         fi
         if [ -n "$refspec" ]; then
           shallow="$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)"
