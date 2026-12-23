@@ -844,6 +844,11 @@ fn a_mark_hook_or_expectation_written_another_way_earns_no_credit() -> Result<()
             SIZE_MIXIN.to_string(),
             member("    def setUp(self):\n        super().setUp(*[self.skipTest(\"no\")])\n"),
         ),
+        (
+            "skip in a super argument",
+            SIZE_MIXIN.to_string(),
+            member("    def setUp(self):\n        super(self.skipTest(\"no\"), self).setUp()\n"),
+        ),
     ];
     let read = |label: &str, mixin: &str, consumer: &str| {
         analyze_one_line(
