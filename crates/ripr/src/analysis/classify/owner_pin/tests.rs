@@ -16484,12 +16484,16 @@ fn an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertio
         let result = refusal(&label, "", path, "")?;
         assert!(!rebound(&result), "{path}: {result:?}");
     }
-    // Controls: the wrapper inside the library, and a test file Cargo does
-    // not discover as a target, may each reach the unit test.
+    // #16197: nor does a wrapper in another library file, or in a test file
+    // Cargo does not discover. The unit test is compiled outside that
+    // expansion, where rustc refuses a rebound `assert!` as ambiguous (E0659).
     let in_library = refusal("in-library", "", "src/quick.rs", "mod quick;\n")?;
-    assert!(rebound(&in_library), "{in_library:?}");
+    assert!(!rebound(&in_library), "{in_library:?}");
     let undiscovered = refusal("undiscovered", "autotests = false\n", "tests/quick.rs", "")?;
-    assert!(rebound(&undiscovered), "{undiscovered:?}");
+    assert!(!rebound(&undiscovered), "{undiscovered:?}");
+    // Control: a wrapper in the unit test's own file may hold the test.
+    let own_file = refusal("own-file", "", "tests/quick.rs", wrapper)?;
+    assert!(rebound(&own_file), "{own_file:?}");
     Ok(())
 }
 
