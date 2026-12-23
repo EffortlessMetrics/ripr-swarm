@@ -225,7 +225,9 @@ relates through that dunder (#13776, example 7):
    other one withholds the relation, because the call may then run on another
    object: a test parameter, a walrus, `for`, comprehension, `with`, tuple or
    `except` target, an import, a `case` capture, a `global` declaration, or a
-   nested `def`, `class` or parameter of that name (#18332). The reading does
+   nested `def`, `class` or parameter of that name (#18332). `with
+   Parser(...) as p` counts among them, because `__enter__` may return
+   another object. The reading does
    not follow order or scope, so a name reused in an unrelated comprehension
    withholds it too. The nearest
    caller the test relates to is named in the `helper_owner_call: <caller>

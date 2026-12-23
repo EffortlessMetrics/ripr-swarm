@@ -409,8 +409,8 @@ impl NameBindings {
             Stmt::AugAssign(assign) => self.target(&assign.target, name, false),
             Stmt::For(stmt) => self.target(&stmt.target, name, false),
             Stmt::AsyncFor(stmt) => self.target(&stmt.target, name, false),
-            Stmt::With(stmt) => self.with_items(&stmt.items, name, spellings),
-            Stmt::AsyncWith(stmt) => self.with_items(&stmt.items, name, spellings),
+            Stmt::With(stmt) => self.with_items(&stmt.items, name),
+            Stmt::AsyncWith(stmt) => self.with_items(&stmt.items, name),
             Stmt::Try(stmt) => self.handlers(&stmt.handlers, name),
             Stmt::TryStar(stmt) => self.handlers(&stmt.handlers, name),
             Stmt::Match(stmt) => {
@@ -469,14 +469,12 @@ impl NameBindings {
         }
     }
 
-    fn with_items(&mut self, items: &[ast::WithItem], name: &str, spellings: &[String]) {
+    /// `with Parser() as p` binds what `Parser.__enter__` returns, which need
+    /// not be the constructed instance.
+    fn with_items(&mut self, items: &[ast::WithItem], name: &str) {
         for item in items {
             if let Some(target) = item.optional_vars.as_deref() {
-                self.target(
-                    target,
-                    name,
-                    constructs_class(&item.context_expr, spellings),
-                );
+                self.target(target, name, false);
             }
         }
     }

@@ -702,6 +702,11 @@ fn given_receiver_also_bound_to_something_else_then_no_same_class_reach() -> Res
             "other",
             "    parser = Parser('a')\n    with other() as parser:\n        assert parser.parse('x') == ['x']\n",
         ),
+        // `Parser.__enter__` may return another object.
+        (
+            "",
+            "    with Parser('a') as parser:\n        assert parser.parse('x') == ['x']\n",
+        ),
         (
             "go",
             "    parser = Parser('a')\n    try:\n        go()\n    except Exception as parser:\n        assert parser.parse('x') == ['x']\n",
@@ -772,10 +777,6 @@ fn given_receiver_only_ever_built_from_the_class_then_same_class_reach() -> Resu
         (
             "",
             "    if (parser := Parser('a')):\n        assert parser.parse('x') == ['x']\n",
-        ),
-        (
-            "",
-            "    with Parser('a') as parser:\n        assert parser.parse('x') == ['x']\n",
         ),
         (
             "texts",
