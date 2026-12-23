@@ -1024,6 +1024,11 @@ relates as `helper_owner_call` with or without the view (#19992, #20001).
 A module path that names a same-named module of a different member stays
 unrelated: the hop, the module-path readers and the entry-type binding all
 read the caller's own package and its own library root and `[lib]` name.
+The same package reading applies to a bare wrapper chain, so a member's
+finding reads as the same crate's would as a root package. That includes
+`exposed` when the wrapper forwards the result and the test pins it exactly
+(`assert_eq!(tally::heavy(5), 15)` through `heavy(count) = weight(count)`);
+a broad assertion (`tally::heavy(5) > 0`) stays `weakly_exposed` in both.
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop
