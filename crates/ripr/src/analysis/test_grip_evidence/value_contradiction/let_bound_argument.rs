@@ -84,7 +84,12 @@ fn bound_integer_literal(
     let mut attributed = keyword.trim_end();
     while let Some(head) = attributed.strip_suffix(']') {
         let open = head.rfind("#[")?;
-        if head.get(open..)?.contains("cfg") {
+        let attribute: String = head
+            .get(open + 2..)?
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        if attribute.starts_with("cfg(") || attribute.starts_with("cfg_attr(") {
             return None;
         }
         attributed = head.get(..open)?.trim_end();

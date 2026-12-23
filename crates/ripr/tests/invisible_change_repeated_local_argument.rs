@@ -102,6 +102,8 @@ fn a_repeated_or_copied_local_is_folded_like_the_literal() -> Result<(), String>
             "let a = 2;\n        assert_eq!(price(a, a), 5);",
             "let a: u32 = 2;\n        assert_eq!(price(a, a), 5);",
             "let a = 2u32;\n        assert_eq!(price(a, a), 5);",
+            // An attribute that cannot compile the `let` out.
+            "#[allow(unexpected_cfgs)]\n        let a = 2;\n        assert_eq!(price(a, a), 5);",
             // #20188: a local copied from another local.
             "let a = 2;\n        let b = a;\n        assert_eq!(price(a, b), 5);",
             "let a = 2;\n        let b: u32 = a;\n        assert_eq!(price(b, b), 5);",
