@@ -205,9 +205,11 @@ fn ripr_in(dir: &Path, args: &[&str]) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|error| format!("ripr {args:?} stdout: {error}"))
 }
 
-/// `check --format json` for the copy, with the copy's path replaced and the
-/// byte digests of on-disk files (which identify the CRLF bytes by design)
-/// removed.
+/// `check --format json` for the copy, with the copy's directory name replaced
+/// and the byte digests of on-disk files (which identify the CRLF bytes by
+/// design) removed. The name is the only part of the path that differs between
+/// copies. Unlike the whole path, it reads the same under Windows separators,
+/// JSON escaping and a `\\?\` prefix.
 fn check_json(copy: &TempCopy) -> Result<serde_json::Value, String> {
     let stdout = ripr_in(
         &copy.root,
@@ -221,7 +223,12 @@ fn check_json(copy: &TempCopy) -> Result<serde_json::Value, String> {
             "json",
         ],
     )?;
-    let stdout = stdout.replace(&copy.root.display().to_string(), "<copy>");
+    let name = copy
+        .root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("{:?} has no directory name", copy.root))?;
+    let stdout = stdout.replace(name, "<copy>");
     let mut report: serde_json::Value =
         serde_json::from_str(&stdout).map_err(|error| format!("check json: {error}"))?;
     drop_digests(&mut report);
@@ -239,9 +246,22 @@ fn drop_digests(value: &mut serde_json::Value) {
     }
 }
 
+/// Whether this build holds the adapter for a preview fixture's language. A
+/// build without it refuses the fixture's `ripr.toml`.
+fn preview_language_is_built(fixture: &str) -> Result<bool, String> {
+    match fixture.split_once('_') {
+        Some(("typescript", _)) => Ok(cfg!(feature = "lang-typescript")),
+        Some(("python", _)) => Ok(cfg!(feature = "lang-python")),
+        _ => Err(format!("{fixture}: no preview language in the name")),
+    }
+}
+
 #[test]
 fn crlf_preview_language_reports_match_their_lf_checkout() -> Result<(), String> {
     for fixture in PREVIEW_FIXTURES {
+        if !preview_language_is_built(fixture)? {
+            continue;
+        }
         let lf = check_json(&TempCopy::create(fixture, false)?)?;
         let crlf_copy = TempCopy::create(fixture, true)?;
         assert!(
