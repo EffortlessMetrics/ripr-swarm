@@ -45,6 +45,27 @@ fn literal_args_skips_branch_narrow_without_fn_signature() {
 }
 
 #[test]
+fn imported_key_ignores_block_scoped_use() {
+    let body = "fn t() {\n{ use crate::other::make_bag; }\nmake_bag(1);\n}";
+    let call_at = body.find("make_bag(1)").unwrap_or(0);
+    assert_eq!(twin_imported_callee_key_at(body, "make_bag", call_at), None);
+}
+
+#[test]
+fn closure_shadow_requires_top_level_binding_before_call() {
+    let body = "fn t() {\nassert_eq!(1, make_bag(1));\nlet make_bag = |x: u32| raw_bag(x);\n}";
+    let call_at = body.find("make_bag(1)").unwrap_or(0);
+    assert!(twin_local_closure_rhs_at(body, "make_bag", call_at).is_none());
+}
+
+#[test]
+fn callee_lookup_skips_test_import_inside_helper_body() {
+    let test = "fn t() { use crate::mk2 as make_bag; make_bag(1); }";
+    let key = twin_callee_lookup_key_at(test, "make_bag", test.len(), false);
+    assert_eq!(key, "make_bag");
+}
+
+#[test]
 fn literal_args_refuses_if_else_with_owner_before_branch() {
     let body = "fn f(x: i32) -> Bag { let mut b = Bag::new(); b.add(x); if x > 100 { raw_bag(x as u32) } else { raw_bag(x as u32) } b }";
     let args = vec![String::from("20")];

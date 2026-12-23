@@ -932,6 +932,7 @@ fn field_collection_compared_side_owner_dependent(
     if !owner_fed.is_empty() {
         let independence = TwinIndependence {
             test,
+            assertion_text: &assertion.text,
             owner: owner.name(),
             path,
             read_line: assertion.line,
@@ -1904,6 +1905,8 @@ fn binding_built_through_owner(
 /// #18003: how ripr judges whether a compared side is independent of the owner.
 struct TwinIndependence<'a> {
     test: &'a TestSummary,
+    /// Full assertion text (`assert_eq!(..);`) for operand call-site lookup.
+    assertion_text: &'a str,
     owner: &'a str,
     /// The compared field path (`items` in `d.items`).
     path: &'a str,
@@ -2352,7 +2355,7 @@ fn twin_ident(ch: char) -> bool {
 }
 
 /// Identifier tokens of `text` with their byte ranges.
-fn twin_tokens(text: &str) -> Vec<(usize, usize)> {
+pub(super) fn twin_tokens(text: &str) -> Vec<(usize, usize)> {
     let mut tokens = Vec::new();
     let mut start = None;
     for (at, ch) in text.char_indices() {
@@ -2372,7 +2375,7 @@ fn twin_tokens(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// The start of each let pattern, independent of whitespace after the keyword.
-fn twin_let_patterns(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(super) fn twin_let_patterns(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.match_indices("let").filter_map(move |(at, word)| {
         let before = &text[..at];
         let after = &text[at + word.len()..];
@@ -2407,7 +2410,21 @@ impl TwinIndependence<'_> {
         });
         let value = masked.trim();
         let value = value.strip_prefix('&').unwrap_or(value).trim();
-        !needs_resolution || self.rhs_independent(value, 0, usize::MAX)
+        let rhs_base = self.compared_operand_base(operand);
+        !needs_resolution || self.rhs_independent(value, 0, usize::MAX, rhs_base.unwrap_or(0))
+    }
+
+    fn compared_operand_base(&self, operand: &str) -> Option<usize> {
+        let side = operand
+            .trim()
+            .strip_prefix('&')
+            .unwrap_or(operand.trim())
+            .trim();
+        let assertion = self.assertion_text.trim();
+        let offset = assertion.find(side)?;
+        let masked = mask_comments_and_strings(&self.test.body);
+        let assert_at = masked.find(assertion)?;
+        Some(assert_at + offset)
     }
 
     /// Whether `binding`, as declared and rewritten before the read, is built
@@ -2631,7 +2648,11 @@ impl TwinIndependence<'_> {
         if !method_free {
             return false;
         }
-        self.rhs_independent(&rhs, depth, live_at)
+        let rhs_base = window[live_at..]
+            .find(rhs.trim_start())
+            .map(|rel| live_at + rel)
+            .unwrap_or(live_at);
+        self.rhs_independent(&rhs, depth, live_at, rhs_base)
     }
 
     /// The last statement after `live_at`, at the declaration's own block
@@ -2742,10 +2763,14 @@ impl TwinIndependence<'_> {
     /// Whether the test declares `name` as a local shadow (a nested `fn`, a
     /// closure or a `let` binding), which hides a same-named crate helper.
     fn is_local(&self, name: &str) -> bool {
+        self.is_local_shadow_at(name, usize::MAX)
+    }
+
+    fn is_local_shadow_at(&self, name: &str, call_at: usize) -> bool {
         let masked = mask_comments_and_strings(&self.test.body);
         twin_declares(&masked, name)
-            || twin_resolve::twin_local_fn_body(&self.test.body, name).is_some()
-            || twin_resolve::twin_local_closure_rhs(&self.test.body, name).is_some()
+            || twin_resolve::twin_local_fn_body_at(&self.test.body, name, call_at).is_some()
+            || twin_resolve::twin_local_closure_rhs_at(&self.test.body, name, call_at).is_some()
     }
 
     fn bodies(&self, name: &str) -> std::rc::Rc<Vec<String>> {
@@ -2759,11 +2784,17 @@ impl TwinIndependence<'_> {
         found
     }
 
-    fn callee_lookup_key(&self, name: &str, qualifier: Option<&str>) -> String {
+    fn callee_lookup_key(
+        &self,
+        name: &str,
+        qualifier: Option<&str>,
+        depth: usize,
+        call_at: usize,
+    ) -> String {
         if let Some(ty) = qualifier.filter(|ty| ty.chars().next().is_some_and(char::is_uppercase)) {
             format!("{ty}::{name}")
         } else {
-            twin_resolve::twin_callee_lookup_key(&self.test.body, name)
+            twin_resolve::twin_callee_lookup_key_at(&self.test.body, name, call_at, depth == 0)
         }
     }
 
@@ -2778,7 +2809,7 @@ impl TwinIndependence<'_> {
     /// is a std name. The owner named as a bare path (a function pointer)
     /// counts as a call.
     fn callee_owner_free(&self, name: &str, qualifier: Option<&str>, depth: usize) -> bool {
-        self.callee_owner_free_on(name, qualifier, depth, &[], &mut Vec::new())
+        self.callee_owner_free_on(name, qualifier, depth, &[], usize::MAX, &mut Vec::new())
     }
 
     fn callee_owner_free_on(
@@ -2787,12 +2818,13 @@ impl TwinIndependence<'_> {
         qualifier: Option<&str>,
         depth: usize,
         call_args: &[String],
+        call_at: usize,
         stack: &mut Vec<String>,
     ) -> bool {
         if name == self.owner {
             return false;
         }
-        let key = self.callee_lookup_key(name, qualifier);
+        let key = self.callee_lookup_key(name, qualifier, depth, call_at);
         // A std type's function never maps to a crate body, unless the crate
         // declares a type of that name with that function (`crate::Vec::new`).
         if qualifier.is_some_and(twin_std_type) && self.bodies(&key).is_empty() {
@@ -2887,6 +2919,7 @@ impl TwinIndependence<'_> {
                         twin_path_qualifier(&masked, from),
                         depth + 1,
                         &nested_args,
+                        usize::MAX,
                         stack,
                     )
             });
@@ -2908,7 +2941,7 @@ impl TwinIndependence<'_> {
     /// Whether a right-hand side is a struct literal, `vec![..]` or a call
     /// whose callees never reach the owner, every call argument and receiver
     /// binding of which is itself independent.
-    fn rhs_independent(&self, rhs: &str, depth: usize, before_use: usize) -> bool {
+    fn rhs_independent(&self, rhs: &str, depth: usize, before_use: usize, rhs_base: usize) -> bool {
         let rhs = super::match_transfer::strip_outer_parens(rhs);
         // A plain numeric literal (`20`, `20u32`, `1.5`) is independent; a
         // range (`0..n`) or a method on a literal (`1.max(n)`) is not.
@@ -2945,16 +2978,24 @@ impl TwinIndependence<'_> {
                 let qualified = before.ends_with("::");
                 let call_args = twin_resolve::twin_call_site_args(rhs, from, word);
                 // A local `fn` or closure shadows a same-named crate helper.
-                if !method && !qualified && self.is_local(word) {
-                    if let Some(body) = twin_resolve::twin_local_fn_body(&self.test.body, word) {
+                let call_at = rhs_base.saturating_add(from);
+                if !method && !qualified && self.is_local_shadow_at(word, call_at) {
+                    if let Some(body) =
+                        twin_resolve::twin_local_fn_body_at(&self.test.body, word, call_at)
+                    {
                         let body = twin_resolve::twin_body_for_literal_args(&body, &call_args);
                         let mut stack = Vec::new();
                         return self.bodies_owner_free(&[body], 0, &call_args, &mut stack);
                     }
                     if let Some(closure_rhs) =
-                        twin_resolve::twin_local_closure_rhs(&self.test.body, word)
+                        twin_resolve::twin_local_closure_rhs_at(&self.test.body, word, call_at)
                     {
-                        return self.rhs_independent(&closure_rhs, depth, before_use);
+                        return self.rhs_independent(
+                            &closure_rhs,
+                            depth,
+                            before_use,
+                            rhs_base.saturating_add(from),
+                        );
                     }
                     return false;
                 }
@@ -2964,6 +3005,7 @@ impl TwinIndependence<'_> {
                     twin_path_qualifier(rhs, from),
                     0,
                     &call_args,
+                    call_at,
                     &mut stack,
                 );
             }
@@ -2982,7 +3024,9 @@ impl TwinIndependence<'_> {
                     .next()
                     .is_some_and(|c| c.is_lowercase() || c == '_')
                 && twin_declares(&masked, word);
-            !declared || self.binding_independent_at(word, depth + 1, before_use)
+            // Rebound aliases after this `let` are visible at the assertion read;
+            // `before_use` only bounds calls inside the current rhs text.
+            !declared || self.binding_independent_at(word, depth + 1, usize::MAX)
         })
     }
 }
@@ -8149,6 +8193,44 @@ fn assertion_matches_probe_detail(
 /// its terminating `;` — the callee-independent half of
 /// `use_statements_import_foreign_callee_name`, so one scan of a file serves every
 /// callee and every probe (see `FileUseStatements`).
+/// Every `use` statement in `source` with the byte offset of its `use` keyword.
+pub(super) fn use_statement_spans(source: &str) -> Vec<(usize, String)> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let bytes = masked.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let use_starts = bytes[index] == b'u'
+            && bytes.get(index + 1) == Some(&b's')
+            && bytes.get(index + 2) == Some(&b'e')
+            && (index == 0 || !is_ident_byte(bytes[index - 1]))
+            && !(index >= 2 && bytes[index - 1] == b'#' && bytes[index - 2] == b'r')
+            && bytes[index + 3..]
+                .first()
+                .is_some_and(|byte| byte.is_ascii_whitespace());
+        if use_starts {
+            let mut end = index;
+            while end < bytes.len() && bytes[end] != b';' {
+                end += 1;
+            }
+            if end < bytes.len() {
+                let statement = masked[index..=end].to_string();
+                let trimmed = statement
+                    .trim()
+                    .strip_suffix(';')
+                    .unwrap_or(statement.trim())
+                    .trim_end()
+                    .to_string();
+                out.push((index, trimmed));
+                index = end + 1;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    out
+}
+
 pub(in crate::analysis) fn file_use_statements(source: &str) -> Vec<String> {
     let masked = crate::analysis::extract::mask_comments_and_strings(source);
     all_use_statements(&masked)
@@ -8209,7 +8291,7 @@ pub(super) fn flattened_pub_use_paths(source: &str) -> Vec<UsePath> {
     out
 }
 
-fn flatten_use_items(prefix: &str, items: &str, out: &mut Vec<UsePath>) {
+pub(super) fn flatten_use_items(prefix: &str, items: &str, out: &mut Vec<UsePath>) {
     for item in split_top_level_commas(items) {
         let item = item.trim();
         if item.is_empty() {
