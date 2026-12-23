@@ -2243,6 +2243,20 @@ an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
 
+A CommonJS prototype method (`Ctor.prototype.m = function () {...}`,
+#17565) is owned only when its source file reaches prototypes as
+`Name.prototype.KEY` (#18227). The file's methods stay unowned, with the
+`member-assigned function` disclosure, when it uses a computed key on any
+prototype (`module.exports.prototype[k] = ...`), takes a prototype from the
+export object, `this`, a call result or an index
+(`exports.Ctor.prototype`, `require('./ctor').prototype`), reads any
+`.constructor` (`Ctor.prototype.constructor.prototype = {...}`), calls
+`getPrototypeOf`, deletes a prototype member, or names `prototype` outside a
+member position (`var { prototype } = Ctor`): each can replace the method
+without a second `Ctor.prototype.m =` write. A plain prototype read of
+another object (`Array.prototype.slice`, `EE.EventEmitter.prototype.on`, a
+second constructor's `Other.prototype.go = ...`) keeps the methods owned.
+
 Rule 29 also covers a prototype write of the class's own source file that is
 no top-level `Class.prototype.NAME = ...` statement (#19460): a call whose
 first argument is a prototype and which takes a second argument
