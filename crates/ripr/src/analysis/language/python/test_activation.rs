@@ -341,6 +341,9 @@ const UNRESOLVED_CLASS_BASE: &str = "test class with a base outside this file";
 /// A test inherited from another module whose classes may change how it runs
 /// (`mixin_run_hooks.rs`).
 const INHERITED_RUN_UNREAD: &str = "inherited test whose class may change how it runs";
+/// A class that defines the assertion, `fail` or `run` its test depends on
+/// without provably handing it on (`replaced_checks.rs`).
+const REPLACED_CHECK: &str = "test class that replaces the check or run method";
 /// Marks a test whose own decorators include one that is neither a pytest
 /// mark nor a unittest decorator; see [`with_wrapping_decorator_marker`].
 const WRAPPING_DECORATOR: &str = "test decorator that may replace the marked function";
@@ -939,7 +942,7 @@ impl<'a> LaterBindings<'a> {
 
 /// Every name `stmt` could rebind in [`rebinds`]; a superset, since `rebinds`
 /// also checks what the binding reads.
-fn names_rebound_by<'a>(stmt: &'a Stmt, out: &mut Vec<&'a str>) {
+pub(super) fn names_rebound_by<'a>(stmt: &'a Stmt, out: &mut Vec<&'a str>) {
     fn target<'a>(expr: &'a Expr, out: &mut Vec<&'a str>) {
         match expr {
             Expr::Name(bound) => out.push(bound.id.as_str()),
@@ -1282,6 +1285,15 @@ fn function_decorators(stmt: &Stmt) -> Option<(String, &[Expr])> {
 pub(super) fn inherited_run_control() -> PythonActivationControl {
     PythonActivationControl {
         name: INHERITED_RUN_UNREAD.to_string(),
+        site: DeclarationSite::Class,
+    }
+}
+
+/// The control a test takes when `replaced_checks.rs` cannot show that its
+/// class's own assertion or run method still reports a failure.
+pub(super) fn replaced_check_control() -> PythonActivationControl {
+    PythonActivationControl {
+        name: REPLACED_CHECK.to_string(),
         site: DeclarationSite::Class,
     }
 }
