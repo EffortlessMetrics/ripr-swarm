@@ -913,6 +913,62 @@ fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> R
     Ok(())
 }
 
+#[test]
+fn constant_receiver_projections_select_only_the_overriding_value() -> Result<(), String> {
+    let constants = "pub const S: Square = Square(3);\n\
+                     pub const C: Circle = Circle(3);\n\
+                     pub const XS: [Square; 1] = [Square(3)];\n\
+                     pub const CS: [Circle; 1] = [Circle(3)];\n\
+                     pub const PAIR: (Square, Circle) = (Square(3), Circle(3));\n";
+    for receiver in ["{ S }", "XS[0]", "PAIR.0"] {
+        assert_no_direct_credit_with_lib(
+            constants,
+            &test_file("", &format!("assert_eq!({receiver}.area(), 7);")),
+        )
+        .map_err(|error| format!("{receiver}: {error}"))?;
+    }
+    for receiver in ["{ C }", "CS[0]", "PAIR.1"] {
+        assert_direct_credit_with_lib(
+            constants,
+            &test_file("", &format!("assert_eq!({receiver}.area(), 6);")),
+        )
+        .map_err(|error| format!("{receiver}: {error}"))?;
+    }
+    assert_direct_credit_with_lib(
+        constants,
+        &test_file(
+            "use shapes::Square as Circle;",
+            "let _other = Circle(3); assert_eq!(PAIR.1.area(), 6);",
+        ),
+    )?;
+    for alias in ["PAIR", "r#PAIR"] {
+        assert_direct_credit_with_lib(
+            &format!("{constants} pub const OTHER: (Circle,) = (Circle(3),);"),
+            &test_file(
+                &format!("use shapes::OTHER as {alias};"),
+                "assert_eq!(PAIR.0.area(), 6);",
+            ),
+        )?;
+    }
+    assert_direct_credit_with_lib(
+        "pub mod actual { use super::Circle as Square; pub const Q: (Square,) = (Square(3),); }",
+        &test_file("use shapes::actual::Q;", "assert_eq!(Q.0.area(), 6);"),
+    )?;
+    assert_direct_credit_with_lib(
+        "pub const OBJECT: (&'static dyn Shape, u8) = (&Circle(3), 0);",
+        &test_file("", "assert_eq!(OBJECT.0.area(), 6);"),
+    )?;
+    assert_direct_credit_with_lib(
+        "pub mod other { pub const P: (super::Square,) = (super::Square(3),); }",
+        &test_file("", "let P = (Circle(3),); assert_eq!(P.0.area(), 6);"),
+    )?;
+    assert_direct_credit_with_lib(
+        "pub const S: Square = Square(3); pub struct Wrapper { pub S: Square }
+         impl Shape for Wrapper { fn base(&self) -> u32 { 3 } }",
+        &test_file("", "assert_eq!(Wrapper { S }.area(), 6);"),
+    )
+}
+
 /// #17310: a receiver whose value is the overriding type through an enum
 /// variant, a `const` or `static`, a `use .. as` or `type` alias, a
 /// lowercase variant pattern, a factory declared to return an alias, a

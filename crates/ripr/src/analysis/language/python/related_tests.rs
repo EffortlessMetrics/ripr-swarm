@@ -1912,7 +1912,9 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
     if test.doctest_example {
         return None;
     }
-    let path = normalized_path(&test.file);
+    // The runner selects an inherited test through the module that collects
+    // it, not the one its body is written in (#17852).
+    let path = normalized_path(test.collected_file());
     match test.framework {
         PythonFramework::Pytest => {
             let node = test.qualified_name.replace('.', "::");
@@ -2161,6 +2163,12 @@ fn repair_placement_from(
         None => 0,
     };
     let (candidate, verify_command) = runnable.into_iter().nth(selected)?;
+    // An inherited test is edited in one module and run through another
+    // (#17852); a placement names one file for both, so withhold it rather
+    // than send the repair to a later, weaker relation (#6650).
+    if candidate.test.collected_from.is_some() {
+        return None;
+    }
     let path = normalized_path(&candidate.test.file);
     // Public rows use bare names, so two classes/frameworks in one file can
     // share the same file/name identity. Carry the selected source line only
@@ -2244,6 +2252,8 @@ fn related_test_relation_with(
             .cli_subcommand
             .as_ref()
             .is_some_and(|subcommand| mentions(&subcommand.group))
+        && !super::decorator_guidance::model_validator_class(owner)
+            .is_some_and(|class| mentions(class_top(class)))
     {
         debug_assert_eq!(
             related_test_relation_scan(test, owner),
@@ -2383,6 +2393,53 @@ fn related_test_relation_scan(
     if let Some(class) = dunder_method_class(owner) {
         return dunder_method_relation(test, owner, class);
     }
+    let scanned = related_test_relation_by_name(test, owner);
+    // A model validator runs when the test builds its model (#18099). The
+    // owner's `decorator_indirection` limit stays, so this is reach evidence
+    // for a `static_unknown` finding, never an exposure claim.
+    if let Some(class) = super::decorator_guidance::model_validator_class(owner)
+        && scanned.is_none_or(|kind| kind.rank() < PythonRelationKind::ConstructorCall.rank())
+        && test_builds_validated_model(test, owner, class)
+    {
+        return Some(PythonRelationKind::ConstructorCall);
+    }
+    scanned
+}
+
+/// The outermost class of a dotted class path (`Outer` for `Outer.Inner`).
+fn class_top(class: &str) -> &str {
+    class.split_once('.').map_or(class, |(top, _)| top)
+}
+
+/// Whether the test builds the owner's `class` through a call that runs its
+/// validators: `Model(...)`, or a validating class method such as
+/// `Model.model_validate(...)`, spelled through an import of the owner's
+/// class or module.
+fn test_builds_validated_model(test: &PythonTest, owner: &PythonOwner, class: &str) -> bool {
+    test_constructs_class(test, owner, class)
+        || test_uses_owner_class(
+            test,
+            owner,
+            class,
+            |body, local| {
+                super::decorator_guidance::VALIDATING_CLASS_METHODS
+                    .iter()
+                    .any(|method| contains_call_name(body, &format!("{local}.{method}")))
+            },
+            |body, alias, class| {
+                super::decorator_guidance::VALIDATING_CLASS_METHODS
+                    .iter()
+                    .any(|method| {
+                        contains_attribute_call(body, alias, &format!("{class}.{method}"))
+                    })
+            },
+        )
+}
+
+fn related_test_relation_by_name(
+    test: &PythonTest,
+    owner: &PythonOwner,
+) -> Option<PythonRelationKind> {
     // The bare-name relations below key on call text alone; a route literal
     // or a fixture's own call does not depend on the name the test imported.
     if bare_name_bound_to_other_module(test, owner) {
@@ -3682,10 +3739,27 @@ pub(super) fn binding_target_for_construction(
     Some(name.to_string())
 }
 
-/// Counts direct assignments `name = ...` (whole-token target, not `==`, not an
-/// augmented assignment, not a substring of a longer identifier or an attribute
-/// like `self.name`) across the test body, so a reassigned binding is rejected.
+/// Counts the test body's bindings of `name` by assignment, so a reassigned
+/// binding is rejected. The count is the plain `name = ...` lines; one such
+/// line counts as two when the parsed scope holds another binding of the
+/// name. The line reading alone misses a tuple target (`v, old = old, v`), a
+/// chained target (`w = v = other`), a starred or bracketed target, an
+/// annotated assignment and a second statement after `;`, so a local rebound
+/// that way still read as bound once to its first value (#17878). A tuple
+/// value, a subscript index and a call argument never bind the name.
 pub(super) fn assignment_count(body_text: &str, name: &str) -> usize {
+    let lines = plain_assignment_lines(body_text, name);
+    if lines == 1 && parsed_receiver_rebound(body_text, name) {
+        2
+    } else {
+        lines
+    }
+}
+
+/// Counts lines that are a direct assignment `name = ...` (whole-token
+/// target, not `==`, not an augmented assignment, not a substring of a longer
+/// identifier or an attribute like `self.name`).
+fn plain_assignment_lines(body_text: &str, name: &str) -> usize {
     body_text
         .lines()
         .filter(|line| {
@@ -6066,7 +6140,7 @@ fn binds_other_than_assignment(test: &PythonTest, name: &str) -> bool {
 /// Whether `text` binds `name` by assignment, `def`/`class`/`for`/`as`/import,
 /// augmented assignment or walrus. Shared by test-body and owner-body checks.
 pub(super) fn text_binds_name(text: &str, name: &str) -> bool {
-    assignment_count(text, name) > 0 || keyword_or_operator_binds_text(text, name, true)
+    plain_assignment_lines(text, name) > 0 || keyword_or_operator_binds_text(text, name, true)
 }
 
 /// [`test_binds_local`] for an imported alias: the test body's own
@@ -6074,7 +6148,7 @@ pub(super) fn text_binds_name(text: &str, name: &str) -> bool {
 /// records it among the test's imports), not a rebinding of it.
 pub(super) fn test_rebinds_import_alias(test: &PythonTest, alias: &str) -> bool {
     test.fixtures.iter().any(|fixture| fixture == alias)
-        || assignment_count(&test.body_text, alias) > 0
+        || plain_assignment_lines(&test.body_text, alias) > 0
         || keyword_or_operator_binds_text(&test.body_text, alias, false)
 }
 
