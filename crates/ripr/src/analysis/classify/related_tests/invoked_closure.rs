@@ -52,8 +52,15 @@ pub(super) fn node_executes_through_invoked_closures(
     node: &SyntaxNode,
     function: &SyntaxNode,
     callee_runs: CalleeRuns<'_>,
+    file_for_block_on: Option<&SyntaxNode>,
 ) -> bool {
-    executes(node, function, MAX_CLOSURE_DEPTH, callee_runs)
+    executes(
+        node,
+        function,
+        MAX_CLOSURE_DEPTH,
+        callee_runs,
+        file_for_block_on,
+    )
 }
 
 fn executes(
@@ -61,6 +68,7 @@ fn executes(
     function: &SyntaxNode,
     depth: usize,
     callee_runs: CalleeRuns<'_>,
+    file_for_block_on: Option<&SyntaxNode>,
 ) -> bool {
     node.ancestors()
         .skip(1)
@@ -68,11 +76,37 @@ fn executes(
         .all(|scope| {
             if let Some(closure) = ast::ClosureExpr::cast(scope.clone()) {
                 return depth > 0
-                    && (closure_is_invoked(&closure, function, depth - 1, callee_runs)
-                        || closure_is_run_by_callee(&closure, function, depth - 1, callee_runs));
+                    && (closure_is_invoked(
+                        &closure,
+                        function,
+                        depth - 1,
+                        callee_runs,
+                        file_for_block_on,
+                    ) || closure_is_run_by_callee(
+                        &closure,
+                        function,
+                        depth - 1,
+                        callee_runs,
+                        file_for_block_on,
+                    ));
             }
-            !ast::Item::can_cast(scope.kind())
-                && ast::BlockExpr::cast(scope).is_none_or(|block| block.async_token().is_none())
+            if ast::Item::can_cast(scope.kind()) {
+                return false;
+            }
+            if let Some(block) = ast::BlockExpr::cast(scope)
+                && block.async_token().is_some()
+            {
+                return ast::Fn::cast(function.clone()).is_some_and(|body| {
+                    if let Some(file) = file_for_block_on {
+                        crate::analysis::syntax::block_expr_scope_executes(&block, &body, file)
+                    } else if let Some(file) = function.ancestors().last() {
+                        crate::analysis::syntax::block_expr_scope_executes(&block, &body, &file)
+                    } else {
+                        false
+                    }
+                });
+            }
+            true
         })
 }
 
@@ -83,6 +117,7 @@ fn closure_is_run_by_callee(
     function: &SyntaxNode,
     depth: usize,
     callee_runs: CalleeRuns<'_>,
+    file_for_block_on: Option<&SyntaxNode>,
 ) -> bool {
     let Some(call) = closure
         .syntax()
@@ -93,7 +128,7 @@ fn closure_is_run_by_callee(
         return false;
     };
     // The call's own position decides first: the probe reads declarations.
-    executes(&call, function, depth, callee_runs) && callee_runs(closure)
+    executes(&call, function, depth, callee_runs, file_for_block_on) && callee_runs(closure)
 }
 
 fn closure_is_invoked(
@@ -101,6 +136,7 @@ fn closure_is_invoked(
     function: &SyntaxNode,
     depth: usize,
     callee_runs: CalleeRuns<'_>,
+    file_for_block_on: Option<&SyntaxNode>,
 ) -> bool {
     let Some(binding) = closure.syntax().parent().and_then(ast::LetStmt::cast) else {
         return false;
@@ -129,7 +165,7 @@ fn closure_is_invoked(
     block.descendants().any(|node| {
         node.text_range().start() >= after
             && (direct_call_of(&node, &name) || assertion_spells_call(&node, &name))
-            && executes(&node, function, depth, callee_runs)
+            && executes(&node, function, depth, callee_runs, file_for_block_on)
     })
 }
 

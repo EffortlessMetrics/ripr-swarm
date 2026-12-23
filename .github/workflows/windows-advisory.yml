@@ -117,9 +117,9 @@ jobs:
     name: windows-advisory-integration-${{ matrix.part }}
     if: ${{ !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # Above the step deadlines below (15+45+65+65+45), which bound the work.
+    # Above the step deadlines below (15+45+30+65+65+45), which bound the work.
     # Measured on 2026-11-21, a slow night: 19 to 23 minutes per sample.
-    timeout-minutes: 250
+    timeout-minutes: 280
     strategy:
       fail-fast: false
       matrix:
@@ -177,6 +177,24 @@ jobs:
         run: |
           mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log "target/windows-integration-$PART-build.log" --status "target/windows-integration-$PART-build.status" -- cargo test --workspace --no-run --test "$PATTERN" || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
 
+      # The help-proof harness (`xtask/tests/common/ripr_help.rs`) asks Cargo
+      # for `cargo build -p ripr --bin ripr --locked --offline --jobs 1`
+      # within a 600 s step budget. `-p ripr` resolves other features than the
+      # `--workspace` build above, so without this step run 1 paid a cold
+      # single-job build inside that budget: 8m14s on 2026-12-19, 9m58s on
+      # 2026-12-20, and past 600 s on 2026-12-21, failing all seven
+      # `ripr_public_guide_contract` tests at once (#20028). Building the same
+      # unit here, with every core, leaves the harness a fresh build. Only the
+      # parts holding the harness's consumers need it
+      # (`agent_documentation_contract`, `ripr_help_process_contract`,
+      # `ripr_public_guide_contract`); if one moves, its harness still builds.
+      - name: Build the help-proof candidate binary (advisory, before run 1)
+        if: ${{ !cancelled() && matrix.part != 'd-o' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 25 --log "target/windows-integration-$PART-candidate.log" --status "target/windows-integration-$PART-candidate.status" -- cargo build -p ripr --bin ripr --locked --offline || echo "windows-advisory-run failed ($?); the help-proof harness builds the candidate itself"; exit 0
+
       - name: Run this part's integration tests (advisory, run 1)
         if: ${{ !cancelled() }}
         timeout-minutes: 65
@@ -218,6 +236,8 @@ jobs:
           path: |
             target/windows-integration-${{ matrix.part }}-build.log
             target/windows-integration-${{ matrix.part }}-build.status
+            target/windows-integration-${{ matrix.part }}-candidate.log
+            target/windows-integration-${{ matrix.part }}-candidate.status
             target/windows-integration-${{ matrix.part }}-run1.log
             target/windows-integration-${{ matrix.part }}-run1.status
             target/windows-integration-${{ matrix.part }}-run2.log

@@ -40,6 +40,20 @@ fn resolve_policy_root(root: &str, root_explicit: bool) -> Result<PathBuf, Strin
     Ok(resolved_root)
 }
 
+/// The root label a policy report records. A typed root keeps its spelling.
+/// A walked-up root is the canonical directory, recorded in the same stable
+/// spelling `ripr check` reports: on Windows without the `\\?\` prefix and
+/// with `/` separators (#19665). Unix text is unchanged. It is a label only:
+/// the root gate and every read or write use the resolved path, because the
+/// fold also drops `\\?\` from roots that need it (a trailing dot or space).
+fn recorded_policy_root(resolved_root: &Path, root_explicit: bool) -> String {
+    if root_explicit {
+        resolved_root.display().to_string()
+    } else {
+        crate::agent::loop_commands::root_path_display(resolved_root)
+    }
+}
+
 pub(crate) fn policy_readiness(args: &[String]) -> Result<(), String> {
     let mut options = parse_policy_readiness_options(args)?;
     // #17768: resolve the workspace root the way `ripr check` does (a typed
@@ -47,7 +61,7 @@ pub(crate) fn policy_readiness(args: &[String]) -> Result<(), String> {
     // it. Supplied input paths are read as typed from the current directory.
     let mut resolved_root = PathBuf::from(&options.root);
     crate::cli::commands::resolve_implicit_command_root(&mut resolved_root, options.root_explicit)?;
-    options.root = resolved_root.display().to_string();
+    options.root = recorded_policy_root(&resolved_root, options.root_explicit);
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     // The rolling report is the file ripr itself writes, so a relative
@@ -57,7 +71,7 @@ pub(crate) fn policy_readiness(args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|path| output::path::anchor_under_root(&resolved_root, path));
     refuse_policy_readiness_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy readiness")?;
+    ensure_command_root(&resolved_root, "policy readiness")?;
     let input = output::policy_readiness::PolicyReadinessInput {
         root: options.root,
         generated_at: policy_readiness_generated_at()?,
@@ -159,11 +173,11 @@ pub(crate) fn policy_operations(args: &[String]) -> Result<(), String> {
     // #18181: `--root` anchors the default and relative report paths; supplied
     // input paths are read as typed from the current directory.
     let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
-    options.root = resolved_root.display().to_string();
+    options.root = recorded_policy_root(&resolved_root, options.root_explicit);
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     refuse_policy_operations_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy operations")?;
+    ensure_command_root(&resolved_root, "policy operations")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_operations::PolicyOperationsInput {
         root: options.root,
@@ -269,7 +283,7 @@ pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
     // the run's own history, so the read is anchored with the append, or a run
     // from another directory would read one file and append to another.
     let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
-    options.root = resolved_root.display().to_string();
+    options.root = recorded_policy_root(&resolved_root, options.root_explicit);
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     if let (Some(history), Some(out_jsonl)) = (&options.history, &options.out_jsonl)
@@ -285,7 +299,7 @@ pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|path| output::path::anchor_under_root(&resolved_root, path));
     refuse_policy_history_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy history")?;
+    ensure_command_root(&resolved_root, "policy history")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_history::PolicyHistoryInput {
         root: options.root,
@@ -335,11 +349,11 @@ pub(crate) fn policy_promotion(args: &[String]) -> Result<(), String> {
     let mut options = parse_policy_promotion_options(args)?;
     // #18181: anchor the default and relative report paths to the root.
     let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
-    options.root = resolved_root.display().to_string();
+    options.root = recorded_policy_root(&resolved_root, options.root_explicit);
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     refuse_policy_promotion_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy promote")?;
+    ensure_command_root(&resolved_root, "policy promote")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_promotion::PolicyPromotionInput {
         root: options.root,
@@ -380,11 +394,11 @@ pub(crate) fn policy_preview_promotion(args: &[String]) -> Result<(), String> {
     let mut options = parse_policy_preview_promotion_options(args)?;
     // #18181: anchor the default and relative report paths to the root.
     let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
-    options.root = resolved_root.display().to_string();
+    options.root = recorded_policy_root(&resolved_root, options.root_explicit);
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     refuse_policy_preview_promotion_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy preview-promote")?;
+    ensure_command_root(&resolved_root, "policy preview-promote")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_preview_promotion::PreviewPromotionInput {
         root: options.root,
@@ -420,11 +434,11 @@ pub(crate) fn policy_waiver_aging(args: &[String]) -> Result<(), String> {
     let mut options = parse_policy_waiver_aging_options(args)?;
     // #18181: anchor the default and relative report paths to the root.
     let resolved_root = resolve_policy_root(&options.root, options.root_explicit)?;
-    options.root = resolved_root.display().to_string();
+    options.root = recorded_policy_root(&resolved_root, options.root_explicit);
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     refuse_policy_waiver_aging_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy waiver-aging")?;
+    ensure_command_root(&resolved_root, "policy waiver-aging")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::waiver_aging::WaiverAgingInput {
         root: options.root,

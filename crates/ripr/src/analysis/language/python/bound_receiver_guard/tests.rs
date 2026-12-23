@@ -2,7 +2,10 @@
 //! field store the result does not carry, or the test replaces the method.
 use super::super::classify::classify_change_with_source;
 use super::super::owners_tests::{extract_owners, extract_tests};
-use super::{test_replaces_method, unreturned_field_store};
+use super::{
+    FieldStoreCarry, assertion_reads_field, field_store_carry, test_replaces_method,
+    unreturned_field_store,
+};
 use crate::domain::{ExposureClass, Finding};
 use std::path::Path;
 
@@ -192,6 +195,10 @@ fn a_method_replaced_on_the_instance_is_not_credited() -> Result<(), String> {
         "    c = Counter()\n    c.bump = lambda by: 5\n    got = c.bump(3)\n    assert got == 5",
         "    c = Counter()\n    setattr(c, \"bump\", lambda by: 5)\n    assert c.bump(3) == 5",
         "    c = Counter()\n    c.bump, c.x = (lambda by: 5), 1\n    assert c.bump(3) == 5",
+        // #19495 item 3.
+        "    c = Counter()\n    c.__dict__['bump'] = lambda by: 5\n    assert c.bump(3) == 5",
+        "    c = Counter()\n    vars(c)['bump'] = lambda by: 5\n    assert c.bump(3) == 5",
+        "    c = Counter()\n    name = 'bump'\n    setattr(c, name, lambda by: 5)\n    assert c.bump(3) == 5",
     ] {
         assert_withheld(&counter(body)?);
     }
@@ -263,6 +270,61 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
     )?);
     assert!(replaces("    mocker.patch.object(c, 'bump')", "bump")?);
     assert!(replaces("    object.__setattr__(c, 'bump', f)", "bump")?);
+    // #19495 item 3: the instance dict, a patch keyword, and a setattr whose
+    // name ripr cannot read.
+    assert!(replaces("    c.__dict__['bump'] = lambda by: 5", "bump")?);
+    assert!(replaces("    vars(c)[\"bump\"] = lambda by: 5", "bump")?);
+    assert!(replaces("    c.__dict__[name] = lambda by: 5", "bump")?);
+    assert!(replaces(
+        "    patch.multiple(c, bump=lambda by: 5)",
+        "bump"
+    )?);
+    assert!(replaces(
+        "    with patch.multiple(c, bump=f, other=g):\n        pass",
+        "bump"
+    )?);
+    assert!(replaces("    setattr(c, name, lambda by: 5)", "bump")?);
+    assert!(replaces("    monkeypatch.setattr(c, name, f)", "bump")?);
+    // #19495: a call that writes the instance dict.
+    assert!(replaces(
+        "    c.__dict__.update(bump=lambda by: 5)",
+        "bump"
+    )?);
+    assert!(replaces("    vars(c).update({'bump': f})", "bump")?);
+    assert!(replaces("    c.__dict__.update({name: f})", "bump")?);
+    assert!(replaces("    c.__dict__.update(**stubs)", "bump")?);
+    assert!(replaces("    c.__dict__.update(stubs)", "bump")?);
+    assert!(replaces("    c.__dict__.setdefault('bump', f)", "bump")?);
+    assert!(!replaces("    c.__dict__.update(other=1)", "bump")?);
+    assert!(!replaces("    vars(c).update({'other': 1})", "bump")?);
+    assert!(!replaces("    c.__dict__.setdefault('other', 1)", "bump")?);
+    assert!(!replaces("    d.update(bump=1)", "bump")?);
+    assert!(!replaces("    c.__dict__.get('bump')", "bump")?);
+    assert!(!replaces("    c.__dict__['other'] = 1", "bump")?);
+    assert!(!replaces("    c.__dict__[0] = 1", "bump")?);
+    assert!(!replaces("    d['bump'] = 1", "bump")?);
+    assert!(!replaces("    vars(c, d)['bump'] = 1", "bump")?);
+    assert!(!replaces("    patch.multiple(c, other=f)", "bump")?);
+    assert!(!replaces("    build(c, bump=1)", "bump")?);
+    assert!(!replaces("    patch.dict(settings, bump=True)", "bump")?);
+    assert!(!replaces(
+        "    mp.setattr(c, name=\"offset\", value=2)",
+        "bump"
+    )?);
+    assert!(replaces(
+        "    mp.setattr(c, name=\"bump\", value=2)",
+        "bump"
+    )?);
+    assert!(replaces("    mp.setattr(c, name=attr, value=2)", "bump")?);
+    assert!(!replaces("    setattr(c, 'other', f)", "bump")?);
+    assert!(!replaces(
+        "    monkeypatch.setattr('pkg.Counter.other', f)",
+        "bump"
+    )?);
+    assert!(replaces(
+        "    monkeypatch.setattr('pkg.Counter.bump', f)",
+        "bump"
+    )?);
     Ok(())
 }
 
@@ -787,5 +849,166 @@ fn a_returned_class_member_that_never_reads_the_stored_field_is_not_credited() -
             "    ledger = Ledger()\n    assert ledger.add(3) == 0",
         )?);
     }
+    Ok(())
+}
+
+const RETURNS_SELF: &str = "class Ledger:\n    def __init__(self):\n        self.total = 0\n\n    def add(self, amount):\n        self.total += amount * 2\n        return self\n";
+
+#[test]
+fn a_returned_receiver_observes_a_store_only_through_the_field() -> Result<(), String> {
+    // #19495 item 2: the result is the receiver itself, so comparing it with
+    // the receiver (or by identity) passes on both versions.
+    for body in [
+        "    c = Ledger()\n    r = c.add(3)\n    assert r == c",
+        "    c = Ledger()\n    assert c.add(3) == c",
+        "    c = Ledger()\n    assert c.add(3) is c",
+        // A field whose name only starts like the stored one is not a read.
+        "    c = Ledger()\n    assert c.add(3).total_count == 6",
+    ] {
+        assert_withheld(&ledger(RETURNS_SELF, body)?);
+    }
+    // Reading the stored field from the returned receiver keeps the credit.
+    for body in [
+        "    c = Ledger()\n    assert c.add(3).total == 6",
+        "    c = Ledger()\n    r = c.add(3)\n    assert r.total == 6",
+    ] {
+        assert_credited_by_receiver(&ledger(RETURNS_SELF, body)?);
+    }
+    // A store the result reads directly does not need the field read.
+    let tuple = RETURNS_SELF.replace("return self\n", "return self, self.total\n");
+    assert_credited_by_receiver(&ledger(
+        &tuple,
+        "    c = Ledger()\n    assert c.add(3) == (c, 6)",
+    )?);
+    Ok(())
+}
+
+#[test]
+fn the_field_store_carry_names_the_fields_only_self_returns() -> Result<(), String> {
+    let at = |source: &str, line: usize| -> Result<FieldStoreCarry, String> {
+        let owners = extract_owners(Path::new("src/ledger.py"), source);
+        let owner = owners
+            .iter()
+            .find(|owner| owner.name == "add")
+            .ok_or("expected the add owner")?;
+        let text = source.lines().nth(line - 1).ok_or("expected the line")?;
+        Ok(field_store_carry(source, owner, line, text))
+    };
+    assert_eq!(
+        at(RETURNS_SELF, 6)?,
+        FieldStoreCarry::SelfOnly(vec!["total".to_string()])
+    );
+    assert_eq!(at(LEDGER, 6)?, FieldStoreCarry::Unreturned);
+    assert_eq!(at(READBACK, 6)?, FieldStoreCarry::Carried);
+    assert_eq!(at(LOCAL_FLOW, 6)?, FieldStoreCarry::Carried);
+    assert_eq!(
+        at(
+            &RETURNS_SELF.replace("return self\n", "return self, self.total\n"),
+            6
+        )?,
+        FieldStoreCarry::Carried
+    );
+    // Not a store: credit unchanged.
+    assert_eq!(at(RETURNS_SELF, 7)?, FieldStoreCarry::Carried);
+    // A store that also binds a returned local can carry the change through
+    // it, so it keeps the earlier reading (#19905 review); a chained store
+    // into two fields still narrows.
+    let paired = RETURNS_SELF.replace(
+        "        self.total += amount * 2\n        return self\n",
+        "        result, self.total = amount * 2, amount\n        return self, result\n",
+    );
+    assert_ne!(paired, RETURNS_SELF);
+    assert_eq!(at(&paired, 6)?, FieldStoreCarry::Carried);
+    let chained = RETURNS_SELF.replace(
+        "self.total += amount * 2",
+        "self.total = self.seen = amount * 2",
+    );
+    assert_ne!(chained, RETURNS_SELF);
+    assert_eq!(
+        at(&chained, 6)?,
+        FieldStoreCarry::SelfOnly(vec!["seen".to_string(), "total".to_string()])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_field_read_is_an_attribute_spelling_of_a_stored_field() {
+    let fields = ["total".to_string()];
+    assert!(assertion_reads_field("assert r.total == 6", &fields));
+    assert!(assertion_reads_field("assert c.add(3).total", &fields));
+    assert!(!assertion_reads_field("assert r == c", &fields));
+    assert!(!assertion_reads_field("assert r.total_count == 6", &fields));
+    assert!(!assertion_reads_field("assert total == 6", &fields));
+}
+
+/// #19495: a same-module helper or same-class method the test calls can
+/// replace the method on the receiver it is handed. Read like the test body,
+/// through the helpers' own calls; an unrelated helper keeps the credit.
+#[test]
+fn a_called_helper_that_replaces_the_method_withholds() -> Result<(), String> {
+    let with_helpers = |helpers: &str| -> String {
+        format!("    c = Counter()\n    prepare(c)\n    assert c.bump(3) == 5\n\n\n{helpers}")
+    };
+    for (label, helpers) in [
+        (
+            "assignment",
+            "def prepare(obj):\n    obj.bump = lambda by: 5\n",
+        ),
+        (
+            "setattr",
+            "def prepare(obj):\n    setattr(obj, \"bump\", lambda by: 5)\n",
+        ),
+        (
+            "through a second helper",
+            "def prepare(obj):\n    stub(obj)\n\n\ndef stub(target):\n    target.bump = lambda by: 5\n",
+        ),
+        (
+            "async helper defined twice, one replaces",
+            "def prepare(obj):\n    pass\n\n\ndef prepare(obj):\n    obj.bump = None\n",
+        ),
+    ] {
+        assert_withheld(&counter(&with_helpers(helpers)).map_err(|e| format!("{label}: {e}"))?);
+    }
+    for (label, helpers) in [
+        ("no replacement", "def prepare(obj):\n    obj.total = 1\n"),
+        (
+            "a helper the test never calls",
+            "def prepare(obj):\n    pass\n\n\ndef unused(obj):\n    obj.bump = None\n",
+        ),
+    ] {
+        assert_credited_by_receiver(
+            &counter(&with_helpers(helpers)).map_err(|e| format!("{label}: {e}"))?,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn helpers_are_attached_by_bare_call_and_same_class_self_call() -> Result<(), String> {
+    let source = "def free(c):\n    c.bump = 1\n\n\ndef other(c):\n    pass\n\n\nclass TestA:\n    def setup_counter(self, c):\n        c.bump = 1\n\n    def test_one(self):\n        c = object()\n        self.setup_counter(c)\n        free(c)\n        assert c.bump(3) == 5\n\n\nclass TestB:\n    def setup_counter(self, c):\n        pass\n\n    def test_two(self):\n        c = object()\n        self.setup_counter(c)\n        assert c.bump(3) == 5\n";
+    let tests = extract_tests(Path::new("tests/test_a.py"), source);
+    let named = |name: &str| {
+        tests
+            .iter()
+            .find(|test| test.qualified_name == name)
+            .ok_or_else(|| format!("expected {name}"))
+    };
+    let one = named("TestA.test_one")?;
+    assert_eq!(
+        one.replacing_helpers.len(),
+        2,
+        "{:?}",
+        one.replacing_helpers
+    );
+    assert!(test_replaces_method(one, "bump"));
+    let two = named("TestB.test_two")?;
+    assert_eq!(
+        two.replacing_helpers.len(),
+        1,
+        "{:?}",
+        two.replacing_helpers
+    );
+    assert!(two.replacing_helpers[0].contains("pass"));
+    assert!(!test_replaces_method(two, "bump"));
     Ok(())
 }

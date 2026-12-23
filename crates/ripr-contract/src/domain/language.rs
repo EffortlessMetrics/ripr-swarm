@@ -850,9 +850,10 @@ impl StaticLimitKind {
             }
             StaticLimitKind::PythonTransitiveReachUnresolved => {
                 "A Python test may reach this change through another method on the owner's \
-                 class, a bound-method alias, a protocol entry point, or a function that holds \
-                 this owner as a value (dispatch table, partial or callback) that ripr does \
-                 not fully trace. This is a named limitation, not a coverage claim."
+                 class, a bound-method alias, a protocol entry point, a function that holds \
+                 this owner as a value (dispatch table, partial or callback), or a chain of \
+                 callers that ripr does not fully trace. This is a named limitation, not a \
+                 coverage claim."
             }
             StaticLimitKind::RustAssertionContextUnresolved => {
                 "A related Rust test has an `assert_eq!`, but ripr could not read whether it runs \
