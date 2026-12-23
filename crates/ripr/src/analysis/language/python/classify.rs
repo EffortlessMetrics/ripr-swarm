@@ -2736,26 +2736,6 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
-        && let Some(gap) = &operand_gap
-    {
-        // No strong related call activates the edited `and`/`or` operand
-        // (#18855, #18856).
-        operand_downgraded = true;
-        (
-            ExposureClass::WeaklyExposed,
-            StageState::Yes,
-            StageState::Weak,
-            StageState::Weak,
-            vec![format!(
-                "A strong Python oracle reaches `{}`, but the edit only touches the operand `{}`, and {}; static evidence cannot confirm the edit is discriminated. Add a test: {}.",
-                owner.name,
-                gap.operand,
-                gap.observed(),
-                gap.discriminator(&owner.name),
-            )],
-        )
-    } else if strongest_strength >= OracleStrength::Strong.rank()
-        && alignment.observes()
         && let Some(variant) = &call_variant_gap
     {
         // Every strong related call is read to pass an argument both
@@ -2775,6 +2755,27 @@ fn classify_change_for_owner_inner<'a>(
                 variant.discriminator,
                 owner.name,
                 variant.discriminator,
+            )],
+        )
+    } else if strongest_strength >= OracleStrength::Strong.rank()
+        && alignment.observes()
+        && let Some(gap) = &operand_gap
+    {
+        // No strong related call activates the edited `and`/`or` operand
+        // (#18855, #18856). A call variant above names the input itself, so
+        // it keeps its more specific advice.
+        operand_downgraded = true;
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Yes,
+            StageState::Weak,
+            StageState::Weak,
+            vec![format!(
+                "A strong Python oracle reaches `{}`, but the edit only touches the operand `{}`, and {}; static evidence cannot confirm the edit is discriminated. Add a test: {}.",
+                owner.name,
+                gap.operand,
+                gap.observed(),
+                gap.discriminator(&owner.name),
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
