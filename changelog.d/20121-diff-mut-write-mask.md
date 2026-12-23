@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: the diff reading no longer credits `exposed` when a mutable local holding the owner's value is overwritten before the assertion through a method call on the local (`got.clone_from(&true)`) or a tuple assignment (`(got, _) = (true, 0)`); it now reads `weakly_exposed` like the repo reading. A mutable local that is never written, and a write after the assertion, keep `exposed` (#20121).

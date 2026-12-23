@@ -995,6 +995,20 @@ Proof: `crates/ripr/src/analysis/classify/owner_value_sink.rs` unit tests,
 (every row of the issue's two tables plus the zero-scaled method call), and
 `fixtures/rust_predicate_owner_value_masked_zero_scaled_method`.
 
+Diff-reading write rule (#20121): in the `--diff` reading there is no repo
+index relating the test to the owner, so the blanket mutable-local mask of
+the repo reading does not apply — a mutable local that is never written
+keeps its credit. The diff reading withholds only when a write the
+boundary-pairing scan cannot order appears before the first assertion
+mentioning the local: a method call on the local as receiver (a
+possibly-`&mut self` write such as `got.clone_from(&true)`, with no
+assignment or borrow node) or a tuple assignment naming the local
+(`(got, _) = (true, 0)`). A write after the assertion, and a mutable local
+with no such write, keep `exposed`. Proof:
+`crates/ripr/tests/predicate_owner_value_masked.rs` and
+`fixtures/rust_predicate_owner_value_masked_clone_from` /
+`fixtures/rust_predicate_owner_value_masked_tuple_assign`.
+
 ## A shared name beside a discarded owner value (#17327)
 
 A `return_value` probe is confirmed by a token match (Part A): an assertion

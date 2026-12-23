@@ -579,6 +579,68 @@ fn assigns_through(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
         })
 }
 
+/// #20121: whether a write the boundary-pairing scan cannot order appears
+/// before the first assertion mentioning local `name` in the body: a method
+/// call on the local as receiver (a possibly-`&mut self` write such as
+/// `clone_from`, with no assignment or borrow node) or a tuple assignment
+/// naming the local (`(got, _) = ..`). The operand the reader walks is
+/// parsed apart from the body, so the assertion's own position in the body
+/// is the order anchor, not the operand's range.
+fn unordered_write_before(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
+    let names_local = |expr: &ast::Expr| {
+        matches!(expr, ast::Expr::PathExpr(path)
+            if path.path()
+                .filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|bound| bound.text() == name))
+    };
+    // The first assertion macro mentioning the local; a write at or after it
+    // cannot have replaced the compared value. With no such assertion, any
+    // write counts.
+    let assert_start = root
+        .descendants()
+        .filter_map(ast::MacroExpr::cast)
+        .filter(|invocation| {
+            invocation
+                .macro_call()
+                .and_then(|call| call.path())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|bound| bound.text().starts_with("assert"))
+                && has_identifier(&invocation.syntax().text().to_string(), name)
+        })
+        .map(|invocation| invocation.syntax().text_range().start())
+        .min()
+        .unwrap_or_else(|| root.text_range().end());
+    let method_write = root
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .any(|call| {
+            call.syntax().text_range().start() < assert_start
+                && call
+                    .receiver()
+                    .is_some_and(|receiver| names_local(&receiver))
+        });
+    if method_write {
+        return true;
+    }
+    root.descendants()
+        .filter_map(ast::BinExpr::cast)
+        .filter(|binary| matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. })))
+        .any(|binary| {
+            binary.syntax().text_range().start() < assert_start
+                && matches!(binary.lhs(), Some(ast::Expr::TupleExpr(tuple))
+                if tuple.fields().any(|field| {
+                    field
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::Expr::cast)
+                        .any(|expr| names_local(&expr))
+                }))
+        })
+}
+
 /// Whether the body takes a mutable borrow whose operand reads local `name`
 /// (`&mut *o`, `& mut o.big`): the alias it creates can write the record
 /// before the read without assigning through the name itself.
@@ -1785,6 +1847,18 @@ impl Reader<'_> {
             if initial == Sink::Absent && write_possible() {
                 return unfollowed_local();
             }
+        }
+        // #20121: the diff reading has no repo index relating this test to
+        // the owner, so it cannot use the blanket mutable mask above (a
+        // mutable local that is never written keeps its credit). Withhold
+        // only when a write the pairing scan cannot order — a method call
+        // on the local or a tuple assignment to it — precedes this read.
+        if self.test_index.is_none()
+            && initial.reaches()
+            && mutable_binding
+            && unordered_write_before(parse.tree().syntax(), &name)
+        {
+            return Sink::Masked;
         }
         initial
     }

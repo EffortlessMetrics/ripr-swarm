@@ -162,6 +162,11 @@ const MASKED: &[&str] = &[
     "assert!(true || over(10));",
     // A forcing literal beside the call: the comparison passes for either version.
     "assert_eq!(over(10) && false, false);",
+    // #20121: the bound value is overwritten before the assertion through an
+    // implicit mutable receiver or a tuple assignment, so the assertion
+    // passes for either version.
+    "let mut got = over(10); got.clone_from(&true); assert_eq!(got, true);",
+    "let mut got = over(10); (got, _) = (true, 0); assert_eq!(got, true);",
 ];
 
 /// Bodies whose compared value carries the owner call's result.
@@ -188,6 +193,10 @@ const OBSERVING: &[&str] = &[
     // An identity literal in a conjunction: the call's value stays the compared value.
     "assert_eq!(over(10) && true, true);",
     "assert_eq!(true && over(10), true);",
+    // #20121 controls: a mutable local that is never written, and a write
+    // after the assertion, both keep the compared value.
+    "let mut got = over(10); assert_eq!(got, true);",
+    "let mut got = over(10); assert_eq!(got, true); got.clone_from(&false);",
 ];
 
 /// Bodies whose comparison depends on the call, with an identity literal in
