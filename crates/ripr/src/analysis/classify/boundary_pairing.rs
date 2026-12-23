@@ -1738,8 +1738,17 @@ fn boundary_bound_locals(
         if masked_line.contains(';') {
             let mut statements: Vec<&str> = pending.split(';').collect();
             let incomplete = statements.pop().unwrap_or("");
+            // #20121: a destructuring assignment or `clone_from` that follows
+            // the assertion on its own line cannot change what it compared.
+            // With several assertions on the line, which one is being read is
+            // unknown, so every write there counts.
+            let ends_at_assertion =
+                line_number == before.0 && assertion_macro_count(masked_line) == 1;
+            let mut past_assertion = false;
             for statement in statements {
-                void_mutated_bound_names(statement, depth, &mut last, &mutable);
+                let replacing = (!past_assertion).then_some(&mutable);
+                void_mutated_bound_names(statement, depth, &mut last, replacing);
+                past_assertion |= ends_at_assertion && assertion_macro_count(statement) > 0;
             }
             pending = incomplete.to_string();
         }
@@ -1756,7 +1765,7 @@ fn boundary_bound_locals(
         }
     }
     if !pending.trim().is_empty() {
-        void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+        void_mutated_bound_names(&pending, depth, &mut last, Some(&mutable));
     }
     visible_boundary_bindings(&last, depth)
 }
@@ -1785,12 +1794,14 @@ fn visible_boundary_bindings(last: &[(String, u32, bool, bool)], depth: u32) -> 
 
 /// Void live bindings that this `;` statement reassigns or mutably borrows.
 /// The defining `let name = ...` line is an assignment of the boundary
-/// result, not a later mutation, so it is skipped for that name.
+/// result, not a later mutation, so it is skipped for that name. `mutable`
+/// holds the `let mut` names; `None` leaves the #20121 forms unread, for a
+/// statement that follows the assertion.
 fn void_mutated_bound_names(
     statement: &str,
     depth: u32,
     last: &mut [(String, u32, bool, bool)],
-    mutable: &std::collections::BTreeSet<String>,
+    mutable: Option<&std::collections::BTreeSet<String>>,
 ) {
     let defining = statement.lines().find_map(let_binding_name);
     let mut mutated: Vec<(String, bool)> = Vec::new();
@@ -1806,9 +1817,11 @@ fn void_mutated_bound_names(
         }
         if segment_mutates_bound_name(statement, tracked) {
             mutated.push((tracked.clone(), false));
-        } else if place_pattern_assigns_bound_name(statement, tracked)
-            || (mutable.contains(tracked) && statement_replaces_through_method(statement, tracked))
-        {
+        } else if mutable.is_some_and(|mutable| {
+            place_pattern_assigns_bound_name(statement, tracked)
+                || (mutable.contains(tracked)
+                    && statement_replaces_through_method(statement, tracked))
+        }) {
             mutated.push((tracked.clone(), true));
         }
     }
@@ -1839,6 +1852,18 @@ fn void_mutated_bound_names(
             }
         }
     }
+}
+
+/// How many `assert..!` macro calls the masked text holds.
+fn assertion_macro_count(masked: &str) -> usize {
+    masked
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '!'))
+        .filter(|word| {
+            word.split_once('!').is_some_and(|(name, _)| {
+                name.starts_with("assert") || name.starts_with("debug_assert")
+            })
+        })
+        .count()
 }
 
 /// The names some `let mut name` of the masked body declares.

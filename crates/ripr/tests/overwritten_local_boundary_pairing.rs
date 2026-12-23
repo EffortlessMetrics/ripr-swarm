@@ -12,7 +12,7 @@ struct TempRepo {
 }
 
 impl TempRepo {
-    fn create(lib: &str) -> Result<Self, String> {
+    fn create(lib: &str, patch: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-overwritten-local-{}-{}",
@@ -28,7 +28,7 @@ impl TempRepo {
         )
         .map_err(|e| e.to_string())?;
         std::fs::write(repo.root.join("src/lib.rs"), lib).map_err(|e| e.to_string())?;
-        std::fs::write(repo.root.join("diff.patch"), PATCH).map_err(|e| e.to_string())?;
+        std::fs::write(repo.root.join("diff.patch"), patch).map_err(|e| e.to_string())?;
         Ok(repo)
     }
 }
@@ -49,17 +49,36 @@ const PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs
  }
 ";
 
+const BOOL_OWNER: &str = "pub fn over(qty: u32) -> bool {\n    qty >= 10\n}\n";
+
 /// The class of the changed boundary check under a test with the given body
 /// lines.
 fn class_of(body: &[&str]) -> Result<ExposureClass, String> {
+    class_under(BOOL_OWNER, PATCH, body)
+}
+
+const VEC_OWNER: &str =
+    "pub fn pick(qty: u32) -> Vec<u32> {\n    if qty >= 10 { vec![2, 1] } else { vec![9] }\n}\n";
+
+const VEC_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn pick(qty: u32) -> Vec<u32> {
+-    if qty > 10 { vec![2, 1] } else { vec![9] }
++    if qty >= 10 { vec![2, 1] } else { vec![9] }
+ }
+";
+
+fn class_under(owner: &str, patch: &str, body: &[&str]) -> Result<ExposureClass, String> {
     let body: String = body
         .iter()
         .map(|line| format!("        {line}\n"))
         .collect();
     let lib = format!(
-        "pub fn over(qty: u32) -> bool {{\n    qty >= 10\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n{body}    }}\n}}\n"
+        "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n{body}    }}\n}}\n"
     );
-    let repo = TempRepo::create(&lib)?;
+    let repo = TempRepo::create(&lib, patch)?;
     let report = check_workspace(CheckInput {
         root: repo.root.clone(),
         base: None,
@@ -210,6 +229,49 @@ fn a_local_that_still_holds_the_owner_result_keeps_its_pairing() -> Result<(), S
     ];
     for body in cases {
         assert_eq!(class_of(body)?, ExposureClass::Exposed, "{body:?}");
+    }
+    Ok(())
+}
+
+/// Each test fails on the old source and passes on the changed one: a method
+/// call that reads the local, or changes it from the owner's value, is not an
+/// overwrite, and neither is a write after the assertion on its own line.
+#[test]
+fn a_method_call_on_the_owner_result_is_not_an_overwrite() -> Result<(), String> {
+    let cases: &[(&str, &str)] = &[
+        ("let _ = got.len();", "assert_eq!(got, vec![2, 1]);"),
+        ("let _ = got.is_empty();", "assert_eq!(got, vec![2, 1]);"),
+        ("got.sort();", "assert_eq!(got, vec![1, 2]);"),
+        ("got.push(7);", "assert_eq!(got, vec![2, 1, 7]);"),
+        ("got.truncate(1);", "assert_eq!(got, vec![2]);"),
+        (
+            "got.iter().for_each(|item| println!(\"{item}\"));",
+            "assert_eq!(got, vec![2, 1]);",
+        ),
+        ("", "assert_eq!(got, vec![2, 1]); got.clone_from(&vec![]);"),
+        ("", "assert_eq!(got, vec![2, 1]); (got, _) = (vec![], 0);"),
+    ];
+    for (between, assertion) in cases {
+        let body = ["let mut got = pick(10);", between, assertion];
+        assert_eq!(
+            class_under(VEC_OWNER, VEC_PATCH, &body)?,
+            ExposureClass::Exposed,
+            "{body:?}"
+        );
+    }
+    // The same owner overwritten: before the assertion on its own line, and
+    // between two assertions that share a line.
+    for assertion in [
+        "got.clone_from(&vec![1]); assert_eq!(got, vec![1]);",
+        "got.clone_from(&vec![1]); assert_eq!(got, vec![1]); got.clone_from(&vec![]);",
+        "assert!(got.len() < 9); got.clone_from(&vec![1]); assert_eq!(got, vec![1]);",
+    ] {
+        let body = ["let mut got = pick(10);", assertion];
+        assert_eq!(
+            class_under(VEC_OWNER, VEC_PATCH, &body)?,
+            ExposureClass::WeaklyExposed,
+            "{body:?}"
+        );
     }
     Ok(())
 }
