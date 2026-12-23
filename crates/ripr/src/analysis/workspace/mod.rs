@@ -6,7 +6,7 @@ mod discover;
 mod module_graph;
 mod named_dependent_scope;
 mod path_dependencies;
-mod project_facts_digest;
+pub(super) mod project_facts_digest;
 #[cfg_attr(
     not(test),
     expect(

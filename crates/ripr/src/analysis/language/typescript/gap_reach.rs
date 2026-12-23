@@ -606,7 +606,7 @@ fn mentions_alias_key(text: &str) -> bool {
 }
 
 /// Build, transpile and test-runner configs that can alias module names.
-fn is_tool_config(name: &str) -> bool {
+pub(super) fn is_tool_config(name: &str) -> bool {
     [
         "babel.config",
         ".babelrc",
@@ -630,7 +630,7 @@ fn is_tool_config(name: &str) -> bool {
 
 /// `dir` joined with a relative `specifier`, with `.` and `..` resolved.
 /// `None` when the specifier climbs above the workspace root.
-fn join_normalized(dir: &str, specifier: &str) -> Option<String> {
+pub(super) fn join_normalized(dir: &str, specifier: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
     for part in specifier.split('/') {
         match part {
