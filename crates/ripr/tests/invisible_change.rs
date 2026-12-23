@@ -2,6 +2,7 @@
 //! input can tell apart from its baseline (#8659): an exact assertion on the
 //! owner is not a discriminator for a change its literal inputs never reach.
 
+use ripr::domain::{Confidence, StageState};
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2033,6 +2034,139 @@ fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> 
     Ok(())
 }
 
+fn multiplier_finding(body: &str) -> Result<Finding, String> {
+    multiplier_finding_with_items("fn zero() -> u32 { 0 }", body)
+}
+
+fn multiplier_finding_with_items(items: &str, body: &str) -> Result<Finding, String> {
+    let findings = findings(
+        "pub fn f(x: u32) -> u32 {\n    x * 3\n}\n",
+        "    x * 2",
+        &format!("use invisible::f;\n{items}\n#[test]\nfn checks() {{\n    {body}\n}}\n"),
+    )?;
+    return_value(&findings).cloned()
+}
+
+#[test]
+fn zero_bound_locally_or_in_each_table_row_hides_a_multiplier_change() -> Result<(), String> {
+    for body in [
+        "assert_eq!(f(0), 0);",
+        "let i: u32 = 0;\n    assert_eq!(f(i), 0);",
+        "let i = 0; assert_eq!(invisible::f(i), 0);",
+        "let i = (0x0_u32); assert_eq!(f(i), 0);",
+        "let i = 3 - 3;\n    assert_eq!(f(i), 0);",
+        "for i in [0, 0] { assert_eq!(f(i), 0); }",
+        "for (i, want) in [(0, 0)] { assert_eq!(f(i), want); }",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            reads_same_value(&finding),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unread_multiplier_input_stays_weak_without_claiming_equal_values() -> Result<(), String> {
+    for body in [
+        "let i = zero();\n    assert_eq!(f(i), 0);",
+        "assert_eq!(f(zero()), 0);",
+        "let i = zero(); assert_eq!(invisible::f(i), 0);",
+        "let i = 4;\n    { let i = zero(); assert_eq!(f(i), 0); }",
+        "for i in [zero()] { assert_eq!(f(i), 0); }",
+        "for (i, want) in [(0, 0), (zero(), 0)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [(zero(), 0), (0, 0)] { assert_eq!(f(i), want); }",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("No asserted input was established"),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    for (items, body) in [
+        (
+            "use std::process::exit as stop;",
+            "for i in [4, stop(0)] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "fn stop() -> u32 { std::process::exit(0) }",
+            "for i in [4, stop()] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "fn zero() -> u32 { 0 }",
+            "let r#zero = || std::process::exit(0); for i in [4, zero()] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "macro_rules! stop { () => { return } }",
+            "for i in [4, stop!()] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "",
+            "for (i, want) in [(0, 0), #[cfg(any())] (4, 8)] { assert_eq!(f(i), want); }",
+        ),
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.ripr.infect.state, StageState::Weak, "{body}");
+        assert_eq!(finding.ripr.infect.confidence, Confidence::Low, "{body}");
+    }
+    // A range may also lack execution evidence; infection alone cannot grant
+    // exposure to a range whose supplied value has not been established.
+    let range = multiplier_finding("for i in 0..1 { assert_eq!(f(i), 0); }")?;
+    assert_ne!(range.class, ExposureClass::Exposed, "{:?}", range.ripr);
+    let exits_before_loop =
+        multiplier_finding("for (i, want) in [(4, 8), (return, 0)] { assert_eq!(f(i), want); }")?;
+    assert_eq!(exits_before_loop.ripr.infect.state, StageState::Weak);
+    assert_eq!(exits_before_loop.ripr.infect.confidence, Confidence::Low);
+    Ok(())
+}
+
+#[test]
+fn a_known_nonzero_input_preserves_credit_for_a_multiplier_change() -> Result<(), String> {
+    for body in [
+        "let i = 4;\n    assert_eq!(f(i), 8);",
+        "let i = 0x4_u32; assert_eq!(f(i), 8);",
+        "let\n i = 4; assert_eq!(f(i), 8);",
+        "for (i, want) in [(4, 8), (0x0_u32, 0)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [(0x0_u32, 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [((0), 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "let i = 6 - 2;\n    assert_eq!(f(i), 8);",
+        "let i = 4;\n    assert_eq!(f(i), 8);\n    assert_eq!(f(i), 8);",
+        "for (i, want) in [(0, 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "let i = zero();\n    assert_eq!(f(i), 0);\n    assert_eq!(f(4), 8);",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{body}: {:?}",
+            finding.ripr
+        );
+    }
+    // Other stages may cap exposure. Read the separating input at infection,
+    // even beside an opaque row or a later, unrelated binding.
+    for body in [
+        "for (i, want) in [(4, 8), (zero(), 0)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [(zero(), 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "let row = (zero(), 0); for (i, want) in [row, (4, 8)] { assert_eq!(f(i), want); }",
+        "let i = 4; let got = f(i); for i in [0] { assert_eq!(got, 8); }",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert_eq!(finding.ripr.infect.state, StageState::Yes, "{body}");
+        assert_eq!(finding.ripr.infect.confidence, Confidence::Medium, "{body}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_literal_first_integer_pin_reads_like_a_call_first_one() -> Result<(), String> {
     // `assert_eq!` is symmetric (#18248): `assert_eq!(44, fee(100))` fails on
@@ -2297,6 +2431,126 @@ fn only_prelude_attributes_in_the_count_owner_scope_can_defeat_its_agreement() -
         if agrees {
             assert_ne!(finding.class, ExposureClass::Exposed, "{name}: {finding:?}");
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn closure_tables_supply_multiplier_inputs_like_a_for_table() -> Result<(), String> {
+    // `for_each` over an inline array and a closure called with literal
+    // rows (#14215) run once per row, so they supply inputs the same way.
+    for body in [
+        "[0, 0].into_iter().for_each(|i| assert_eq!(f(i), 0));",
+        "[(0, 0)].into_iter().for_each(|(i, want)| assert_eq!(f(i), want));",
+        "let check = |i: u32, want: u32| assert_eq!(f(i), want); check(0, 0);",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            reads_same_value(&finding),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    for body in [
+        "[(4, 8), (0, 0)].into_iter().for_each(|(i, want)| assert_eq!(f(i), want));",
+        "let check = |i: u32, want: u32| assert_eq!(f(i), want); check(4, 8); check(0, 0);",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
+    }
+    let unread = multiplier_finding(
+        "[(zero(), 0)].into_iter().for_each(|(i, want)| assert_eq!(f(i), want));",
+    )?;
+    assert_eq!(unread.ripr.infect.state, StageState::Weak);
+    assert_eq!(unread.ripr.infect.confidence, Confidence::Low);
+    Ok(())
+}
+
+#[test]
+fn an_unread_input_asserted_against_a_nonzero_product_keeps_credit() -> Result<(), String> {
+    // A nonzero expected product cannot hold at both factors, so an input
+    // the reader does not evaluate still separates the two versions.
+    for (items, body) in [
+        ("const Z: u32 = 4;", "assert_eq!(f(Z), 8);"),
+        ("", "let (i, want) = (4, 8); assert_eq!(f(i), want);"),
+        ("", "let i = if true { 4 } else { 0 }; assert_eq!(f(i), 8);"),
+        ("", "let i = 0; let i = 4; assert_eq!(f(i), 8);"),
+        ("", "let i = 0; { let i = 4; assert_eq!(f(i), 8); }"),
+        ("", "let mut i = 0; i = 4; assert_eq!(f(i), 8);"),
+        ("", "let mut i = 0; i += 4; assert_eq!(f(i), 8);"),
+        ("", "let i = 0; let j = i + 4; assert_eq!(f(j), 8);"),
+        (
+            "fn four() -> u32 { 4 }",
+            "let i = four(); assert_eq!(f(i), 8);",
+        ),
+        ("fn four() -> u32 { 4 }", "assert_eq!(8, f(four()));"),
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{body}: {:?}",
+            finding.ripr
+        );
+    }
+    // A macro that may rebind the input leaves it unread, and the nonzero
+    // product still separates the versions.
+    for body in [
+        "let i=0; put!(i); assert_eq!(f(i), 8);",
+        "for i in [0] { put!(i); assert_eq!(f(i), 8); }",
+    ] {
+        let finding = multiplier_finding_with_items(
+            "macro_rules! put { ($n:ident) => { let $n = 4; } }",
+            body,
+        )?;
+        assert_eq!(finding.ripr.infect.state, StageState::Yes, "{body}");
+    }
+    // Zero reaches the call through a binding the reader does not evaluate:
+    // the asserted zero product places it there.
+    for (items, body) in [
+        ("const Z: u32 = 0;", "assert_eq!(f(Z), 0);"),
+        ("", "let mut i = 4; i = 0; assert_eq!(f(i), 0);"),
+        ("", "let i = zero(); let want = 0; assert_eq!(f(i), want);"),
+    ] {
+        let finding =
+            multiplier_finding_with_items(&format!("fn zero() -> u32 {{ 0 }}\n{items}"), body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert_eq!(finding.ripr.infect.state, StageState::Weak, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wrapper_zero_is_not_read_as_a_zero_product_and_borrowed_rows_are_read() -> Result<(), String> {
+    let items = "fn zero() -> u32 { 0 }\nfn four() -> u32 { 4 }\nfn remaining(total: u32) -> u32 { 12 - total }";
+    // The asserted zero is the wrapper's result, at a nonzero product.
+    for body in [
+        "assert_eq!(remaining(f(four())), 0);",
+        "let i = four(); assert_eq!(remaining(f(i)), 0);",
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.ripr.infect.state, StageState::Yes, "{body}");
+    }
+    // `.iter()` rows reach the owner as `*i`.
+    for body in [
+        "[0, 0].iter().for_each(|i| assert_eq!(f(*i), 0));",
+        "[(0u32, 0u32)].iter().for_each(|(i, want)| assert_eq!(f(*i), *want));",
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            reads_same_value(&finding),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    for body in [
+        "[(4u32, 8u32), (0, 0)].iter().for_each(|(i, want)| assert_eq!(f(*i), *want));",
+        "let i = &4; assert_eq!(f(*i), 8);",
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
     }
     Ok(())
 }
