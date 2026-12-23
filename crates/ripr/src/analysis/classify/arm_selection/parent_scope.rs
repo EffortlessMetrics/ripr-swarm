@@ -22,7 +22,7 @@
 
 use super::{UsePath, flattened_use_paths};
 use ra_ap_syntax::{
-    AstNode, SyntaxNode, ast,
+    AstNode, SyntaxKind, SyntaxNode, ast,
     ast::{HasAttrs, HasName},
 };
 
@@ -209,15 +209,7 @@ impl ParentModule {
                 scopes.clear();
             }
             inline_names.reverse();
-            // The text reading is kept as it landed; reading the attribute
-            // itself is the open part of #20074.
-            let text = node.text().to_string();
-            let path_literal = text.find("#[path").and_then(|at| {
-                let rest = &text[at..];
-                let start = rest.find('"')? + 1;
-                let end = rest[start..].find('"')? + start;
-                Some(rest[start..end].to_string())
-            });
+            let path_literal = parsed_path_literal(&module);
             declarations.push(MountedDeclaration {
                 name,
                 line: line_of(usize::from(node.text_range().start())),
@@ -614,6 +606,43 @@ fn split_cfg_args(inner: &str) -> Vec<String> {
         args.push(tail.to_string());
     }
     args
+}
+
+/// The `#[path = "..."]` literal on a parsed module declaration, when present.
+/// Only a real `path` attribute counts: a doc comment that mentions
+/// `#[path = ".."]` is a `doc` attribute, so its text is never read as a path.
+fn parsed_path_literal(module: &ast::Module) -> Option<String> {
+    for attr in module.attrs() {
+        let is_path = attr
+            .path()
+            .and_then(|path| path.segment())
+            .is_some_and(|segment| {
+                segment
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .trim()
+                    .trim_start_matches("r#")
+                    == "path"
+            });
+        if !is_path {
+            continue;
+        }
+        for element in attr.syntax().descendants_with_tokens() {
+            let Some(token) = element.as_token() else {
+                continue;
+            };
+            if token.kind() == SyntaxKind::STRING {
+                let text = token.text();
+                let start = text.find('"')?;
+                let end = text.rfind('"')?;
+                if end > start {
+                    return Some(text[start + 1..end].to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 fn line_starts(source: &str) -> Vec<usize> {
