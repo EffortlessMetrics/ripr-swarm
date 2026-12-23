@@ -15114,12 +15114,27 @@ fn ts_excluded_guard_inputs(
                     return None;
                 }
                 calls += 1;
+                // #20152: an argument held in a qualifying test-body `const`
+                // (`const empty: number[] = []; sum(empty)`) reads as the
+                // literal it binds; anything else keeps the written argument.
+                let resolved_arguments: Vec<String> = arguments
+                    .iter()
+                    .map(|argument| {
+                        let trimmed = argument.trim();
+                        if is_bare_identifier(trimmed) {
+                            ts_const_literal_binding(callback, &masked_body, trimmed)
+                                .unwrap_or_else(|| argument.clone())
+                        } else {
+                            argument.clone()
+                        }
+                    })
+                    .collect();
                 let inputs = CallInputs {
                     owner_source: source,
                     params: &params,
                     defaults: &defaults,
                     options: &options,
-                    arguments: &arguments,
+                    arguments: &resolved_arguments,
                 };
                 if !call_excludes_arm(&inputs, conditions) {
                     return None;
@@ -15155,6 +15170,117 @@ fn ts_excluded_guard_inputs(
                 .join(", ")
         ),
     })
+}
+
+/// #20152: the literal text a test-body `const` binds `name` to, when the
+/// binding is the only thing the body does with the name: one `const`
+/// declarator (an optional type annotation is allowed) whose initializer is
+/// an array literal or a primitive literal, and exactly one other mention of
+/// the name in the whole test body (the owner call). A `let`/`var`, a second
+/// declaration, a mutation or any further mention (which is where a mutation
+/// would have to appear) fails closed. `masked` is the length-preserving
+/// masked form of `callback`, so offsets read in one index the other and
+/// mentions inside strings or comments are not counted.
+fn ts_const_literal_binding(callback: &str, masked: &str, name: &str) -> Option<String> {
+    if !is_bare_identifier(name) || masked.len() != callback.len() {
+        return None;
+    }
+    let boundary = |at: usize| {
+        !masked[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+            && !identifier_continues(&masked[at + name.len()..])
+    };
+    let mentions: Vec<usize> = masked
+        .match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|at| boundary(*at))
+        .collect();
+    let [declaration, _call] = mentions.as_slice() else {
+        return None;
+    };
+    let before = masked[..*declaration].trim_end();
+    let before_const = before.strip_suffix("const")?;
+    if before_const.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+        return None;
+    }
+    let rest = callback[*declaration + name.len()..].trim_start();
+    let rest = if let Some(annotated) = rest.strip_prefix(':') {
+        let (annotation, after) = annotated.split_once('=')?;
+        if annotation.trim().is_empty()
+            || annotation.contains([';', '(', ')', '{', '}', '\n'])
+            || after.starts_with(['=', '>'])
+        {
+            return None;
+        }
+        after
+    } else {
+        let after = rest.strip_prefix('=')?;
+        if after.starts_with(['=', '>']) {
+            return None;
+        }
+        after
+    };
+    // The initializer runs to the statement's `;` at bracket depth zero.
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut end = None;
+    for (at, c) in rest.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == open {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ';' if depth == 0 => {
+                end = Some(at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let initializer = rest[..end?].trim();
+    let array = initializer.starts_with('[') && initializer.ends_with(']') && {
+        let mut depth = 0usize;
+        let mut closes_at_end = false;
+        for (at, c) in initializer.char_indices() {
+            match c {
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.checked_sub(1)?;
+                    closes_at_end = depth == 0 && at == initializer.len() - 1;
+                    if depth == 0 && !closes_at_end {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        closes_at_end
+    };
+    let quoted = ['"', '\''].iter().any(|quote| {
+        initializer
+            .strip_prefix(*quote)
+            .and_then(|inner| inner.strip_suffix(*quote))
+            .is_some_and(|inner| !inner.contains(*quote))
+    });
+    let primitive = matches!(initializer, "true" | "false" | "null" | "undefined")
+        || (initializer.len() >= 2 && !initializer.contains('\n') && quoted)
+        || {
+            let digits = initializer.strip_prefix('-').unwrap_or(initializer);
+            !digits.is_empty()
+                && digits.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+                && digits.matches('.').count() <= 1
+        };
+    (array || primitive).then(|| initializer.to_string())
 }
 
 /// #18263: `Some` when the changed line edits one arm of a JSX ternary over

@@ -1013,6 +1013,48 @@ fn a_for_of_head_over_one_identifier_reads_as_a_length_test() {
 }
 
 #[test]
+fn a_braced_loop_under_a_braceless_if_reads_both_conditions() {
+    // #20152 case 3: the loop is the one statement of a braceless `if`, so
+    // the changed line needs the `if` to hold and the array to be non-empty.
+    for (source, line) in [
+        (
+            "function sum(xs) {\n  let t = 0;\n  if (xs) for (const x of xs) {\n    t += x * 2;\n  }\n  return t;\n}\n",
+            4,
+        ),
+        (
+            "function sum(xs) {\n  let t = 0;\n  if (xs)\n    for (const x of xs) {\n      t += x * 2;\n    }\n  return t;\n}\n",
+            5,
+        ),
+    ] {
+        let text = source.lines().nth(line - 1).unwrap_or_default();
+        let conditions = enclosing_conditions(source, 1, line, text).unwrap_or_default();
+        let texts: Vec<&str> = conditions.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["xs", "xs.length > 0"], "{source}");
+        let params = vec!["xs".to_string()];
+        let defaults = vec![false];
+        for (argument, excluded) in [("[]", true), ("[1]", false)] {
+            let arguments = vec![argument.to_string()];
+            let call = CallInputs {
+                owner_source: source,
+                params: &params,
+                defaults: &defaults,
+                options: &[],
+                arguments: &arguments,
+            };
+            assert_eq!(
+                call_excludes_arm(&call, &conditions),
+                excluded,
+                "{argument}"
+            );
+        }
+    }
+    // A non-loop statement after the `if` head is still not read.
+    let source = "function sum(xs) {\n  let t = 0;\n  if (xs) t = 1;\n  return t;\n}\n";
+    let conditions = enclosing_conditions(source, 1, 3, "  if (xs) t = 1;").unwrap_or_default();
+    assert!(conditions.is_empty(), "{conditions:?}");
+}
+
+#[test]
 fn only_object_keys_in_value_position_are_blanked() {
     for (text, references) in [
         ("price({ price: 4 })", 1),
