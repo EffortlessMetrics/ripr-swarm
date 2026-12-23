@@ -232,3 +232,33 @@ fn an_unrelated_item_inside_a_macro_argument_keeps_the_owner_call() -> Result<()
     }
     Ok(())
 }
+
+/// A same-file helper reaches the owner only when its call names the owner:
+/// an item inside a macro argument that takes the owner's name in the helper,
+/// or the helper's name in the test, breaks the path.
+#[test]
+fn an_item_inside_a_macro_argument_breaks_a_helper_path_to_the_owner() -> Result<(), String> {
+    const HELPER: &str =
+        "use demo::owner;\n\nfn call(a: i32, t: i32) -> i32 {\n    owner(a, t)\n}\n\n";
+    let class = |test: String| class_of(LIBRARY, DIFF, &test, ProbeFamily::Predicate);
+    assert_eq!(
+        class(format!(
+            "{HELPER}#[test]\nfn t() {{\n    assert_eq!(call(100, 100), 90);\n}}\n"
+        ))?,
+        ExposureClass::Exposed,
+        "the helper calls the owner"
+    );
+    for test in [
+        "fn call() -> i32 {\n    dbg!({ use demo::rival::other as owner; owner(100, 100) })\n}\n\n#[test]\nfn t() {\n    assert_eq!(call(), 777);\n}\n".to_string(),
+        format!(
+            "{HELPER}#[test]\nfn t() {{\n    assert_eq!({{ fn call(_: i32, _: i32) -> i32 {{ 777 }} call(100, 100) }}, 777);\n}}\n"
+        ),
+    ] {
+        assert_eq!(
+            class(test.clone())?,
+            ExposureClass::NoStaticPath,
+            "no call reaches the owner:\n{test}"
+        );
+    }
+    Ok(())
+}

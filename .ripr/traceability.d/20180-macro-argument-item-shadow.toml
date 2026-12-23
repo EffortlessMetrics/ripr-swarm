@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0175"
 tests = [
   "crates/ripr/tests/macro_argument_item_shadow.rs::an_item_named_like_the_owner_inside_a_macro_argument_is_not_the_owner",
   "crates/ripr/tests/macro_argument_item_shadow.rs::an_unrelated_item_inside_a_macro_argument_keeps_the_owner_call",
+  "crates/ripr/tests/macro_argument_item_shadow.rs::an_item_inside_a_macro_argument_breaks_a_helper_path_to_the_owner",
 ]
 code = [
   "crates/ripr/src/analysis/syntax/ra.rs",
