@@ -1,7 +1,6 @@
-from m import A
+import m
 
 
-def test_make():
-    a = A()
-    a.label = "x"
-    assert a.make(2) == 6
+def test_price():
+    m.label = "x"
+    assert m.price(2) == 6

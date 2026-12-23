@@ -1,9 +1,8 @@
 from unittest.mock import MagicMock
 
-from m import A
+import m
 
 
-def test_make():
-    a = A()
-    a.make = MagicMock(return_value=6)
-    assert a.make(2) == 6
+def test_price():
+    m.price = MagicMock(return_value=6)
+    assert m.price(2) == 6

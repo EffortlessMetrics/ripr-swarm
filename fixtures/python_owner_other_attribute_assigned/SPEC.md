@@ -6,9 +6,9 @@ Governing issue: #17969.
 
 ## Given
 
-The test of the changed `A.make` assigns `a.label`, an attribute with
-another name, and then asserts on `a.make(2)`. The asserted call runs the
-real method.
+The test of the changed `price` assigns `m.label`, an attribute with
+another name, and then asserts on `m.price(2)`. The asserted call runs the
+real function.
 
 ## When
 
@@ -16,10 +16,10 @@ real method.
 
 ## Then
 
-Exactly one finding, `exposed`. The native run passes on the old `A.make`
+Exactly one finding, `exposed`. The native run passes on the old `price`
 and stops passing on the new one.
 
 ## Must Not
 
-Report the `mocked_module` limit: no statement replaces `A.make`. The
+Report the `mocked_module` limit: no statement replaces `price`. The
 stand-in case is `python_owner_attribute_stand_in`.

@@ -4,8 +4,12 @@
 //! `a.make = MagicMock(return_value=6)` followed by `assert a.make(2) == 6`
 //! never runs the real `A.make`: the assertion reads the stand-in. The
 //! `mocked_module` limit reads `patch(...)` and `monkeypatch.setattr(...)`
-//! forms; this module adds the forms that name the owner itself, so a test
-//! that uses them keeps that limit:
+//! forms in `static_limits.rs`; this module adds the forms that name the
+//! owner itself. It only takes credit away: [`stand_in_limit`] is asked once
+//! an assertion would credit the edit, and looks at the test that holds that
+//! assertion. A reading another rule already withheld (`bound_receiver_guard`
+//! keeps `weakly_exposed` for a method replaced on its receiver) stands, and
+//! so does credit from a test that leaves the owner in place. The forms:
 //!
 //! - assignment to an attribute spelled like the owner (`a.make = ...`,
 //!   `A.make = ...`, `m.price = ...`); for a module function the receiver
@@ -27,12 +31,45 @@
 //! and a module-level rebinding of an imported class. Those keep the earlier
 //! reading.
 
-use super::related_tests::PythonHiddenCode;
+use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate};
+use super::sink_alignment::CreditedAssertion;
+use super::static_limits::PythonStaticLimit;
 use super::{PythonOwner, PythonTest};
-use crate::domain::OwnerKind;
+use crate::domain::{OwnerKind, StaticLimitKind};
+
+/// The `mocked_module` limit when the test holding the `credited` assertion
+/// replaces `owner` in its body. Without a named assertion any related test
+/// that carries an oracle can hold the credit, so each of them is read.
+pub(super) fn stand_in_limit(
+    credited: Option<&CreditedAssertion>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    owner: &PythonOwner,
+) -> Option<PythonStaticLimit> {
+    related_candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .map(|candidate| candidate.test)
+        .filter(|test| {
+            credited.is_none_or(|credited| {
+                test.name == credited.test_name && test.file == credited.test_file
+            })
+        })
+        .any(|test| body_replaces_owner(test, owner))
+        .then(|| PythonStaticLimit {
+            kind: StaticLimitKind::MockedModule,
+            evidence: format!(
+                "static_limit mocked_module: related test replaces `{}` before asserting on it",
+                owner.name
+            ),
+            missing: format!(
+                "Static limit `mocked_module`: the related Python test assigns or patches a stand-in over `{}`, so its assertion reads the stand-in; static evidence cannot tell whether any test runs the changed code.",
+                owner.name
+            ),
+        })
+}
 
 /// Whether `test`'s body replaces `owner` by one of the forms above.
-pub(super) fn body_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
+fn body_replaces_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
     let body = test.body_text.as_str();
     let name = owner.name.as_str();
     if name.is_empty() {

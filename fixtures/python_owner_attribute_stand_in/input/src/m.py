@@ -1,3 +1,2 @@
-class A:
-    def make(self, n):
-        return n * 4
+def price(n):
+    return n * 4

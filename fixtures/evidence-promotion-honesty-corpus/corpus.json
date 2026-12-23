@@ -3705,7 +3705,7 @@
       "language": "python",
       "tier": "pure",
       "source_fixture": "fixtures/python_owner_attribute_stand_in",
-      "vector": "test_body_assigns_a_stand_in_over_the_changed_method_does_not_promote",
+      "vector": "test_body_assigns_a_stand_in_over_the_changed_function_does_not_promote",
       "probe_family": "return_value",
       "assertions": [
         {"type": "must_not_report_clean"},
@@ -23369,7 +23369,7 @@
         },
         {
           "type": "expected_class",
-          "class": "static_unknown"
+          "class": "weakly_exposed"
         },
         {
           "type": "must_not_promote"

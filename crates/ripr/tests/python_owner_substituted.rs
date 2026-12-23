@@ -157,6 +157,11 @@ fn a_body_that_replaces_the_owner_is_not_credited() -> Result<(), String> {
             FUNCTION_DIFF,
             "from unittest.mock import patch as fake\n\nimport m\n\n\ndef test_p():\n    with fake(\"m.price\", return_value=6):\n        assert m.price(2) == 6\n",
         ),
+        (
+            "renamed-patch-object-on-a-method",
+            METHOD_DIFF,
+            "from unittest.mock import patch as fake\n\nfrom m import Maker\n\n\ndef test_p():\n    with fake.object(Maker, \"make\", return_value=6):\n        assert Maker().make(2) == 6\n",
+        ),
     ];
     for (label, diff, test) in cases {
         let classes = classes_for(label, SOURCE, diff, test)?;
@@ -206,6 +211,11 @@ fn a_body_that_leaves_the_owner_in_place_keeps_its_credit() -> Result<(), String
             "from types import SimpleNamespace\n\nfrom m import price\n\n\ndef test_p():\n    item = SimpleNamespace()\n    item.__dict__[\"price\"] = 3\n    assert price(2) == 6\n",
         ),
         (
+            "another-test-replaces-the-owner",
+            FUNCTION_DIFF,
+            "import m\nfrom m import price\n\n\ndef test_real():\n    assert price(2) == 6\n\n\ndef test_stub():\n    old = m.price\n    m.price = lambda n: 7\n    try:\n        assert m.price(2) == 7\n    finally:\n        m.price = old\n",
+        ),
+        (
             "owner-name-compared-not-assigned",
             METHOD_DIFF,
             "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    assert a.make == a.make\n    assert a.make(2) == 6\n",
@@ -217,6 +227,57 @@ fn a_body_that_leaves_the_owner_in_place_keeps_its_credit() -> Result<(), String
             return Err(format!(
                 "{label}: the test runs the changed owner and pins its result; \
                  expected one exposed finding, got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The replaced method is asserted through an effect or an error, where the
+/// bound-receiver guard does not look; the limit names the stand-in.
+#[test]
+fn a_replaced_method_is_not_credited_through_an_effect_or_an_error() -> Result<(), String> {
+    let effect = "class Meter:\n    def __init__(self):\n        self.v = 0\n\n    def make(self, n):\n        self.v = n * 4\n";
+    let effect_diff = "diff --git a/src/m.py b/src/m.py
+--- a/src/m.py
++++ b/src/m.py
+@@ -4,3 +4,3 @@
+
+     def make(self, n):
+-        self.v = n * 3
++        self.v = n * 4
+";
+    let error = "class Gate:\n    def make(self, n):\n        if n > 5:\n            raise ValueError(\"b\")\n        return n\n";
+    let error_diff = "diff --git a/src/m.py b/src/m.py
+--- a/src/m.py
++++ b/src/m.py
+@@ -2,4 +2,4 @@
+     def make(self, n):
+         if n > 5:
+-            raise ValueError(\"a\")
++            raise ValueError(\"b\")
+         return n
+";
+    let cases = [
+        (
+            "effect-through-a-stand-in",
+            effect,
+            effect_diff,
+            "from m import Meter\n\n\ndef test_p():\n    a = Meter()\n    a.make = lambda n: setattr(a, \"v\", 6)\n    a.make(2)\n    assert a.v == 6\n",
+        ),
+        (
+            "error-from-a-stand-in",
+            error,
+            error_diff,
+            "import pytest\nfrom m import Gate\n\n\ndef boom(n):\n    raise ValueError(\"b\")\n\n\ndef test_p():\n    a = Gate()\n    a.make = boom\n    with pytest.raises(ValueError, match=\"^b$\"):\n        a.make(9)\n",
+        ),
+    ];
+    for (label, source, diff, test) in cases {
+        let (classes, report) = report_for(label, source, diff, test)?;
+        if classes != ["static_unknown"] || !report.contains("mocked_module") {
+            return Err(format!(
+                "{label}: the asserted effect or error comes from a stand-in; expected \
+                 the mocked_module limit, got {classes:?}"
             ));
         }
     }

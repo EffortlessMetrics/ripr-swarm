@@ -6,8 +6,8 @@ Governing issue: #17969.
 
 ## Given
 
-The only test of the changed `A.make` assigns a `MagicMock` to `a.make`
-and then asserts on `a.make(2)`. The asserted call runs the stand-in.
+The only test of the changed `price` assigns a `MagicMock` to `m.price`
+and then asserts on `m.price(2)`. The asserted call runs the stand-in.
 
 ## When
 
@@ -16,9 +16,9 @@ and then asserts on `a.make(2)`. The asserted call runs the stand-in.
 ## Then
 
 Exactly one finding, `static_unknown`, with the `mocked_module` static
-limit. The native run passes on the old and on the new `A.make`.
+limit. The native run passes on the old and on the new `price`.
 
 ## Must Not
 
-Report `exposed`: the test never runs the changed method. The control is
+Report `exposed`: the test never runs the changed function. The control is
 `python_owner_other_attribute_assigned`.

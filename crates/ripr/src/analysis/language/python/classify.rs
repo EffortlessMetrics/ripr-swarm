@@ -1638,6 +1638,18 @@ fn classify_change_for_owner_inner<'a>(
             &focus,
         )
     });
+    // The credited assertion can read a stand-in its own test assigned over
+    // the owner (#17969).
+    let static_limit = static_limit.or_else(|| {
+        if strongest_strength < OracleStrength::Strong.rank() || !alignment.observes() {
+            return None;
+        }
+        super::owner_substitution::stand_in_limit(
+            alignment.credited.as_ref(),
+            &related_candidates,
+            owner,
+        )
+    });
     // An added `name=<literal>` that restates the declared default of every
     // workspace definition the call can reach (#16011) binds the same value as
     // before, so an oracle on an ordinary call cannot tell the two apart. A
