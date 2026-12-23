@@ -1,5 +1,5 @@
 name: Focused Tests
-run-name: ${{ format('Focused tests {0} [{1}] {2}', github.ref_name, inputs.packages, inputs.filter) }}
+run-name: ${{ format('Focused tests {0} [{1}] {2} ({3})', github.ref_name, inputs.packages, inputs.filter, inputs.legs) }}
 
 # Pre-enqueue focused test run on a GitHub-hosted runner (#17438).
 #
@@ -13,6 +13,17 @@ run-name: ${{ format('Focused tests {0} [{1}] {2}', github.ref_name, inputs.pack
 #
 #   gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
 #     -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
+#
+# The run is two jobs (#19693). `lib` builds only the library unit tests
+# (`--lib`) and runs the filter's `kind(lib)` tests. `other` builds every
+# target, as the queue does, and runs the filter's remaining tests. One job
+# doing both stopped fitting: on a cold build `ripr` with `all()` compiled for
+# 21 minutes and then ran out of its 50 minute test step with 375 of 31,063
+# tests left. A filter that can match on one side only should set `legs` to
+# that side, which skips the other build. The `lib` leg skips a named package
+# that `cargo metadata` shows has no library target (`xtask`), since Cargo
+# refuses `--lib` for it (#19774); with `legs=lib` and no library package
+# left, the leg fails. A name the metadata cannot settle is passed to Cargo.
 #
 # It is manual development evidence only. It is not qualification, it is not a
 # required check, it never saves a cache, and nothing reads its result as merge
@@ -30,19 +41,39 @@ on:
         required: true
         default: all()
         type: string
+      legs:
+        description: Target groups to run. `lib` is the library unit tests, `other` is the binary and integration tests.
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - lib
+          - other
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages }}-${{ inputs.filter }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages }}-${{ inputs.filter }}-${{ inputs.legs }}
   cancel-in-progress: true
 
 jobs:
   focused-tests:
-    name: Focused tests
+    name: Focused tests (${{ matrix.leg }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    strategy:
+      # One side failing must not hide the other side's result.
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(inputs.legs == 'both' && '["lib","other"]' || format('["{0}"]', inputs.legs)) }}
+    # Each leg writes only its own output: `yes` when it ran at least one test.
+    outputs:
+      lib_selected: ${{ steps.selection.outputs.lib_selected }}
+      other_selected: ${{ steps.selection.outputs.other_selected }}
+    # The `other` leg measured 21 minutes of cold build plus about 23 minutes of
+    # integration tests on 2026-12-16 (#19693); the limits leave room above that.
+    timeout-minutes: 85
     # Same job-level profile as the required shards, so a focused pass here
     # runs the tests the way the queue will. CARGO_BUILD_JOBS is step-local, as
     # in the shards: the cache action hashes CARGO_* variables into its key.
@@ -63,21 +94,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The same exact build compiler and components as the shards' pinned setup
-      # action, installed with rustup directly so this manual lane adds no
-      # setup to the repository's owned-build inventory and never edits the same
-      # pin count as an unrelated PR (#17611). It exports the same environment
-      # that action does (the cache action hashes CARGO_* and RUST* variables).
-      - name: Install Rust 1.100.0
+      # The same exact build compiler and components as the shards, installed
+      # through the reviewed pinned setup action so this lane's compiler setup
+      # stays visible to the owned-build inventory (#18716).
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview
         id: rust_toolchain
-        run: |
-          echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
-          cd -- "$RUNNER_TEMP"
-          rustup toolchain install 1.100.0 --component llvm-tools-preview --profile minimal --no-self-update
-          rustup default 1.100.0
-          [ -n "${CARGO_INCREMENTAL+set}" ] || echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
-          [ -n "${CARGO_TERM_COLOR+set}" ] || echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
-          echo name=1.100.0 >> "$GITHUB_OUTPUT"
 
       # Exact-version check, and pins RUSTUP_TOOLCHAIN for every later step.
       - name: Verify hosted Rust toolchain
@@ -124,19 +148,55 @@ jobs:
       # checked against the Cargo name grammar and passed as separate arguments;
       # the filter is one quoted argument that nextest parses itself.
       - name: Run the selected tests
-        timeout-minutes: 50
+        timeout-minutes: 70
         env:
           CARGO_BUILD_JOBS: "3"
           RUSTUP_AUTO_INSTALL: "0"
           PACKAGES: ${{ inputs.packages }}
           FILTER: ${{ inputs.filter }}
+          LEG: ${{ matrix.leg }}
+          # `--lib` compiles the lib test crate alone. `other` passes no target
+          # flag: Cargo refuses `--bins` or `--test` for a package without one.
+          TARGETS: ${{ matrix.leg == 'lib' && '--lib' || '' }}
+          LEG_FILTER: ${{ matrix.leg == 'lib' && 'kind(lib)' || 'not kind(lib)' }}
+          # With both legs, a filter may match on one side only, so an empty
+          # leg passes and the result job requires that some leg ran a test.
+          NEXTEST_NO_TESTS: ${{ inputs.legs == 'both' && 'pass' || 'fail' }}
         run: |
           read -ra names <<< "$PACKAGES"
-          args=()
+          read -ra args <<< "$TARGETS"
           for name in "${names[@]}"; do
             [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "::error::not a package name: $name"; exit 2; }
+            [ "$LEG" = lib ] && cargo metadata --locked --no-deps --format-version 1 | jq -e --arg n "$name" 'any(.packages[]; .name == $n and all(.targets[]; .kind | any(test("lib$|^proc-macro$")) | not))' > /dev/null && { echo "::notice::$name has no library target; the lib leg skips it"; continue; }
             args+=(--package "$name")
           done
-          [ "${#args[@]}" -gt 0 ] || { echo "::error::no packages given"; exit 2; }
-          { echo "### Focused tests (not qualification)"; echo "commit: $(git rev-parse HEAD)"; echo "packages: ${names[*]}"; echo "filter: \`$FILTER\`"; } >> "$GITHUB_STEP_SUMMARY"
-          cargo nextest run --locked --profile ci --no-fail-fast "${args[@]}" -E "$FILTER"
+          [ "${#names[@]}" -gt 0 ] || { echo "::error::no packages given"; exit 2; }
+          [[ " ${args[*]} " == *" --package "* ]] || { echo "::notice::no named package has a library target; this leg has nothing to run"; [ "$NEXTEST_NO_TESTS" = pass ]; exit; }
+          { echo "### Focused tests, $LEG targets (not qualification)"; echo "commit: $(git rev-parse HEAD)"; echo "packages: ${names[*]}"; echo "filter: \`$FILTER\`"; } >> "$GITHUB_STEP_SUMMARY"
+          cargo nextest run --locked --profile ci --no-fail-fast "${args[@]}" -E "($FILTER) & $LEG_FILTER"
+
+      # The ci profile writes JUnit; a `<testcase` there means a test ran.
+      - name: Record whether this leg ran a test
+        id: selection
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          if grep -qs '<testcase' target/nextest/ci/junit.xml; then echo "${LEG}_selected=yes" >> "$GITHUB_OUTPUT"; fi
+
+  # One verdict for the dispatch: every leg passed, and the filter selected at
+  # least one test somewhere. A filter that matches no test at all fails here.
+  focused-tests-result:
+    name: Focused tests result
+    needs: focused-tests
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the legs
+        env:
+          LEGS_RESULT: ${{ needs.focused-tests.result }}
+          SELECTED: ${{ needs.focused-tests.outputs.lib_selected }}${{ needs.focused-tests.outputs.other_selected }}
+        run: |
+          echo "legs: $LEGS_RESULT; a leg ran a test: ${SELECTED:-no}" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$LEGS_RESULT" = success ] || { echo "::error::a focused test leg did not pass"; exit 1; }
+          [ -n "$SELECTED" ] || { echo "::error::the filter selected no test in any leg"; exit 1; }

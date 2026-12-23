@@ -47,6 +47,10 @@ defaults.
 
 ## Behavior
 
+`ripr policy readiness` resolves the workspace root the way `ripr check` does
+when `--root` is omitted; the default and relative `--out` / `--out-md` paths
+are written under that root (#17768). Supplied input paths are read as typed.
+
 The readiness producer joins existing report artifacts into a control-room
 inspection:
 
@@ -481,6 +485,7 @@ Preview evidence present:
 
 - `crates/ripr/src/cli/commands/tests.rs::policy_readiness_command_writes_reports`
 - `crates/ripr/src/cli/commands/tests.rs::policy_readiness_refuses_an_unusable_supplied_input`
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_readiness_anchors_reports_to_the_resolved_root` (#17768)
 
 These command tests exercise report generation and input refusal. The
 original coverage plan also called for the following checks.

@@ -175,6 +175,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::OperatorCockpitReport => super::reports::operator_cockpit_report(),
         XtaskCommand::ReleaseReadiness(args) => super::reports::release_readiness(&args),
         XtaskCommand::ReadinessSnapshot(args) => super::readiness_snapshot::run(&args),
+        XtaskCommand::ReadinessRehearsal(args) => super::readiness_snapshot::run_rehearsal(&args),
         XtaskCommand::FreezeReadiness(args) => super::policy::freeze_readiness::run(&args),
         XtaskCommand::ReleaseNegativeCorpus(args) => super::reports::release_negative_corpus(&args),
         XtaskCommand::ReleaseManifestProposal(args) => {
@@ -279,6 +280,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::CheckEvidencePromotionHonesty(args) => {
             super::check_evidence_promotion_honesty(&args)
         }
+        XtaskCommand::HonestyReportRecapture(args) => super::recapture_honesty_report(&args),
         XtaskCommand::CheckTraceability => super::check_traceability(),
         XtaskCommand::CheckCapabilities => super::check_capabilities(),
         XtaskCommand::CheckWorkspaceShape => super::check_workspace_shape(),

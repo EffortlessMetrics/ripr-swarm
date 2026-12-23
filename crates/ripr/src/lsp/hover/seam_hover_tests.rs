@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::analysis::seams::{
     ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
@@ -76,6 +77,7 @@ fn weakly_gripped_classified() -> ClassifiedSeam {
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     ClassifiedSeam {
@@ -158,6 +160,7 @@ fn localized_collection_push_side_effect_hover_names_contents_check_not_mock() {
         observed_values: Vec::new(),
         missing_discriminators: Vec::new(),
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
         unresolved_reach_limit: None,
     };

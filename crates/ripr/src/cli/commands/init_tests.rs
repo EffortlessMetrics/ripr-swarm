@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::init_workflow::generated_github_actions_workflow;
 use super::*;
 use crate::cli::commands_options::InitCi;
@@ -1237,6 +1238,32 @@ fn init_roots_drop_the_trailing_current_dir_segment() -> Result<(), String> {
 
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
+}
+
+#[test]
+fn ci_next_guidance_matches_the_workflow_pin_state() {
+    let released = ci_next_guidance(InitCi::Github, "workflow", "0.0.0", false);
+    assert!(
+        released.contains("commit the generated files, then open or update a pull request"),
+        "{released}"
+    );
+    assert!(!released.contains("hold off committing"), "{released}");
+
+    let development_version = "0.11.0";
+    let development = ci_next_guidance(InitCi::Github, "workflow", development_version, true);
+    assert!(
+        development.contains(&format!(
+            "hold off committing the generated files until ripr {development_version} is published and the workflow is refreshed"
+        )),
+        "{development}"
+    );
+    assert!(
+        !development.contains("commit the generated files, then open or update a pull request"),
+        "{development}"
+    );
+
+    let gitlab = ci_next_guidance(InitCi::Gitlab, "pipeline", development_version, true);
+    assert!(gitlab.contains("commit the generated files"), "{gitlab}");
 }
 
 #[test]

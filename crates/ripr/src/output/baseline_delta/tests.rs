@@ -1230,6 +1230,35 @@ fn baseline_delta_markdown_renders_document_complete_line_only_when_bounded() {
 }
 
 #[test]
+fn baseline_delta_markdown_discloses_in_tree_only_workspace_inputs() {
+    // #10166: a gate decision admitted on in-tree inputs only carries
+    // `workspace_inputs_compared` in its scope; the delta shows it in the human
+    // surface (the JSON propagates the scope verbatim). The same-machine route
+    // carries no such line.
+    let render = |extra: &str| {
+        let current = format!(
+            r#"{{"schema_version": "0.1", "decisions": [], "analysis_scope": {{"scope": "rust_workspace_complete", "run_status": "complete"{extra}}}}}"#
+        );
+        render_baseline_delta_markdown(&build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(r#"{"schema_version": "0.1", "entries": []}"#.to_string()),
+            current_gate_decision_json: Ok(current),
+        }))
+    };
+    let admitted = render(
+        r#", "workspace_inputs_compared": "in_tree_only", "workspace_inputs_note": "Cargo setup outside the checkout was not compared.""#,
+    );
+    assert!(
+        admitted.contains("Workspace inputs compared (propagated from the current run): `in_tree_only`. Cargo setup outside the checkout was not compared."),
+        "{admitted}"
+    );
+    let control = render("");
+    assert!(!control.contains("Workspace inputs compared"), "{control}");
+}
+
+#[test]
 fn zero_status_withholds_achieved_over_self_produced_limited_delta() -> Result<(), String> {
     // Issue #6257: the existing #5251/#6095 guard becomes reachable on
     // self-produced deltas. An all-clear delta built from a limited
@@ -2492,4 +2521,44 @@ fn fixture_path(repo_root: &Path, path: &Path) -> String {
         Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
         Err(_) => path.to_string_lossy().replace('\\', "/"),
     }
+}
+
+/// #18061: `baseline diff` binds the canonical delta to the producer subject
+/// its gate decision recorded, and falls back to the checkout's HEAD (no base
+/// claim) when the decision has none or does not parse.
+#[test]
+fn baseline_causal_subject_reads_the_gate_decision_producer_subject() {
+    use crate::app::causal_projection::CausalDeltaSubject;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let decision = serde_json::json!({
+        "subject": {"inputs": {"pr_guidance": {"producer_subject": {
+            "base_sha": "1111111111111111111111111111111111111111",
+            "head_sha": "2222222222222222222222222222222222222222"
+        }}}}
+    })
+    .to_string();
+    assert_eq!(
+        super::baseline_causal_subject(root, Ok(&decision)),
+        Some(CausalDeltaSubject::new(
+            "2222222222222222222222222222222222222222",
+            Some("1111111111111111111111111111111111111111".to_string()),
+        ))
+    );
+    let fallback = CausalDeltaSubject::checkout_head(root);
+    // Non-vacuous: the fallback is this checkout's real HEAD with no base
+    // claim, so the equalities below cannot pass as `None == None`.
+    let head = crate::git::run_git(root, &["rev-parse", "HEAD"])
+        .map(|out| out.trim().to_string())
+        .unwrap_or_default();
+    assert_eq!(fallback, Some(CausalDeltaSubject::new(head, None)));
+    let no_subject = serde_json::json!({"subject": {"inputs": {}}}).to_string();
+    assert_eq!(
+        super::baseline_causal_subject(root, Ok(&no_subject)),
+        fallback
+    );
+    let unreadable = "read failed".to_string();
+    assert_eq!(
+        super::baseline_causal_subject(root, Err(&unreadable)),
+        fallback
+    );
 }

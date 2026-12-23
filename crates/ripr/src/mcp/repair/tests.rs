@@ -346,6 +346,7 @@ pub(in crate::mcp) fn session_with(
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -624,6 +625,7 @@ fn superseded_tombstones_stay_capped_for_long_sessions() -> Result<(), String> {
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
     for index in 0..MAX_SUPERSEDED_TOMBSTONES + 10 {
         session.insert_superseded_tombstone(
@@ -659,6 +661,7 @@ fn tombstone_eviction_drops_oldest_first_and_reads_fail_closed() -> Result<(), S
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
     let total = MAX_SUPERSEDED_TOMBSTONES + 10;
     for index in 0..total {
@@ -818,6 +821,7 @@ fn checked_prepare_binds_the_durable_answer_to_its_admitted_snapshot() -> Result
         snapshot_id: snapshot_id.to_string(),
         reading,
         custody_notes: Vec::new(),
+        cli_gap_route: None,
     };
     let root = Some("root:sha256:a");
     // A snapshot replaced during the store read refuses stale.

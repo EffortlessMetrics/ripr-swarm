@@ -36,3 +36,16 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_nest_testing_module_get (4)
+
+Reason:
+RIPR-SPEC-0088: TypeScript static-limit next step names a hand check instead of a repair route (#18709), applied to #18295's fixtures
+
+Command:
+`cargo xtask goldens bless typescript_nest_testing_module_get --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
