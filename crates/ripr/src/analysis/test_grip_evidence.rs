@@ -47,12 +47,14 @@ use value_contradiction::{
     exact_value_assertion_verdict_for_test,
 };
 pub(in crate::analysis) use value_contradiction::{
-    InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
-    change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
-    change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
-    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
-    range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
-    skipped_branch_change, tuple_branch_reached,
+    InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
+    ReceiverDiscriminants, ReceiverReadings, asserted_operand_collapses_change,
+    asserted_operand_separates_change, change_is_invisible_at_receiver,
+    change_is_invisible_to_every_assertion, change_is_invisible_with_module_constants,
+    every_call_zeroes_a_factor_of_the_product, every_owner_call_separates, fold_owner_body_at,
+    owner_change_visibility, owner_change_visibility_at_receiver, range_change_visibility,
+    reached_tail_pin_operands, return_seam_tail_reached_by_call, skipped_branch_change,
+    tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -136,6 +138,11 @@ pub(crate) struct TestGripEvidence {
     /// bump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) new_test_target: Option<NewTestTargetAdmission>,
+    /// Every `fn` name spelled in repair-target files this seam may name
+    /// (`related_tests` files plus any admitted new-test proposal file),
+    /// keyed by the indexed repo-relative path (#19135).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) repair_target_spelled_function_names: BTreeMap<PathBuf, BTreeSet<String>>,
 }
 
 impl TestGripEvidence {
@@ -834,6 +841,7 @@ impl<'index> EvidencePass<'index> {
                     missing_discriminators: Vec::new(),
                     statically_contradicted_related_tests: 0,
                     new_test_target: None,
+                    repair_target_spelled_function_names: BTreeMap::new(),
                     unresolved_reach_limit: None,
                 }
             })
@@ -1596,6 +1604,7 @@ fn evidence_for_seam_with_context<'a>(
         missing_discriminators,
         statically_contradicted_related_tests,
         new_test_target,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     // #8600: read over the full related set, the same set the stages read.
     let saturated = call_budget::any_saturated(related.iter().copied());
@@ -1631,7 +1640,53 @@ fn evidence_for_seam_with_context<'a>(
             .map(|(indexed, _)| indexed.test),
     );
     withhold_unverified_property_provider(&mut evidence, owner_fn, context);
+    populate_repair_target_spelled_function_names(&mut evidence, seam, context.index);
     evidence
+}
+
+/// Collect every indexed function and executable-test name spelled in each
+/// repair-target file a seam may name for stub or packet routing.
+fn populate_repair_target_spelled_function_names(
+    evidence: &mut TestGripEvidence,
+    seam: &RepoSeam,
+    index: &RustIndex,
+) {
+    let mut files = BTreeSet::<PathBuf>::new();
+    files.insert(seam.file().to_path_buf());
+    for grip in &evidence.related_tests {
+        files.insert(grip.file.clone());
+    }
+    if let Some(proposal) = evidence
+        .new_test_target
+        .as_ref()
+        .and_then(|admission| admission.proposal.as_ref())
+    {
+        files.insert(proposal.file.clone());
+    }
+    if files.is_empty() {
+        return;
+    }
+    for function in index.functions() {
+        if files.contains(&function.file) {
+            evidence
+                .repair_target_spelled_function_names
+                .entry(function.file.clone())
+                .or_default()
+                .insert(function.name.clone());
+        }
+    }
+    for test in index.tests() {
+        if files.contains(&test.file) {
+            evidence
+                .repair_target_spelled_function_names
+                .entry(test.file.clone())
+                .or_default()
+                .insert(test.name.clone());
+        }
+    }
+    evidence
+        .repair_target_spelled_function_names
+        .retain(|_, names| !names.is_empty());
 }
 
 /// The producer-owned `return_value` missing-discriminator fact (#10701): a
@@ -3330,6 +3385,7 @@ pub(crate) fn compact_evidence_for_seam(
         missing_discriminators,
         statically_contradicted_related_tests,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     // #8600: read over every ranked related test, before the compact cap.
     let saturated = call_budget::any_saturated(ranked.iter().map(|(indexed, _)| indexed.test));
@@ -3364,6 +3420,7 @@ pub(crate) fn compact_evidence_for_seam(
             .map(|(indexed, _)| indexed.test),
     );
     withhold_unverified_property_provider(&mut evidence, owner_fn, context);
+    populate_repair_target_spelled_function_names(&mut evidence, seam, context.index);
     evidence
 }
 
@@ -6153,91 +6210,7 @@ fn boundary_oracle_paired(
             &|test, oracle| syntax.helper_loan(test, oracle, index),
             None,
             index,
-        ) || (activation.unresolved_boundary.is_none()
-            && activation.activation.missing_discriminators.is_empty()
-            && test.assertions.iter().any(|oracle| {
-                // Test-local assertion transfer has already checked callback
-                // execution. Keep its credit when the call result is passed
-                // to the helper that supplied this test's exact assertion.
-                !(test.start_line..=test.end_line).contains(&oracle.line)
-                    && super::classify::assertion_is_discriminating(oracle)
-                    && admitted(test, oracle)
-                    && rust_index::find_owner_function(index, &test.file, oracle.line).is_some_and(
-                        |helper| {
-                            super::classify::test_helper_call_arguments(test, &helper.name, index)
-                                .into_iter()
-                                .any(|(call, arguments)| {
-                                    compared_helper_arguments(helper, oracle, &arguments).any(
-                                        |arg| {
-                                            super::classify::helper_argument_is_boundary_call(
-                                                &probe,
-                                                owner,
-                                                test,
-                                                arg,
-                                                &call,
-                                                &activation.activation,
-                                                index,
-                                            )
-                                        },
-                                    )
-                                })
-                        },
-                    )
-            }))
-    })
-}
-
-/// Project this exact helper assertion back to the argument it reads. The
-/// helper body is the equality alone, optionally preceded by a single
-/// binding of a callback's result. Neither a discarded argument nor an
-/// oracle comparing two copies of the same value establishes a pairing.
-fn compared_helper_arguments<'a>(
-    helper: &FunctionSummary,
-    oracle: &OracleFact,
-    arguments: &'a [String],
-) -> impl Iterator<Item = &'a str> {
-    let parameters = whole_signature_parameters(helper);
-    let operands = super::classify::assertion_comparison_operands(&oracle.text);
-    let body = helper
-        .body
-        .split_once('{')
-        .and_then(|(_, body)| body.trim_end().strip_suffix('}'));
-    let equality = oracle.text.trim().trim_end_matches(';').trim();
-    let prefix = body.and_then(|body| {
-        body.trim()
-            .trim_end_matches(';')
-            .trim_end()
-            .strip_suffix(equality)
-    });
-    let pair = operands.zip(prefix).filter(|(operands, _)| {
-        equality.starts_with("assert_eq!") && operands[0].trim() != operands[1].trim()
-    });
-    [0, 1].into_iter().filter_map(move |side| {
-        let (operands, prefix) = pair?;
-        let position = |name: &str| parameters.iter().position(|param| param == name.trim());
-        let expected = operands[1 - side].trim();
-        let expected = position(expected)
-            .and_then(|at| arguments.get(at))
-            .map_or(expected, String::as_str);
-        if !matches!(expected.trim(), "true" | "false") && !is_plain_literal_pattern(expected) {
-            return None;
-        }
-        let subject = operands[side].trim();
-        let prefix = prefix.trim();
-        if prefix.is_empty() {
-            let actual = arguments.get(position(subject)?)?.trim();
-            return (!actual.starts_with("||")).then_some(actual);
-        }
-        let (binding, value) = prefix
-            .strip_prefix("let ")?
-            .strip_suffix(';')?
-            .split_once('=')?;
-        if binding.trim() != subject {
-            return None;
-        }
-        let callback = value.trim().strip_suffix("()")?.trim();
-        let actual = arguments.get(position(callback)?)?.trim();
-        actual.starts_with("||").then_some(actual)
+        )
     })
 }
 
@@ -6595,6 +6568,39 @@ fn pins_success_payload_only(text: &str) -> bool {
 /// producer path yields that pair.
 pub(crate) fn pins_other_arm(kind: &OracleKind, strength: &OracleStrength) -> bool {
     matches!(kind, OracleKind::ExactErrorVariant) && matches!(strength, OracleStrength::None)
+}
+
+/// Whether a related-test row may be named as an example for the reader to follow.
+pub(crate) fn related_test_is_example_to_follow(test: &RelatedTestGrip) -> bool {
+    !pins_other_arm(&test.oracle_kind, &test.oracle_strength)
+}
+
+pub(crate) fn first_related_test_to_follow<'a, I>(tests: I) -> Option<&'a RelatedTestGrip>
+where
+    I: IntoIterator<Item = &'a RelatedTestGrip>,
+{
+    tests
+        .into_iter()
+        .find(|test| related_test_is_example_to_follow(test))
+}
+
+/// Preferred pick when a surface names one related test for the reader to follow:
+/// direct owner call first, then the first ranked followable test (#12825).
+pub(crate) fn related_test_to_follow(evidence: &TestGripEvidence) -> Option<&RelatedTestGrip> {
+    evidence
+        .related_tests
+        .iter()
+        .find(|test| {
+            test.relation_reason == RelationReason::DirectOwnerCall
+                && related_test_is_example_to_follow(test)
+        })
+        .or_else(|| {
+            evidence
+                .related_tests
+                .iter()
+                .find(|test| related_test_is_example_to_follow(test))
+        })
+        .map(std::sync::Arc::as_ref)
 }
 
 /// #15071: the existing boolean-tail pin selects both repo seams. Branch
@@ -8262,7 +8268,7 @@ fn sort_value_facts(values: &mut Vec<ValueFact>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 pub(crate) use tests::panic_marker::panic_marker_test_entries;

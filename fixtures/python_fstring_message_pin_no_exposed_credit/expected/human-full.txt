@@ -61,14 +61,14 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: clip
   changed behavior: exception_path changed at src/clip.py:5: `f"end must be -1 (to end of line) or nonnegative, got {end}")`
-  current test evidence: tests/test_clip.py:6 test_clip_keeps_a_prefix currently has oracle_strength=unknown, oracle_kind=unknown
+  current test evidence: tests/test_clip.py:10 test_clip_rejects_a_negative_end currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match="end must be -1")
   missing discriminator: message "end must be -1 (to end of line) or nonnegative, got {...}"
   recommended test shape: Strengthen the existing pytest exception assertion for `message "end must be -1 (to end of line) or nonnegative, got {...}"`.
   suggested assertion: with pytest.raises(<expected exception>): ...
   suggested file: tests/test_clip.py
-  suggested test: test_clip_keeps_a_prefix
-  pytest node: tests/test_clip.py::test_clip_keeps_a_prefix
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_fstring_message_pin_no_exposed_credit/input && python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix) (high)
+  suggested test: test_clip_rejects_a_negative_end
+  pytest node: tests/test_clip.py::test_clip_rejects_a_negative_end
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_fstring_message_pin_no_exposed_credit/input && python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end) (high)
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

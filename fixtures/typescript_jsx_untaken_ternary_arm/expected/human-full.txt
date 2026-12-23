@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at app/src/ui/btn.tsx:2: `<button>{loading ? 'busy' : 'go'}</button>`
   related test: app/src/btn.test.tsx:5 renders the idle label
   oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: No related test call enters `loading`: observed `Btn` renders: `<Btn />`. Add a test input that exercises the changed behavior.
   verify: npx --no-install vitest run src/btn.test.tsx
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape

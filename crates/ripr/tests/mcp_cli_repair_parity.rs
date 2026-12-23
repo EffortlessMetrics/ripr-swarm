@@ -16,7 +16,8 @@
 //!   CLI start gate admits it, naming the CLI edit cage's file; a seam with no
 //!   proposal stays not ready on both;
 //! - an item no seam resolves (Python): `seam_not_found` carrying the CLI's
-//!   "covers Rust files only" cause on prepare and card alike.
+//!   "covers Rust files only" cause on prepare and card alike; prepare still
+//!   offers a gap-bound CLI start when the separate packet gate admits it.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -1050,6 +1051,143 @@ fn item_no_seam_resolves_carries_the_cli_cause_on_prepare_and_card() -> Result<(
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
+#[test]
+fn prepare_names_the_runnable_python_gap_route() -> Result<(), String> {
+    let tests = "def test_below_boundary():\n    assert discounted_total(99, 100) == 99\n\ndef test_above_boundary():\n    assert discounted_total(101, 100) == 91\n";
+    let fixture = Fixture::python("py-gap-route", tests)?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let refresh = mcp.tool(
+        "ripr_refresh",
+        json!({"base": "HEAD~1", "source": "committed"}),
+    )?;
+    assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let id = gaps["items"][0]["canonical_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
+    assert_eq!(gaps["items"][0]["class"], "weakly_exposed", "{gaps}");
+    assert!(id.starts_with("gap:python:"), "{id}");
+    let prepare = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(prepare["repair_packet_ready"], false, "{prepare}");
+    assert_eq!(
+        prepare["ineligibility"]["reason"], "seam_not_found",
+        "{prepare}"
+    );
+    assert_eq!(prepare["attempt"], Value::Null, "{prepare}");
+    assert_eq!(prepare["next"]["kind"], "run_cli_repair", "{prepare}");
+    let route = &prepare["next"]["cli_repair_route"];
+    assert_eq!(route["gap_id"], id, "{route}");
+    assert_eq!(route["base"], "HEAD~1", "{route}");
+    assert_eq!(route["phase"], "before", "{route}");
+    assert_eq!(route["run_from"], "the repository root", "{route}");
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    assert_eq!(
+        route["command"],
+        format!(
+            "ripr agent repair --gap-id {quote}{id}{quote} --base {quote}HEAD~1{quote} --phase before"
+        ),
+        "{route}"
+    );
+    fixture.write_all(&[("pricing.py", python_source(">="))])?;
+    let dirty = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(dirty["next"]["kind"], "write_test_by_hand", "{dirty}");
+    assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
+    fixture.write_all(&[("pricing.py", python_source(">"))])?;
+
+    let gap_id = route["gap_id"].as_str().ok_or("missing route gap id")?;
+    let base = route["base"].as_str().ok_or("missing route base")?;
+    let phase = route["phase"].as_str().ok_or("missing route phase")?;
+    let run_route = || {
+        ripr()
+            .current_dir(&fixture.0)
+            .args([
+                "agent", "repair", "--gap-id", gap_id, "--base", base, "--phase", phase,
+            ])
+            .output()
+            .map_err(|e| e.to_string())
+    };
+
+    let committed_tests = format!("from pricing import discounted_total\n{tests}");
+    fixture.write_all(&[(
+        "test_p.py",
+        format!(
+            "{committed_tests}\ndef test_exact_boundary():\n    assert discounted_total(100, 100) == 100\n"
+        ),
+    )])?;
+    let refused = run_route()?;
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("the repair packet is not ready"),
+        "{stderr}"
+    );
+    let dirty = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(dirty["next"]["kind"], "write_test_by_hand", "{dirty}");
+    assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
+
+    fixture.write_all(&[("test_p.py", committed_tests)])?;
+    let restored = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(restored["next"]["kind"], "run_cli_repair", "{restored}");
+    assert_eq!(&restored["next"]["cli_repair_route"], route, "{restored}");
+    let output = run_route()?;
+    assert!(
+        output.status.success(),
+        "MCP route did not start:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        fixture
+            .0
+            .join("target/ripr/workflow/gap-repair-packet.json")
+            .is_file()
+    );
+    Ok(())
+}
+
+#[test]
+fn prepare_keeps_the_manual_route_for_an_unbound_rust_gap() -> Result<(), String> {
+    let lib = |range: &str| {
+        format!(
+            "pub fn sum_to(n: u32) -> u32 {{\n    let mut total = 0;\n    for i in {range} {{\n        total += i;\n    }}\n    total\n}}\n"
+        )
+    };
+    let fixture = Fixture::create(
+        "rust-unbound-range",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib("0..n")),
+        ],
+        &[("src/lib.rs", lib("0..=n"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let refresh = mcp.tool("ripr_refresh", json!({"source": "committed"}))?;
+    assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let id = gaps["items"][0]["canonical_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
+    assert!(
+        id.starts_with("gap:rust:src/lib.rs:sum_to:static_unknown:"),
+        "{id}"
+    );
+    let prepare = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(prepare["repair_packet_ready"], false, "{prepare}");
+    assert_eq!(
+        prepare["ineligibility"]["reason"], "seam_not_found",
+        "{prepare}"
+    );
+    assert_eq!(prepare["attempt"], Value::Null, "{prepare}");
+    assert_eq!(prepare["next"]["kind"], "write_test_by_hand", "{prepare}");
+    assert_eq!(prepare["next"]["mcp"]["tool"], "ripr_get_gap", "{prepare}");
+    assert!(
+        prepare["next"].get("cli_repair_route").is_none(),
+        "{prepare}"
+    );
+    Ok(())
+}
+
 /// The first object tagged `"kind": "proposed"` anywhere in a card document.
 fn proposed_target(value: &Value) -> Option<&Value> {
     match value {
@@ -1874,7 +2012,7 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
 }
 
 /// The derived module-tree scan bundle every Rust check rewrites in place.
-const SCAN_BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.1/scans.json";
+const SCAN_BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.2/scans.json";
 
 /// The fixture repository's HEAD, read from its git metadata without another
 /// process: `.git/HEAD` names the branch ref the fixture committed on.

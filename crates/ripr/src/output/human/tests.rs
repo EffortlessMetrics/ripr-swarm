@@ -1859,6 +1859,63 @@ fn python_preview_finding(line: usize, carded: bool) -> Finding {
 }
 
 #[test]
+fn python_missing_input_drives_why_and_card_without_losing_the_exception_matcher()
+-> Result<(), String> {
+    let mut finding = python_preview_finding(1, true);
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.ripr.reveal.discriminate.state = StageState::Weak;
+    finding.ripr.infect.summary = "No related test input enters the branch `b == 0`.".into();
+    let input = "an input where `b == 0`";
+    let action = "Add a test case with an input where `b == 0` and check the exception message.";
+    finding.recommended_next_step = Some(action.into());
+    let exception = MissingDiscriminatorFact::equality_spelled(
+        "raises ValueError matching \"nope\"".into(),
+        "The changed raise has a different message.".into(),
+        None,
+    );
+    finding.activation.missing_discriminators = vec![exception];
+    let card = crate::output::python_repair_card::python_repair_card;
+    let why = super::sections::why_class_line;
+    let unmarked = card(&finding).ok_or("expected an ordinary exception card")?;
+    assert!(
+        unmarked
+            .recommended_test_shape
+            .contains("exception assertion")
+    );
+    assert_eq!(
+        why(&finding),
+        Some(format!(
+            "Why weak: {}",
+            crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE
+        ))
+    );
+
+    finding
+        .evidence
+        .push(format!("missing_activation_input: {input}"));
+    finding.activation.missing_discriminators.insert(
+        0,
+        MissingDiscriminatorFact::equality_spelled(
+            input.into(),
+            "The observed call passes b=2.".into(),
+            None,
+        ),
+    );
+    let marked = card(&finding).ok_or("expected a card for the unentered raise")?;
+    assert_eq!(marked.missing_discriminator, input);
+    assert_eq!(marked.recommended_test_shape, action);
+    assert_eq!(
+        marked.suggested_assertion,
+        "with pytest.raises(ValueError, match=\"nope\"): ..."
+    );
+    assert_eq!(
+        why(&finding).as_deref(),
+        Some("Why weak: No related test input enters the branch `b == 0`")
+    );
+    Ok(())
+}
+
+#[test]
 fn nested_windows_pytest_adds_a_project_route_and_retains_the_generic_command() -> Result<(), String>
 {
     use crate::output::python_repair_card::{ProjectPytestRoute, python_repair_card_json_value};
@@ -11000,4 +11057,39 @@ fn explicit_empty_range_puts_the_untracked_repair_under_start_here_once() -> Res
         "{rendered}"
     );
     Ok(())
+}
+
+/// #18905: a reach-family static limitation carries the route-specific
+/// `Next:`, so the generic `transitive_reach_unresolved` line is not printed
+/// above it. A limitation of another family, and no limitation at all, keep
+/// the generic line.
+#[test]
+fn reach_limitation_replaces_the_generic_reach_next_step() {
+    use crate::domain::{StaticLimitKind, StopReason};
+    let generic = format!(
+        "    Next: {}\n",
+        StopReason::TransitiveReachUnresolved.next_step()
+    );
+    let mut finding = sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.stop_reasons = vec![StopReason::TransitiveReachUnresolved];
+    for kind in [
+        StaticLimitKind::PythonTransitiveReachUnresolved,
+        StaticLimitKind::RustTransitiveReachUnresolved,
+        StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+    ] {
+        finding.static_limit_kind = Some(kind);
+        let rendered = render_finding(&finding);
+        assert!(
+            rendered.contains("(transitive_reach_unresolved)\n"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains(&generic), "{kind:?}: {rendered}");
+    }
+    finding.static_limit_kind = Some(StaticLimitKind::MissingImportGraph);
+    let other = render_finding(&finding);
+    assert!(other.contains(&generic), "{other}");
+    finding.static_limit_kind = None;
+    let plain = render_finding(&finding);
+    assert!(plain.contains(&generic), "{plain}");
 }

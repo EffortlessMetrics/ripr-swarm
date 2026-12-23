@@ -1827,8 +1827,10 @@ mod direct {
                 line_facts: Default::default(),
                 feeds_return: false,
                 literal_pair: None,
+                module_globals: &[],
                 result_selectors: None,
                 unreturned_field_store: false,
+                self_returned_fields: &[],
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -2010,7 +2012,9 @@ mod direct {
         let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
         for body in [
             "def test_unresolved(n):\n    assert can_reserve(n, 3) == True\n",
-            "def test_computed():\n    assert can_reserve(2 + 3, 3) == True\n",
+            // Closed integer arithmetic (`2 + 3`) is read since #17965; a
+            // floor division still is not.
+            "def test_computed():\n    assert can_reserve(10 // 2, 3) == True\n",
         ] {
             let case = case(
                 source,
@@ -2577,8 +2581,10 @@ mod direct {
                 line_facts: Default::default(),
                 feeds_return: false,
                 literal_pair: None,
+                module_globals: &[],
                 result_selectors: None,
                 unreturned_field_store: false,
+                self_returned_fields: &[],
                 boundary_fact: Some(&fact),
                 exact_discriminator_fact: None,
             },
@@ -2634,8 +2640,10 @@ mod direct {
                     line_facts: Default::default(),
                     feeds_return: false,
                     literal_pair: None,
+                    module_globals: &[],
                     result_selectors: None,
                     unreturned_field_store: false,
+                    self_returned_fields: &[],
                     focus: &focus,
                     boundary_fact: None,
                     exact_discriminator_fact: None,
@@ -2691,8 +2699,10 @@ mod direct {
                 line_facts: Default::default(),
                 feeds_return: false,
                 literal_pair: None,
+                module_globals: &[],
                 result_selectors: None,
                 unreturned_field_store: false,
+                self_returned_fields: &[],
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,

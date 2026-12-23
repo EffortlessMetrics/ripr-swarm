@@ -142,9 +142,15 @@ impl Drop for AuthorityFixtureRoot {
     }
 }
 
-struct FixtureIndex {
+pub(crate) struct FixtureIndex {
     index: RustIndex,
     _fixture_root: AuthorityFixtureRoot,
+}
+
+pub(crate) fn workspace_index_from_files(
+    files: &[(PathBuf, &str)],
+) -> Result<FixtureIndex, String> {
+    index_from_files(files)
 }
 
 impl std::ops::Deref for FixtureIndex {
@@ -1515,6 +1521,55 @@ fn far_above_threshold_discounts() {
                 .collect::<Vec<_>>()
         ));
     }
+    Ok(())
+}
+
+/// #19135: `evidence_for_seam` must index every spelled function name in repair-target files.
+#[test]
+fn evidence_for_seam_populates_repair_target_spelled_function_names() -> Result<(), String> {
+    let prod = PathBuf::from("src/pricing.rs");
+    let prod_src = r#"
+pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
+    if amount >= threshold { amount - 10 } else { amount }
+}
+"#;
+    let tests = PathBuf::from("tests/pricing.rs");
+    let tests_src = r#"
+fn discounted_total_boundary_test() {}
+
+#[test]
+fn below_threshold_has_no_discount() {
+    assert_eq!(discounted_total(50, 100), 50);
+}
+
+#[test]
+fn far_above_threshold_discounts() {
+    assert_eq!(discounted_total(10_000, 100), 9_990);
+}
+"#;
+    let index = index_from_files(&[(prod.clone(), prod_src), (tests.clone(), tests_src)])?;
+    let seam = inventory_seams_from_index(std::slice::from_ref(&prod), &index)
+        .into_iter()
+        .find(|candidate| candidate.kind() == SeamKind::PredicateBoundary)
+        .ok_or_else(|| "expected predicate boundary seam".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    let spelled = evidence
+        .repair_target_spelled_function_names
+        .get(&tests)
+        .ok_or_else(|| {
+            "producer must index repair-target spellings for the related-test file".to_string()
+        })?;
+    assert!(
+        spelled.contains("discounted_total_boundary_test"),
+        "unrelated helper must appear in producer-carried names"
+    );
+    assert!(
+        evidence
+            .repair_target_spelled_function_names
+            .get(&prod)
+            .is_some_and(|names| names.contains("discounted_total")),
+        "seam.file must be indexed even when related tests live elsewhere"
+    );
     Ok(())
 }
 
@@ -14969,6 +15024,45 @@ fn skipped_error_pin_reads_the_same_in_the_stage_and_the_related_test_record() -
         "a pin that names the seam's own Err is not a different-arm pin"
     );
     assert_eq!(err_seam.discriminate.state, StageState::Yes);
+    Ok(())
+}
+
+#[test]
+fn related_test_to_follow_withholds_a_lone_different_arm_pin() -> Result<(), String> {
+    let prod = "#[derive(Debug, PartialEq)]\npub enum Fault {\n    Even,\n}\n\
+         pub fn parse_pinned(n: u8) -> Result<u8, Fault> {\n    if n % 2 == 0 { Err(Fault::Even) } else { Ok(n) }\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+         #[test] fn pinned_even() { assert_eq!(parse_pinned(2).unwrap_err(), Fault::Even); }\n}\n";
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), prod)];
+    let index = index_from_files(&files)?;
+    let seam = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index)
+        .into_iter()
+        .find(|seam| seam.expression() == "Ok(n)")
+        .ok_or_else(|| "Ok(n) seam present".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    assert!(super::related_test_to_follow(&evidence).is_none());
+    Ok(())
+}
+
+#[test]
+fn related_test_to_follow_prefers_a_value_observing_test_over_a_different_arm_pin()
+-> Result<(), String> {
+    let prod = "#[derive(Debug, PartialEq)]\npub enum Fault {\n    Even,\n}\n\
+         pub fn parse_pinned(n: u8) -> Result<u8, Fault> {\n    if n % 2 == 0 { Err(Fault::Even) } else { Ok(n) }\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+         #[test] fn pinned_even() { assert_eq!(parse_pinned(2).unwrap_err(), Fault::Even); }\n    \
+         #[test] fn odd_ok() { assert_eq!(parse_pinned(3).unwrap(), 3); }\n}\n";
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), prod)];
+    let index = index_from_files(&files)?;
+    let seam = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index)
+        .into_iter()
+        .find(|seam| seam.expression() == "Ok(n)")
+        .ok_or_else(|| "Ok(n) seam present".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    let follow = super::related_test_to_follow(&evidence)
+        .ok_or_else(|| "a value-observing related test should be followable".to_string())?;
+    assert_eq!(follow.test_name, "odd_ok");
+    assert!(super::related_test_is_example_to_follow(follow));
     Ok(())
 }
 

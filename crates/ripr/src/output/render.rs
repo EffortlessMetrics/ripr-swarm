@@ -362,7 +362,13 @@ pub(crate) fn render_check_with_config_and_progress(
             || analysis::inventory_classified_seams_at_with_config(&output.root, config),
             |(classified, _)| {
                 let (causal_projection, causal_projection_warning) =
-                    CausalDeltaArtifact::load_optional(&output.root);
+                    CausalDeltaArtifact::load_optional(
+                        &output.root,
+                        crate::app::causal_projection::CausalDeltaSubject::checkout_head(
+                            &output.root,
+                        )
+                        .as_ref(),
+                    );
                 if let Some(warning) = causal_projection_warning {
                     eprintln!(
                         "{}",
@@ -957,7 +963,7 @@ fn ripr_plus_summary_from_disk(
             None,
         ));
     }
-    let text = std::fs::read_to_string(&report_path).map_err(|err| {
+    let text = crate::bounded_input::read_repository_artifact(&report_path).map_err(|err| {
         format!(
             "failed to read {}: {err}; check that the path exists and is readable, then rerun",
             report_path.display()

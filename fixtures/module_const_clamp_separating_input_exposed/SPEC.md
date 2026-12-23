@@ -23,11 +23,13 @@ versions, so the finding keeps its `exposed` reading.
 - Withhold credit from a test whose asserted input reaches the clamp.
 - Use mutation-runtime outcome vocabulary.
 
-## Known under-credit (#19662)
+## Owner pin (#19662)
 
-On main `d762dce5` this control reads `weakly_exposed` (assertion `weak`)
-with or without the module-constant reading: the #18209 collapsing-step rule
-leaves the owner pin unconfirmed because the both-versions fold does not read
-`BASE_MS`. The golden records that current reading; #19662 tracks restoring
-`exposed`. The module-constant reading itself still claims nothing here
-(infection stays `yes`).
+The #17872 collapsing-step rule leaves an owner pin unconfirmed when a
+`.min(..)` encloses the change and the both-versions fold cannot evaluate the
+owner. The owner pin now builds that comparison with `BASE_MS` read as its
+literal, under the same refusals as the invisible-change reading, and
+evaluates `delay_ms(6)` on both versions (6400 and 5000), so the pin is
+confirmed. That comparison credits only a call it evaluates as separating:
+see `module_const_clamp_other_caller_equal_input` and
+`module_const_clamp_variable_argument_unpinned`.

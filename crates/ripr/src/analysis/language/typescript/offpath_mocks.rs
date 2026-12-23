@@ -88,7 +88,11 @@ pub(crate) fn retain_owner_path_mocks(
                 .filter(|file| {
                     candidates.iter().any(|candidate| {
                         candidate.test.file.as_path() == **file
-                            && candidate.test.mocks_in_file.iter().any(|m| m == *mock)
+                            && candidate
+                                .test
+                                .mocks_in_file
+                                .iter()
+                                .any(|m| m.specifier() == *mock)
                     })
                 })
                 .any(|file| !mock_is_off_owner_path(owner, &owner_module, mock, file, &graph))

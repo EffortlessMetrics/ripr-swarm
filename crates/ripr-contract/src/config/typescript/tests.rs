@@ -214,6 +214,50 @@ fn tool_config_scripts_are_non_product_but_near_misses_are_source() {
     )));
 }
 
+/// #17404: react-hook-form's `scripts/rollup/createRollupConfig.js` is a
+/// build helper. Only the repository-root `scripts/` directory is refused;
+/// a nested one can hold shipped code.
+#[test]
+fn root_scripts_directory_is_non_product_but_nested_and_near_misses_are_source() {
+    for path in [
+        "scripts/rollup/createRollupConfig.js",
+        "scripts/rollup/rollup.esm.config.js",
+        "scripts/apiExtractor.js",
+        "./scripts/release.ts",
+    ] {
+        assert!(
+            is_typescript_root_scripts_path(Path::new(path)),
+            "{path} is a root build script"
+        );
+        assert!(
+            is_typescript_non_product_path(Path::new(path)),
+            "{path} is refused as a finding subject"
+        );
+    }
+    for path in [
+        "scripts.ts",
+        "scripts",
+        "my-scripts/build.ts",
+        "src/scripts/run.ts",
+        "packages/app/scripts/build.ts",
+        "src/scripts.ts",
+    ] {
+        assert!(
+            !is_typescript_root_scripts_path(Path::new(path)),
+            "{path} stays ordinary source"
+        );
+        assert!(
+            !is_typescript_non_product_path(Path::new(path)),
+            "{path} stays a finding subject"
+        );
+    }
+    // The walk keeps indexing `scripts/`; only diff and repo selection skip it.
+    assert!(!is_typescript_dir_pruned_from_discovery("scripts"));
+    assert!(!is_detectable_excluded_typescript_path(Path::new(
+        "scripts/rollup/createRollupConfig.js"
+    )));
+}
+
 #[test]
 fn docs_site_directories_are_diff_excluded_but_near_misses_are_source() {
     for path in [
