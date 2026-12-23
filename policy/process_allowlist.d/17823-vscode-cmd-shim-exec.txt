@@ -1,0 +1,1 @@
+editors/vscode/src/client.ts|cp.exec(|1|lsp/editor|#17823: runs the resolved ripr .cmd/.bat server shim through cmd.exe for repair and attempt-status actions (Node refuses a shell-less batch spawn); arguments are quoted by windowsShellArguments and any argument cmd.exe would rewrite is refused before the call.

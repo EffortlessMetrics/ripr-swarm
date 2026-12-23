@@ -20,7 +20,8 @@ import {
   probeStandardLspCompatibility,
   probeWrapperReportedExitCode,
   spawnProbeProcess,
-  terminateProbeProcessTree
+  terminateProbeProcessTree,
+  windowsShellArguments
 } from './lspCompatibility';
 
 // The Windows probe timed out at 10s on a cold runner and failed activation in
@@ -289,12 +290,25 @@ export async function resolveServer(
     if (relativeFailure) {
       return relativeFailure;
     }
+    // A bare configured command (`ripr`, `ripr.cmd`) on Windows resolves
+    // through PATH like the PATH fallback, so the probe, the launch and the
+    // repair/status actions all run one absolute file, and the actions can see
+    // that it is a .cmd/.bat shim (#17823).
+    const configuredCommand = configuredWindowsBareCommand(configuredPath, runtime);
+    if (configuredCommand === undefined) {
+      return {
+        message: `configured ripr.server.path ${configuredPath} was not found on PATH.`,
+        detail: `No ${configuredPath} (.com, .exe, .bat or .cmd) is in an absolute PATH directory.`,
+        kind: 'missing_binary',
+        remedy: CONFIGURED_PATH_REMEDY
+      };
+    }
     // On Windows, explicit paths may point to .cmd/.bat shims (e.g. npm global
     // or Scoop wrappers), which require cmd.exe shell resolution (#14647).
     // Direct .exe paths do not need a shell and retain native spawn errors.
-    const probeWithShell = process.platform === 'win32' && !/\.exe$/i.test(configuredPath);
+    const probeWithShell = process.platform === 'win32' && !/\.(exe|com)$/i.test(configuredCommand);
     const configuredResult = await runtime.probeCandidate(
-      configuredPath,
+      configuredCommand,
       'configured',
       `configured ripr.server.path ${configuredPath}`,
       probeWithShell,
@@ -462,6 +476,17 @@ function withStaleVersionWarning(
   return { ...resolved, versionWarning };
 }
 
+export function configuredWindowsBareCommand(
+  configuredPath: string,
+  runtime: ServerResolverRuntime,
+  platform: NodeJS.Platform = process.platform
+): string | undefined {
+  if (platform !== 'win32' || /[\\/:]/.test(configuredPath) || !runtime.resolvePathCommand) {
+    return configuredPath;
+  }
+  return runtime.resolvePathCommand(configuredPath);
+}
+
 async function probePathServer(
   runtime: ServerResolverRuntime,
   serverArgs?: readonly string[]
@@ -497,6 +522,44 @@ export function serverLaunchCommand(command: string, needsShell?: boolean): stri
     && !/^".*"$/.test(command)
     && (/\s/.test(command) || hasUnsafeShellMetacharacter(command, true) || /[<>]/.test(command));
   return needsQuoting ? `"${command}"` : command;
+}
+
+/**
+ * A Windows `.bat`/`.cmd` server shim (Scoop, Chocolatey, npm) cannot run
+ * without cmd.exe: Node refuses to spawn one shell-less. cmd.exe expands
+ * `%VAR%` and, with delayed expansion, `!VAR!` even inside double quotes, and
+ * the shim re-parses its arguments when it forwards them, so an argument
+ * holding `%`, `!`, `"`, `^` or a line break cannot pass through intact. Such
+ * a call is refused with the setting that avoids the shim instead of letting
+ * cmd.exe rewrite it.
+ */
+export function windowsBatchShimCommandLine(
+  command: string,
+  args: readonly string[]
+): { readonly commandLine: string } | { readonly refusal: string } {
+  // The shim path is read by cmd.exe too, so it gets the same check.
+  const rewritten = (value: string) => /[%!"^\r\n\0]/.test(value);
+  if (rewritten(command)) {
+    return {
+      refusal:
+        `ripr at ${JSON.stringify(command)} is a batch-file shim whose path cmd.exe would rewrite. ` +
+        'Set ripr.server.path to the ripr.exe the shim starts.'
+    };
+  }
+  const unsafe = args.find(rewritten);
+  if (unsafe !== undefined) {
+    return {
+      refusal:
+        `ripr at ${command} is a batch-file shim, and cmd.exe would rewrite the argument ${JSON.stringify(unsafe)}. ` +
+        'Set ripr.server.path to the ripr.exe the shim starts.'
+    };
+  }
+  return { commandLine: [serverLaunchCommand(command, true), ...windowsShellArguments(args)].join(' ') };
+}
+
+/** True for a server command that only runs through cmd.exe on Windows. */
+export function isWindowsBatchShim(command: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && /\.(bat|cmd)$/i.test(command);
 }
 
 /**

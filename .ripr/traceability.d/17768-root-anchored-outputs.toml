@@ -1,0 +1,23 @@
+[[extend]]
+id = "RIPR-SPEC-0015"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::evidence_health_anchors_reports_to_the_resolved_root",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0079"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::receipt_write_and_check_share_the_resolved_root",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0179"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::feedback_record_anchors_receipts_to_the_resolved_root",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0029"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_readiness_anchors_reports_to_the_resolved_root",
+]

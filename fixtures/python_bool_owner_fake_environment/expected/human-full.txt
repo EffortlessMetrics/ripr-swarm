@@ -43,43 +43,12 @@ Evidence
   - infection yes: Changed Python expression can alter preview-classified predicate behavior: `return age >= threshold`
   - propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink
   - observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)
-  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `age == threshold`
+  - discriminator weak: `assert is_adult(18)` calls the owner on the changed boundary, but static evidence cannot read it as an exact check; no repair is suggested
   - local flow reaches unknown sink: return age >= threshold (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
   - related test tests/test_rules.py:13 test_adult uses smoke only oracle: assert is_adult(18); misses: assertion too weak to tell the old behavior from the new
 
 Weakness
-  - Related Python test reaches `is_adult` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the changed boundary
-  - missing discriminator age == threshold: changed Python equality-boundary at line 2 lacks a concrete repair discriminator
-
-Next step
-  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `age == threshold`
-
-Python repair card (preview/advisory)
-  card version: python_repair_card.v1
-  canonical gap: gap:python:rules.py:is_adult:predicate_boundary:predicate:age>=threshold
-  authority: preview_advisory_only (python/preview)
-  repair action: strengthen_existing_test
-  changed owner: is_adult
-  changed behavior: predicate_boundary changed at rules.py:2: `return age >= threshold`
-  current test evidence: tests/test_rules.py:13 test_adult currently has oracle_strength=smoke, oracle_kind=smoke_only: assert is_adult(18)
-  missing discriminator: age == threshold
-  recommended test shape: Strengthen the existing pytest boundary assertion for `age == threshold`. Keep the equality case as the minimum repair; optional pytest parameterization can add `threshold - 1`, `threshold`, and `threshold + 1` rows when expected values are clear.
-  suggested assertion: Assert the owner result or effect at `age == threshold` first. Optional pytest shape: @pytest.mark.parametrize("age, expected", [(threshold - 1, ...), (threshold, ...), (threshold + 1, ...)]); fill expected values from domain behavior only.
-  suggested file: tests/test_rules.py
-  suggested test: test_adult
-  pytest node: tests/test_rules.py::test_adult
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_bool_owner_fake_environment/input && python -m pytest tests/test_rules.py::test_adult) (high)
-  receipt: unavailable_until_python_gap_ledger
-  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
-  stop conditions:
-    - Stop if imports, fixtures, or test setup cannot call the changed owner.
-    - Stop if the expected value for the missing discriminator is ambiguous.
-    - Stop if adding the test appears to require a production-code edit.
-    - Stop before adding parametrized below/above rows if their expected values are not clear; keep only the equality-boundary assertion.
-  limits:
-    - Syntax-first Python preview evidence only.
-    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
-    - Verify success alone is not a gap-closure receipt.
+  - `test_adult` already calls `is_adult` on the changed boundary in `assert is_adult(18)`, but static evidence does not read that assertion as an exact check. Run that test against the change before adding another one
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bool_owner_fake_environment/input --diff <cwd>/fixtures/python_bool_owner_fake_environment/diff.patch --mode fast probe:rules.py:python_preview:53196aa2
