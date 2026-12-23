@@ -2593,10 +2593,13 @@ impl ClassifiedProbeEvidence {
                     .and_then(|owner| adaptor_tail_return_pairing_probe(context.probe, owner))
             })
             .flatten();
+        // #19139: a moved threshold pairs at its separating input, not at
+        // the new threshold; the two pairing views above are `return_value`
+        // probes, which have no moved-threshold stand-in.
         let pairing_probe = returned_comparison_pairing
             .as_ref()
             .or(adaptor_return_pairing.as_ref())
-            .unwrap_or(context.probe);
+            .unwrap_or(context.boundary_probe());
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
