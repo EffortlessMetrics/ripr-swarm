@@ -1,0 +1,93 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/javascript_node_assert_message_duplicate_throw/input
+config: <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 1 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: javascript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING index.js:8
+  id: probe:index.js:typescript_preview:53cdf43e
+
+Changed
+  after:      throw new TypeError('invalid media-type')
+
+Change type
+  error handling changed
+  family: error_path
+  delta:  control (changes which code path runs)
+  owner:  javascript:index.js::parse
+
+Language
+  language: javascript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_target_shape
+  repair packet ready: false
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: index.js:8 (typescript_preview_probe) source=probe:index.js:typescript_preview:53cdf43e owner=parse
+
+Static exposure
+  reachable_unrevealed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `parse`
+  - infection no: No related test call gets past the early exit to the changed line, which needs `!(header.length === 0) && !header.includes('/')`: observed `parse` calls: `('')`
+  - propagation unknown: JavaScript preview adapter does not yet model propagation
+  - observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)
+  - discriminator unknown: JavaScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)
+  - local flow reaches error variant: throw new TypeError('invalid media-type') (line 8)
+  - related test test/index.test.js:6 parse rejects an empty header uses strong exact error variant oracle: assert.throws(..., { message: 'invalid media type' })
+
+Weakness
+  - The change to `parse` runs only when `!(header.length === 0) && !header.includes('/')` holds, and every related test call takes an early `return` or `throw` before it: observed `parse` calls: `('')`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit
+
+JavaScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (javascript/preview)
+  owner: parse
+  owner kind: function
+  changed behavior: error_path changed at index.js:8: `throw new TypeError('invalid media-type')`
+  related test: test/index.test.js:6 parse rejects an empty header
+  oracle: exact_error_variant (strong)
+  suggested assertion shape: No related test call gets past the early exit to the changed line, which needs `!(header.length === 0) && !header.includes('/')`: observed `parse` calls: `('')`. Add a test input that exercises the changed behavior.
+  verify: node --test test/index.test.js
+  repair packet ready: false
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+JavaScript repair packet (advisory)
+  status: not actionable
+  limitation: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+
+Next step
+  JavaScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/diff.patch --mode fast probe:index.js:typescript_preview:53cdf43e
+  ripr context --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/diff.patch --mode fast --at probe:index.js:typescript_preview:53cdf43e
+
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
