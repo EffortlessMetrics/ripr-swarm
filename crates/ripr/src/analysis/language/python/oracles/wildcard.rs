@@ -87,14 +87,14 @@ fn has_permissive_eq(body: &[Stmt]) -> bool {
     if eqs.next().is_some() || function.body.len() != 1 {
         return false;
     }
-    let positional: Vec<&str> = function
+    let Some(other) = function
         .args
         .posonlyargs
         .iter()
         .chain(function.args.args.iter())
+        .nth(1)
         .map(|arg| arg.def.arg.as_str())
-        .collect();
-    let Some(other) = positional.get(1) else {
+    else {
         return false;
     };
     let Stmt::Return(ret) = &function.body[0] else {
@@ -108,7 +108,7 @@ fn has_permissive_eq(body: &[Stmt]) -> bool {
         Expr::Call(call) => {
             matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "isinstance")
                 && call.args.len() >= 2
-                && matches!(call.args.first(), Some(Expr::Name(name)) if name.id.as_str() == *other)
+                && matches!(call.args.first(), Some(Expr::Name(name)) if name.id.as_str() == other)
         }
         _ => false,
     }
