@@ -3395,6 +3395,33 @@
       ]
     },
     {
+      "id": "12954-python-imported-inf-loop-selector",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_loop_selector_imported_inf_no_exposed_credit",
+      "vector": "from_math_import_inf_seed_takes_the_first_element_under_either_operator_so_a_distinct_integer_pin_cannot_discriminate_the_equality_boundary",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "infection_unknown"
+        },
+        {
+          "type": "maximum_class",
+          "class": "infection_unknown"
+        }
+      ]
+    },
+    {
       "id": "rust_literal_row_short_circuit_operand_return_value",
       "language": "rust",
       "tier": "pure",
