@@ -2028,10 +2028,18 @@ or through a barrel; `export { Other as Cart }` does not. A shadowed local, a
 replaced method or a property such as `other.Basket` does not establish the
 imported receiver. A spread operand (`...Basket.items()`) is a use of
 `Basket`, so a declaration in the test body shadows it as in any other call. An
-object or array pattern in the test body that binds the local shadows it too,
-wherever the value comes from. A pattern that only mentions the name, as a
-property key (`{ Basket: copy }`) or a default value (`{ other = Basket }`),
-does not.
+object or array pattern in the test body that binds the local shadows it too.
+A pattern that only mentions the name, as a property key (`{ Basket: copy }`)
+or a default value (`{ other = Basket }`), does not.
+
+The same pattern rule covers every way a test names the class or its instance
+(#20127): `new Basket()`, `new shop.Basket()`, a getter read, a subclass that
+inherits the method, a constructor call, and a factory function whose result
+holds the instance. A pattern whose whole initializer loads the owner's module
+again (`const { Cart } = await import("../src/cart")` or `require(...)`) binds
+the class itself and shadows nothing; a load of any other module does. A
+constructor call on a class name the test never imports is credited by name
+alone, so there a module load keeps that credit whichever module it names.
 
 Amended 2026-11-11 (#14241): a class declared first and exported as the default
 by a later statement (`class Cart {}` then `export default Cart;` or

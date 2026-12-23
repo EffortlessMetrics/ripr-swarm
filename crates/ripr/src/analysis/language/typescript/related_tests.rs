@@ -4523,6 +4523,14 @@ pub(crate) fn receiver_owner_call_relation(
         if let Some(class_name) = owner.class_name.as_deref()
             && !class_name_bound_to_other_import(test, owner, class_name, alias_map, workspace_root)
             && !class_name_shadowed_in_test(test, class_name)
+            && !local_destructured_from_elsewhere(
+                test,
+                class_name,
+                &[class_name, "default"],
+                // An unbound class name is credited by name alone, so a
+                // module load keeps that reading whichever module it names.
+                |_| true,
+            )
         {
             constructor_names.push(class_name.to_string());
         }
@@ -4556,6 +4564,14 @@ pub(crate) fn receiver_owner_call_relation(
                     )
                     && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                     && !body_declares_class_named(&test.body_text, &import.local)
+                    && !local_destructured_from_elsewhere(
+                        test,
+                        &import.local,
+                        &["default"],
+                        |source| {
+                            source_is_owner_module(test, source, owner, alias_map, workspace_root)
+                        },
+                    )
                 {
                     constructor_names.push(import.local.clone());
                 }
@@ -5317,6 +5333,9 @@ fn factory_built_receivers(
             .iter()
             .any(|binding| binding.name == root)
             && !local_identifier_declared_in_test_body(&test.body_text, root)
+            && !local_destructured_from_elsewhere(test, root, &[root], |source| {
+                source_is_owner_module(test, source, owner, alias_map, workspace_root)
+            })
     });
     if callees.is_empty() {
         return Vec::new();
@@ -5717,7 +5736,9 @@ pub(crate) fn class_names_for_class_method_owner(
         if !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && !body_declares_class_named(&test.body_text, &import.local)
             && !enclosing_scope_shadows(test, &import.local)
-            && !local_destructured_in_test_body(&test.body_text, &import.local)
+            && !local_destructured_from_elsewhere(test, &import.local, &[exported], |source| {
+                source_is_owner_module(test, source, owner, alias_map, workspace_root)
+            })
         {
             push_unique_string(&mut names, import.local.clone());
         }
@@ -5920,7 +5941,14 @@ fn own_constructor_names_for_method_owner(
     //
     // A body-local `class` declaration is checked here as well as on the bare
     // class name, because the test's own import of the owner would otherwise
-    // put the shadowed name straight back.
+    // put the shadowed name straight back. A body-local destructure
+    // (`const { Cart } = helpers`) is a rebind too, unless it loads the class
+    // from the owner's own module (#20127).
+    let exported = if owner.class_default_export {
+        "default"
+    } else {
+        class_name
+    };
     names.retain(|name| {
         let local = name.split('.').next().unwrap_or(name);
         let imported_class = imported_class_locals.contains(name);
@@ -5932,6 +5960,9 @@ fn own_constructor_names_for_method_owner(
             // The lexical scan reads `const|let|var|function` declarators; a
             // `class Cart {}` in the test body binds the name as well.
             && !body_declares_class_named(&test.body_text, local)
+            && !local_destructured_from_elsewhere(test, local, &[exported], |source| {
+                source_is_owner_module(test, source, owner, alias_map, workspace_root)
+            })
     });
     names
 }
@@ -7205,6 +7236,117 @@ fn pattern_binds_name(pattern: &str, name: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether a body-local destructuring declaration binds `local` to a value
+/// that is not a load of a module `from_module` accepts (#20127).
+///
+/// `const { Cart } = helpers` shadows the import of the same name. `const {
+/// Cart } = await import('../src/cart')` (or `require(...)`) does not: it
+/// binds the export again. Only the first declarator of a statement, written
+/// as an object pattern that picks one of the `exported` names at its top
+/// level and is initialized by nothing but the literal load, is read as such
+/// a load. Every other pattern that binds `local` counts as a shadow. A mere
+/// key (`const { Cart: other } = helpers`) binds another name.
+fn local_destructured_from_elsewhere(
+    test: &TypeScriptTest,
+    local: &str,
+    exported: &[&str],
+    from_module: impl Fn(&str) -> bool,
+) -> bool {
+    let body = &test.body_text;
+    let masked = ts_mask_literals_and_comments(body);
+    let mut binding_patterns = 0usize;
+    let mut module_loads = 0usize;
+    for keyword in ["const", "let", "var"] {
+        for at in identifier_offsets(&masked, keyword) {
+            let after_keyword = at + keyword.len();
+            binding_patterns += declarator_patterns(&masked[after_keyword..])
+                .filter(|pattern| pattern_binds_name(pattern, local))
+                .count();
+            let declaration = masked[after_keyword..].trim_start();
+            if !declaration.starts_with('{') {
+                continue;
+            }
+            let pattern = balanced_pattern(declaration);
+            if !pattern_picks_export(pattern, local, exported) {
+                continue;
+            }
+            let end = masked.len() - declaration.len() + pattern.len();
+            // Masking keeps one character per character, not per byte.
+            let initializer = body
+                .char_indices()
+                .nth(masked[..end].chars().count())
+                .map_or("", |(offset, _)| &body[offset..]);
+            module_loads +=
+                usize::from(literal_module_load_source(initializer).is_some_and(&from_module));
+        }
+    }
+    binding_patterns > 0
+        && (module_loads != binding_patterns
+            || test.written_locals_in_file.iter().any(|name| name == local))
+}
+
+/// Whether an object pattern binds `local` once, at its top level, straight
+/// from a property named in `exported`: `{ Cart }` or `{ default: Cart }`.
+fn pattern_picks_export(pattern: &str, local: &str, exported: &[&str]) -> bool {
+    let Some(inner) = pattern
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+    else {
+        return false;
+    };
+    let mut parts = inner
+        .split(',')
+        .filter(|part| pattern_binds_name(part, local));
+    let Some(part) = parts.next() else {
+        return false;
+    };
+    let (key, value) = part.split_once(':').unwrap_or((part, part));
+    parts.next().is_none() && value.trim() == local && exported.contains(&key.trim())
+}
+
+/// The specifier of `= await import("<path>")` or `= require("<path>")`,
+/// read from the text after a destructuring pattern, when the load is the
+/// whole initializer.
+fn literal_module_load_source(after_pattern: &str) -> Option<&str> {
+    let init = after_pattern.trim_start().strip_prefix('=')?.trim_start();
+    let arguments = match init.strip_prefix("await") {
+        Some(rest) if rest.starts_with(char::is_whitespace) => {
+            rest.trim_start().strip_prefix("import(")?
+        }
+        _ => init.strip_prefix("require(")?,
+    }
+    .trim_start();
+    let quote = arguments
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '\''))?;
+    let (source, rest) = arguments[1..].split_once(quote)?;
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix(',').map_or(rest, str::trim_start);
+    let tail = rest.strip_prefix(')')?;
+    let line_end = tail.trim_start_matches([' ', '\t', '\r']);
+    let ends_statement = line_end.is_empty()
+        || line_end.starts_with(';')
+        || line_end.starts_with("//")
+        || (line_end.starts_with('\n')
+            && !line_end
+                .trim_start()
+                .starts_with(['.', '[', '(', '?', '|', '&', ',']));
+    ends_statement.then_some(source)
+}
+
+/// Whether `source`, loaded from the test's file, is the owner's own module.
+fn source_is_owner_module(
+    test: &TypeScriptTest,
+    source: &str,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    import_source_resolution(&test.file, source, owner, alias_map, workspace_root)
+        == ImportSourceResolution::OwnerModule
 }
 
 /// The destructuring patterns of one declaration statement, read from the
