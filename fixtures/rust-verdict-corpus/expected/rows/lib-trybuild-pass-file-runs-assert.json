@@ -14,7 +14,9 @@
   "observed_classifications": [
     "static_unknown"
   ],
-  "stop_reasons": [],
+  "stop_reasons": [
+    "gap_evidence_unresolved"
+  ],
   "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 1,
