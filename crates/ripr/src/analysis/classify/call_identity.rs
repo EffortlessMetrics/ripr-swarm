@@ -83,6 +83,11 @@ pub(in crate::analysis) enum CallTarget {
 }
 
 // A line can contain several differently named caller functions.
+/// Macro-rebound answers by module-edge reading and requested name set.
+type MacroReboundMemo = crate::analysis::sync_memo::SyncMemo<
+    BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
+>;
+
 type TestKey = (PathBuf, usize, String);
 
 /// One identity per owner and purpose per run, built on first ask. Keyed by
@@ -266,9 +271,7 @@ pub(crate) struct CallIdentityMemos {
     /// #10977: whole-index macro-rebound answers keyed by whether `#[macro_use]`
     /// modules resolve to their indexed files (#17911) and the requested name set, so the fixed-set production callers share one parser-backed
     /// scan per set instead of rescanning the corpus per probe.
-    macro_rebound: crate::analysis::sync_memo::SyncMemo<
-        BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
-    >,
+    macro_rebound: MacroReboundMemo,
     /// #16197: every indexed `<package>/src` directory, for the reach of a
     /// macro-expanded binding site.
     pub(super) src_dirs: std::sync::OnceLock<BTreeSet<std::path::PathBuf>>,
