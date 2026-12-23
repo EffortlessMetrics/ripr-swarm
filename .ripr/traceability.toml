@@ -5799,6 +5799,7 @@ tests = [
   "crates/ripr/tests/generated_review_workflow/main.rs::ci_packet_replays_child_stderr_inside_a_stop_commands_window",
   "crates/ripr/tests/generated_review_workflow/main.rs::generated_install_failure_explanation_is_consistent_on_every_host",
   "crates/ripr/tests/generated_review_workflow/main.rs::generated_workflow_replay_prints_only_runnable_next_steps",
+  "crates/ripr/tests/generated_review_workflow/base_fetch.rs::fetch_step_meets_the_base_from_a_one_commit_checkout",
   "crates/ripr/src/output/ci_summary/tests.rs::complete_artifacts_render_every_section_in_order",
   "crates/ripr/src/output/ci_summary/tests.rs::start_here_is_named_by_artifact_not_a_target_path",
   "crates/ripr/tests/generated_review_workflow/main.rs::generated_install_windows_zip_route_replays_securely",

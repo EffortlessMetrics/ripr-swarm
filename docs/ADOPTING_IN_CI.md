@@ -102,8 +102,9 @@ What to expect on the first pull request:
   | `security-events: write` | SARIF upload to code scanning | set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow, then delete the line |
 
 - **Time.** About a minute on a small repository. The workflow checks out
-  the full history (`fetch-depth: 0`) to compare with the base branch, so on a
-  large repository the checkout is most of that.
+  one commit, then its `Fetch the base branch` step fetches only the branch
+  it compares with and as much history as the two sides need to meet, so a
+  large repository does not pay for every branch's full history.
 - **Cache.** As for the Action: reused on later pushes to the same pull
   request.
 
@@ -239,8 +240,9 @@ not that the pull request is blocked. The summary gives the reason on the next
 lines:
 
 - `Reason:` names a base branch that is not in the checkout. The generated
-  workflow checks out with `fetch-depth: 0`; a shallow checkout (a lower
-  `fetch-depth`, or another checkout action) cannot compare against the base.
+  workflow's `Fetch the base branch` step fetches it; a workflow without that
+  step, or one whose step printed a `RIPR base branch` warning, cannot compare
+  against the base. Setting `fetch-depth: 0` on the checkout also repairs it.
 - `No pull request in this run` appears on a manual run (`workflow_dispatch`).
   Repository-wide reports do not need a pull request; the changed-behavior
   findings do.

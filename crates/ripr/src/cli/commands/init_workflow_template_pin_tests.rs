@@ -31,12 +31,14 @@ use sha2::{Digest, Sha256};
 /// #17342 pointed the header's setup link at docs/ADOPTING_IN_CI.md
 /// instead of docs/CI.md (a link-only byte change) and re-measured it.
 /// #17655 made a failed comment write print a warning naming the
-/// `pull-requests: write` cause, and re-measured it.
+/// `pull-requests: write` cause, and re-measured it. #17925 replaced the
+/// `fetch-depth: 0` checkout with a one-commit checkout and the
+/// `Fetch the base branch` step, and re-measured it.
 /// The unrendered template is the stable identity:
 /// rendering additionally substitutes the install version, the pin
 /// first line, and artifact paths, which the `generated_workflow_*` and
 /// `install_version_*` tests pin at the rendered level.
-const TEMPLATE_SHA256: &str = "cbf4a87fb823ef33137189c1fb8435668bb0f1ea298ed7b7d41f140ca9c58922";
+const TEMPLATE_SHA256: &str = "46e117fbd9d987a5edc8ee88fb5e3ce3728d0f88bb75ee50876a2ebf191acde1";
 
 #[test]
 fn template_matches_the_pinned_bytes() {
