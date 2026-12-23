@@ -115,6 +115,30 @@ fn zero_hits_negative_zero_literal_boundary() -> Result<(), String> {
 }
 
 #[test]
+fn large_bigint_off_boundary_stays_weakly_exposed() -> Result<(), String> {
+    let finding = analyze(
+        "bigint-off",
+        "  if (n < 9007199254740993n) {",
+        "  if (n <= 9007199254740993n) {",
+        "  expect(below(9007199254740992n)).toBe(true);",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn large_bigint_exact_boundary_reads_exposed() -> Result<(), String> {
+    let finding = analyze(
+        "bigint-on",
+        "  if (n < 9007199254740993n) {",
+        "  if (n <= 9007199254740993n) {",
+        "  expect(below(9007199254740993n)).toBe(true);",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn off_boundary_input_stays_non_exposed() -> Result<(), String> {
     let finding = analyze(
         "off-boundary",

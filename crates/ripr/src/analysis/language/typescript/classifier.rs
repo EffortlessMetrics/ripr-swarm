@@ -9347,27 +9347,36 @@ fn numeric_literal_is_bigint(token: &str) -> bool {
     digits.ends_with('n') && numeric_literal_value(token).is_some()
 }
 
+/// Sign and canonical decimal text for a numeric token (`-1`, `5n`, `-0`), or
+/// `None` when the token is not a plain signed decimal / bigint literal.
+/// `-0` and `0` normalize to the same sign so boundary credit treats them alike.
+fn signed_canonical_decimal(token: &str) -> Option<(bool, String)> {
+    let token = token.trim();
+    let (mut negative, rest) = if let Some(rest) = token.strip_prefix('-') {
+        (true, rest.trim())
+    } else if let Some(rest) = token.strip_prefix('+') {
+        (false, rest.trim())
+    } else {
+        (false, token)
+    };
+    let canonical = numeric_literal_value(rest)?;
+    if canonical == "0" {
+        negative = false;
+    }
+    Some((negative, canonical))
+}
+
 /// `true` when the canonical decimal values of two numeric literals match and,
 /// when `strict_numeric_kind` is set, their bigint versus number kind matches
 /// (`4` and `4n` must not match under strict equality).
 fn numeric_literals_match_kind(argument: &str, literal: &str, strict_numeric_kind: bool) -> bool {
-    if let (Some(expected), Some(actual)) = (
-        signed_numeric_expected_value(literal),
-        signed_numeric_expected_value(argument),
-    ) {
-        if expected != actual {
-            return false;
-        }
-        return !strict_numeric_kind
-            || numeric_literal_is_bigint(argument) == numeric_literal_is_bigint(literal);
-    }
-    let Some(expected) = numeric_literal_value(literal) else {
+    let Some((expected_negative, expected)) = signed_canonical_decimal(literal) else {
         return false;
     };
-    let Some(actual) = numeric_literal_value(argument) else {
+    let Some((actual_negative, actual)) = signed_canonical_decimal(argument) else {
         return false;
     };
-    if expected != actual {
+    if expected_negative != actual_negative || expected != actual {
         return false;
     }
     !strict_numeric_kind
