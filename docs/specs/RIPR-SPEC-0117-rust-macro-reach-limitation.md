@@ -335,6 +335,63 @@ seen; evidence text quotes the rewritten call
 (`assert_eq!(crate::pricing::owner(100), 90)`) where the source spells
 `dt(100)`.
 
+A call `Alias::owner(..)` through a renaming import of the owner's type (#19634)
+is read the same way, positively and only for a plain `pub` inherent
+associated function that takes no `self`, in an `impl` that names its type
+without a path: `use demo::C as D;` in the test or in the module (or
+file root) that directly holds it makes `D::check(10)` the call of the
+spelled path `demo::C::check(10)`, credited when that spelling is, so
+it keeps the credit when the test file also declares a same-named `fn check`
+(a free function, a method of an unrelated type, or its own `impl C`). The
+path's last segment must be the owner's impl type and the rest must settle on
+the owner's module from the owner's crate, through the package's own crate
+name (or `crate::` from a unit test of the same crate target). Every call of
+the owner's name in the test must be such an alias call, so an assertion
+cannot pin a bare, method or other-path call that an alias call would lend
+reach to. The alias reads nothing when it is bound twice, or by a local item,
+module, `let`, generic parameter or block-scoped item; when the import sits in
+a nested block, a nested function, a macro argument or another function, has
+any attribute, or is a glob, `self` rename, `::`-led or alias-of-alias path;
+when a glob import, `mod`, item or import of the path's first segment is in
+scope; when a same-named twin impl of the type sits in the same module; when
+the type is reached through a `type` alias or a re-export the spelled path
+does not settle; or when the test file defines a macro, invokes an
+item-position macro or `include!`, or remaps a module with `#[path]`. A
+macro's expansion may rebind the alias unseen, so the test is read only when
+every macro call in it, parsed from its syntax tree (spacing or a comment
+before `!` included), is a bare single-segment call of an allow-list of std
+macros that declare nothing into the caller's scope (`assert`, `assert_eq`,
+`assert_ne`, the `debug_assert` family, `dbg`, `print`/`println`,
+`eprint`/`eprintln`, `format`, `matches`, `panic`, `todo`, `unimplemented`,
+`unreachable`, `vec`, `write`, `writeln`), its tokens hold no `use` or item
+keyword and no nested call of another macro, the body defines no macro (a
+doc example may), every attribute inside the test body is a lint level (attributes on the test function itself, such as
+`#[test]`, are not read), and no allow-listed name may be rebound where the
+test calls it: a macro definition or an import of that name, a macro called in item
+position (it may expand to such a definition), an attributed
+`extern crate`, or a glob import from a crate other than `std`, `core`,
+`alloc`, the crate itself or the alias's crate, in the test file or a
+non-integration-test file of the owner's or the test's package, withholds the
+credit. A private or restricted owner (invisible at the call, where a trait's
+same-named function in scope wins), an `impl crate::model::C` (whose block's
+module is not its type's), and an owner whose `fn`, `impl`, enclosing inline
+module or file carries a `cfg` or `cfg_attr` (outer or inner, such as
+`impl C { #![cfg(..)] .. }`; a raw `#[r#cfg(..)]` anywhere in the owner's
+package withholds too), or whose `impl` is not a
+module-level item (in a function body or a `const _` block), also read
+nothing: a build may compile that impl out, and a trait's same-named function
+then runs. The whole module chain from the owner's file up to its package's
+`src/lib.rs` is read: every `mod x;` declaration and enclosing inline module
+on the way must be the only module of its name in its parent and carry no
+`cfg`/`cfg_attr`, no file on the way may carry an inner `cfg`/`cfg_attr`, and
+a chain that cannot be followed uniquely (two `mod api` alternatives under
+opposite `cfg`s, a `#[path]` remap, a custom `[lib]` root or a binary module)
+withholds the credit. A trait
+impl or trait default owner, a method called with method syntax, a
+method taking `self`, a test that holds a nested function (an assertion in
+one is not credited by a direct call, so settling the call would only lower
+the reading) and a turbofish call keep the earlier reading.
+
 A generator that is a table, itoa's `test! { name(value, expected) ... }`
 (#6925), is the one repetition shape: the whole matcher is
 `$( row ) sep? *` (or `+`), where a row is `$name:ident`, `literal`, `tt`

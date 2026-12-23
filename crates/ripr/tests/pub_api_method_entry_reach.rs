@@ -64,6 +64,9 @@ fn matches_caret(cmp: &Comparator, ver: &Version) -> bool {{
 struct TempRepo {
     root: PathBuf,
     changed_line: usize,
+    /// The directory that holds `root` when [`TempRepo::below_work_tree`]
+    /// nested it, removed with it.
+    outer: Option<PathBuf>,
 }
 
 impl TempRepo {
@@ -109,7 +112,11 @@ index 1111111..2222222 100644
             ),
         )
         .map_err(|error| format!("write diff failed: {error}"))?;
-        Ok(Self { root, changed_line })
+        Ok(Self {
+            root,
+            changed_line,
+            outer: None,
+        })
     }
 
     /// Add one more file below the crate root (#19134 controls).
@@ -120,6 +127,46 @@ index 1111111..2222222 100644
                 .map_err(|error| format!("create {relative} directory failed: {error}"))?;
         }
         std::fs::write(&path, text).map_err(|error| format!("write {relative} failed: {error}"))?;
+        Ok(self)
+    }
+
+    /// The same package moved to the member directory `m/` of a workspace
+    /// whose root manifest is at the analysis root (#19992). Every file this
+    /// repo holds moves; the diff names the member's path.
+    fn into_workspace_member(self) -> Result<Self, String> {
+        let member = self.root.join("m");
+        std::fs::create_dir_all(&member)
+            .map_err(|error| format!("create member directory failed: {error}"))?;
+        let entries = std::fs::read_dir(&self.root)
+            .map_err(|error| format!("read repo root failed: {error}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("read repo entry failed: {error}"))?;
+            let name = entry.file_name();
+            if name == "m" || name == "diff.patch" {
+                continue;
+            }
+            std::fs::rename(entry.path(), member.join(&name))
+                .map_err(|error| format!("move {name:?} into the member failed: {error}"))?;
+        }
+        let manifest = member.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .map_err(|error| format!("read member manifest failed: {error}"))?;
+        let own = text.replace("\n[workspace]\n", "");
+        if own == text {
+            return Err("premise: the member manifest had its own [workspace] table".to_string());
+        }
+        std::fs::write(&manifest, own)
+            .map_err(|error| format!("write member manifest failed: {error}"))?;
+        std::fs::write(
+            self.root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"m\"]\nresolver = \"2\"\n",
+        )
+        .map_err(|error| format!("write workspace manifest failed: {error}"))?;
+        let diff_path = self.root.join("diff.patch");
+        let diff = std::fs::read_to_string(&diff_path)
+            .map_err(|error| format!("read diff failed: {error}"))?;
+        std::fs::write(&diff_path, diff.replace("src/eval.rs", "m/src/eval.rs"))
+            .map_err(|error| format!("write diff failed: {error}"))?;
         Ok(self)
     }
 
@@ -152,11 +199,39 @@ index 1111111..2222222 100644
         }
         Ok(findings)
     }
+
+    /// The same package moved to `top/pkg`, where `top/` is a git work tree
+    /// (a `.git` entry) that also holds each `(path, text)` of `outer`; the
+    /// analysis root stays the package (#19993).
+    fn below_work_tree(mut self, outer: &[(&str, &str)]) -> Result<Self, String> {
+        let top = self.root.with_extension("top");
+        // Set first, so `Drop` also removes the work tree when setup fails.
+        self.outer = Some(top.clone());
+        let package = top.join("pkg");
+        std::fs::create_dir_all(top.join(".git"))
+            .map_err(|error| format!("create work tree failed: {error}"))?;
+        std::fs::rename(&self.root, &package)
+            .map_err(|error| format!("move package below the work tree failed: {error}"))?;
+        self.root = package;
+        for (relative, text) in outer {
+            let path = top.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("create {relative} directory failed: {error}"))?;
+            }
+            std::fs::write(&path, text)
+                .map_err(|error| format!("write {relative} failed: {error}"))?;
+        }
+        Ok(self)
+    }
 }
 
 impl Drop for TempRepo {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+        if let Some(outer) = &self.outer {
+            let _ = std::fs::remove_dir_all(outer);
+        }
     }
 }
 
@@ -1599,6 +1674,29 @@ fn twin_repo(tests: &str, twin: &str, build_script: &str) -> Result<TempRepo, St
         .with_file("build.rs", build_script)
 }
 
+/// #19993: Cargo reads `.cargo/config.toml` in every directory above the
+/// one it runs in. A narrowed analysis root below a config that sets the
+/// name reads the build that config compiles, up to the work-tree top.
+#[test]
+fn a_cargo_config_above_the_analysis_root_decides_the_twin_build() -> Result<(), String> {
+    let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
+    let flags = "[build]\nrustflags = [\"--cfg\", \"test_node\"]\n";
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?
+        .below_work_tree(&[(".cargo/config.toml", flags)])?;
+    assert_still_unrelated(&repo, "config at the work-tree top sets the name")?;
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.below_work_tree(&[(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"pkg\"]\n\n[profile.test]\nrustflags = [\"--cfg\", \"test_node\"]\n",
+    )])?;
+    assert_still_unrelated(&repo, "workspace manifest above the root passes flags")?;
+    // Inert configuration above the root keeps the view.
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?
+        .below_work_tree(&[(".cargo/config.toml", "[alias]\nx = \"run -p x --\"\n")])?;
+    assert_related(&repo, "alias-only config above the root")?;
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.below_work_tree(&[])?;
+    assert_related(&repo, "nothing above the root")
+}
+
 const MANIFEST_HEAD: &str =
     "[package]\nname = \"verreq\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
 
@@ -1768,4 +1866,24 @@ fn a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated() -> Result<(), Strin
         DECLARING_BUILD_SCRIPT,
     )?;
     assert_still_unrelated(&repo, "default build names the twin")
+}
+
+/// #19992: the same crates as a workspace member, analysed from the
+/// workspace root. The module-qualified hop (`eval::matches_req(..)`) binds
+/// only between items of the root package's library (RIPR-SPEC-0159), so the
+/// helper chain stops below `VersionReq::matches` and the method-entry route
+/// never applies, twin or not. The twin case reads the same as the plain one:
+/// the default-build view is not what declines here (its member reading is
+/// pinned in `default_build_view/tests.rs`). When the hop learns member
+/// libraries, both cases must turn related together.
+#[test]
+fn a_workspace_member_stays_outside_the_root_library_entry_route() -> Result<(), String> {
+    let plain = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?.into_workspace_member()?;
+    assert_still_unrelated(&plain, "member without a twin")?;
+    let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
+    let twin = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.into_workspace_member()?;
+    assert_still_unrelated(&twin, "member with a twin behind a declared custom cfg")?;
+    // Control: the same files as the root package keep the route.
+    let root = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?;
+    assert_related(&root, "root package with the same twin")
 }

@@ -679,6 +679,10 @@ struct ValueRefs {
     called: Vec<String>,
     aliases: Vec<(String, String)>,
     shadows: Vec<(TextRange, Vec<String>)>,
+    /// Module-scope literal tables only: lambdas whose body may call a helper
+    /// when a reader invokes the stored callable (#19922).
+    lambda_ranges: Vec<TextRange>,
+    deferred_called: Vec<(String, TextRange)>,
 }
 
 impl ValueRefs {
@@ -688,7 +692,15 @@ impl ValueRefs {
         match expr {
             Expr::Call(call) => {
                 if let Expr::Name(name) = &*call.func {
+                    let range = call.func.range();
                     self.called.push(name.id.to_string());
+                    if self
+                        .lambda_ranges
+                        .iter()
+                        .any(|scope| scope.contains_range(range))
+                    {
+                        self.deferred_called.push((name.id.to_string(), range));
+                    }
                 }
                 call.args.iter().for_each(|arg| self.escape(arg));
                 call.keywords
@@ -705,6 +717,7 @@ impl ValueRefs {
                 }
             }
             Expr::Lambda(lambda) => {
+                self.lambda_ranges.push(lambda.range());
                 let args = &lambda.args;
                 let mut names: Vec<String> = args
                     .posonlyargs
@@ -797,6 +810,38 @@ impl ValueRefs {
         }
         refs
     }
+
+    /// Value and deferred-callable names held by one module-scope table literal.
+    fn finish_table_refs(self) -> Vec<String> {
+        let ValueRefs {
+            escaped,
+            called,
+            aliases,
+            shadows,
+            lambda_ranges: _,
+            deferred_called,
+        } = self;
+        let mut refs = ValueRefs {
+            escaped,
+            called,
+            aliases,
+            shadows: shadows.clone(),
+            lambda_ranges: Vec::new(),
+            deferred_called: Vec::new(),
+        }
+        .finish();
+        for (name, range) in deferred_called {
+            let shadowed = shadows.iter().any(|(scope, bound)| {
+                scope.contains_range(range) && bound.iter().any(|local| local == &name)
+            });
+            if !shadowed && !refs.contains(&name) {
+                refs.push(name);
+            }
+        }
+        refs.sort();
+        refs.dedup();
+        refs
+    }
 }
 
 /// Every statement of the scope that holds `statements`, nested blocks of
@@ -886,9 +931,7 @@ pub(super) fn module_value_tables(body: &[Stmt]) -> Vec<(String, Vec<String>)> {
         let mut state = ValueRefs::default();
         state.escape(value);
         walk_expr(value, &mut |expr| state.visit(expr));
-        let mut refs = state.finish();
-        refs.sort();
-        refs.dedup();
+        let mut refs = state.finish_table_refs();
         refs.truncate(MAX_CALLEES);
         if !refs.is_empty() {
             tables.push((name, refs));
@@ -972,6 +1015,20 @@ pub(super) fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
     let mut found = false;
     own_scope_bindings(statements, &mut |bound| found |= bound == name);
     found
+}
+
+/// Whether the scope that holds `statements` binds `name` through exactly one
+/// of its own statements (`def`, `class`, assignment, import, …), so a later
+/// rebinding (`make = Rival` after `@classmethod def make`) disqualifies the
+/// first binding (#19953).
+pub(super) fn scope_binds_once(statements: &[Stmt], name: &str) -> bool {
+    let mut bindings = 0usize;
+    for stmt in statements {
+        if own_scope_binds(std::slice::from_ref(stmt), name) {
+            bindings += 1;
+        }
+    }
+    bindings == 1
 }
 
 /// Every name the scope that holds `statements` binds, through the same

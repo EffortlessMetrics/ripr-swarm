@@ -28,7 +28,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Bag::add:side_effect:side_effect:self.items.push_x
   Changed behavior: self.items.push(x)
   Missing check: No strong assertion was detected
-  No discriminating test identified: the retained rows do not identify an observer (16 matched before the display limit).
+  No discriminating test identified: the retained rows do not identify an observer (18 matched before the display limit).
   Next step: Add a mock expectation, event receiver assertion, persisted-state check, or metric assertion for the changed effect
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     - reach yes: Related tests appear to reach add: compares_a_formatted_struct_literal_around_a_helper_field, compares_a_generic_wrapper_around_a_helper_field,…

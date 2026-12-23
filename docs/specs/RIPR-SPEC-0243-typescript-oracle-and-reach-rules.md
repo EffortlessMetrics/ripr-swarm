@@ -43,6 +43,8 @@ Linked issues:
 - #16353 (getter read straight off `new Class(...)`)
 - #16306 (class method shadowed by a same-key field; rule 28)
 - #16314 (class method replaced by an assignment; rule 29)
+- #18939 (registration loops over literal tables read through their rows;
+  rule 21b)
 - #18873 (prototype method replaced by a module the test loads; rule 29)
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #19460 (class prototype written by its own source file; rule 29. Static
@@ -340,6 +342,75 @@ the table to an unknown function withholds the relation. The report groups the
 dynamic registrations at the helper call line and leaves their oracle strength
 unknown.
 
+A call of such a helper is read through the helper's registrations when the
+call itself shows they run (#19086). Each registration is then read as written
+for the imported function the call passes, at its own line and with its own
+assertions, and no longer counts as an unindexed test. All of the following
+must hold; otherwise the call keeps the #18542 relation above:
+
+- the table argument is a literal with an entry written out: an array with at
+  least one element that is not a spread and with no hole (a hole is an
+  `undefined` row, on which the loop body throws), or an object with at least
+  one plain, non-computed property other than `__proto__`. A spread or a
+  computed key beside it can add entries, never remove that one. The table
+  names only globals and other imports: not the function passed, nothing of
+  Vitest's (`expect.anything()`), no local of the file;
+- every other argument of the call is a string, number or boolean literal or a
+  template without substitutions;
+- the helper holds nothing ahead of `describe` except, at most,
+  `if (!Array.isArray(T)) { T = Object.entries(T).map((e) => ...); }` whose
+  arrow has an expression body that names nothing but its one parameter, and
+  the file leaves `Object` alone (Rule 21b's screen). An object table needs
+  that statement;
+- the `describe` callback holds only declarations without an initializer ahead
+  of the loop, the loop is `for (const row of T)` or `for (let row of T)`, and
+  its body holds only `const` / `let` declarations and registrations, none of
+  which can leave the loop early. A header that takes each row apart
+  (`for (const [input, expected] of T)`) needs an array table whose rows are
+  all written out and fit the pattern, as Rule 21b reads them: a row it cannot
+  take apart throws while the file is collected, and nothing registers;
+- the function parameter is named nowhere in the file except as the callee of
+  the calls inside the registration callbacks, and the helper does not name
+  the import, so no expected value is computed from the function under test
+  outside the registration;
+- the file binds the imported function's name exactly once, and likewise each
+  import the registration reads (`expect`), so no local of the helper can be
+  read as the import;
+- the registration's title assigns nothing;
+- every call of the parameter inside the registration callback sits on one
+  line and is at least as long as the import's name. The reading replaces the
+  callee in place (`(function_ as unknown as F)(...args)` reads as
+  `normalize(...args)`), so lines and offsets stay those of the file.
+
+Three further shapes read the same way (#19527):
+
+- the table argument may be a name instead of a literal when a top-level
+  `const` statement with that one declarator stands before the call, binds a
+  literal table that meets the condition above, and the file binds the name
+  once and names it nowhere else. A `let` or `var`, a second use (another
+  call, `cases.pop()`, a read inside the helper), a destructured binding and
+  a declaration after the call keep the #18542 relation;
+- an object table's written-out entry may have a numeric key (`{ 1: '/1' }`);
+- the registration callback may bind the call's result in a declaration
+  (`const result = function_(...args); expect(result)...`) when every later
+  statement of the callback is an expression statement or a declaration, so
+  no `if` stands around the assertion. What the later assertion observes
+  through that name is judged as for a test written directly.
+
+A parameter name shorter than the import's name is still not rewritten.
+
+A registration stops counting as an unindexed test only when every call of the
+helper is credited; one call with a table that may be empty keeps the
+`typescript_test_extraction_partial` limitation for the file. Row values are
+not followed: an expected value taken from the row stays a dynamic argument
+(`typescript_dynamic_assertion_unresolved`), and a row the loop body cannot
+use under a plain row name (`row.pop()` on a row that is not an array) is not
+detected; that suite stops at collection for every version of the function. What the registration's own assertion
+observes is judged as for a test written directly, with the same limits. Code
+outside the file that changes a built-in the helper uses (a side-effect import
+or setup file replacing `Array.prototype.pop`) is outside the static model, as
+for Rule 21b.
+
 The file-level passes follow the expansion rather than the declaration. A
 committed snapshot (RIPR-SPEC-0258) counts the file's snapshot calls with each
 fully expanded factory's declaration left out and each expansion in, so two
@@ -388,6 +459,119 @@ oracle-eligible related test is guarded, otherwise decided by the unguarded
 tests. A loop over a known non-empty literal keeps its expansion (Rule 13). A
 loop variable or callback parameter named `test`, `it` or `describe` is not
 descended. The dropped-registration disclosure no longer fires for these shapes.
+
+**Rule 21b. A registration loop reads a literal table through its rows (#18939).**
+A `const` bound to an array or object literal carries the literal's shape:
+arrays element by element, objects property by property, constants as truthy or
+falsy, and everything else (a call, a name, a spread, a hole, a computed,
+repeated or `__proto__` key, an accessor, an object with an own `length`,
+`toString`, `toLocaleString` or `valueOf` key, since a `.length` read or a
+`join` would reach it) as unknown. A `for...of` over that
+name, over `Object.entries`/`keys`/`values` of it or over an inline literal, or
+a `.forEach` over that name or an inline literal, binds each name of its header
+pattern to the values it takes across the rows; a name with a default, a rest
+element, or a key the pattern reads twice (`{ cases, cases: alias }`) stays
+unknown, as does every name of an object pattern holding a computed or
+numeric key (`{ cases, [k]: other }`, `{ '1': cases, 1: other }`), and a `.forEach` callback that
+declares more than the row and its index, or a rest, binds nothing, since
+the further parameter is the array itself. A loop over such a binding is
+read only when every row fits its header pattern (an array for an array
+pattern, anything but a falsy or unknown value for an object pattern), since
+a row that does not throws while the file is collected, so a loop whose
+known rows do not fit its header is not walked as running and binds no name; a table is read only by statements after its
+declaration; and an
+`import r = t.x` alias anywhere in the file withholds every table. Two
+readings follow, and both
+need the values to be known:
+
+- a loop over such a binding (`for (const [a, b, todo] of cases)`, where
+  `cases` came from `for (const [platform, cases] of Object.entries(globs))`)
+  is known to run when one of the arrays it can hold has a row, so it is walked
+  as a loop over a known non-empty literal instead of guarded under Rule 21;
+- an `if (flag)` or `if (!flag)` around a registration is decided per arm: the
+  arm some row takes is walked without a guard, and the other arm stays guarded
+  under Rule 20. Inside a decided arm only bindings with one value are still
+  read, because which rows reached the arm is not tracked, so a second flag
+  test or a loop over a per-row binding inside it is guarded again.
+
+Both readings take the values from the rows that reach the registration
+(review of #19085). A loop over a per-row binding runs only on the enclosing
+rows whose value has items, so inside it the other names of those rows keep
+only those rows' values, and a name with several values bound by any other
+loop is no longer read: `for (const [run, cases] of [[false, [row]], [true,
+[]]])` around `for (... of cases) { if (run) it(...) }` stays guarded, since no
+one row both sets `run` and has a case. A `for (var ...)` header binds no known
+values: a `var` is one variable for every pass, and a deferred `describe`
+callback reads it after the last pass. A `.forEach` whose callback is a
+generator is not walked, since `forEach` discards the generator without running
+its body.
+
+The literal says what runs only while the file leaves it as written. One pass
+over the file records how each name is used, and every use is unsafe unless
+listed (an allowlist). For the first-level reading of Rule 13 (the table is not
+empty) the container must be untouched: no member write, `delete`, mutating or
+unrecognized method call, rebinding, alias, or use as an argument; reads of
+`.length`, index reads, `includes`/`indexOf`/`join`, `slice`/`concat`/`flat`/
+`at`, `push`/`unshift` (which only add), a spread (`[...rows]`), and
+`JSON.stringify(rows)`, `Array.from(rows)`, `Object.freeze(rows)` and
+`console.log(rows)` with that one argument are allowed. The method rules name
+the array built-ins, so a table bound to an object, or a binding with an object
+among its values, is withheld once the file calls any method by name on it:
+an object literal can define its own `includes` (review of #19085). A file
+with a backslash anywhere runs the pass whatever its loops look like, since
+`rows.forE\u0061ch(...)` is `forEach`. A callback method (`forEach`, `map`, `filter`,
+`find`, `some`, `every`, `flatMap`, `reduce`, ...) is allowed only with a
+callback written in place that declares no parameter for the array the runtime
+passes last (at most element and index; accumulator, element and index for
+`reduce`; no rest). A computed method call (`rows["pop"]()`), a member used as
+a template tag, `expect(rows)` and `it.each(rows)` are unrecognized uses. The
+built-ins are trusted by name, so a file that declares or imports `Object`,
+`JSON`, `Array` or `console`, writes a member of one (`Object.entries = ...`),
+uses one as a value (`Object = ...`, `const O = Object`,
+`vi.spyOn(Object, "entries")`; naming the constructor in `expect.any(Array)`,
+`expect(x).toBeInstanceOf(Array)`, `new Array(2)`, `Array(2)`,
+`x instanceof Object`, `typeof Object` or a type position is not such a use),
+reads its `prototype` other than as `X.prototype.method.call(...)` /
+`.apply(...)` or reads a computed member of one, uses `globalThis`, `global`,
+`window` or `self` as a value, or roots a member chain at one that names a
+built-in, `eval`, `Function` or `Reflect` in any link, has a computed link, or
+starts with another name of the global object (`frames`, `top`, `parent`,
+`opener`, `document`; `globalThis.fetch = ...` and `window.location.href` are
+ordinary), reads a `constructor`, `__proto__`,
+`getPrototypeOf` or `setPrototypeOf` member of anything other than
+`expect(name.member...)` over a plain member chain or
+`expect(Object.getPrototypeOf(x))`, uses `stubGlobal`
+other than as `x.stubGlobal("name", ...)` with an ordinary literal name, or
+reads `arguments`, withholds every table. `console` is the exception:
+declaring, spying on, aliasing or writing it (`vi.spyOn(console, "warn")`)
+withholds only the tables handed to a `console.*` call. This is a screen,
+not a proof: a built-in replaced from another module or a setup file, or
+through a spelling built to hide it (`vm.runInThisContext`, a string
+assembled at run time), is outside the static model. For the row readings above the
+contents must also be untouched: the name is declared once in the file,
+iterated at most once, and its elements are reached no other way. `eval`,
+`Function` or a `with` statement anywhere in the file withholds every table.
+The pass is scope-blind on purpose: a same-named local counts against the
+table.
+
+A statement that can leave its statement list early (a `return`, or a
+`continue`/`break` that targets an enclosing loop or a label outside the
+statement; nested function bodies are not entered, and `done: { break done; }`
+ends only its own block) guards every later registration in that list with
+`no earlier exit at <statement>`: `if (row.skip) continue;` may skip the
+registration on every pass. A registration written before the exit keeps the
+first-level credit of Rule 13, since the first pass reaches it. The row
+readings above need every row, so a `for...of` whose body can end the loop
+early (a `break` that targets it, a labeled jump, a `return`) binds no known
+values: `if (run) { it(...) } break;` and `if (stop) { break; } else { it(...) }`
+stay guarded. A `throw` is not an exit here: it fails the file's collection,
+which the run reports.
+
+Before this rule a table emptied by `rows.length = 0`, `rows.splice(0)` or a
+`delete`, and a registration behind `continue`, `break` or an early `return`,
+were credited and could read `exposed` with no test registered. They now read
+as Rule 21 loops do: reach yes, `static_unknown`, with the
+`typescript_conditional_registration` limitation naming the guard.
 
 **Rule 21a. A `#private` class method is an owner whose reach is unknown (#10440).**
 A direct ordinary method of a top-level class declared with a `#name` key is extracted as an owner named with its
@@ -901,7 +1085,9 @@ ladder's reading.
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
-argument does not (amended 2026-12-10, #18869). The thrown callback of
+argument does not (amended 2026-12-10, #18869; a built-in error instance
+payload such as `new TypeError('...')` follows the same rule, pinned
+2026-12-20, #18876). The thrown callback of
 `assert.throws(() => parseStrict(''), { message: 'invalid media type' })`
 runs `parseStrict`; a separate `assert.strictEqual(parse('Text/HTML'), ...)`
 in the same test relates the test to `parse`, but the payload never reaches
@@ -1115,7 +1301,8 @@ no literal at all (a forwarded error, a message read from a name, or an
 argument passed through a call ripr cannot prove non-throwing) lets the
 test pass on both versions without reaching the changed line, so it reads
 `broad_error` / weak, as does an owner ripr cannot read (amended
-2026-12-10, #18868; helper calls amended 2026-12-20, #18995). Another site is ruled out only when it throws a
+2026-12-10, #18868; helper calls amended 2026-12-20, #18995; the built-in
+error instance form is pinned by #18876). Another site is ruled out only when it throws a
 primitive or a built-in error class and ripr reads every
 argument as a literal, a number or a flat `+` chain: a user class or
 factory may build any message from a literal argument, and an
@@ -1862,7 +2049,13 @@ its own name (`{ name }` or `{ name: name }`) or a distinct, static key
 (`{ publicKey: name }`, #17493). Only the exported key names a member call
 on the default import. The object may also be a file-local `const` used
 by `export default`, or the single object literal passed to
-`Object.assign` on a local function. The resulting callable and target may be called directly. An ambiguous
+`Object.assign` on a local function. The assign target may be declared as
+`export function` (#17493): that export exposes the function itself, and
+every other use of its name in the module still counts against the
+exclusive references; a specifier or variable export of the target name
+withholds the relation, as the sindresorhus/is shape
+(`const is = Object.assign(detect, { ... }); export default is`, with the
+target an exported function declaration) otherwise reads no path. The resulting callable and target may be called directly. An ambiguous
 target, rebound or escaped object, shadowed `Object`, or special function
 property withholds the relation. A spread, computed key, method, getter,
 explicit `__proto__` initializer or duplicate key leaves every owner unmarked, as does a
@@ -2913,13 +3106,22 @@ its activating set only where the earlier chain is read exactly (#17589).
 Walking back from the appended call: a `trim` step keeps the set unless a
 needle holds whitespace; a replace whose pattern matches a needle may remove
 it and stops the widening; a case change keeps only needles already in its
-case and folds the comparison (none left means never activated); an earlier
+case and folds the comparison (none left means never activated; a folded
+comparison reads no text whose characters' lowercase and uppercase forms do
+not map back onto each other, such as KELVIN SIGN `K`, which `toUpperCase`
+keeps although it lowercases to `k`, #20052); an earlier
 replace adds its pattern needles only when its replacement is a plain string
 without `$`, or an arrow function whose body is a plain string (where a `$` is
 literal text, #19614), that holds a current needle, compared case-sensitively unless the
 folding comes from a case change or the appended pattern's `i` flag, and every
 needle is one character, because a removal can join neighbours into a longer
-needle (`axb` becomes `ab`). A pattern that is one atom repeated with `+`
+needle (`axb` becomes `ab`), except for the one exact deletion-join shape: an
+earlier replace whose replacement is empty and whose pattern is one literal
+character, with no older replace or concat step left in the walk and case
+flags agreeing on any cased text, widens each longer needle to itself plus
+the deleted character inserted at each internal boundary, so
+`s.replace(/-/g, "")` gaining `.replace(/ab/g, "X")` is activated by an input
+holding `a-b` exactly as it is by one holding `ab` (#19614). A pattern that is one atom repeated with `+`
 (`/;+/`, `/[xy]+/`) reads as the atom, and `\d` as the ten ASCII digits
 (#19614). A replace whose pattern is one literal capture `(c)` and whose
 replacement is a plain string whose only `$` tokens are `$1` for that capture
@@ -2931,7 +3133,12 @@ disagrees with the chain's folded state, the widening fails closed (#19614). A p
 base `(s + "text")` or `("text" + s)` that joins a
 plain string to the name puts that text in every result, so when the text
 holds a needle every input activates the call; a text that holds none adds
-nothing, and with a longer needle the join keeps the plain reading. So `s.replace(/&/g, "&amp;")` gaining
+nothing, and with a longer needle the join keeps the plain reading, except
+for a suffix join `(s + "text")` reached through only trims and case changes:
+the result then holds a longer needle exactly when the input does or ends in
+the needle's head while `text` starts with the rest, so a literal input ending
+in such a head activates the call (`(s + "b")` gaining `.replace(/ab/g, "X")`
+is activated by `"a"`, not by `"A"` or `"a-"`; #20047). So `s.replace(/&/g, "&amp;")` gaining
 `.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
 witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
 `.replace(/A/g, "x")` is never activated. A base that is not a name or member
@@ -5472,8 +5679,9 @@ keys); do not take the next number.
   (function and `$` replacements, a joined needle, a case change in the wrong
   direction, an unreadable pattern or base, a later step that removes the
   written needle, a sticky pattern on a non-start match, a substring of a folded
-  search value) stay `weakly_exposed`, and `join-a-b` stays known under-credit
-  because a removal cannot join a two-character needle exactly. The #19614 rows
+  search value) stay `weakly_exposed`, and `join-a-b` is `exposed` through the
+  exact deletion-join widening above, beside its `a-xb` and
+  non-empty-replacement survivors. The #19614 rows
   credit a constant arrow replacement, a `(s + ";")` base, `\d+` and one-atom
   `+` patterns, a readable `$1` capture write, a sticky start match and a
   negative `fromIndex` shift onto the appended element, beside survivors whose
