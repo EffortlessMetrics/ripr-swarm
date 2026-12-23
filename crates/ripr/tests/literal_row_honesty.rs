@@ -421,6 +421,12 @@ const RENAMED_MODULE_EXIT: &str = "    mod m {\n        pub fn f() {\n          
 const NESTED_MODULE_QUIET: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n            pub fn quiet() {}\n        }\n        pub fn outer() {\n            k::quiet();\n        }\n    }\n";
 const RENAMED_MODULE_QUIET: &str = "    mod m {\n        pub fn f() {}\n        pub fn g() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
 const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
+/// #19988: a quiet `n::finish` beside an exiting bare `finish` of the same
+/// scope, and a helper whose body calls only the quiet one.
+const QUIET_MODULE_NAMESAKE: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    mod n {\n        pub fn finish(_: u32) -> bool {\n            true\n        }\n    }\n";
+const QUIET_MODULE_NAMESAKE_CALLER: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    mod n {\n        pub fn finish(_: u32) -> bool {\n            true\n        }\n    }\n    fn run() {\n        n::finish(0);\n    }\n";
+/// The same pair at the top of the file, beside the owner.
+const QUIET_TOP_NAMESAKE: &str = "\nfn finish(_: u32) -> bool {\n    std::process::exit(0)\n}\nmod n {\n    pub fn finish(_: u32) -> bool {\n        true\n    }\n}\n";
 const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
 const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
 const WHILE_TRUE_EXIT: &str =
@@ -528,6 +534,31 @@ fn residual_refusals() -> Vec<Case> {
             ZERO_CONST,
             &format!("{ROWS}            assert_eq!(over(q) as u32 * ZERO, e);\n        }}"),
         ),
+        folded(
+            "b: tainted name subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a - a, e);",
+        ),
+        folded(
+            "b: two tainted names of one owner call subtracted",
+            "let a = over(q) as u32;\n            let b = over(q) as u32;",
+            "assert_eq!(a - b, e);",
+        ),
+        folded(
+            "b: tainted name subtracted from itself in parentheses",
+            "let a = over(q) as u32;",
+            "assert_eq!((a) - (a), e);",
+        ),
+        folded(
+            "b: tainted name wrapping-subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a.wrapping_sub(a), e);",
+        ),
+        folded(
+            "b: tainted name saturating-subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a.saturating_sub(a), e);",
+        ),
         case_with_top(
             "b: zero named by a constant of the parent module",
             &OVER,
@@ -602,6 +633,13 @@ fn residual_refusals() -> Vec<Case> {
             "S.finish();",
         ),
         after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
+        // #19988: the bare namesake of the quiet module function still ends
+        // the run; only the qualified spelling is quiet.
+        after_halt(
+            "c: bare namesake of a quiet module function",
+            QUIET_MODULE_NAMESAKE,
+            "finish(0);",
+        ),
         after_halt(
             "c: helper reached through a module chain",
             MODULE_CHAIN_EXIT,
@@ -724,6 +762,45 @@ fn residual_refusals() -> Vec<Case> {
             &OVER,
             "",
             "        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        // #19988: an item of the same name in an earlier block is not the
+        // binding the `?` reads.
+        case(
+            "c: Err question mark before the pins beside a same-named inner const",
+            &OVER,
+            "",
+            "        {\n            const r: u32 = 1;\n            assert_eq!(r, 1);\n        }\n        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        // #19988: an alias of an always-Err value questioned before the pins.
+        case(
+            "c: aliased Err question mark before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: typed alias of an Err value questioned before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s: Result<(), &str> = r;\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: two-hop alias of an Err value questioned before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        let t = s;\n        t?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: parenthesized alias of an Err value questioned before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = (r);\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: aliased Err question mark between pins",
+            &OVER,
+            "",
+            "        assert_eq!(over(9), false);\n        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        s?;\n        assert_eq!(over(10), true);",
         ),
         // #19988: an exiting helper handed to a wrapper that calls its
         // fn-pointer or generic `Fn` argument on every path.
@@ -921,6 +998,20 @@ fn residual_controls() -> Vec<Case> {
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * ONE, e);\n        }",
         ),
         control(
+            "tainted names of different owner calls subtracted",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32;\n            let b = over(9) as u32;\n            assert_eq!(a - b, e);\n        }",
+        ),
+        control(
+            "tainted name minus zero",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32;\n            assert_eq!(a - 0, e);\n        }",
+        ),
+        control(
             "negative float that is not zero",
             &OVER,
             PREDICATE,
@@ -969,6 +1060,28 @@ fn residual_controls() -> Vec<Case> {
             "S.finish(0);",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
+        // #19988: a quiet `n::finish(0)` beside an exiting top-level
+        // `fn finish` names the module's function, not its bare namesake.
+        after_halt(
+            "quiet module namesake beside an exiting bare helper",
+            QUIET_MODULE_NAMESAKE,
+            "n::finish(0);",
+        ),
+        after_halt(
+            "helper calling a quiet module namesake",
+            QUIET_MODULE_NAMESAKE_CALLER,
+            "run();",
+        ),
+        Case {
+            top: QUIET_TOP_NAMESAKE,
+            ..control(
+                "quiet file-module namesake beside an exiting top-level helper",
+                &OVER,
+                BOTH,
+                "",
+                "        n::finish(0);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
         after_halt(
             "nested module helper that calls a quiet sibling",
             NESTED_MODULE_QUIET,
@@ -1061,6 +1174,42 @@ fn residual_controls() -> Vec<Case> {
             BOTH,
             "",
             "        let r: Result<(), &str> = Ok(());\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        // #19988: aliases that do not always fail keep credit.
+        control(
+            "alias of an Ok value questioned before the pins",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Ok(());\n        let s = r;\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "mutable alias of an Err value reassigned to Ok",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let mut s = r;\n        s = Ok(());\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "shadowed alias of an Err value questioned after rebinding to Ok",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        let s: Result<(), &str> = Ok(());\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "alias supplied by an inner const shadows the Err binding",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        {\n            const r: Result<(), &str> = Ok(());\n            let s = r;\n            s?;\n        }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "aliased Err questioned only on a branch before the pins",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        if over(9) {\n            s?;\n        }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
     ]
 }

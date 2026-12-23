@@ -2627,8 +2627,16 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
                 "add or strengthen a test by hand",
             )
         } else {
+            // #19532: the new sentence is for a finding whose digest line
+            // reads "Missing check"; text printed as an analyzer limit is
+            // not a named check and keeps the old line.
+            let named: &[String] = if super::sections::digest_prints_missing_check(finding) {
+                &finding.missing
+            } else {
+                &[]
+            };
             (
-                "static evidence names no concrete missing check".to_string(),
+                python_no_card_generic_reason(named).to_string(),
                 "add or strengthen a test by hand",
             )
         }

@@ -1,14 +1,19 @@
 #![cfg(not(ripr_lib_test_skip = "domain"))]
 use super::*;
+use ripr_contract::domain::CommandId;
 use ripr_contract::domain::command_spec::{
     CancellationPolicy, CommandAuthorityBoundary, CommandCostClass, EnvironmentPolicy,
     ExpectedResultParser, NetworkPolicy, StdinPolicy,
 };
 
+fn fixture_command_id(value: &str) -> CommandId {
+    CommandId::parse(value).unwrap_or_else(|_| CommandId::from_stored(value.to_string()))
+}
+
 fn test_spec() -> CommandSpec {
     CommandSpec {
         schema_version: CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: "ripr:agent:packet".to_string(),
+        command_id: fixture_command_id("ripr:agent:packet"),
         role: CommandRole::Inspection,
         execution_mode: CommandExecutionMode::Direct,
         program: "ripr".to_string(),
@@ -104,7 +109,7 @@ fn test_subject() -> NextActionSubject {
 
 fn test_command_ref() -> NextActionCommandRef {
     NextActionCommandRef {
-        command_id: "ripr:agent:packet".to_string(),
+        command_id: fixture_command_id("ripr:agent:packet"),
         role: CommandRole::Inspection,
         display: "ripr agent packet --seam-id seam:demo --json".to_string(),
     }
@@ -431,7 +436,7 @@ fn control_2_refused_route_cannot_be_the_primary_action() -> Result<(), String> 
     assert!(action.command().is_none());
     match action.stop() {
         Some(NextActionStop::RouteRefused { command_id, reason }) => {
-            assert_eq!(command_id, "ripr:agent:packet");
+            assert_eq!(command_id.as_str(), "ripr:agent:packet");
             assert_eq!(reason, "edit cage forbids the production file");
         }
         other => return Err(format!("expected route-refused stop, got {other:?}")),
@@ -685,7 +690,7 @@ fn control_7_terminal_attempt_yields_no_continue_command() -> Result<(), String>
 #[test]
 fn control_7_terminal_blocks_continue_specs_but_keeps_inspection() -> Result<(), String> {
     let mut verify_spec = test_spec();
-    verify_spec.command_id = "ripr:agent:verify".to_string();
+    verify_spec.command_id = fixture_command_id("ripr:agent:verify");
     verify_spec.role = CommandRole::Verify;
     let mut blocked = base_input();
     blocked.producer = NextActionProducer::RepairAttemptStatus;
@@ -730,7 +735,7 @@ fn control_8_missing_platform_rendering_stays_unavailable() -> Result<(), String
             supported_platforms,
             alternative_route,
         }) => {
-            assert_eq!(command_id, "ripr:agent:packet");
+            assert_eq!(command_id.as_str(), "ripr:agent:packet");
             assert_eq!(supported_platforms, &vec![CommandPlatform::Windows]);
             assert_eq!(
                 alternative_route,
@@ -774,7 +779,7 @@ fn control_8_manual_steps_stay_qualified_prerequisites() -> Result<(), String> {
             command_id,
             instruction,
         }) => {
-            assert_eq!(command_id, "ripr:agent:packet");
+            assert_eq!(command_id.as_str(), "ripr:agent:packet");
             assert_eq!(instruction, "open the packet and read the fix site");
         }
         other => return Err(format!("expected manual stop, got {other:?}")),
@@ -1412,16 +1417,16 @@ fn stop_kinds_match_their_serde_tags() -> Result<(), String> {
             restart_route: "r".to_string(),
         },
         NextActionStop::RouteRefused {
-            command_id: "c".to_string(),
+            command_id: fixture_command_id("c"),
             reason: "r".to_string(),
         },
         NextActionStop::PlatformUnavailable {
-            command_id: "c".to_string(),
+            command_id: fixture_command_id("c"),
             supported_platforms: vec![CommandPlatform::Linux],
             alternative_route: "r".to_string(),
         },
         NextActionStop::ManualStep {
-            command_id: "c".to_string(),
+            command_id: fixture_command_id("c"),
             instruction: "i".to_string(),
         },
         NextActionStop::TerminalComplete {
@@ -1537,8 +1542,11 @@ fn repair_start_single_admitted_candidate_runs() -> Result<(), String> {
     let command = action
         .command()
         .ok_or_else(|| "run action carries no command".to_string())?;
-    if command.command_id != "ripr:repair:start" {
-        return Err(format!("unexpected command id {}", command.command_id));
+    if command.command_id.as_str() != "ripr:repair:start" {
+        return Err(format!(
+            "unexpected command id {}",
+            command.command_id.as_str()
+        ));
     }
     if action.producer() != NextActionProducer::RepairStart {
         return Err("producer must survive the decision".to_string());
