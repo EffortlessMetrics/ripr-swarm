@@ -5578,9 +5578,7 @@ fn adaptor_result_never_runs(adaptor: &ast::MethodCallExpr) -> bool {
             let Some(name) = outer.name_ref() else {
                 return false;
             };
-            if !LAZY_ADAPTORS.contains(&name.text())
-                || file_declares_method(outer.syntax(), name.text())
-            {
+            if !LAZY_ADAPTORS.contains(&name.text()) {
                 return false;
             }
             head = parent;
@@ -5728,15 +5726,13 @@ fn adaptor_handed_exit_never_runs(method: &ast::MethodCallExpr, name: &str) -> b
     if let Some(constructor) = receiver_constructor(&receiver) {
         return SKIPPED_ON_EMPTY.contains(&name) && matches!(constructor.as_str(), "None" | "Err");
     }
-    LAZY_ADAPTORS.contains(&name)
-        && !file_declares_method(method.syntax(), name)
-        && starts_iterator(&receiver)
-        && adaptor_result_never_runs(method)
+    LAZY_ADAPTORS.contains(&name) && starts_iterator(&receiver) && adaptor_result_never_runs(method)
 }
 
 /// Whether `receiver` is a chain of lazy adaptors over a range or over one
-/// of [`ITERATOR_STARTS`]. A method the file itself declares under one of
-/// those names may return anything, so such a chain is not read.
+/// of [`ITERATOR_STARTS`]. A start the file itself declares as a method may
+/// return anything, so such a chain is not read. On an iterator an adaptor
+/// name is the iterator's own method, whatever else the file declares.
 fn starts_iterator(receiver: &ast::Expr) -> bool {
     match receiver {
         ast::Expr::RangeExpr(_) => true,
@@ -5745,13 +5741,11 @@ fn starts_iterator(receiver: &ast::Expr) -> bool {
             let Some(name) = call.name_ref() else {
                 return false;
             };
-            if file_declares_method(call.syntax(), name.text()) {
-                return false;
-            }
             if ITERATOR_STARTS.contains(&name.text()) {
-                return call
-                    .arg_list()
-                    .is_some_and(|arguments| arguments.args().next().is_none());
+                return !file_declares_method(call.syntax(), name.text())
+                    && call
+                        .arg_list()
+                        .is_some_and(|arguments| arguments.args().next().is_none());
             }
             LAZY_ADAPTORS.contains(&name.text())
                 && call

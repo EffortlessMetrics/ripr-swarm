@@ -573,8 +573,8 @@ wrong credits.
    `map`, `filter` and `inspect` are also eager methods of `Option`, `Result`,
    arrays and user types, so the lazy reading needs a receiver that visibly is
    an iterator: a chain of lazy adaptors over a range or over an argument-free
-   `iter`, `iter_mut`, `into_iter`, `chars`, `bytes` or `lines`, none of them a
-   method the test's file declares itself. Every other receiver
+   `iter`, `iter_mut`, `into_iter`, `chars`, `bytes` or `lines` that the test's
+   file does not declare as a method of its own. Every other receiver
    (`opt().map(..)`, `v.first().map(..)`, a bare name) keeps the exit live, as
    does a combinator that calls its argument on `None` / `Err` (`or_else`,
    `unwrap_or_else`, `map_err`) and any adaptor whose consumption ripr cannot
