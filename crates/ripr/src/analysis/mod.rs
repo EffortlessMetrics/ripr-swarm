@@ -69,6 +69,8 @@ pub(crate) mod evidence_only;
 /// evidence pass reports `processed`/`total` here instead of inventing a
 /// second stage vocabulary.
 pub(crate) mod inventory_progress;
+/// Producer-owned `status=` vocabulary for selected latency-trace phases (#17186).
+pub(crate) mod latency_phase_status;
 mod probe_read_trace;
 mod probes;
 pub(crate) mod repair_route;

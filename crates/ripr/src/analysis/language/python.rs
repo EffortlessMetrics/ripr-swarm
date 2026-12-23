@@ -339,6 +339,7 @@ mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
+mod loop_entry;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -368,6 +369,7 @@ use classify::{
 mod bound_receiver_guard;
 mod call_variant;
 mod closure_argument;
+mod compound_atom_boundary;
 mod connective_swap;
 mod constant_arithmetic;
 mod constructor_raise;
@@ -724,18 +726,20 @@ struct PythonOwner {
     /// The first decorator of such a function the adapter cannot follow.
     #[serde(default)]
     opaque_decorator: Option<String>,
-    /// Names a routed handler's own scope calls as bare `name(` calls: the
-    /// same reading as `module_callees`, with nested `def` blocks and
-    /// `lambda` tails removed. The route-helper relation (#14150) claims the
-    /// handler calls the helper itself, so a call that runs only if the
-    /// handler invokes a nested scope does not count. Empty for other owners.
+    /// Names this function's own scope calls as bare `name(` calls: the same
+    /// reading as `module_callees`, with nested `def` blocks and `lambda`
+    /// tails removed. The route-helper relation (#14150) claims the handler
+    /// calls the helper itself, and the dunder limit on a module helper
+    /// (#19921) names the dunder as calling it, so a call that runs only if
+    /// the function invokes a nested scope does not count for either. Empty
+    /// for a route handler that another decorator may wrap.
     route_scope_callees: Vec<String>,
     /// The names among `route_scope_callees` that the handler awaits a call
     /// of: an `await` of a call of that bare name in the handler's own code.
     /// The body of a coroutine function runs through such a call, and through
     /// others that are not read, so the route-helper relation follows an
     /// `async def` helper only through an awaited one (#15882 review). Empty
-    /// for other owners.
+    /// wherever `route_scope_callees` is.
     route_scope_awaited_callees: Vec<String>,
     /// Names this function/method body loads as values rather than calls (a
     /// dispatch-dict entry, a `functools.partial` argument, a callback), minus
@@ -3069,6 +3073,8 @@ mod enclosing_exit_tests;
 mod handler_entry_tests;
 #[cfg(test)]
 mod integer_expression_tests;
+#[cfg(test)]
+mod loop_entry_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;
@@ -3118,6 +3124,8 @@ mod source_facts_tests;
 mod call_variant_tests;
 #[cfg(test)]
 mod closure_argument_tests;
+#[cfg(test)]
+mod compound_atom_boundary_tests;
 #[cfg(test)]
 mod connective_swap_tests;
 #[cfg(test)]
