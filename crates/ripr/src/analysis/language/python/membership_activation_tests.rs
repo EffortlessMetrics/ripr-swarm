@@ -936,7 +936,7 @@ fn an_object_the_rule_cannot_read_names_no_member() -> Result<(), String> {
     // A method call spells the request method its object carries.
     let view = "def allowed(request):\n    return request.method in (\"POST\", \"PUT\")\n";
     let old = "    return request.method in (\"POST\", \"PUT\", \"GET\")";
-    let tests = "from src.conv import allowed\n\n\ndef test_allowed(rf):\n    assert allowed(rf.get(\"/\")) is True\n";
+    let tests = "from django.test import RequestFactory\nfrom src.conv import allowed\n\n\ndef test_allowed():\n    assert allowed(RequestFactory().get(\"/\")) is True\n";
     assert_eq!(class_at(view, 2, old, tests)?, ExposureClass::Exposed);
     Ok(())
 }
