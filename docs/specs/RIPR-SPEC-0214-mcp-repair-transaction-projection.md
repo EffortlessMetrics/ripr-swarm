@@ -212,9 +212,19 @@ read-only and without execution authority (ADR 0022):
   `current_snapshot_id`) before anything is created. MCP still creates and
   edits nothing durable.
 - When a gate is not established, the tool returns an
-  `isError: false` document with `repair_packet_ready: false`, the typed
-  `ineligibility.reason`, and `attempt: null` — never a failure envelope,
-  never a created attempt, never a guessed field.
+  `isError: true` document with `repair_packet_ready: false`, the typed
+  `ineligibility.reason`, and `attempt: null` (#11571, #11620). It is still
+  the retained packet document, not a typed operational-failure document:
+  it carries no nested `failure` member, and neither kind creates an
+  attempt or guesses a field. The outer `isError` flag is the opposite of
+  `repair_packet_ready`.
+- When the seam lookup returns `seam_not_found` for a committed Python
+  gap, prepare can still name the separate gap-bound CLI start in
+  `next.cli_repair_route` (`next.kind: "run_cli_repair"`). This route is
+  advisory and uses the shared gap-packet admission; the CLI rechecks the
+  live workspace. The refusal, `repair_packet_ready: false`, and
+  `attempt: null` still describe the MCP transaction. If no CLI gap route
+  is available, the existing manual next step and any stub route remain.
 - `ripr_get_repair_attempt` and the `ripr://repair-attempt/{attempt_id}`
   resource read one transaction by identity: session transactions answer
   first; otherwise the durable attempt store of this session's root is
@@ -343,10 +353,16 @@ read-only and without execution authority (ADR 0022):
 - `CommandSpec` projection round-trips direct, shell-required, and manual
   modes without granting display authority, and a removal experiment shows a
   spaced display argument cannot be reconstructed from the display string.
-- Wire controls: the SDK session discovers all seven tools and four
-  templates; the stdio fail-closed control pins the typed pre-refresh
-  failures for the new tools; the inline-version recovery control expects
-  the seven-tool surface.
+- Wire controls: the SDK session (`crates/ripr/tests/mcp_sdk.rs`) checks
+  that discovery contains named tools and resource templates, including this
+  slice's three tools and two templates, and that the workspace-status
+  inventory counts match the advertised tool bounds; it does not assert an
+  exact discovery set. The stdio fail-closed control pins the typed
+  pre-refresh failures for the new tools, and the inline-version recovery
+  control checks the advertised tool count of the current catalog. When this
+  slice landed, these controls pinned the then-complete seven-tool,
+  four-template surface; that count is the slice's historical baseline (see
+  Metrics), not a current inventory promise.
 
 ## Non-Goals
 
@@ -475,7 +491,10 @@ read-only and without execution authority (ADR 0022):
 
 ## Metrics
 
-- `mcp_tools` (7) and `mcp_resource_templates` (4) on the slice surface
+- `mcp_tools` (7) and `mcp_resource_templates` (4) on the slice surface:
+  the historical baseline when this slice landed (it contributed three tools
+  and two templates). Later slices grew the catalog; the current inventory
+  is whatever `ripr_workspace_status` reports, not this count.
 - typed pre-refresh failure controls on the wire for the three new tools
   (target: prepare → `no_snapshot`; attempt/receipt reads →
   `attempt_not_found`)

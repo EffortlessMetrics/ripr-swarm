@@ -106,13 +106,22 @@ pub(super) fn declared_type_names(masked: &str) -> Vec<&str> {
     names
 }
 
-/// The identifier after an item keyword that ends at `after_keyword`.
+/// The identifier after an item keyword that ends at `after_keyword`, or
+/// `$` when a macro fragment names the item.
 fn declared_name(masked: &str, after_keyword: usize) -> Option<&str> {
     let rest = masked.get(after_keyword..)?.trim_start();
     let end = rest
         .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
         .unwrap_or(rest.len());
-    (end > 0).then(|| &rest[..end])
+    if end > 0 {
+        Some(&rest[..end])
+    } else if rest.starts_with('$') {
+        // `type $n = ..;` in a macro body: the generated name is unknown,
+        // counted under `$` (#7666).
+        rest.get(..1)
+    } else {
+        None
+    }
 }
 
 /// Whether `header` (the text between the previous item boundary and a `{`)

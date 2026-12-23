@@ -1,0 +1,10 @@
+# Registers property-based sibling independence (#17646) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/callee_patch_tests.rs::an_exact_table_is_credited_beside_a_property_based_sibling",
+  "crates/ripr/src/analysis/language/python/callee_patch_tests.rs::property_siblings_keep_their_limit_without_an_independent_discriminator",
+]
+fixtures = [
+  "fixtures/python_property_based_sibling_exact_table",
+]
