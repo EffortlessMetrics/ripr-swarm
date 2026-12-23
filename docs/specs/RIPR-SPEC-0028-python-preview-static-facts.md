@@ -185,6 +185,51 @@ Test discovery:
   An uninherited mixin is not collected, nor a `Test*` class that pytest
   skips because it or a same-file ancestor defines `__init__` or `__new__`
   or is a dataclass
+- the `test`-prefixed methods of a mixin written in a sibling test module
+  that a top-level `unittest.TestCase` subclass inherits (#17852, #6650):
+  `class LRUCacheTest(unittest.TestCase, CacheTestMixin)` with
+  `from . import CacheTestMixin` (the package's `tests/__init__.py`) or
+  `from .mixins import CacheTestMixin` (`tests/mixins.py`). The mixin's
+  module reads each uncollected top-level class's members as tests of that
+  class, with its own imports and module facts; the consumer's module
+  records its class's first base it cannot see into, the members its class
+  and earlier local bases already define, and its class and module controls.
+  The workspace pass joins them under `LRUCacheTest.test_x`. The joined test
+  keeps the file and lines its body is written in; its runnable selector
+  and pytest's `python_files` rule read the consumer's module. It is read
+  only when the base name and the mixin class are each their module's only
+  binding of the name, the import names exactly one module file in the
+  consumer's own directory (a second candidate on disk counts even when ripr
+  did not read it), and no other opaque base precedes the mixin.
+  A member the consumer or an earlier local base binds (a method, a nested
+  class, or an assignment target, tuple, list and starred unpacking
+  included) is not inherited; a class body with any statement whose
+  bindings this read does not model (a loop, `with`, `if`, `try`, import,
+  `del`, `match`, an assignment expression) inherits nothing from another
+  module. The inherited test earns no credit unless a runner selects the
+  consumer's module by name: unittest's `test*.py`, pytest's `test_*.py` or
+  `*_test.py`, or a `python_files` option that every pytest section above the
+  module sets and that matches it. A consumer in `tests/size_cases.py` under
+  default discovery reads the `test_activation_unestablished` limit.
+  The same limit applies when a class on either side may change the run: it
+  replaces a `TestCase` member, its `setUp`, `setUpClass` or `setUpModule`
+  does more than store values or call the parent hook (for a mixin, only when
+  it is listed before `TestCase`, whose own members otherwise win), a decorator wraps one of those hooks,
+  `setUpModule` is imported or assigned, it has a metaclass or
+  a decorator that is not a recognized mark, another base is outside its
+  module, a module-level statement or function names it (`CacheTest.test_x =
+  None`), or the test reads through `self` a member that either class computes
+  at run time (`want = size(1)`). A skip or xfail mark on the mixin or one of
+  its bases controls the inherited test, and a local in the mixin's method that
+  holds the changed code's own result (`want = size(1)`) is not an
+  independent expectation.
+  A substitution in the consumer's module (a patch started in its setup
+  hooks, `setUpModule` or top-level code, or `tests.size = ...`) is read as if
+  the test were written there.
+  Such a test never supplies a repair placement: it is edited in one module
+  and run through another, and a placement names one file for both. When it
+  is the first runnable related test, the placement is withheld rather than
+  passed to a later relation
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
 - pytest fixture and parameter names captured from test function signatures

@@ -37,6 +37,9 @@
 //! static read cannot know the invocation `rootdir`, and a test is excluded
 //! when any of them excludes it.
 //!
+//! With no such option, the default file names are applied only to a class
+//! that inherits its tests from another module (`imported_mixins.rs`, #17852).
+//!
 //! Not modelled (credit is unchanged): the default `norecursedirs`, `-k` /
 //! `-m` / `--deselect` selection, other `pytest_collection_modifyitems` bodies, positional
 //! arguments given on the command line, and plugins. Those are named limits of
@@ -65,6 +68,8 @@ const PYTHON_FUNCTIONS: &str = "pytest.collection(python_functions)";
 const TESTPATHS: &str = "pytest.collection(testpaths)";
 const NORECURSEDIRS: &str = "pytest.collection(norecursedirs)";
 const IGNORE: &str = "pytest.collection(--ignore)";
+/// No runner selects the consumer's module by its name (#17852).
+const MODULE_NAME: &str = "pytest.collection(module name)";
 
 /// Withhold credit from every test pytest's collection rules do not select,
 /// or whose collection rules this pass cannot evaluate. `root` is the
@@ -100,9 +105,11 @@ pub(super) fn apply_collection_config<'a>(
     let mut chains: BTreeMap<PathBuf, Vec<(PathBuf, Arc<DirRules>)>> = BTreeMap::new();
     let mut file_reasons: BTreeMap<PathBuf, Option<&'static str>> = BTreeMap::new();
     for test in tests.iter_mut() {
-        let chain = chains.entry(test.file.clone()).or_insert_with(|| {
-            let mut found: Vec<(PathBuf, Arc<DirRules>)> = test
-                .file
+        // pytest applies `python_files` to the module that collects the
+        // test, which an inherited test does not share (#17852).
+        let collected = test.collected_file().to_path_buf();
+        let chain = chains.entry(collected.clone()).or_insert_with(|| {
+            let mut found: Vec<(PathBuf, Arc<DirRules>)> = collected
                 .ancestors()
                 .skip(1)
                 .map(|dir| {
@@ -116,6 +123,10 @@ pub(super) fn apply_collection_config<'a>(
             found.retain(|(_, rules)| !rules.is_empty());
             found
         });
+        if test.collected_from.is_some() && !module_name_selected(&collected, chain) {
+            test.activation_controls
+                .push(collection_control(MODULE_NAME, DeclarationSite::Module));
+        }
         if chain.is_empty() && item_filters.is_empty() {
             continue;
         }
@@ -130,10 +141,10 @@ pub(super) fn apply_collection_config<'a>(
         {
             test.parametrize = None;
         }
-        let file_reason = *file_reasons.entry(test.file.clone()).or_insert_with(|| {
+        let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain
                 .iter()
-                .find_map(|(dir, rules)| rules.file_exclusion(&relative_to(&test.file, dir)))
+                .find_map(|(dir, rules)| rules.file_exclusion(&relative_to(&collected, dir)))
         });
         let reason = file_reason
             .or_else(|| {
@@ -179,7 +190,8 @@ impl SessionFilters<'_> {
         test: &PythonTest,
         dirs: &mut BTreeMap<PathBuf, Arc<DirRules>>,
     ) -> bool {
-        let folder = test.file.parent().unwrap_or(Path::new(""));
+        let collected = test.collected_file();
+        let folder = collected.parent().unwrap_or(Path::new(""));
         let config = self.config_dir(folder);
         // Two folders with their own configuration are two projects: a session
         // of one does not load the other's conftest.
@@ -189,19 +201,28 @@ impl SessionFilters<'_> {
             return false;
         }
         match filter {
-            ItemFilter::Filename(name) => test
-                .file
+            ItemFilter::Filename(name) => collected
                 .file_name()
                 .is_some_and(|file| file == name.as_str()),
             ItemFilter::Keyword(keyword) => {
                 self.conftests_may_add(keyword, config)
                     || self
-                        .carriers
-                        .entry((keyword.clone(), test.file.clone()))
-                        .or_insert_with(|| Carriers::read(self.root, &test.file, keyword))
+                        .carriers_of(keyword, collected)
                         .contains(&test.qualified_name)
+                    // An inherited test (#17852) also keeps the marks its
+                    // body is written with.
+                    || (test.collected_from.is_some()
+                        && self
+                            .carriers_of(keyword, &test.file)
+                            .contains_member(&test.name))
             }
         }
+    }
+
+    fn carriers_of(&mut self, keyword: &str, file: &Path) -> &Carriers {
+        self.carriers
+            .entry((keyword.to_owned(), file.to_path_buf()))
+            .or_insert_with(|| Carriers::read(self.root, file, keyword))
     }
 
     fn config_dir(&mut self, dir: &Path) -> Option<PathBuf> {
@@ -291,6 +312,31 @@ fn has_inifile(root: &Path, dir: &Path) -> bool {
             Source::Text(text) if matches!(format.consider(name, &text), ConfigCandidate::Selected(_))
         )
     })
+}
+
+/// Whether a runner selects `file` by its name: unittest's `test*.py`
+/// (importable names only), pytest's `test_*.py` and `*_test.py`, or a
+/// `python_files` option that every pytest section above the file sets, whose
+/// patterns [`IniRules::file_exclusion`] then judges. Asked only of a class
+/// that inherits its tests from another module (#17852): such a class in
+/// `tests/size_cases.py` never runs, however exact its assertions are.
+fn module_name_selected(file: &Path, chain: &[(PathBuf, Arc<DirRules>)]) -> bool {
+    let stem = file
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    let importable = stem.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    if stem.starts_with("test_")
+        || stem.ends_with("_test")
+        || (stem.starts_with("test") && importable)
+    {
+        return true;
+    }
+    let mut sections = chain
+        .iter()
+        .flat_map(|(_, rules)| &rules.configs)
+        .peekable();
+    sections.peek().is_some() && sections.all(|section| section.python_files.is_some())
 }
 
 fn relative_to(file: &Path, dir: &Path) -> String {

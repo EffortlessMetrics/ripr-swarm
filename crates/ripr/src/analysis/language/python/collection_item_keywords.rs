@@ -30,6 +30,8 @@ const MAX_FOLLOWED: usize = 64;
 pub(super) struct Carriers {
     every_test: bool,
     tests: BTreeSet<String>,
+    /// The classes that carry it, for a test a class inherits.
+    classes: BTreeSet<String>,
 }
 
 impl Carriers {
@@ -37,11 +39,25 @@ impl Carriers {
         Self {
             every_test: true,
             tests: BTreeSet::new(),
+            classes: BTreeSet::new(),
         }
     }
 
     pub(super) fn contains(&self, qualified_name: &str) -> bool {
-        self.every_test || self.tests.contains(qualified_name)
+        self.every_test
+            || self.tests.contains(qualified_name)
+            || qualified_name
+                .rsplit_once('.')
+                .is_some_and(|(class, _)| self.classes.contains(class))
+    }
+
+    /// Whether a test named `name` in any class of the file may carry it.
+    pub(super) fn contains_member(&self, name: &str) -> bool {
+        self.every_test
+            || self
+                .tests
+                .iter()
+                .any(|test| test.rsplit('.').next() == Some(name))
     }
 
     /// Read the tests of `file`, a path relative to the workspace `root`.
@@ -340,6 +356,9 @@ impl<'a> Reader<'a> {
                 Stmt::AsyncFunctionDef(node) => (node.name.as_str(), &node.decorator_list),
                 Stmt::ClassDef(node) => {
                     let carries = inherited || self.class_marks(node, 0);
+                    if carries {
+                        carriers.classes.insert(format!("{prefix}{}", node.name));
+                    }
                     let prefix = format!("{prefix}{}.", node.name);
                     self.collect(&node.body, &prefix, carries, carriers);
                     continue;
