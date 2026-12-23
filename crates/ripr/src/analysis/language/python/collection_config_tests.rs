@@ -914,7 +914,7 @@ const NAME_FILTER: &str = "def pytest_collection_modifyitems(items):\n    items[
 
 /// Markers a test module may import, under several shapes.
 const MARKS: &str = "import pytest\nfrom types import SimpleNamespace\n\
-    light = pytest.mark.light\nheavy = pytest.mark.slow\n\
+    light = pytest.mark.light\nheavy = pytest.mark.slow\nfilter = heavy\n\
     BAG = SimpleNamespace(heavy=heavy)\nTABLE = {'heavy': heavy}\n\n\n\
     class Marks:\n    light = pytest.mark.light\n    heavy = pytest.mark.slow\n\n\n\
     def wrap(test):\n    return heavy(test)\n";
@@ -978,6 +978,10 @@ fn collection_item_keyword_filter_withholds_only_tests_that_may_carry_it() -> Re
         (
             "mark-star-unbound",
             marked("from tests.marks import *\n", "@absent\n"),
+        ),
+        (
+            "mark-star-builtin-name",
+            marked("from tests.marks import *\n", "@filter\n"),
         ),
         (
             "pytestmark-star",
@@ -1074,6 +1078,18 @@ fn collection_item_keyword_filter_withholds_only_tests_that_may_carry_it() -> Re
         (
             "star-other-mark",
             marked("from tests.marks import *\n", "@light\n"),
+        ),
+        (
+            "star-builtin-base",
+            "from calc import price\nfrom tests.marks import *\n\n\nclass TestPrice(object):\n    def test_price(self):\n        assert price(3) == 6\n".to_owned(),
+        ),
+        (
+            "star-builtin-decorator",
+            "from calc import price\nfrom tests.marks import *\n\n\nclass TestPrice:\n    @staticmethod\n    def test_price():\n        assert price(3) == 6\n".to_owned(),
+        ),
+        (
+            "star-builtin-statement",
+            format!("from tests.marks import *\n\nprint('x')\n{TEST_BODY}"),
         ),
         ("other-mark-called", after("pytest.mark.fast(test_price)")),
         (

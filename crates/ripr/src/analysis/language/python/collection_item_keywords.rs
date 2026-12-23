@@ -513,9 +513,10 @@ impl<'a> Reader<'a> {
     /// Whether `name`, or `name.member`, may put the keyword on a test.
     fn name_marks(&self, name: &str, member: Option<&str>, depth: usize) -> bool {
         let Some(bindings) = self.bindings.get(name) else {
+            // A builtin stays itself unless a star-imported module binds it.
             return self
                 .star_marks(name, member, depth + 1)
-                .unwrap_or(!self.stars.is_empty());
+                .unwrap_or(!self.stars.is_empty() && !super::call_failure::builtin(name));
         };
         bindings.iter().any(|binding| match binding {
             Binding::Import {
