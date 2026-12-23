@@ -110,4 +110,11 @@ fn a_block_inside_an_impl_or_trait_header_is_not_the_body() {
         ),
         ["Kept"]
     );
+    // A `>` inside parentheses or brackets closes no generic bracket.
+    assert_eq!(
+        declared_type_names(
+            "impl W<ty!(>), { type Buffer = u8; 0 }> {}\nimpl W<[u8; (2 > 1) as usize], { type Other = u8; 0 }> {}\nimpl Tr for [u8; 3] {\n    type Out = u8;\n}\nimpl<F: Fn(u8) -> u8> Tr for (F, u8) {\n    type Out = u8;\n}\n"
+        ),
+        ["Buffer", "Other"]
+    );
 }

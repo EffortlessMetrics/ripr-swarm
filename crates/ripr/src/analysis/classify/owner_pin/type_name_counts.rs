@@ -143,18 +143,26 @@ fn declared_name(masked: &str, after_keyword: usize) -> Option<&str> {
 fn heads_associated_items(header: &str) -> bool {
     // A `{` while a `<` of the header is still open is a const generic
     // block (`impl W<{ type Buffer = u8; 3 }> {}`), not the body: its items
-    // are ordinary ones. `->` closes nothing.
+    // are ordinary ones. `->` closes nothing, and a `<` or `>` inside
+    // parentheses or brackets (`[u8; (2 > 1) as usize]`, `ty!(>)`) is not a
+    // generic bracket of the header.
     let mut depth = 0i32;
+    let mut nested = 0i32;
     let mut previous = 0u8;
     for byte in header.bytes() {
         match byte {
-            b'<' => depth += 1,
-            b'>' if previous != b'-' => depth -= 1,
+            b'(' | b'[' => nested += 1,
+            b')' | b']' => nested -= 1,
+            b'<' if nested == 0 => depth += 1,
+            b'>' if nested == 0 && previous != b'-' => depth -= 1,
             _ => {}
+        }
+        if depth < 0 || nested < 0 {
+            return false;
         }
         previous = byte;
     }
-    if depth != 0 {
+    if depth != 0 || nested != 0 {
         return false;
     }
     let mut rest = header.trim_start();
