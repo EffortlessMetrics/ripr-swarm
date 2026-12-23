@@ -1,5 +1,18 @@
 # Golden Output Changes
 
+
+## Pending — typescript_nullish_guarded_param_boundary_unwitnessed (2)
+
+Reason:
+RIPR-SPEC-0088: TypeScript return discriminators keep their source grouping (#18993), applied to fixtures that landed after this PR
+
+Command:
+`cargo xtask goldens bless typescript_nullish_guarded_param_boundary_unwitnessed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
 ## Pending — typescript_nullish_guarded_param_boundary_unwitnessed (1)
 
 Reason:
@@ -10,4 +23,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+- `expected/human.txt`
+
+## Pending — typescript_nullish_guarded_param_boundary_unwitnessed (2)
+
+Reason:
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
+
+Command:
+`cargo xtask goldens bless typescript_nullish_guarded_param_boundary_unwitnessed --reason "..."`
+
+Updated:
 - `expected/human.txt`

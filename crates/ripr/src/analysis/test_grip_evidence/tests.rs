@@ -2,7 +2,9 @@ mod assertion_call_kind;
 mod associated_import_affinity;
 mod boolean_owner_pin;
 mod boundary_input_limit;
+mod early_return;
 mod enclosing_arm;
+mod enclosing_if;
 mod framework_snapshot;
 mod module_extraction;
 pub(super) mod panic_marker;
@@ -140,9 +142,15 @@ impl Drop for AuthorityFixtureRoot {
     }
 }
 
-struct FixtureIndex {
+pub(crate) struct FixtureIndex {
     index: RustIndex,
     _fixture_root: AuthorityFixtureRoot,
+}
+
+pub(crate) fn workspace_index_from_files(
+    files: &[(PathBuf, &str)],
+) -> Result<FixtureIndex, String> {
+    index_from_files(files)
 }
 
 impl std::ops::Deref for FixtureIndex {
@@ -1513,6 +1521,55 @@ fn far_above_threshold_discounts() {
                 .collect::<Vec<_>>()
         ));
     }
+    Ok(())
+}
+
+/// #19135: `evidence_for_seam` must index every spelled function name in repair-target files.
+#[test]
+fn evidence_for_seam_populates_repair_target_spelled_function_names() -> Result<(), String> {
+    let prod = PathBuf::from("src/pricing.rs");
+    let prod_src = r#"
+pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
+    if amount >= threshold { amount - 10 } else { amount }
+}
+"#;
+    let tests = PathBuf::from("tests/pricing.rs");
+    let tests_src = r#"
+fn discounted_total_boundary_test() {}
+
+#[test]
+fn below_threshold_has_no_discount() {
+    assert_eq!(discounted_total(50, 100), 50);
+}
+
+#[test]
+fn far_above_threshold_discounts() {
+    assert_eq!(discounted_total(10_000, 100), 9_990);
+}
+"#;
+    let index = index_from_files(&[(prod.clone(), prod_src), (tests.clone(), tests_src)])?;
+    let seam = inventory_seams_from_index(std::slice::from_ref(&prod), &index)
+        .into_iter()
+        .find(|candidate| candidate.kind() == SeamKind::PredicateBoundary)
+        .ok_or_else(|| "expected predicate boundary seam".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    let spelled = evidence
+        .repair_target_spelled_function_names
+        .get(&tests)
+        .ok_or_else(|| {
+            "producer must index repair-target spellings for the related-test file".to_string()
+        })?;
+    assert!(
+        spelled.contains("discounted_total_boundary_test"),
+        "unrelated helper must appear in producer-carried names"
+    );
+    assert!(
+        evidence
+            .repair_target_spelled_function_names
+            .get(&prod)
+            .is_some_and(|names| names.contains("discounted_total")),
+        "seam.file must be indexed even when related tests live elsewhere"
+    );
     Ok(())
 }
 
@@ -14970,6 +15027,45 @@ fn skipped_error_pin_reads_the_same_in_the_stage_and_the_related_test_record() -
     Ok(())
 }
 
+#[test]
+fn related_test_to_follow_withholds_a_lone_different_arm_pin() -> Result<(), String> {
+    let prod = "#[derive(Debug, PartialEq)]\npub enum Fault {\n    Even,\n}\n\
+         pub fn parse_pinned(n: u8) -> Result<u8, Fault> {\n    if n % 2 == 0 { Err(Fault::Even) } else { Ok(n) }\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+         #[test] fn pinned_even() { assert_eq!(parse_pinned(2).unwrap_err(), Fault::Even); }\n}\n";
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), prod)];
+    let index = index_from_files(&files)?;
+    let seam = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index)
+        .into_iter()
+        .find(|seam| seam.expression() == "Ok(n)")
+        .ok_or_else(|| "Ok(n) seam present".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    assert!(super::related_test_to_follow(&evidence).is_none());
+    Ok(())
+}
+
+#[test]
+fn related_test_to_follow_prefers_a_value_observing_test_over_a_different_arm_pin()
+-> Result<(), String> {
+    let prod = "#[derive(Debug, PartialEq)]\npub enum Fault {\n    Even,\n}\n\
+         pub fn parse_pinned(n: u8) -> Result<u8, Fault> {\n    if n % 2 == 0 { Err(Fault::Even) } else { Ok(n) }\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+         #[test] fn pinned_even() { assert_eq!(parse_pinned(2).unwrap_err(), Fault::Even); }\n    \
+         #[test] fn odd_ok() { assert_eq!(parse_pinned(3).unwrap(), 3); }\n}\n";
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), prod)];
+    let index = index_from_files(&files)?;
+    let seam = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index)
+        .into_iter()
+        .find(|seam| seam.expression() == "Ok(n)")
+        .ok_or_else(|| "Ok(n) seam present".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    let follow = super::related_test_to_follow(&evidence)
+        .ok_or_else(|| "a value-observing related test should be followable".to_string())?;
+    assert_eq!(follow.test_name, "odd_ok");
+    assert!(super::related_test_is_example_to_follow(follow));
+    Ok(())
+}
+
 /// #14011: whether an assertion pins another function is decided once per
 /// (owner, test, oracle) for the whole context, not once per ranking. The
 /// owner (`consume`) has proximity-only related tests whose assertions read a
@@ -19603,6 +19699,79 @@ fn unresolved_reach_case(
 }
 
 #[test]
+fn reach_limit_lookup_skips_the_producer_for_a_summary_without_a_limit_token() -> Result<(), String>
+{
+    // #19586: a `weak` reach with another cause used to ask the producer,
+    // whose trait-dispatch tier builds the whole-index type-mention table,
+    // and then discard the answer.
+    let files = [
+        (
+            PathBuf::from("src/lib.rs"),
+            "pub struct Amount(pub u32);\n\
+             impl std::fmt::Display for Amount {\n\
+                 fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
+                     let amount = self.0;\n\
+                     if amount > 100 { write!(f, \"large\") } else { write!(f, \"small\") }\n\
+                 }\n\
+             }\n",
+        ),
+        (
+            PathBuf::from("tests/amount.rs"),
+            "use ripr_fixture::Amount;\n\
+             #[test] fn renders() { assert_eq!(Amount(150).to_string(), \"large\"); }\n",
+        ),
+    ];
+    let index = index_from_files(&files)?;
+    let context = CompactGripContext::new(&index);
+    let owner = context
+        .owner_function(Path::new("src/lib.rs"), 5)
+        .ok_or("fixture: `fmt` owns line 5")?;
+
+    for state in [StageState::Weak, StageState::Opaque] {
+        assert_eq!(
+            unresolved_reach_limit_for_owner(
+                state,
+                Some(owner),
+                &context,
+                "Related tests reach the owner by name only",
+            ),
+            None
+        );
+    }
+    assert!(
+        !context.type_mentions_built(),
+        "a summary with no limit token must not build the type-mention table"
+    );
+
+    // Control: the producer does name this owner, and the lookup still reads
+    // its kind once the stage summary carries that witness.
+    let (summary, kind) = reach_limit::unresolved_reach_evidence(owner, &context)
+        .ok_or("fixture: the trait-dispatch producer names `fmt`")?;
+    assert_eq!(kind, StaticLimitKind::RustTraitDispatchUnresolved);
+    assert!(context.type_mentions_built(), "fixture control");
+    assert_eq!(
+        unresolved_reach_limit_for_owner(StageState::Opaque, Some(owner), &context, &summary),
+        Some(StaticLimitKind::RustTraitDispatchUnresolved)
+    );
+    // A token without the witness keeps the token fallback.
+    assert_eq!(
+        unresolved_reach_limit_for_owner(
+            StageState::Weak,
+            Some(owner),
+            &context,
+            "Reach unresolved (rust_macro_reach_unresolved): elsewhere",
+        ),
+        Some(StaticLimitKind::RustMacroReachUnresolved)
+    );
+    // Other stage states never carry a limit.
+    assert_eq!(
+        unresolved_reach_limit_for_owner(StageState::Yes, Some(owner), &context, &summary),
+        None
+    );
+    Ok(())
+}
+
+#[test]
 fn seam_reached_by_no_test_path_stays_ungripped() -> Result<(), String> {
     let (evidence, class) = unresolved_reach_case(&[
         (
@@ -21763,6 +21932,8 @@ fn field_projected_collection_repo_seam_retains_indexed_target() -> Result<(), S
     for (case, expected) in [
         ("tuple", StageState::Yes),
         ("named", StageState::Yes),
+        ("free_vector_contents", StageState::Yes),
+        ("free_vector_rebound", StageState::Weak),
         ("plain", StageState::Yes),
         ("plain_rebound", StageState::Weak),
         ("wrong_field", StageState::Weak),
