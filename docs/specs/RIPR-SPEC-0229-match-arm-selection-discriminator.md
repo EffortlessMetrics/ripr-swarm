@@ -597,8 +597,12 @@ implies but does not spell out:
   of another name is read only when no own-name declaration names the
   file, and its `#[path]` is not resolved against the declaring file's
   parent. Raw-string `#[path]` literals (`r".."`, `r#".."#`) read their
-  inner text. The same layout declared under more than one crate root (`lib.rs` and `main.rs`) establishes
-  a single parent only when every root's parent scope chain binds the
+  inner text. A declaring file directly under `src/bin/` is a binary crate
+  root, so its inline modules resolve from `src/bin/` itself rather than from
+  a directory named after the file, exactly as `lib.rs` and `main.rs` roots
+  do; the stem-directory layout is still tried for the same file's module
+  role. The same layout declared under more than one crate root (`lib.rs`,
+  `main.rs` or a `src/bin/` root) establishes a single parent only when every root's parent scope chain binds the
   same names; differing scopes anywhere in the chain are ambiguous, and a
   bare input is not read as the variant through them (#20074). `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
