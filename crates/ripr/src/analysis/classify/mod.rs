@@ -118,9 +118,9 @@ pub(in crate::analysis) use activation::{
     mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,
 };
 pub(in crate::analysis) use arm_selection::{
-    ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
-    match_arm_selection_witness_schema_version, removed_exit_guard,
-    unresolved_parameter_field_selector,
+    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
+    match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
+    oracle_pins_owner_result, removed_exit_guard, unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, binding_return_assertion_runs,
