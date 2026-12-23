@@ -1,0 +1,25 @@
+# Golden Output Changes
+
+## Pending — python_builtin_token_changed_sink (2)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_builtin_token_changed_sink --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_builtin_token_changed_sink (1)
+
+Reason:
+RIPR-SPEC-0238: a builtin name is not changed-sink identity (#19068)
+
+Command:
+`cargo xtask goldens bless python_builtin_token_changed_sink --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

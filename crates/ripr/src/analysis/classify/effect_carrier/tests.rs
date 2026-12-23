@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::effect_carrier"))]
 use super::*;
 use crate::analysis::facts::SourceText;
 use crate::analysis::rust_index::summarize_file;
@@ -106,6 +107,9 @@ fn ledger() {
     let mut gathered = Vec::new();
     gathered.extend(inv.low_skus());
     let count: usize = 3;
+    let other = Other { low_stock: BTreeSet::new(), names: vec!["A".to_string()] };
+    let mirror = Other { low_stock: inv.low_skus().into_iter().collect(), names: Vec::new() };
+    let shown = Other { low_stock: BTreeSet::new(), names: vec![format!("{inv:?}")] };
     assert_eq!(inv.history(), &[Event::Received { sku: "BOLT-M8".to_string(), qty: 10 }]);
     assert_eq!(receipt, Receipt { sku: "BOLT-M8".to_string(), qty: 3, remaining: 7 });
     assert_eq!(inv.history().to_vec(), Vec::new());
@@ -156,7 +160,7 @@ fn effect_probe(owner: &FunctionSummary, expression: &str) -> Probe {
     }
 }
 
-fn establish(index: &RustIndex, expression: &str) -> Option<EffectStateCarrier> {
+fn establish<'a>(index: &'a RustIndex, expression: &str) -> Option<EffectStateCarrier<'a>> {
     let owner = owner(index, "receive");
     EffectStateCarrier::establish(&effect_probe(owner, expression), owner, index, true)
 }
@@ -169,6 +173,24 @@ fn whole_object(text: &str) -> OracleFact {
         strength: OracleStrength::Strong,
         observed_tokens: Vec::new(),
         ok_value_observed: None,
+    }
+}
+
+fn source_whole_object(test: &TestSummary, text: &str) -> OracleFact {
+    let lines: Vec<_> = test
+        .body
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == text.trim())
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "the test must contain the unique assertion {text}"
+    );
+    OracleFact {
+        line: test.start_line + lines[0].0,
+        ..whole_object(text)
     }
 }
 
@@ -248,6 +270,19 @@ fn whole_object_equality_confirms_only_when_it_can_hold_the_written_field() {
         // A primitive annotation on a literal still cannot.
         ("assert_eq!(count, Vec::new());", false),
         ("assert_eq!(inv.low_stock, BTreeSet::new());", true),
+        // #19159: a written field's name on another value is no identity.
+        // A let-bound receiver whose initializer cannot hold the receiver
+        // reads another value's field; one built from the receiver, one
+        // with a masking macro, a chained receiver and an unbound one may.
+        ("assert_eq!(other.low_stock, BTreeSet::new());", false),
+        (
+            "assert_eq!((count, other.low_stock), (3, BTreeSet::new()));",
+            false,
+        ),
+        ("assert_eq!(mirror.low_stock, BTreeSet::new());", true),
+        ("assert_eq!(shown.low_stock, BTreeSet::new());", true),
+        ("assert_eq!(fresh.inner.low_stock, BTreeSet::new());", true),
+        ("assert_eq!(elsewhere.low_stock, BTreeSet::new());", true),
         // A binding with no `let` in the test is unknown: it may carry.
         (
             r#"assert_eq!(unbound, Receipt { sku: "X".to_string(), qty: 1, remaining: 0 });"#,
@@ -526,7 +561,7 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
     };
     let run = |lib: &str, body: &str, assertion: &str| {
         let tests = format!(
-            "use demo::*;\n\n#[test]\nfn after_receive() {{\n    let mut inv = Inventory::new(5);\n    inv.receive(\"A\", 2);\n    {body}\n    {assertion}\n}}\n"
+            "use demo::*;\nfn restock(inv: &mut Inventory) {{ if inv.is_low(\"A\") {{ inv.receive(\"A\", 1); }} }}\n\n#[test]\nfn after_receive() {{\n    let mut inv = Inventory::new(5);\n    inv.receive(\"A\", 2);\n    {body}\n    {assertion}\n}}\n"
         );
         let idx = index(&[(LIB, lib), ("tests/ledger.rs", &tests)]);
         let carrier = establish(&idx, "self.refresh_low_stock(sku);");
@@ -534,7 +569,12 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
             carrier.is_some(),
             "the ledger shape must establish a carrier"
         );
-        carrier.is_some_and(|carrier| carrier.admits(the_test(&idx), &whole_object(assertion)))
+        carrier.is_some_and(|carrier| {
+            carrier.admits(
+                the_test(&idx),
+                &source_whole_object(the_test(&idx), assertion),
+            )
+        })
     };
     let history = r#"assert_eq!(inv.history(), &[]);"#;
 
@@ -601,7 +641,7 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
     ));
     // Lending the receiver without an argument position, or rebinding it.
     assert!(run(LEDGER, "let r = &mut inv;\n    restock(r);", history));
-    assert!(run(LEDGER, "inv = restocked(inv);", history));
+    assert!(!run(LEDGER, "inv = restocked(inv);", history));
     // A pure by-value std method on a local does not make the callee opaque.
     let pure = variant(
         "self.low_stock.remove(sku);",
@@ -631,8 +671,7 @@ fn partial_indexes_user_field_types_and_handed_receivers_keep_the_part_c_reading
     let idx = index(&[(LIB, &user_elem)]);
     assert!(establish(&idx, "self.refresh_low_stock(sku);").is_none());
 
-    // A receiver handed by value or shared reference to a helper may be
-    // read and published by it.
+    // An unknown helper is not evidence of a write to the file the test reads.
     let run = |body: &str| {
         let tests = format!(
             "use demo::*;\n\n#[test]\nfn after_receive() {{\n    let mut inv = Inventory::new(5);\n    inv.receive(\"A\", 2);\n    {body}\n    assert_eq!(std::fs::read_to_string(\"low\").ok(), None);\n}}\n"
@@ -646,14 +685,162 @@ fn partial_indexes_user_field_types_and_handed_receivers_keep_the_part_c_reading
         carrier.is_some_and(|carrier| {
             carrier.admits(
                 the_test(&idx),
-                &whole_object("assert_eq!(std::fs::read_to_string(\"low\").ok(), None);"),
+                &source_whole_object(
+                    the_test(&idx),
+                    "assert_eq!(std::fs::read_to_string(\"low\").ok(), None);",
+                ),
             )
         })
     };
-    assert!(run("publish(&inv);"));
-    assert!(run("audit.record(inv);"));
-    assert!(run("publish(1, &inv);"));
+    assert!(!run("publish(&inv);"));
+    assert!(!run("audit.record(inv);"));
+    assert!(!run("publish(1, &inv);"));
     assert!(!run("publish(1, 2);"));
+}
+
+#[test]
+fn helper_handoff_only_reaches_a_later_read_of_the_owner_receiver() {
+    let receipt = "let receipt = inv.ship(\"A\", 1).unwrap();";
+    let check = "assert_eq!(receipt, Receipt { sku: String::new(), qty: 1, remaining: 1 });";
+    for (steps, expected) in [
+        (vec![receipt, "publish_ref(&inv);", check], false),
+        (vec!["publish_ref(&inv);", receipt, check], false),
+        (vec!["let tag = 1;", "inspect(tag);", receipt, check], false),
+        (
+            vec![
+                "let mut other = Inventory::new(3);",
+                "restock(&mut other);",
+                receipt,
+                check,
+            ],
+            false,
+        ),
+        (vec![receipt, "restock(&mut inv);", check], false),
+        (vec![receipt, check, "restock(&mut inv);"], false),
+        (
+            vec!["Inventory::ship(&mut inv, \"A\", 1);", receipt, check],
+            false,
+        ),
+        (
+            vec!["#[cfg(any())] restock(&mut inv);", receipt, check],
+            false,
+        ),
+        (
+            vec![
+                "let saved = { inv = Inventory::new(4); 1 };",
+                "restock(&mut inv);",
+                receipt,
+                check,
+            ],
+            false,
+        ),
+        (vec!["inspect(&mut inv);", receipt, check], false),
+        (vec!["opaque(&mut inv);", receipt, check], false),
+        (vec!["disabled(&mut inv);", receipt, check], false),
+        (vec!["dead(&mut inv);", receipt, check], false),
+        (vec!["inv = discarded(inv);", receipt, check], false),
+        (vec!["inv = identity(inv);", receipt, check], false),
+        (vec!["inv = restocked(inv);", receipt, check], true),
+        (vec!["restock(&mut inv);", receipt, check], true),
+        (vec!["let receipt = finish(inv);", check], true),
+    ] {
+        let test_source = format!(
+            r#"
+fn restock(inv: &mut Inventory) {{ if inv.is_low("A") {{ inv.receive("A", 1); }} }}
+fn inspect(inv: &mut Inventory) {{ let _ = inv.is_low("A"); }}
+fn disabled(inv: &mut Inventory) {{ if inv.is_low("A") {{ #[cfg(any())] inv.receive("A", 1); }} }}
+fn dead(inv: &mut Inventory) {{ if inv.is_low("A") {{ return; inv.receive("A", 1); }} }}
+fn discarded(_: Inventory) -> Inventory {{ Inventory::new(0) }}
+fn identity(inv: Inventory) -> Inventory {{ inv }}
+fn restocked(mut inv: Inventory) -> Inventory {{ if inv.is_low("A") {{ inv.receive("A", 1); }} inv }}
+fn finish(inv: Inventory) -> Receipt {{ Receipt {{ sku: String::new(), qty: 1, remaining: u32::from(inv.is_low("A")) }} }}
+
+#[test]
+fn reads_receipt() {{
+    let mut inv = Inventory::new(5);
+    inv.receive("A", 2);
+    {}
+}}"#,
+            steps.join("\n")
+        );
+        let idx = index(&[(LIB, LEDGER), ("tests/handoff.rs", &test_source)]);
+        let carrier = establish(&idx, "self.refresh_low_stock(sku);");
+        assert!(
+            carrier.is_some(),
+            "the ledger fixture has a bounded low-stock effect"
+        );
+        let Some(carrier) = carrier else { return };
+        let test = the_test(&idx);
+        assert_eq!(
+            carrier.admits(test, &source_whole_object(test, check)),
+            expected,
+            "{test_source}"
+        );
+    }
+}
+
+#[test]
+fn a_derived_clone_must_deliver_the_transferred_field_to_the_receipt() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rust_effect_derived_clone_receipt/input");
+    let lib = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/rust_effect_derived_clone_receipt/input/src/lib.rs"
+    ));
+    let suite = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/rust_effect_derived_clone_receipt/input/tests/api.rs"
+    ));
+    let assertion = "assert_eq!(receipt, Receipt { remaining: 6 });";
+    let run = |lib: &str, suite: &str| {
+        let mut idx = index(&[(LIB, lib), ("tests/api.rs", suite)]);
+        idx.package_names
+            .insert("rust_effect_derived_clone_receipt".to_owned());
+        idx.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
+        let carrier = establish(&idx, "self.refresh_low_stock()");
+        assert!(carrier.is_some(), "fixture must have a bounded refresh");
+        let test = the_test(&idx);
+        carrier.is_some_and(|c| !handoffs::observers(test, &c).is_empty())
+    };
+    assert!(run(lib, suite));
+    assert!(run(
+        lib,
+        &suite.replace("restocked(inv.clone())", "restocked(inv)")
+    ));
+    for other in [
+        suite.replace(
+            "inv = restocked(inv.clone());\n    let receipt = inv.ship(0);",
+            "let receipt = inv.ship(0);\n    inv = restocked(inv.clone());",
+        ),
+        suite.replace(
+            "inv = restocked(inv.clone());",
+            "let other = Inventory::default();\n    inv = restocked(other.clone());",
+        ),
+        suite.replace("inv.receive(1);", "inv.receive(0);"),
+        suite.replace("if inv.is_low() {", "if false {"),
+        suite
+            .replace("inv.receive(5);", "inv.receive(20);")
+            .replace("remaining: 6", "remaining: 20"),
+        suite.replace("remaining: 6", "remaining: 10"),
+        suite.replace(
+            assertion,
+            "assert_eq!(Receipt { remaining: 4 }, Receipt { remaining: 6 });",
+        ),
+    ] {
+        assert!(!run(lib, &other), "{other}");
+    }
+    for other in [
+        lib.replace("#[derive(Default, Clone)]", "#[derive(Default)]")
+            + "impl Clone for Inventory { fn clone(&self) -> Self { Self::default() } }",
+        lib.to_owned() + "impl Inventory { fn clone(&self) -> Self { Self::default() } }",
+        lib.replace("remaining: self.stock", "remaining: 6"),
+        lib.replace("#[derive(Debug, PartialEq)]", "#[derive(Debug)]")
+            + "impl PartialEq for Receipt { fn eq(&self, _: &Self) -> bool { true } }",
+        lib.replace("stock: u32,", "stock: u32, audit: u32,")
+            .replace("remaining: self.stock", "remaining: self.audit"),
+    ] {
+        assert!(!run(&other, suite), "{other}");
+    }
 }
 
 #[test]
@@ -777,12 +964,12 @@ fn whole_object_admits_indexes_let_bindings_once_per_test_body() {
 
 #[test]
 fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
-    let body = TestBody::new(tokenize(
+    let body = TestBody::from_source(
         "let keep; let keep: Vec<(u8, u8)> = vec![(0, 1)]; \
          let both = 1; { let both = 2; } let mut veto; let veto = 3; \
          let plain = { let inner = [1, 2]; inner[0] }; \
          let (unsupported,) = (4,); let pending: u8; let empty = ;",
-    ));
+    );
     for name in ["both", "veto", "missing", "unsupported", "pending"] {
         assert!(body.single_let_initializer(name).is_none(), "{name}");
     }
@@ -796,6 +983,101 @@ fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
         let ann = tokenize(annotation);
         let rhs = tokenize(value);
         assert_eq!(actual, Some((ann.as_slice(), rhs.as_slice())), "{name}");
+    }
+}
+
+/// The binding an assertion compares is the `let` still in scope on its line,
+/// even where the name has several.
+#[test]
+fn visible_let_reads_the_binding_in_scope_at_the_assertion() {
+    let body = TestBody::from_source(
+        "let x = 1; // café { let x = 9;\n\
+         assert!(x == 0);\n\
+         { let x = 2;\n\
+         assert!(x == 0); }\r\n\
+         assert!(x == 0);\n\
+         let x = x + 3;\n\
+         if let Some(x) = y {}\n\
+         assert!(x == 0);\n\
+         let x = 4; assert!(x == 0); let x = 5;\n",
+    );
+    let read = |line: usize| match body
+        .visible_let("x", body.position_of(line, &tokenize("assert!(x == 0);")))
+    {
+        VisibleLet::Bound {
+            initializer, at, ..
+        } => Some((initializer.to_vec(), at)),
+        VisibleLet::Opaque | VisibleLet::Unbound => None,
+    };
+    for (line, want) in [(1, "1"), (3, "2"), (4, "1"), (7, "x + 3"), (8, "4")] {
+        assert_eq!(
+            read(line).map(|(value, _)| value),
+            Some(tokenize(want)),
+            "line {line}"
+        );
+    }
+    // `let x = x + 3;` reads the outer `x`, not itself.
+    let outer = read(7).map(|(_, at)| body.visible_let("x", at));
+    assert!(
+        matches!(outer, Some(VisibleLet::Bound { initializer, .. }) if initializer == tokenize("1").as_slice()),
+        "{outer:?}"
+    );
+}
+
+#[test]
+fn visible_let_pairs_plain_tuples_and_refuses_other_shapes() {
+    let body = TestBody::from_source(
+        "let (a, b) = (s.history(), 1);\n\
+         let ((c, d), e) = (s, s.low);\n\
+         let (mut f, g) = (s.history(), 2);\n\
+         let (h, i) = s.parts();\n\
+         let (j, ..) = (s.history(), 3);\n\
+         let k = s.history(); let mut k = s;\n\
+         let l = s.history(); let Parts { l } = s.parts();\n\
+         { let m = s.history(); }\n\
+         end();\n",
+    );
+    let at = body.position_of(8, &tokenize("end();"));
+    for (name, want) in [("a", "s.history()"), ("b", "1"), ("e", "s.low"), ("g", "2")] {
+        let bound = body.visible_let(name, at);
+        assert!(
+            matches!(bound, VisibleLet::Bound { initializer, .. } if initializer == tokenize(want).as_slice()),
+            "{name}: {bound:?}"
+        );
+    }
+    for name in ["c", "d", "f", "h", "i", "j", "k", "l"] {
+        assert_eq!(body.visible_let(name, at), VisibleLet::Opaque, "{name}");
+    }
+    assert_eq!(body.visible_let("m", at), VisibleLet::Unbound);
+}
+
+#[test]
+fn projecting_borrow_param_needs_a_member_chain_on_the_receiver() {
+    let param = |source: &str| {
+        let tokens = tokenize(source);
+        let open = tokens.iter().position(|token| *token == Tok::Punct('{'))?;
+        super::projecting_borrow_param(&tokens[..open], &tokens[open..], "Store")
+    };
+    for source in [
+        "fn f(s: &Store) -> Vec<Event> { s.history().to_vec() }",
+        "fn f<'a>(n: usize, s: &'a Store) -> &'a [Event] { &s.log }",
+    ] {
+        assert_eq!(param(source).as_deref(), Some("s"), "{source}");
+    }
+    for source in [
+        "fn f(s: &Store) -> Store { s.clone() }",
+        "fn f(s: &Store) -> Option<Store> { s.copy() }",
+        "fn f(s: &Store) -> impl PartialEq { s.view() }",
+        "fn f(s: &Store) -> Alias { s.clone() }",
+        "fn f(s: &Store) -> Alias { s }",
+        "fn f(s: &Store) -> u32 { let t = s.stock; t }",
+        "fn f(s: &Store) -> u32 { if s.low { return 1; } s.stock }",
+        "fn f(s: &Store) -> bool { s.same(s) }",
+        "fn f(s: &Store) -> Vec<u32> { s.log.iter().map(|e| e.qty).collect() }",
+        "fn f(s: &mut Store) -> u32 { s.stock }",
+        "fn f(s: &Store, o: &Other) -> u32 { o.stock }",
+    ] {
+        assert_eq!(param(source), None, "{source}");
     }
 }
 
@@ -881,8 +1163,8 @@ mod tests {
 #[test]
 fn free_self_argument_call_name_accepts_extra_args() {
     assert_eq!(
-        super::free_self_argument_call_name("refresh_low_stock_fn(self, sku)"),
-        Some("refresh_low_stock_fn".to_string())
+        super::free_self_argument_call("refresh_low_stock_fn(self, sku)"),
+        Some(("refresh_low_stock_fn".to_string(), Vec::new()))
     );
 }
 
@@ -935,13 +1217,23 @@ fn free_helper_callee_resolves_from_probe_expression() {
     let context = EffectMethods::new(&index);
     let methods = context.for_type(self_ty);
     assert!(
-        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods,)
-            .is_some(),
+        super::resolve_effect_callee(
+            "refresh_low_stock_fn(self, sku)",
+            owner,
+            self_ty,
+            &index,
+            &methods,
+        )
+        .is_some(),
         "free helper callee"
     );
-    let Some((_callee, name)) =
-        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods)
-    else {
+    let Some((_callee, name)) = super::resolve_effect_callee(
+        "refresh_low_stock_fn(self, sku)",
+        owner,
+        self_ty,
+        &index,
+        &methods,
+    ) else {
         return;
     };
     assert_eq!(name, "refresh_low_stock_fn");
@@ -1271,4 +1563,575 @@ fn census_preserves_receiver_groups_and_exact_dispatch_targets() {
         assert!(alias.resolve("via_alias").is_none());
         assert!(!alias.is_contested("free"));
     }
+}
+
+/// #6753: a free function that takes the receiver writes state a projection
+/// such as `s.history()` may never read.
+mod receiver_free_fn {
+    use super::*;
+
+    const STORE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum Event { Received { qty: u32 } }
+#[derive(Default, Debug, PartialEq)]
+pub struct Store { stock: u32, low: bool, log: Vec<Event> }
+impl Store {
+    pub fn receive(&mut self, qty: u32) {
+        self.stock += qty;
+        self.log.push(Event::Received { qty });
+        CALL
+    }
+    pub fn history(&self) -> &[Event] { &self.log }
+    pub fn is_low(&self) -> bool { self.low }
+}
+EXTRA
+"#;
+
+    const TEST: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() {
+        let mut s = Store::default();
+        s.receive(3);
+        assert_eq!(s.history(), &[Event::Received { qty: 3 }]);
+    }
+}
+"#;
+
+    const SETTER: &str = "pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; }";
+    const LOG_WRITER: &str =
+        "pub fn refresh_store(s: &mut Store) { s.log.push(Event::Received { qty: 0 }); }";
+
+    fn source(call: &str, extra: &str) -> String {
+        STORE.replace("CALL", call).replace("EXTRA", extra)
+    }
+
+    /// The workspace with `call` in `receive` and `extra` beside it.
+    fn fixture(call: &str, extra: &str) -> RustIndex {
+        let lib = source(call, extra);
+        index(&[(LIB, lib.as_str()), ("tests/t.rs", TEST)])
+    }
+
+    /// `(strict carrier, fail-closed carrier)` for `call` in `receive`.
+    fn carriers<'i>(
+        index: &'i RustIndex,
+        call: &str,
+    ) -> (
+        Option<EffectStateCarrier<'i>>,
+        Option<EffectStateCarrier<'i>>,
+    ) {
+        let owner = owner(index, "receive");
+        let probe = effect_probe(owner, call);
+        let methods = EffectMethods::new(index);
+        let strict =
+            EffectStateCarrier::establish_with_methods(&probe, owner, index, true, &methods);
+        let open =
+            EffectStateCarrier::unbounded_receiver_effect(&probe, owner, index, true, &methods);
+        (strict, open)
+    }
+
+    fn projection(text: &str) -> OracleFact {
+        whole_object(text)
+    }
+
+    const HISTORY: &str = "assert_eq!(s.history(), &[Event::Received { qty: 3 }]);";
+
+    #[test]
+    fn deref_and_path_receivers_establish_and_refuse_a_projection_of_another_field() {
+        for (call, extra) in [
+            ("refresh_store(&mut *self);", SETTER),
+            ("refresh_store(self);", SETTER),
+            (
+                "util::refresh_store(self);",
+                "pub mod util { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }",
+            ),
+            ("self::refresh_store(self);", SETTER),
+            ("crate::refresh_store(self);", SETTER),
+        ] {
+            let index = fixture(call, extra);
+            let (strict, _) = carriers(&index, call);
+            assert!(
+                strict.is_some(),
+                "`{call}` must establish a bounded carrier"
+            );
+            let Some(carrier) = strict else {
+                return;
+            };
+            let test = the_test(&index);
+            assert!(!carrier.admits(test, &projection(HISTORY)), "{call}");
+            assert!(
+                carrier.admits(test, &projection("assert_eq!(s.is_low(), true);")),
+                "a projection that reads the written field still carries: {call}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_named_function_in_another_module_leaves_the_callee_unbounded() {
+        let extra = "pub mod a { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }\npub mod b { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = false; } }";
+        let index = fixture("a::refresh_store(self);", extra);
+        let (strict, open) = carriers(&index, "a::refresh_store(self);");
+        assert!(
+            strict.is_none(),
+            "two same-named functions are not an identity"
+        );
+        assert!(
+            open.is_some(),
+            "a receiver-lending call must get the fail-closed carrier"
+        );
+        let Some(open) = open else {
+            return;
+        };
+        let test = the_test(&index);
+        assert!(!open.admits(test, &projection(HISTORY)));
+        assert!(!open.admits(test, &projection("assert_eq!(s.log, vec![]);")));
+    }
+
+    #[test]
+    fn same_named_associated_function_is_not_a_module_function() {
+        let extra = "pub mod util { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }\nimpl Store { pub fn refresh_store(&mut self) {} }";
+        let fixture_index = fixture("util::refresh_store(self);", extra);
+        let (strict, open) = carriers(&fixture_index, "util::refresh_store(self);");
+        assert!(strict.is_none());
+        assert!(open.is_some_and(|carrier| carrier.unbounded));
+    }
+
+    #[test]
+    fn field_borrow_is_bounded_by_the_lent_field_and_shadowed_callee_stays_unresolved() {
+        let index = fixture(
+            "set_low(&mut self.low, self.stock);",
+            "pub fn set_low(l: &mut bool, st: u32) { *l = st < 5; }",
+        );
+        let (strict, open) = carriers(&index, "set_low(&mut self.low, self.stock);");
+        assert!(strict.is_none());
+        assert!(
+            open.is_some(),
+            "`&mut self.field` lends the receiver's state"
+        );
+        let Some(open) = open else {
+            return;
+        };
+        assert!(!open.unbounded, "a field lend writes only that field");
+        let test = the_test(&index);
+        assert!(!open.admits(test, &projection(HISTORY)));
+        assert!(
+            open.admits(test, &projection("assert_eq!(s.is_low(), true);")),
+            "a reader of the lent field still carries"
+        );
+
+        // A local closure named like the workspace function is not that function.
+        let lib = source(
+            "let refresh_store = |s: &mut Store| s.low = true; refresh_store(self);",
+            SETTER,
+        );
+        let shadowed = super::index(&[(LIB, lib.as_str()), ("tests/t.rs", TEST)]);
+        let owner = owner(&shadowed, "receive");
+        let probe = effect_probe(owner, "refresh_store(self);");
+        let methods = EffectMethods::new(&shadowed);
+        assert!(
+            EffectStateCarrier::establish_with_methods(&probe, owner, &shadowed, true, &methods)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unbounded_carrier_keeps_a_whole_receiver_and_refuses_aliased_projections() {
+        let fixture_index = fixture("util::elsewhere(self);", "");
+        let (_, open) = carriers(&fixture_index, "util::elsewhere(self);");
+        assert!(
+            open.is_some(),
+            "an unresolved receiver-lending call is unbounded"
+        );
+        let Some(open) = open else {
+            return;
+        };
+        assert!(open.unbounded);
+        const WHOLE: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() {
+        let mut s = Store::default();
+        s.receive(3);
+        let h = s.history();
+        let e = Store::default();
+        assert_eq!(h, &[Event::Received { qty: 3 }]);
+        assert_eq!(s, e);
+    }
+}
+"#;
+        let lib = source("util::elsewhere(self);", "");
+        let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", WHOLE)]);
+        let test = the_test(&index);
+        assert!(!open.admits(
+            test,
+            &projection("assert_eq!(h, &[Event::Received { qty: 3 }]);")
+        ));
+        assert!(open.admits(test, &projection("assert_eq!(s, e);")));
+    }
+
+    #[test]
+    fn written_projected_field_keeps_credit_even_when_a_field_type_is_user_defined() {
+        let index = fixture("refresh_store(&mut *self);", LOG_WRITER);
+        let (strict, open) = carriers(&index, "refresh_store(&mut *self);");
+        assert!(
+            strict.is_none(),
+            "a user-typed field keeps the strict gate closed"
+        );
+        assert!(
+            open.is_some(),
+            "the callee's writes are known, so the relaxed carrier is kept"
+        );
+        let Some(open) = open else {
+            return;
+        };
+        assert!(!open.unbounded);
+        assert!(open.admits(the_test(&index), &projection(HISTORY)));
+    }
+
+    #[test]
+    fn owner_reading_the_lent_state_keeps_the_part_c_reading() {
+        // #6753 review (Devin): the owner moves the lent field's new value
+        // into `log`, so a `history()` equality may observe the call.
+        let lend = "set_low(&mut self.low, self.stock);";
+        let index = fixture(
+            "set_low(&mut self.low, self.stock); if self.low { self.log.push(Event::Received { qty: 0 }); }",
+            "pub fn set_low(l: &mut bool, st: u32) { *l = st < 5; }",
+        );
+        let (_, open) = carriers(&index, lend);
+        assert!(
+            open.is_none(),
+            "an owner read of the lent field is not bounded"
+        );
+
+        // Unknown writes and an owner self-method call afterwards.
+        let call = "util::elsewhere(self);";
+        let index = fixture(
+            "util::elsewhere(self); if self.is_low() { self.stock = 0; }",
+            "",
+        );
+        let (_, open) = carriers(&index, call);
+        assert!(
+            open.is_none(),
+            "an owner read after an unbounded lend keeps Part C"
+        );
+
+        // A read before the call cannot carry its write within one call.
+        let index = fixture("if self.low { return; } util::elsewhere(self);", "");
+        let (_, open) = carriers(&index, call);
+        assert!(open.is_some_and(|carrier| carrier.unbounded));
+    }
+
+    #[test]
+    fn qualified_calls_ignore_local_shadows_and_aliases_refuse_the_identity() {
+        let module = "pub mod util { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }";
+        // A local named like the leaf cannot shadow a qualified call.
+        let call = "util::refresh_store(self);";
+        let index = fixture(&format!("let refresh_store = 1; {call}"), module);
+        let (strict, _) = carriers(&index, call);
+        assert!(
+            strict.is_some(),
+            "a qualified call is not shadowed by a local"
+        );
+
+        // `use .. as refresh_store` may name another function.
+        let extra = format!(
+            "{module}\npub mod other {{ pub fn append() {{}} }}\nuse other::append as refresh_store;"
+        );
+        let index = fixture("crate::refresh_store(self);", &extra);
+        let (strict, _) = carriers(&index, "crate::refresh_store(self);");
+        assert!(strict.is_none(), "an aliased name is not an identity");
+    }
+
+    #[test]
+    fn std_field_lend_keeps_a_projection_of_the_lent_field() {
+        // #6753 review: `std::mem::replace` writes exactly the lent field, so
+        // a projection reading it keeps credit and another field's does not.
+        let call = "std::mem::replace(&mut self.log, vec![Event::Received { qty: 5 }]);";
+        let index = fixture(call, "");
+        let (_, open) = carriers(&index, call);
+        assert!(open.is_some(), "a field lend must get a carrier");
+        let Some(open) = open else {
+            return;
+        };
+        assert!(!open.unbounded);
+        let test = the_test(&index);
+        assert!(open.admits(test, &projection(HISTORY)));
+        assert!(!open.admits(test, &projection("assert_eq!(s.is_low(), true);")));
+    }
+
+    #[test]
+    fn receiver_lending_shapes() {
+        for call in [
+            "f(self);",
+            "f(&mut *self);",
+            "f(&mut self.low, 1);",
+            "util::f(1, self);",
+            "self::f(self);",
+            "f::<u32>(self);",
+            "dbg!(f(&mut *self));",
+        ] {
+            assert!(hands_receiver_mutably(call), "{call}");
+        }
+        for (call, fields) in [
+            ("f(&mut self.low, 1);", Some(vec!["low"])),
+            (
+                "std::mem::swap(&mut self.a, &mut self.b);",
+                Some(vec!["a", "b"]),
+            ),
+            ("f(&mut self.log.items);", Some(vec!["log"])),
+            ("f(&mut self.low, self);", None),
+            ("f(&mut *self);", None),
+            ("f(&mut self.get_mut());", None),
+            ("f(self.stock);", None),
+        ] {
+            let expected = fields.map(|fields| {
+                fields
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<std::collections::BTreeSet<_>>()
+            });
+            assert_eq!(lent_receiver_fields(call), expected, "{call}");
+        }
+        for call in [
+            "self.f(self);",
+            "f(self.stock);",
+            "f(&self.low);",
+            "f(&self);",
+            "f(self.stock)?;",
+            "sink.record(self);",
+            "self.sink.record(&mut *self);",
+        ] {
+            assert!(!hands_receiver_mutably(call), "{call}");
+        }
+    }
+
+    /// #19159 item 2: a free helper's result, a shadowed `let` and a tuple
+    /// `let` are projections like the direct read. Each keeps its credit when
+    /// it may hold the whole receiver.
+    #[test]
+    fn unbounded_carrier_refuses_projections_behind_a_helper_shadow_or_tuple() {
+        const EXTRA: &str = "pub mod util { use super::Store; pub fn elsewhere(_: &mut Store) {} }\n\
+             pub fn history_of(s: &Store) -> Vec<Event> { s.history().to_vec() }\n\
+             pub fn copy_of(s: &Store) -> Store { s.clone() }\n";
+        let call = "util::elsewhere(self);";
+        let lib = source(call, EXTRA);
+        const HISTORY: &str = "vec![Event::Received { qty: 3 }]";
+        let admits = |setup: &str, compared: &str, expected: &str| {
+            let assertion = format!("assert_eq!({compared}, {expected});");
+            let test_src = format!(
+                "#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        \
+                 let mut s = Store::default();\n        s.receive(3);\n        {setup}\n        \
+                 {assertion}\n    }}\n}}\n"
+            );
+            let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", test_src.as_str())]);
+            let (_, open) = carriers(&index, call);
+            open.filter(|carrier| carrier.unbounded).map(|carrier| {
+                let test = the_test(&index);
+                carrier.admits(test, &super::source_whole_object(test, &assertion))
+            })
+        };
+        for (setup, compared) in [
+            ("", "s.history()"),
+            ("", "&s.log"),
+            ("", "history_of(&s)"),
+            ("let h = history_of(&s);", "h"),
+            ("let h = s.stock; let h = s.history().to_vec();", "h"),
+            ("let h = 1; { let h = 2; } let h = s.log.to_vec();", "h"),
+            ("let (h, _n) = (s.history().to_vec(), 1);", "h"),
+            (
+                "// let h = copy_of(&s);\n        let h = s.history().to_vec();",
+                "h",
+            ),
+        ] {
+            assert_eq!(
+                admits(setup, compared, HISTORY),
+                Some(false),
+                "{setup} {compared}"
+            );
+        }
+        for (setup, compared) in [
+            ("", "copy_of(&s)"),
+            ("", "(history_of(&s), s)"),
+            ("let h = s.history().to_vec(); let h = s;", "h"),
+            ("let h = s.history().to_vec(); let mut h = s;", "h"),
+            ("let (h, _n) = (copy_of(&s), s.history().to_vec());", "h"),
+            ("let ((_a, h), _n) = ((1, s), s.history().to_vec());", "h"),
+            ("let history_of = |s: &Store| copy_of(s);", "history_of(&s)"),
+        ] {
+            assert_eq!(
+                admits(setup, compared, "expected()"),
+                Some(true),
+                "{setup} {compared}"
+            );
+            assert_eq!(
+                admits(setup, compared, HISTORY),
+                Some(true),
+                "{setup} {compared}"
+            );
+        }
+    }
+}
+
+#[test]
+fn constant_helper_equality_requires_two_fixed_receipts_at_the_assertion()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::analysis::facts::build_index;
+
+    let fixed = "Receipt { remaining: 0 }";
+    let one = "Receipt { remaining: 1 }";
+    let observed = "Receipt { remaining: u32::from(inv.is_low()) }";
+    let helper = "fn finish() -> Receipt { Receipt { remaining: 0 } }";
+    let binding = "let actual = finish();";
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rust_constant_helper_receipt/input");
+    let root = tempfile::tempdir()?;
+    for dir in ["src", "tests"] {
+        std::fs::create_dir(root.path().join(dir))?;
+    }
+    std::fs::copy(fixture.join("Cargo.toml"), root.path().join("Cargo.toml"))?;
+    let production = std::fs::read_to_string(fixture.join(LIB))?;
+    let check = |helper: &str,
+                 binding: &str,
+                 expected: &str,
+                 production: &str|
+     -> Result<bool, Box<dyn std::error::Error>> {
+        let source = format!(
+            "use rust_constant_helper_receipt::{{Inventory, Receipt}};\n{helper}\n#[test]\nfn remaining() {{\n    let mut inv = Inventory::default();\n    inv.receive(5);\n    {binding}\n    assert_eq!(actual, {expected});\n}}"
+        );
+        std::fs::write(root.path().join(LIB), production)?;
+        std::fs::write(root.path().join("tests/api.rs"), source)?;
+        let index = build_index(
+            root.path(),
+            &[PathBuf::from(LIB), PathBuf::from("tests/api.rs")],
+        )?;
+        let test = the_test(&index);
+        let assertion = test.assertions.last().ok_or("missing receipt equality")?;
+        Ok(
+            super::super::literal_assertion::compares_constant_helper_receipt(
+                test,
+                assertion,
+                "Inventory",
+                &index,
+                &Default::default(),
+            ),
+        )
+    };
+    for (callee, capture, expected, withheld) in [
+        (helper, binding, fixed, true),
+        (
+            helper,
+            "let actual = finish();\n    assert!(inv.is_low());",
+            fixed,
+            true,
+        ),
+        (
+            helper,
+            "let actual = finish();\n    let actual = Receipt { remaining: u32::from(inv.is_low()) };",
+            one,
+            false,
+        ),
+        (
+            helper,
+            "let actual = finish();\n    macro_rules! assert { ($x:expr) => { let actual = Receipt { remaining: u32::from(inv.is_low()) }; } }\n    assert!(true);",
+            one,
+            false,
+        ),
+        (
+            "fn finish(_: Inventory) -> Receipt { Receipt { remaining: 0 } }",
+            "let actual = finish(inv);",
+            fixed,
+            true,
+        ),
+        (
+            "fn finish(inv: Inventory) -> Receipt { Receipt { remaining: u32::from(inv.is_low()) } }",
+            "let actual = finish(inv);",
+            one,
+            false,
+        ),
+        (
+            "fn finish() -> Receipt { Receipt { remaining: 1 } }",
+            binding,
+            observed,
+            false,
+        ),
+        (
+            helper,
+            "let mut actual = finish(); actual.remaining = u32::from(inv.is_low());",
+            one,
+            false,
+        ),
+        (
+            helper,
+            "let finish = || Receipt { remaining: u32::from(inv.is_low()) }; let actual = finish();",
+            one,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            check(callee, capture, expected, &production)?,
+            withheld,
+            "{callee} {capture} {expected}"
+        );
+    }
+    let external =
+        format!("{production}\npub fn finish(inv: Inventory) -> Receipt {{ {observed} }}");
+    assert!(!check(
+        "",
+        "let actual = rust_constant_helper_receipt::finish(inv);",
+        one,
+        &external
+    )?);
+    // A trailing comma or a failure message after the two operands does not
+    // change what is compared (#18520 review).
+    for suffix in [",", ", \"receipt after receive\""] {
+        assert!(check(
+            helper,
+            binding,
+            &format!("{fixed}{suffix}"),
+            &production
+        )?);
+        assert!(!check(
+            "fn finish() -> Receipt { Receipt { remaining: 1 } }",
+            binding,
+            &format!("{observed}{suffix}"),
+            &production
+        )?);
+    }
+    let custom = production.replace("#[derive(Debug, PartialEq)]", "#[derive(Debug)]")
+        + "\nimpl PartialEq for Receipt { fn eq(&self, _: &Self) -> bool { true } }";
+    assert!(!check(helper, binding, fixed, &custom)?);
+    Ok(())
+}
+
+#[test]
+fn std_named_workspace_items_and_unresolvable_names_keep_the_part_c_reading() {
+    // #18001: a workspace item sharing a std name is not the std item.
+    let shadows = [
+        "type BTreeSet<T> = Tracked<T>;\n",
+        "struct BTreeSet<T>(T);\n",
+        "use my::BTreeSet;\n",
+    ];
+    for shadow in shadows {
+        let source = format!("{shadow}{LEDGER}");
+        let idx = index(&[(LIB, &source)]);
+        assert!(
+            establish(&idx, "self.refresh_low_stock(sku);").is_none(),
+            "`{shadow}` must refuse the gate"
+        );
+    }
+    // A std import and an unrelated non-std import keep the carrier.
+    let source = format!("use std::collections::BTreeSet as Set;\nuse my::Other;\n{LEDGER}");
+    let idx = index(&[(LIB, &source)]);
+    assert!(establish(&idx, "self.refresh_low_stock(sku);").is_some());
+
+    // A file the parser could not read may hide a declaration: fail closed.
+    let mut idx = index(&[(LIB, LEDGER)]);
+    let mut facts = summarize_file(
+        PathBuf::from("src/other.rs"),
+        "type Gone = u8;\n".to_string(),
+    );
+    facts.used_lexical_fallback = true;
+    idx.insert_file_only(PathBuf::from("src/other.rs"), facts);
+    assert!(establish(&idx, "self.refresh_low_stock(sku);").is_none());
 }
