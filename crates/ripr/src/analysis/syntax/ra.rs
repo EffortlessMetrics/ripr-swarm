@@ -1881,7 +1881,13 @@ fn collect_body_shadow_facts(
                 continue;
             }
             if let Some(line) = line_of(offset).checked_sub(fn_line) {
-                let_bindings.push(LetBindingFact { line, name });
+                // No offset: the rename holds from the block's first line on,
+                // before its own `;` too, which is the line-only rule.
+                let_bindings.push(LetBindingFact {
+                    line,
+                    name,
+                    shadow_after_offset: 0,
+                });
             }
         }
     }
