@@ -5371,7 +5371,82 @@ fn guarded_boundary_unheld(
         }
     }
     if saw_guard_holding && all_guard_holding_resolved_away {
-        return None;
+        let on_boundary_without_guard = tests.iter().any(|indexed| {
+            indexed.test.calls.iter().any(|call| {
+                let Some(expr) = (call.name == owner_fn.name
+                    && super::classify::qualified_owner_calls_resolve(
+                        index,
+                        owner_fn,
+                        indexed.test,
+                        &call.text,
+                        call.line,
+                    ))
+                .then(|| owner_call_text(&call.text, owner_fn))
+                .flatten()
+                .and_then(|text| single_owner_call(text, &owner_fn.name)) else {
+                    return false;
+                };
+                let Some(arguments) = call_arguments(expr, &owner_fn.name) else {
+                    return false;
+                };
+                let guard_literals_for = |argument: &str| {
+                    let trimmed = argument.trim();
+                    let mut literals = Vec::new();
+                    if matches!(trimmed, "true" | "false") {
+                        literals.push(trimmed.to_string());
+                    }
+                    literals.extend(
+                        stable_local_values(seam, indexed, index, trimmed, call)
+                            .into_iter()
+                            .filter(|resolved| resolved == "true" || resolved == "false"),
+                    );
+                    literals
+                };
+                let guards_hold = guards.iter().all(|(guard, required)| {
+                    let wanted = if *required { "true" } else { "false" };
+                    parameters
+                        .iter()
+                        .position(|parameter| parameter == guard)
+                        .and_then(|at| arguments.get(at))
+                        .is_some_and(|argument| {
+                            guard_literals_for(argument)
+                                .iter()
+                                .any(|resolved| resolved == wanted)
+                        })
+                });
+                if guards_hold {
+                    return false;
+                }
+                arguments.get(tested_at).is_some_and(|argument| {
+                    super::classify::guarded_boundary_argument_on_boundary(
+                        owner_fn,
+                        &boundary.token,
+                        value,
+                        index,
+                        argument.trim(),
+                    ) || stable_local_values(seam, indexed, index, argument.trim(), call)
+                        .iter()
+                        .any(|resolved| {
+                            super::classify::guarded_boundary_argument_on_boundary(
+                                owner_fn,
+                                &boundary.token,
+                                value,
+                                index,
+                                resolved,
+                            )
+                        })
+                        || constant.is_some_and(|constant| {
+                            super::value_resolution::argument_names_constant(
+                                argument,
+                                &constant.name,
+                            )
+                        })
+                })
+            })
+        });
+        if !on_boundary_without_guard {
+            return None;
+        }
     }
     Some(describe)
 }

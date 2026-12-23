@@ -214,14 +214,17 @@ fn an_immutable_local_on_the_boundary_holds_the_boundary() -> Result<(), String>
 
 #[test]
 fn an_immutable_local_off_the_boundary_does_not_hold_it() -> Result<(), String> {
+    // #18044: one guard-holding call away from the equality boundary still
+    // lacks a boundary witness, so grip stays weak with a missing discriminator.
     let seam = TempRepo::create(
         SOURCE,
         "let cents = 7000;\n    assert_eq!(shipping_cost(100, cents, false), 0);",
     )?
     .comparison_seam()?;
+    assert_eq!(field(&seam, "/evidence/activate"), Some("yes"), "{seam}");
     assert_eq!(
-        field(&seam, "/evidence/activate"),
-        Some("unknown"),
+        field(&seam, "/grip_class"),
+        Some("weakly_gripped"),
         "{seam}"
     );
     Ok(())

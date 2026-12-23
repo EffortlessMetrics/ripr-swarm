@@ -4073,14 +4073,39 @@ impl GuardedComparison {
                 ));
             }
             for row in &rows {
-                if self.holds(row) || self.row_has_provably_failing_guard(row) {
+                if self.holds(row) {
                     continue;
                 }
-                return GuardedReading::Unreached(self.unreached_reason(
-                    &parameter,
+                let Some(cell) = parameter_value(row, &parameter) else {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                };
+                // A call that passes the boundary operand without holding every
+                // guard does not witness the boundary and must not unlock the
+                // away-from-boundary weak reading (#18044 / repo grip).
+                if guarded_boundary_argument_on_boundary(
+                    owner,
                     &boundary,
                     &boundary_value.value,
-                ));
+                    index,
+                    cell.value.trim(),
+                ) {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                }
+                if !self.row_has_provably_failing_guard(row) {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                }
             }
             let mut observed: Vec<String> = Vec::new();
             for row in guarded {

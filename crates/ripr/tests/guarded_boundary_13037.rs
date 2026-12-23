@@ -162,7 +162,11 @@ fn compact_two_calls_per_line_still_pair_per_call() -> Result<(), String> {
         "assert_eq!(shipping_cost(100, 5000, true), 200); assert_eq!(shipping_cost(100, 4999, false), 100);",
     );
     let finding = TempRepo::create(AFTER, &missing)?.guarded_finding()?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(
+        finding.class,
+        ExposureClass::InfectionUnknown,
+        "{finding:?}"
+    );
 
     let held = test_fn(
         "pins",

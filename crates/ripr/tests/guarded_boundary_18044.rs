@@ -143,6 +143,46 @@ fn compound_guard_away_from_boundary_matches_single_operand_reading() -> Result<
 }
 
 #[test]
+fn boundary_on_a_call_that_misses_the_guard_stays_infection_unknown() -> Result<(), String> {
+    let source = "pub const FREE_OVER_CENTS: u32 = 5_000;
+
+pub fn shipping_cost(weight_g: u32, order_cents: u32, express: bool) -> u32 {
+    if order_cents >= FREE_OVER_CENTS && !express {
+        return 0;
+    }
+    if express { weight_g * 2 } else { weight_g }
+}
+";
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ pub const FREE_OVER_CENTS: u32 = 5_000;
+ 
+ pub fn shipping_cost(weight_g: u32, order_cents: u32, express: bool) -> u32 {
+-    if order_cents > FREE_OVER_CENTS && !express {
++    if order_cents >= FREE_OVER_CENTS && !express {
+         return 0;
+     }
+     if express { weight_g * 2 } else { weight_g }
+";
+    let tests = test_fn(
+        "pins",
+        "assert_eq!(shipping_cost(100, 5000, true), 200);\n        assert_eq!(shipping_cost(100, 4999, false), 100);",
+    );
+    let lib = format!("{source}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}\n}}\n");
+    let root = write_custom_lib_and_patch(&lib, patch)?;
+    let output = check_in(root)?;
+    let finding = predicate_for_owner(&output, "::shipping_cost")?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::InfectionUnknown,
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn boundary_witness_with_every_guard_stays_exposed() -> Result<(), String> {
     let tests = test_fn(
         "pins",
