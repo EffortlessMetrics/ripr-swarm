@@ -2055,13 +2055,8 @@ impl TypeScriptAdapter {
                     // say why instead of leaving the gap unexplained.
                     let extension_blocked = inferred_cmd.is_none()
                         && verify_discovery.is_some_and(|discovery| {
-                            best_test.as_ref().is_some_and(|(file, line)| {
-                                package::node_test_extension_blocks_verify(
-                                    discovery,
-                                    file,
-                                    *line,
-                                    &options.root,
-                                )
+                            best_test.as_ref().is_some_and(|(file, _)| {
+                                package::node_test_extension_blocks_verify(discovery, file)
                             })
                         });
                     if let Some(cmd) = inferred_cmd {

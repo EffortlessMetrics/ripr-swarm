@@ -1411,25 +1411,15 @@ pub(crate) fn node_test_cannot_load(test_file: &Path) -> bool {
 }
 
 /// Whether the verify command for `test_file` is withheld only because
-/// ripr withholds `node --test` by its extension: the framework is `node:test`, or
-/// no framework resolved and the test registers through `node:test` while
-/// `scripts.test` cannot take the file (the [`verify_command_for_test_file`]
-/// fallback).
+/// ripr withholds `node --test` by its extension, with `node:test` the
+/// resolved framework. The registration fallback of
+/// [`verify_command_for_test_file`] reads only `.js`, `.mjs` and `.cjs`
+/// files, so this extension never blocks it.
 pub(crate) fn node_test_extension_blocks_verify(
     discovery: &PackageDiscovery,
     test_file: &Path,
-    test_line: usize,
-    root: &Path,
 ) -> bool {
-    node_test_cannot_load(test_file)
-        && match discovery.framework_hint {
-            Some(TsFramework::NodeTest) => true,
-            None => {
-                discovery.test_script_rejects_file_arg
-                    && js_test_registered_through_node_test(&root.join(test_file), test_line)
-            }
-            Some(_) => false,
-        }
+    node_test_cannot_load(test_file) && discovery.framework_hint == Some(TsFramework::NodeTest)
 }
 
 /// The test file's shell-quoted path relative to the package root, so the

@@ -868,9 +868,7 @@ fn node_test_verify_command_is_withheld_for_jsx_extensions() {
         );
         assert!(node_test_extension_blocks_verify(
             &discovery,
-            Path::new(file),
-            1,
-            Path::new(".")
+            Path::new(file)
         ));
     }
     for file in [
@@ -884,9 +882,7 @@ fn node_test_verify_command_is_withheld_for_jsx_extensions() {
         );
         assert!(!node_test_extension_blocks_verify(
             &discovery,
-            Path::new(file),
-            1,
-            Path::new(".")
+            Path::new(file)
         ));
     }
     // Another runner can load JSX through its own transform: unchanged.
@@ -897,9 +893,7 @@ fn node_test_verify_command_is_withheld_for_jsx_extensions() {
     );
     assert!(!node_test_extension_blocks_verify(
         &vitest,
-        Path::new("test/clamp.test.tsx"),
-        1,
-        Path::new(".")
+        Path::new("test/clamp.test.tsx")
     ));
 }
 
