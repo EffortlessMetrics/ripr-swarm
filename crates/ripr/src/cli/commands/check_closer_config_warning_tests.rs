@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::tests::unique_command_test_dir;
 use super::skipped_closer_config_warning;
 use crate::output;

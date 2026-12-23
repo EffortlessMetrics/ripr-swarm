@@ -183,21 +183,23 @@ Updated:
 ## Pending — manual_let_else_pairing (17)
 
 Reason:
-RIPR-SPEC-0122: the no-path Note gives the analyzer-limitation route the findings' next step names instead of adding co-located tests (#17336); human text only
+RIPR-SPEC-0114: two static_unknown findings with no related test now name the transitive witness test_basic -> assert_match_all (#19011)
 
 Command:
 `cargo xtask goldens bless manual_let_else_pairing --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 
 ## Pending — manual_let_else_pairing (18)
 
 Reason:
-RIPR-SPEC-0122: the no-path Note tail says tests through the public API cannot close ripr's tracing limitation, matching #17919's next step
+RIPR-SPEC-0159: default-build view (#19134 row 6): the test file's imports gated on the declared custom cfg test_node_semver are read as a plain cargo test compiles them, so the VersionReq tests relate to src/eval.rs through the public matches method (reach only, no exposed)
 
 Command:
 `cargo xtask goldens bless manual_let_else_pairing --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`

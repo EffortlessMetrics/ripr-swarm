@@ -446,23 +446,10 @@ Updated:
 ## Pending — rust_transitive_reach_same_name_other_type (35)
 
 Reason:
-RIPR-SPEC-0122: the no-path Note gives the analyzer-limitation route the findings' next step names instead of adding co-located tests (#17336); human text only
+RIPR-SPEC-0088: a reach-family static limitation's Next replaces the generic transitive_reach_unresolved Next (#18905)
 
 Command:
 `cargo xtask goldens bless rust_transitive_reach_same_name_other_type --reason "..."`
 
 Updated:
-- `expected/human.txt`
-- `expected/human-full.txt`
-
-## Pending — rust_transitive_reach_same_name_other_type (36)
-
-Reason:
-RIPR-SPEC-0122: the no-path Note tail says tests through the public API cannot close ripr's tracing limitation, matching #17919's next step
-
-Command:
-`cargo xtask goldens bless rust_transitive_reach_same_name_other_type --reason "..."`
-
-Updated:
-- `expected/human.txt`
 - `expected/human-full.txt`
