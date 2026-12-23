@@ -863,6 +863,7 @@ fn owner_from_function(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     }
 }
@@ -1009,6 +1010,7 @@ fn owner_from_class(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     }
 }
@@ -1066,6 +1068,7 @@ pub(super) fn module_owner(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     }
 }

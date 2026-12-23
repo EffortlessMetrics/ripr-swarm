@@ -304,6 +304,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 // merge queue ejects one of them (#19099). Add a line here only for a module
 // several siblings import through this file.
 mod approx_band;
+mod approx_behind_name;
 mod arm_activation;
 mod bool_oracle;
 mod boundary;
@@ -491,6 +492,7 @@ use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
 mod collection_item_filter;
+mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;
 mod forwarding_decorator;
@@ -501,6 +503,7 @@ mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
 mod string_transform;
+mod template_registration;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
@@ -827,6 +830,13 @@ struct PythonOwner {
     /// workspace pass fills it, which leaves such clients unidentified.
     #[serde(default)]
     route_app_aliases: Vec<route_apps::RouteAppAlias>,
+    /// A class-method owner decorated with a pydantic validator whose
+    /// decorator resolves to a `pydantic` import and whose class derives,
+    /// within its own module, from `pydantic.BaseModel`
+    /// (`decorator_guidance.rs`, #18099). Building the model then runs it.
+    /// `false` for every lookalike, which keeps construction reach closed.
+    #[serde(default)]
+    pydantic_validator: bool,
     /// Registered generated Hypothesis state machines whose class calls this
     /// owner (`generated_machine.rs`, #10761). Empty until the workspace pass
     /// fills it, which keeps every consumer on today's reading.
@@ -3133,6 +3143,8 @@ mod capability_disposition_tests;
 
 #[cfg(test)]
 mod approx_band_tests;
+#[cfg(test)]
+mod approx_behind_name_tests;
 #[cfg(test)]
 mod callee_patch_tests;
 #[cfg(test)]
