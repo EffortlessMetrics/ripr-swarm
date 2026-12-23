@@ -536,9 +536,22 @@ wrong credits.
    value or method so named) a same-file function that exits the process at its
    top level, directly or by a top-level call of another such function, refuses
    every later invocation; an exit some path can skip (one branch, a closure or
-   nested function) does not count. Helpers are read beside the test, in its
+   nested function) does not count. A root `?` on a name bound once, immutably,
+   to an always-failing value (`let r: Result<(), &str> = Err("x"); r?;`) always
+   leaves the test too, and so does a `?` on an alias of such a name through
+   single immutable `let` bindings, parenthesized or not (`let s = r; s?;`,
+   #19988); a name bound twice, a mutable or `ref` binding, a `let else`, or an
+   aliased name that a `const` / `static` item anywhere in the function shares
+   (an inner item can be the binding the alias actually reads) is not read, so an alias
+   reassigned or shadowed to a succeeding value, or questioned only on a
+   branch, keeps its later pins. Helpers are read beside the test, in its
    body, and in an enclosing module imported by `use super::*` or `use
    super::name`, never from another file. A macro operand calling one refuses its own assertion.
+   A call spelled with a path names the function that path resolves to, not a
+   bare namesake of the caller's scope: a quiet `n::finish(0)` beside an
+   exiting top-level `fn finish` keeps the credit of its later pins, and only
+   the bare spelling (`finish(..)`) or the exiting function's own spelled
+   path ends the run (#19988).
    The same hand-off through a callable argument refuses: a same-file wrapper whose
    fn-pointer (`fn(..) -> ..`) or generic `Fn`/`FnMut`/`FnOnce` parameter it calls
    whenever it runs (`fn run(p: fn() -> u32) -> u32 { p() }`), given an exiting helper
