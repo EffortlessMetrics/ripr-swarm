@@ -4,8 +4,11 @@
 //! pins no value. The reading follows the binding, not the spelling: a name
 //! `ANY` can be an enum member or a project constant, and those pin a value.
 
+use super::super::exception_variant::identifier_count;
 use super::super::expr_full_name;
-use super::super::module_constants::{ModuleBindingFacts, nested_scope_may_bind};
+use super::super::module_constants::{
+    ModuleBindingFacts, nested_scope_may_bind, visit_exprs_in_statements,
+};
 use super::super::source_facts::parse_module_result;
 use super::super::source_utils::WildcardBindings;
 use rustpython_parser::ast::{Expr, Mod, Stmt};
@@ -58,7 +61,7 @@ pub(super) fn is_wildcard_only(expr: &Expr, bindings: &WildcardBindings) -> bool
 ///
 /// Only a module-level `import` or `from ... import` of `unittest.mock`
 /// counts, plus a module-level assignment aliasing one of those bindings or
-/// a wildcard-only display of them. A top-level `mock` is not read: it may be the backport or a
+/// a wildcard-only display of them that nothing can change. A top-level `mock` is not read: it may be the backport or a
 /// project module of that name (`tests/mock.py` on pytest's rootdir path),
 /// and this scan cannot tell them apart, so it keeps the exact reading.
 /// The bound name counts only while it is bound once
@@ -107,22 +110,6 @@ pub(super) fn scan(text: &str) -> WildcardBindings {
             _ => {}
         }
     }
-    // An assignment alias of a wildcard-only expression (`anything =
-    // mock.ANY`) binds the same wildcard under another name (#17967). Only a
-    // module-level single-name assignment counts; the stability filter below
-    // drops any name bound again or bound inside a function or class body.
-    for stmt in &module.body {
-        let Stmt::Assign(assign) = stmt else { continue };
-        let [target] = assign.targets.as_slice() else {
-            continue;
-        };
-        let rustpython_parser::ast::Expr::Name(name) = target else {
-            continue;
-        };
-        if is_wildcard_only(&assign.value, &bindings) {
-            bindings.names.push(name.id.to_string());
-        }
-    }
     let stable = |spelled: &String| {
         let root = spelled.split('.').next().unwrap_or_default();
         facts.bound_once(root) && !nested_scope_may_bind(&module.body, root)
@@ -133,5 +120,53 @@ pub(super) fn scan(text: &str) -> WildcardBindings {
     if facts.may_assign_attribute("ANY") {
         bindings.receivers.clear();
     }
+    // An assignment alias of a wildcard-only expression (`anything =
+    // mock.ANY`) binds the same wildcard under another name (#17967). Only a
+    // module-level single-name assignment counts. The imports above are
+    // already filtered and each alias is checked before the next one reads it,
+    // so an alias of a rebound name is no wildcard.
+    for stmt in &module.body {
+        let Stmt::Assign(assign) = stmt else { continue };
+        let [Expr::Name(target)] = assign.targets.as_slice() else {
+            continue;
+        };
+        let name = target.id.to_string();
+        if is_wildcard_only(&assign.value, &bindings)
+            && stable(&name)
+            && (!holds_mutable_display(&assign.value) || only_compared(text, &module.body, &name))
+        {
+            bindings.names.push(name);
+        }
+    }
     bindings
+}
+
+/// Whether a wildcard-only `expr` is, or holds, a list or dict display that
+/// code can change in place.
+fn holds_mutable_display(expr: &Expr) -> bool {
+    match expr {
+        Expr::List(_) | Expr::Dict(_) => true,
+        Expr::Tuple(tuple) => tuple.elts.iter().any(holds_mutable_display),
+        _ => false,
+    }
+}
+
+/// Whether the file spells `name` only in its one binding and as a direct
+/// operand of a comparison. Any other use (`name[0] = 8`, `name.update(..)`,
+/// an argument, a second name for the same object) may change the display, so
+/// a wildcard inside it may no longer be there.
+fn only_compared(text: &str, statements: &[Stmt], name: &str) -> bool {
+    let is_name = |expr: &Expr| matches!(expr, Expr::Name(read) if read.id.as_str() == name);
+    let mut compared = 0;
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Compare(compare) = expr {
+            compared += usize::from(is_name(&compare.left))
+                + compare
+                    .comparators
+                    .iter()
+                    .filter(|side| is_name(side))
+                    .count();
+        }
+    });
+    identifier_count(text, name) == compared + 1
 }

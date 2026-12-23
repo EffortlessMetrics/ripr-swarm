@@ -120,6 +120,11 @@ fn any_reached_through_an_assignment_alias_is_a_weak_relational_check() {
             "from unittest import mock\nanything = mock.ANY\nother = anything\n",
             "        assert f(2) == other\n",
         ),
+        // A display that is only compared still holds the wildcard.
+        (
+            "from unittest import mock\nanything = {\"k\": mock.ANY}\n",
+            "        assert {\"k\": f(2)} == anything\n",
+        ),
     ] {
         assert_eq!(strengths_with(header, body), vec![WEAK], "{header}{body}");
     }
@@ -144,6 +149,60 @@ fn an_assignment_alias_that_may_not_be_the_wildcard_stays_exact() {
         (
             "from unittest import mock\nanything = mock.ANY\n\n\ndef helper():\n    anything = 6\n    return anything\n",
             "        assert f(2) == anything\n",
+        ),
+        // An alias of a rebound alias.
+        (
+            "from unittest import mock\nanything = mock.ANY\nanything = 8\nother = anything\n",
+            "        assert f(2) == other\n",
+        ),
+        // A chain whose middle name is rebound.
+        (
+            "from unittest import mock\nanything = mock.ANY\nother = anything\nother = 8\nlast = other\n",
+            "        assert f(2) == last\n",
+        ),
+        // `mock` or `ANY` rebound before the alias reads it.
+        (
+            "from unittest import mock\n\n\nclass F:\n    ANY = 8\n\n\nmock = F\nanything = mock.ANY\n",
+            "        assert f(2) == anything\n",
+        ),
+        (
+            "from unittest.mock import ANY\nANY = 8\nanything = ANY\n",
+            "        assert f(2) == anything\n",
+        ),
+        // The import runs after the alias read another `mock`.
+        (
+            "class mock:\n    ANY = 8\n\n\nanything = mock.ANY\nfrom unittest import mock\n",
+            "        assert f(2) == anything\n",
+        ),
+        // `mock.ANY` replaced.
+        (
+            "from unittest import mock\nmock.ANY = 8\nanything = mock.ANY\n",
+            "        assert f(2) == anything\n",
+        ),
+        // A display changed in place, directly, through a second name or by a call.
+        (
+            "from unittest import mock\nanything = [mock.ANY]\nanything[0] = 8\n",
+            "        assert [f(2)] == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = {\"k\": mock.ANY}\nanything[\"k\"] = 8\n",
+            "        assert {\"k\": f(2)} == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = {\"k\": mock.ANY}\nanything.update(k=8)\n",
+            "        assert {\"k\": f(2)} == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = [mock.ANY]\nother = anything\nother[0] = 8\n",
+            "        assert [f(2)] == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = ([mock.ANY],)\nanything[0][0] = 8\n",
+            "        assert ([f(2)],) == anything\n",
+        ),
+        (
+            "from unittest import mock\nfrom m import fill\nanything = [mock.ANY]\nfill(anything)\n",
+            "        assert [f(2)] == anything\n",
         ),
         // A non-wildcard attribute of the mock module.
         (
