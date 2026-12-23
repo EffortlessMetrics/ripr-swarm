@@ -63,16 +63,19 @@ impl FloatTailChange {
     /// it). Keep the reading only when the diff's strict sole change of the
     /// owner, `sole_change`, is this line and its old text spells `before`.
     pub(super) fn holds_for_sole_change(&self, sole_change: Option<&str>) -> bool {
-        sole_change
-            .is_some_and(|old| float_literal_value(exit_text(old), self.width) == Some(self.before))
+        sole_change.is_some_and(|old| {
+            float_literal_value(exit_text(old), self.width)
+                .is_some_and(|old| same_float(old, self.before))
+        })
     }
 
     /// Whether an exact pin of `expected` cannot tell the versions apart:
     /// `expected` is one float literal whose value is neither returned
     /// float. Any other spelling keeps the reading (no evidence).
     pub(super) fn pin_cannot_notice(&self, expected: &str) -> bool {
-        float_literal_value(expected.trim(), self.width)
-            .is_some_and(|pinned| pinned != self.before && pinned != self.after)
+        float_literal_value(expected.trim(), self.width).is_some_and(|pinned| {
+            !same_float(pinned, self.before) && !same_float(pinned, self.after)
+        })
     }
 }
 
@@ -209,7 +212,7 @@ impl ArmFloatChange {
             .nth(line.checked_sub(owner.start_line)?)?;
         let (new_pattern, new_result) = arm_halves(new_line)?;
         let (old_pattern, old_result) = arm_halves(old_line)?;
-        if new_pattern != old_pattern || new_result != result.syntax().text().to_string() {
+        if new_pattern != old_pattern || result.syntax().text() != new_result {
             return None;
         }
         Some(Self {
@@ -336,6 +339,12 @@ fn arm_halves(line: &str) -> Option<(&str, &str)> {
     let result = line[arrow + 2..].trim();
     let result = result.strip_suffix(',').unwrap_or(result).trim_end();
     Some((line[..arrow].trim(), result))
+}
+
+/// IEEE equality, as `assert_eq!` compares floats (`-0.0 == 0.0`); every
+/// value read here is finite.
+fn same_float(left: f64, right: f64) -> bool {
+    left.partial_cmp(&right) == Some(std::cmp::Ordering::Equal)
 }
 
 /// The value text of a changed exit: the tail itself, or `return <lit>;`.
