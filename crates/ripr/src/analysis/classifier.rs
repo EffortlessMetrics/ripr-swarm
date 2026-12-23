@@ -19,7 +19,7 @@ use super::classify::{
     associated_const_binding, binding_return_assertion_runs, confidence_score,
     evaluate_binding_return_flow, evaluate_const_flow, find_related_tests_with_candidate_index,
     is_assertion_shaped_owner, relation_establishes_reach, same_file_binding_helpers,
-    same_file_const_readers, shares_module_scope,
+    same_file_const_readers, same_file_functions_named, shares_module_scope,
 };
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
@@ -412,7 +412,13 @@ fn classify_with_owner(
                         change,
                         &const_readers,
                         &reader_tests,
-                        &|name| facts.functions.iter().filter(|f| f.name == name).count(),
+                        &|name| {
+                            same_file_functions_named(
+                                &facts.source,
+                                facts.functions.iter().map(|function| &function.name),
+                                name,
+                            )
+                        },
                         assoc_type.as_deref(),
                     )
                 });
@@ -449,7 +455,13 @@ fn classify_with_owner(
             owner,
             &helpers,
             &reader_tests,
-            &|name| facts.functions.iter().filter(|f| f.name == name).count(),
+            &|name| {
+                same_file_functions_named(
+                    &facts.source,
+                    facts.functions.iter().map(|function| &function.name),
+                    name,
+                )
+            },
             &import_sources,
             &index.package_names,
             changed_file.map(|changed_file| TupleFlowContext {
