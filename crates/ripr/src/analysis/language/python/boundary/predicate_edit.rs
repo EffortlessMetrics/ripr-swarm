@@ -11,6 +11,7 @@ use crate::analysis::language::python::{
 };
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 
+#[derive(Clone, Copy)]
 struct Comparison<'a> {
     left: &'a str,
     op: &'a str,
@@ -50,6 +51,21 @@ fn if_condition(line: &str) -> Option<&str> {
         .strip_prefix("if ")?
         .strip_suffix(':')
         .map(str::trim)
+}
+
+/// True when some call gives the old and the new comparison different results
+/// while the new operands are unequal: that call already sees the edit away
+/// from the boundary.
+pub(super) fn splits_off_boundary(new: &str, old: Option<&str>, rows: &[CallRow]) -> bool {
+    let comparison = |line| if_condition(line).and_then(Comparison::parse);
+    let (Some(new), Some(old)) = (comparison(new), old.and_then(comparison)) else {
+        return false;
+    };
+    let equal = Comparison { op: "==", ..new };
+    rows.iter().any(|row| {
+        equal.holds(row) == Some(false)
+            && matches!((old.holds(row), new.holds(row)), (Some(a), Some(b)) if a != b)
+    })
 }
 
 /// Return only an exclusion. A row which changes branch, or an unreadable
