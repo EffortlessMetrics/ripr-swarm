@@ -35,7 +35,7 @@ use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize,
     ast::{
         self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasLoopBody, HasName,
-        HasVisibility,
+        HasTypeBounds, HasVisibility,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -5566,6 +5566,13 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
                     calls_exiting_helper(&tokens, &exiting)
                         || statement
                             .descendants()
+                            .filter_map(ast::CallExpr::cast)
+                            .any(|call| {
+                                hands_exit_through_pointer(&call, function, &exiting)
+                                    && runs_whenever_entered(call.syntax(), statements.syntax())
+                            })
+                        || statement
+                            .descendants()
                             .filter_map(ast::MethodCallExpr::cast)
                             .any(|call| process.hands_exit_to_option(&call, &exiting))
                 })
@@ -5825,7 +5832,8 @@ fn unconditional_exit_start(function: &ast::Fn, process: &StdProcessNames) -> Op
                                 .filter_map(|element| element.into_token())
                                 .filter(|token| !token.kind().is_trivia())
                                 .collect();
-                            calls_exiting_helper(&tokens, &exiting)
+                            (calls_exiting_helper(&tokens, &exiting)
+                                || hands_exit_through_pointer(&call, function, &exiting))
                                 && runs_whenever_entered(call.syntax(), statements.syntax())
                         })
                         || statement
@@ -6140,6 +6148,259 @@ fn eager_macro_argument_diverges(call: &ast::MacroCall, process: &StdProcessName
             })
 }
 
+/// #19988: whether `call` hands an exiting helper to a same-file wrapper
+/// that calls that argument on every path: the argument sits in a
+/// fn-pointer (`fn(..) -> ..`) or generic `Fn`/`FnMut`/`FnOnce` parameter
+/// position, and the wrapper's body calls that parameter whenever the
+/// wrapper runs (`fn run(p: fn() -> u32) -> u32 { p() }`, then
+/// `run(halt_u)`). Every same-named definition in the file must agree on
+/// that position, so an ambiguous name is not read.
+fn hands_exit_through_pointer(
+    call: &ast::CallExpr,
+    test: &ast::Fn,
+    exiting: &BTreeSet<String>,
+) -> bool {
+    let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+        return false;
+    };
+    let Some(path) = callee.path() else {
+        return false;
+    };
+    // Only a bare call names the same-file wrapper: a qualified callee
+    // (`std::mem::drop(..)`) names another item whatever its last segment.
+    if path.qualifier().is_some() {
+        return false;
+    }
+    let Some(name) = path
+        .segment()
+        .and_then(|segment| segment.name_ref())
+        .map(|name| unraw(name.text()).to_string())
+    else {
+        return false;
+    };
+    if node_cfg_disabled(call.syntax(), test.syntax()) {
+        return false;
+    }
+    let Some(arguments) = call.arg_list() else {
+        return false;
+    };
+    // Cheap gate first: collect wrappers only for a call that actually
+    // hands an exiting helper to some position.
+    let hands_exiting = arguments.args().any(|argument| {
+        pointer_argument_path(&argument).is_some_and(|spelled| exiting.contains(&spelled))
+    });
+    if !hands_exiting {
+        return false;
+    }
+    let root = test
+        .syntax()
+        .ancestors()
+        .last()
+        .unwrap_or_else(|| test.syntax().clone());
+    let wrappers: Vec<ast::Fn> = root
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|candidate| {
+            candidate.syntax() != test.syntax()
+                && candidate
+                    .name()
+                    .is_some_and(|candidate_name| unraw(candidate_name.text()) == name)
+        })
+        .collect();
+    if wrappers.is_empty() {
+        return false;
+    }
+    arguments.args().enumerate().any(|(index, argument)| {
+        let Some(spelled) = pointer_argument_path(&argument) else {
+            return false;
+        };
+        // A leading `::` names an external path, never a same-file helper,
+        // and a bare name the test itself binds is that binding's value,
+        // not the helper item.
+        if spelled.starts_with("::") || (!spelled.contains("::") && test_binds_name(test, &spelled))
+        {
+            return false;
+        }
+        exiting.contains(&spelled)
+            && wrappers
+                .iter()
+                .all(|wrapper| wrapper_calls_pointer_param(wrapper, index))
+    })
+}
+
+/// The path an argument spells under parentheses and casts, if it is one.
+fn pointer_argument_path(argument: &ast::Expr) -> Option<String> {
+    let mut value = argument.clone();
+    loop {
+        match value {
+            ast::Expr::ParenExpr(paren) => value = paren.expr()?,
+            ast::Expr::CastExpr(cast) => value = cast.expr()?,
+            _ => break,
+        }
+    }
+    let ast::Expr::PathExpr(target) = value else {
+        return None;
+    };
+    target.path()?;
+    Some(
+        target
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect(),
+    )
+}
+
+/// Whether `test` binds `name` with a `let` pattern anywhere in its body.
+fn test_binds_name(test: &ast::Fn, name: &str) -> bool {
+    test.syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .any(|pat| pat.name().is_some_and(|bound| unraw(bound.text()) == name))
+}
+
+/// Whether `node` sits under an attribute provably disabling it in test
+/// builds (`#[cfg(any())]`), up to `boundary`.
+fn node_cfg_disabled(node: &SyntaxNode, boundary: &SyntaxNode) -> bool {
+    node.ancestors()
+        .take_while(|ancestor| ancestor != boundary)
+        .any(|ancestor| {
+            ancestor.children().filter_map(ast::Attr::cast).any(|attr| {
+                attribute_test_build_availability(&attr.syntax().text().to_string()) == Some(false)
+            })
+        })
+}
+
+/// Whether `wrapper`'s parameter at `index` is callable (`fn(..)` or a
+/// generic/`impl` `Fn`-family parameter) and its body calls that parameter
+/// whenever the wrapper runs, with no `return`, `?` or loop exit before it.
+fn wrapper_calls_pointer_param(wrapper: &ast::Fn, index: usize) -> bool {
+    let Some(params) = wrapper.param_list() else {
+        return false;
+    };
+    let Some(param) = params.params().nth(index) else {
+        return false;
+    };
+    let Some(ast::Pat::IdentPat(pat)) = param.pat() else {
+        return false;
+    };
+    let Some(param_name) = pat.name().map(|name| unraw(name.text()).to_string()) else {
+        return false;
+    };
+    let Some(ty) = param.ty() else { return false };
+    let callable = match &ty {
+        ast::Type::FnPtrType(_) => true,
+        ast::Type::ImplTraitType(trait_ty) => trait_ty
+            .type_bound_list()
+            .is_some_and(|bounds| bounds.bounds().any(|bound| bound_is_fn(&bound))),
+        ast::Type::PathType(path_ty) => path_ty.path().is_some_and(|path| {
+            path.qualifier().is_none()
+                && path
+                    .segment()
+                    .and_then(|segment| segment.name_ref())
+                    .is_some_and(|generic| generic_param_is_fn(wrapper, generic.text()))
+        }),
+        _ => false,
+    };
+    if !callable || wrapper.async_token().is_some() {
+        return false;
+    }
+    let Some(body) = wrapper.body() else {
+        return false;
+    };
+    // The parameter must still be the parameter at the call: a `let` of
+    // the same name or an assignment to it in the body rebinds it.
+    let rebound = body.syntax().descendants().any(|node| {
+        ast::IdentPat::cast(node.clone()).is_some_and(|pat| {
+            pat.syntax() != param.syntax()
+                && pat
+                    .name()
+                    .is_some_and(|bound| unraw(bound.text()) == param_name)
+        }) || ast::BinExpr::cast(node).is_some_and(|binary| {
+            binary.op_kind() == Some(ast::BinaryOp::Assignment { op: None })
+                && binary.lhs().is_some_and(|lhs| {
+                    matches!(lhs, ast::Expr::PathExpr(target)
+                    if target.path().is_some_and(|path| {
+                        path.qualifier().is_none()
+                            && path.segment()
+                                .and_then(|segment| segment.name_ref())
+                                .is_some_and(|name| unraw(name.text()) == param_name)
+                    }))
+                })
+        })
+    });
+    if rebound {
+        return false;
+    }
+    let Some(statements) = body.stmt_list() else {
+        return false;
+    };
+    body.syntax()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .filter(|inner| {
+            matches!(inner.expr(), Some(ast::Expr::PathExpr(target))
+            if target.path().is_some_and(|path| {
+                path.qualifier().is_none()
+                    && path.segment()
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| unraw(name.text()) == param_name)
+            }))
+        })
+        .any(|inner| {
+            !node_cfg_disabled(inner.syntax(), body.syntax())
+                && runs_whenever_entered(inner.syntax(), statements.syntax())
+                && !may_leave(body.syntax(), Some(inner.syntax()))
+        })
+}
+
+fn bound_is_fn(bound: &ast::TypeBound) -> bool {
+    bound
+        .ty()
+        .and_then(|ty| match ty {
+            ast::Type::PathType(path_ty) => path_ty.path(),
+            _ => None,
+        })
+        .and_then(|path| path.segment())
+        .and_then(|segment| segment.name_ref())
+        .is_some_and(|name| matches!(name.text(), "Fn" | "FnMut" | "FnOnce"))
+}
+
+fn generic_param_is_fn(wrapper: &ast::Fn, generic: &str) -> bool {
+    let in_bounds = wrapper
+        .generic_param_list()
+        .into_iter()
+        .flat_map(|list| list.generic_params())
+        .any(|param| {
+            let ast::GenericParam::TypeParam(type_param) = param else {
+                return false;
+            };
+            type_param.name().is_some_and(|name| name.text() == generic)
+                && type_param
+                    .type_bound_list()
+                    .is_some_and(|bounds| bounds.bounds().any(|bound| bound_is_fn(&bound)))
+        });
+    in_bounds
+        || wrapper
+            .where_clause()
+            .into_iter()
+            .flat_map(|clause| clause.predicates())
+            .any(|predicate| {
+                predicate.ty().is_some_and(|ty| {
+                    matches!(&ty, ast::Type::PathType(path_ty)
+                    if path_ty.path().is_some_and(|path| {
+                        path.qualifier().is_none()
+                            && path.segment()
+                                .and_then(|segment| segment.name_ref())
+                                .is_some_and(|name| name.text() == generic)
+                    }))
+                }) && predicate
+                    .type_bound_list()
+                    .is_some_and(|bounds| bounds.bounds().any(|bound| bound_is_fn(&bound)))
+            })
+}
+
 /// Whether `operand` is an `Err(..)` / `None` literal, so a `?` applied to
 /// it always returns early.
 fn always_fails(operand: &ast::Expr) -> bool {
@@ -6163,6 +6424,8 @@ fn always_fails(operand: &ast::Expr) -> bool {
 
 /// #19595: whether `operand` is a name the test binds once, immutably, to an
 /// always-failing value (`let r: Result<(), &str> = Err("x"); r?;`).
+/// #19988: the binding may be an alias of another such name
+/// (`let s = r; s?;`), through any number of single immutable bindings.
 fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
     let ast::Expr::PathExpr(path) = operand else {
         return false;
@@ -6175,6 +6438,35 @@ fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
     else {
         return false;
     };
+    let mut seen = std::collections::BTreeSet::new();
+    name_bound_always_fails(&name, function, &mut seen)
+}
+
+/// Whether `name` is bound once, immutably, to an always-failing value or to
+/// another name that is (see [`bound_always_fails`]). A name bound twice, a
+/// mutable or `ref` binding, a `let else` or an alias cycle is not read. Nor
+/// is a name reached through an alias when a `const` / `static` item shares it:
+/// the pattern count does not see items, so an inner one could be the binding
+/// the alias actually reads.
+fn name_bound_always_fails(
+    name: &str,
+    function: &ast::Fn,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    let through_alias = !seen.is_empty();
+    if !seen.insert(name.to_string()) {
+        return false;
+    }
+    let item_competes = through_alias
+        && function.syntax().descendants().any(|node| {
+            ast::Const::cast(node.clone())
+                .is_some_and(|item| item.name().is_some_and(|bound| bound.text() == name))
+                || ast::Static::cast(node)
+                    .is_some_and(|item| item.name().is_some_and(|bound| bound.text() == name))
+        });
+    if item_competes {
+        return false;
+    }
     let patterns = function
         .syntax()
         .descendants()
@@ -6192,10 +6484,34 @@ fn bound_always_fails(operand: &ast::Expr, function: &ast::Fn) -> bool {
                         if pat.mut_token().is_none()
                             && pat.ref_token().is_none()
                             && pat.name().is_some_and(|bound| bound.text() == name))
-                    && binding
-                        .initializer()
-                        .is_some_and(|initializer| always_fails(&initializer))
+                    && binding.initializer().is_some_and(|initializer| {
+                        initializer_always_fails(&initializer, function, seen)
+                    })
             })
+}
+
+/// Whether a `let` initializer is an always-failing value or an alias of a
+/// name bound to one (see [`name_bound_always_fails`]).
+fn initializer_always_fails(
+    initializer: &ast::Expr,
+    function: &ast::Fn,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    if always_fails(initializer) {
+        return true;
+    }
+    match initializer {
+        ast::Expr::ParenExpr(inner) => inner
+            .expr()
+            .is_some_and(|inner| initializer_always_fails(&inner, function, seen)),
+        ast::Expr::PathExpr(path) => path
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment()?.name_ref())
+            .map(|name| name.text().to_string())
+            .is_some_and(|name| name_bound_always_fails(&name, function, seen)),
+        _ => false,
+    }
 }
 
 /// `true`, however many parentheses wrap it (`while (true) {}`).
@@ -6514,6 +6830,14 @@ fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet
             if matches!(before, Some("." | "fn")) {
                 return false;
             }
+            // #19988: the last segment of a qualified path (`n::finish(`)
+            // names that path's function, not a bare namesake of this
+            // scope; the spelled path is read above. A leading `::`
+            // (`::finish(`) still names the bare helper: no segment
+            // precedes it.
+            if path_continues_at(tokens, at) {
+                return false;
+            }
             let text_at = |index: usize| tokens.get(index).map(|token| token.text());
             match text_at(at + 1) {
                 Some("(") => true,
@@ -6529,6 +6853,27 @@ fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet
                 _ => false,
             }
         })
+}
+
+/// Whether the identifier at `at` continues a path: a `::` before it (or
+/// the split `:` `:` of a macro token tree) follows another segment. A
+/// leading `::` at the start of a path does not continue one.
+fn path_continues_at(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> bool {
+    let text_at = |index: usize| tokens.get(index).map(|token| token.text());
+    let is_segment = |index: usize| {
+        tokens
+            .get(index)
+            .is_some_and(|token| token.kind() == SyntaxKind::IDENT)
+    };
+    match at.checked_sub(1).and_then(text_at) {
+        Some("::") => at.checked_sub(2).is_some_and(is_segment),
+        Some(":") => {
+            at.checked_sub(2)
+                .is_some_and(|colon| text_at(colon) == Some(":"))
+                && at.checked_sub(3).is_some_and(is_segment)
+        }
+        _ => false,
+    }
 }
 
 /// #19595: whether `tokens` hold a call spelled as a path from where the
@@ -6834,11 +7179,20 @@ impl StdProcessNames {
                     };
                     inner = next;
                 }
+                // #19988: the last segment alone names a helper of this
+                // scope only when the callee path has no qualifier
+                // (`finish(..)`, `finish::<T>(..)`, `(finish)(..)`). A
+                // qualified callee (`n::finish(..)`) names that path's
+                // function, which only the full spelling read beside
+                // this can name.
                 let named = matches!(&inner, ast::Expr::PathExpr(callee) if callee
                     .path()
-                    .and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|name| known.contains(unraw(name.text()))));
+                    .is_some_and(|path| path.qualifier().is_none())
+                    && callee
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| known.contains(unraw(name.text()))));
                 self.diverges(path) || named || known.contains(path)
             })
             .any(|call| {

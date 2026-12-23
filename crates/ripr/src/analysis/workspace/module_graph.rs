@@ -183,10 +183,6 @@ struct PackageWalk {
     /// One lazily explored route walk seeded with every unresolved
     /// declaration's targets, kept so later asked-for files reuse it.
     route_walk: Option<Box<PackageWalk>>,
-    /// Follow a block-level `#[path]` inside an inline module of an
-    /// `include!`d fragment (#20044). Set only for a shadowed test root's
-    /// tree.
-    follow_fragment_inline_blocks: bool,
 }
 
 /// One `mod` declaration with an unresolved `#[path]`, as a package walk met
@@ -1703,7 +1699,6 @@ fn shadowed_test_root_trees<'a>(
             let mut walk =
                 PackageWalk::from_loaded_files(vec![(root.clone(), ChildAnchor::Directory)]);
             walk.workspace_only = true;
-            walk.follow_fragment_inline_blocks = true;
             walk.find(workspace_root, &exhaust);
             if !walk.complete || !walk.unresolved_paths.is_empty() {
                 return None;
@@ -2071,7 +2066,6 @@ impl PackageWalk {
             route_tags: BTreeMap::new(),
             reached_tags: BTreeMap::new(),
             route_walk: None,
-            follow_fragment_inline_blocks: false,
         })
     }
 
@@ -2098,7 +2092,6 @@ impl PackageWalk {
             route_tags: BTreeMap::new(),
             reached_tags: BTreeMap::new(),
             route_walk: None,
-            follow_fragment_inline_blocks: false,
         }
     }
 
@@ -2434,19 +2427,7 @@ impl PackageWalk {
                     // both bases are followed. Role composition marks the
                     // load as block-level for an unindexed fragment too, so
                     // reaching the target no longer credits its tests
-                    // (#19984, #20044). Only a shadowed test root's tree
-                    // follows it, so the target is known to be loaded by a
-                    // root Cargo never builds. Other walks still stop here:
-                    // static reach does not yet follow a call into such a
-                    // target, so reaching it would turn a disclosed
-                    // limitation into a no-path finding that asks for a
-                    // test that already exists.
-                    if anchor == ChildAnchor::Included
-                        && !inline.is_empty()
-                        && !self.follow_fragment_inline_blocks
-                    {
-                        continue;
-                    }
+                    // (#19984, #20044).
                     for target in block_path_targets(&file, &directory, anchor, &inline, &path) {
                         pending.push((target, ChildAnchor::Directory));
                     }

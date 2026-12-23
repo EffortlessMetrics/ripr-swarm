@@ -8570,6 +8570,7 @@ tests = [
   "crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs::receipt_check_gap_does_not_follow_a_0_10_path_out_of_the_receipts_directory",
   "crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs::receipt_check_gap_prefers_the_current_file_over_a_0_10_receipt",
   "crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs::receipt_check_gap_names_the_file_it_looked_for_and_the_path_route",
+  "crates/ripr/tests/installed_python_typescript_journeys.rs::python_printed_ledger_receipts_round_trip_colliding_comparators",
   # canonical_receipt_command field rule: TypeScript preview packet emitter
   "crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_parses_as_receipt_write",
   "crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_is_not_ripr_outcome",
@@ -19506,6 +19507,9 @@ tests = [
   "crates/ripr/src/output/outcome/tests.rs::producer_contradiction_count_holds_the_gap_open_without_a_named_entry",
   "crates/ripr/src/output/outcome/tests.rs::a_new_seam_with_a_contradicted_test_surfaces_in_the_weak_section",
   "crates/ripr/src/analysis/seam_cache/related_test_table/tests.rs::statically_contradicted_count_survives_the_cache_round_trip",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_arithmetic_is_held_to_its_operands_width",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_operand_width_intersects_the_declared_widths",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/owner_fold/tests.rs::comparison_arithmetic_on_a_receiver_field_is_not_folded",
 ]
 fixtures = []
 code = [
@@ -20058,7 +20062,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/classify/tests.rs::message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_fails_open_when_str_may_not_be_the_message",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_reads_the_with_and_match_forms",
-  "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_fails_open_without_an_unwrapped_sibling_raise",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_fails_open_when_the_changed_raise_may_be_wrapped",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_fails_open_when_a_related_test_may_rebind_the_class",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::exception_class_change_is_not_a_message_only_change",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::local_message_change_under_a_pattern_that_fits_both_messages_is_weakly_exposed",
@@ -23186,6 +23190,14 @@ tests = [
   "crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/tests.rs::a_macro_argument_hop_carries_no_formatting_reach",
   "crates/ripr/src/analysis/classify/propagation_witness/tests.rs::fmt_owner_tail_line_reads_only_a_write_into_the_formatter_parameter",
   "crates/ripr/src/analysis/classify/propagation_witness/tests.rs::format_tail_witness_completes_a_fmt_write_tail_and_refuses_a_rebound_write",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::the_else_block_of_a_width_is_none_guard_needs_a_width",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::then_blocks_of_set_option_guards_need_the_option",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::other_guards_and_shapes_are_not_read",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::a_line_sharing_the_guard_or_the_closing_brace_is_not_flagged",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::plain_placeholders_set_no_option",
+  "crates/ripr/src/analysis/classify/related_tests/fmt_option_branch/tests.rs::any_format_spec_may_set_an_option",
+  "crates/ripr/tests/fmt_option_branch_reach.rs::formatting_without_a_width_does_not_reach_the_width_branch",
+  "crates/ripr/tests/fmt_option_branch_reach.rs::formatting_with_a_width_still_reaches_the_width_branch",
 ]
 fixtures = [
   "fixtures/rust-verdict-corpus/cases/idiom-display-string-pin.json",

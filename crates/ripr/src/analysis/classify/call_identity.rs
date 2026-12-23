@@ -103,9 +103,14 @@ type LocalRivalKey = (String, std::path::PathBuf, String, usize, u64);
 /// owner's id, the test's file, start line and name, and a hash of the body.
 pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u64);
 
+/// Memo key for the sibling-forward answer: the owner's id and the path of the
+/// module that holds the other type (#19948).
+type SiblingForwardKey = (String, Vec<String>);
+
 mod loaded_test_file;
 mod local_macro_items;
 mod rename_spellings;
+mod sibling_forward;
 mod test_file_type;
 pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
@@ -214,6 +219,10 @@ pub(crate) struct CallIdentityMemos {
     /// library root is unique and ungated, read once per file per index.
     owner_module_chains:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, std::sync::Arc<bool>>>,
+    /// #19948: whether a same-named type's method in another module only
+    /// forwards to the owner, keyed by (owner id, that module's path).
+    sibling_forwards:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<SiblingForwardKey, std::sync::Arc<bool>>>,
     /// #19634: whether a non-integration-test file of the owner's or the
     /// test's package may rebind an inert std macro name, keyed by (owner
     /// package, test package, alias crate name) and so shared by every test
@@ -4648,6 +4657,9 @@ fn site_calls_owner(
                                         || module_reexports_self_type(
                                             index, owner, &path, rest, self_type,
                                         )
+                                        || sibling_forward::sibling_method_forwards_to_owner(
+                                            index, owner, rest, self_type,
+                                        )
                                 })
                             }))
                 }
@@ -5252,7 +5264,8 @@ fn attributed_use_items(source: &str) -> Option<Vec<String>> {
 /// #19641: whether every call of the owner's name in `test` is spelled
 /// `path::Type::name(..)` with a module path that settles on another impl of
 /// the same type name and method (`demo::b::C::check` beside an owner
-/// `a::C::check`). Such a test never runs the owner. Only a path that
+/// `a::C::check`). Such a test never runs the owner, unless the other impl's
+/// method only forwards its arguments to it (#19948). Only a path that
 /// resolves to the module of a rival in the owner's own crate counts, so a
 /// re-export, an unreadable or unanchored path, a package with a `#[path]`
 /// remap, a bare `C::check`, a method call or any other spelling keeps the
@@ -5309,8 +5322,12 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
                     };
                     last == self_type
                         && !module.is_empty()
-                        && anchored_rest(index, owner, test, module)
-                            .is_some_and(|rest| rival_paths.iter().any(|path| path[..] == *rest))
+                        && anchored_rest(index, owner, test, module).is_some_and(|rest| {
+                            rival_paths.iter().any(|path| path[..] == *rest)
+                                && !sibling_forward::sibling_method_forwards_to_owner(
+                                    index, owner, rest, self_type,
+                                )
+                        })
                 })
         })
 }
