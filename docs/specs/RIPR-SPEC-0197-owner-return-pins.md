@@ -1883,8 +1883,8 @@ on its own.
 A `cfg` gate may compile the changed owner out for a twin the related tests
 run instead (#15104). Before any direct-return witness completes for a
 changed whole-body constant tail, a bare-name tail, or a sibling whole-body
-direct-return tail (a `format!` or `concat!` tail, a whole-body `Ok(..)`
-tail the current path completes, an admitted `Result::map` rewrite or a
+direct-return tail (a `format!` or `concat!` tail, a whole-body `Ok(..)`,
+path or arithmetic tail the current path completes, an admitted `Result::map` rewrite or a
 scalar early return, #15198), the classifier asks
 `diff::owner_may_be_swapped`, the new-side half of the shared base-owner gate
 decision: a `cfg`/`cfg_attr` on the function, an enclosing item or the file,

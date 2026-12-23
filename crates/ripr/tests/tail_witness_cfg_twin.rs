@@ -201,6 +201,28 @@ mod tests {
 }
 ";
 
+const PATH_TESTS: &str = "
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pins_path_tail() {
+        assert_eq!(ready(), u32::MAX);
+    }
+}
+";
+
+const MAP_TESTS: &str = "
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pins_map_tail() {
+        assert_eq!(ready(Ok(1)), Ok(3));
+    }
+}
+";
+
 #[test]
 fn format_tail_plain_control_keeps_credit() -> Result<(), String> {
     let production = "pub fn ready() -> String {\n    format!(\"a{}\", 2)\n}";
@@ -248,4 +270,30 @@ fn early_return_plain_control_keeps_credit() -> Result<(), String> {
 fn early_return_cfg_twin_is_not_credited() -> Result<(), String> {
     let production = "#[cfg(not(test))]\npub fn ready(flag: bool) -> i32 {\n    if flag {\n        return 2;\n    }\n    7\n}\n\n#[cfg(test)]\npub fn ready(flag: bool) -> i32 {\n    if flag {\n        return 2;\n    }\n    7\n}";
     assert_not_credited(production, EARLY_RETURN_TESTS, 4, "return", "1", "2")
+}
+
+#[test]
+fn path_tail_plain_control_keeps_credit() -> Result<(), String> {
+    let production = "pub fn ready() -> u32 {\n    u32::MAX\n}";
+    assert_credited(production, PATH_TESTS, 2, "u32::", "MIN", "MAX")
+}
+
+/// Main read this one `exposed` although the test runs the other twin.
+#[test]
+fn path_tail_cfg_twin_is_not_credited() -> Result<(), String> {
+    let production = "#[cfg(not(test))]\npub fn ready() -> u32 {\n    u32::MAX\n}\n\n#[cfg(test)]\npub fn ready() -> u32 {\n    u32::MAX\n}";
+    assert_not_credited(production, PATH_TESTS, 3, "u32::", "MIN", "MAX")
+}
+
+#[test]
+fn result_map_tail_plain_control_keeps_credit() -> Result<(), String> {
+    let production =
+        "pub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(|v| v + 2)\n}";
+    assert_credited(production, MAP_TESTS, 2, "map", "1", "2")
+}
+
+#[test]
+fn result_map_tail_cfg_twin_is_not_credited() -> Result<(), String> {
+    let production = "#[cfg(not(test))]\npub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(|v| v + 2)\n}\n\n#[cfg(test)]\npub fn ready(x: Result<u32, u32>) -> Result<u32, u32> {\n    x.map(|v| v + 2)\n}";
+    assert_not_credited(production, MAP_TESTS, 3, "map", "1", "2")
 }
