@@ -3889,10 +3889,17 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
         "        config = Config(retries=-1); config.check()\n",
         "        Config(retries=-1)()\n",
         "        config = Config(retries=-1)()\n",
+        "        Config(retries=[0][::0])\n",
+        "        Config(retries=limits.retries)\n",
+        "        Config(*values)\n",
+        "        Config(**values)\n",
     ];
     let credited = [
         "        Config(retries=-1)\n",
         "        config = Config(retries=-1)\n",
+        "        config: Config = Config(retries=-1)\n",
+        "        Config(retries=retries)\n",
+        "        Config(-1, [1, 2], {\"k\": (1.5, None)})\n",
         "        Config(\n            retries=-1,\n        )\n",
     ];
     for (owner, line) in [(dataclass, 10), (init, 5)] {
@@ -3917,6 +3924,57 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
                 Some("strong_oracle_observes_constructor_call"),
                 "{body}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// #19746 item 5: a comparison of the raised error after the `with` block
+/// (rule 14) is not part of the exception body, so it neither hides the body
+/// from the constructor raise credit nor counts as a call in it. A call
+/// result passed to the constructor still withholds.
+#[test]
+fn a_comparison_after_the_with_block_keeps_the_constructor_raise_credit() -> Result<(), String> {
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let compared = |body: &str| {
+        test_module(
+            imports,
+            &format!(
+                "def test_negative():\n    with pytest.raises(ValueError) as err:\n{body}    assert str(err.value) == \"retries must be non-negative\"\n"
+            ),
+        )
+    };
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &compared("        Config(retries=-1)\n"),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{owner}");
+        assert_eq!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+        for body in [
+            "        Config(retries=int(\"-1\"))\n",
+            "        check_retries(-1); Config(retries=-1)\n",
+        ] {
+            let finding = classify_finding_with_source(
+                owner,
+                line,
+                old,
+                &compared(body),
+                false,
+                Some(owner),
+            )?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
         }
     }
     Ok(())

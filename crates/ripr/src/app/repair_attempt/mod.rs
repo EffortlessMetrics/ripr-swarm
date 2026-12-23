@@ -15,6 +15,7 @@ use crate::edit_cage::{
     AttemptBaseline, EditCagePolicy, EditCageVerdict, HeadMovement,
     evaluate_repository_edit_cage_with_head_movement,
 };
+use ripr_contract::domain::repair_attempt_wire_is_valid;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -63,16 +64,12 @@ pub(crate) struct RepairAttemptId(String);
 impl RepairAttemptId {
     pub(crate) fn parse(value: impl Into<String>) -> Result<Self, String> {
         let value = value.into();
-        let Some(suffix) = value.strip_prefix(REPAIR_ATTEMPT_ID_PREFIX) else {
+        let Some(_suffix) = value.strip_prefix(REPAIR_ATTEMPT_ID_PREFIX) else {
             return Err(format!(
                 "repair attempt ID must start with `{REPAIR_ATTEMPT_ID_PREFIX}`; copy the ID that `ripr agent repair` printed or `ripr agent status` lists"
             ));
         };
-        if suffix.len() != REPAIR_ATTEMPT_ID_HEX_LEN
-            || !suffix
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-        {
+        if !repair_attempt_wire_is_valid(&value) {
             return Err(format!(
                 "repair attempt ID suffix must contain {REPAIR_ATTEMPT_ID_HEX_LEN} lowercase hexadecimal characters; copy the ID that `ripr agent repair` printed or `ripr agent status` lists"
             ));
