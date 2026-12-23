@@ -483,16 +483,15 @@ impl PriorExits {
 
     /// What a call needs to get past the arm `header` opens, when `header`
     /// is a plain `if` directly in the function body.
+    /// A labeled `if` is not read: `break label` leaves its arm for the
+    /// statement after it, even when the arm ends in a `return`.
     fn arm(
         &self,
         stack: &[Block],
         masked_header: &str,
         next_chain: &[GuardCondition],
     ) -> Option<Vec<GuardCondition>> {
-        let plain_if = starts_with_word(
-            unlabeled_head(masked_header.trim(), masked_header.trim()).0,
-            "if",
-        );
+        let plain_if = starts_with_word(masked_header.trim(), "if");
         (stack.len() == 1 && stack[0].switch.is_none() && plain_if && next_chain.len() == 1)
             .then(|| next_chain.to_vec())
     }

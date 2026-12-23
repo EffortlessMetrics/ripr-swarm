@@ -14,8 +14,8 @@ related test row passes a falsy guard input, because
 crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs did not
 recognise a block header that starts with a statement label. The reader
 now strips one `label:` before a control head (`if`, `for`, `while`,
-`do`, `switch`, `try`) in the block-condition, control-block, switch and
-prior-exit-arm readers, so the labeled arm reads like its unlabeled twin:
+`do`, `switch`, `try`) in the block-condition, control-block and switch
+readers, so a line inside the labeled arm reads like its unlabeled twin:
 no entering call reads `reachable_unrevealed`, an entering call keeps
 `exposed`. Graduates the pinned scenario into the evidence-promotion
 honesty corpus as `ts_labeled_if_guard_unentered` backed by
@@ -29,7 +29,7 @@ non_goals = [
   "#20152 case 1 (non-activating input such as sum([0]) for x * 2 to x * 3)",
   "#20152 case 2 (a const bound to an empty array literal in the test body)",
   "#20152 case 3 (a braced loop as the one statement of a braceless if)",
-  "braceless labeled early exits (out: if (c) return a;) in PriorExits::statement",
+  "labeled early exits, braced or braceless, in PriorExits: break label leaves the arm for the next statement",
   "labels on plain blocks or expressions (they name no guard and stay unread)",
   "support-tier promotion for typescript (stays preview/advisory)",
 ]

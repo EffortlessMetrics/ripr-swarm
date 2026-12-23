@@ -1615,9 +1615,6 @@ fn the_recursion_check_reads_the_committed_owner() -> Result<(), String> {
     Ok(())
 }
 
-/// Fuzz finding: a CRLF checkout of the same files must read like the LF
-/// one. The unentered-guard witness refuses `\r` text, so before sources were
-/// folded to LF a skipped guard kept the ladder's `exposed`.
 /// #20152 case 4: a label before `if` does not hide the guard. Every call
 /// passes a falsy `vip`, so the changed return never runs; a truthy call
 /// keeps `exposed`.
@@ -1660,6 +1657,52 @@ fn a_labeled_guard_no_test_input_enters_withdraws_exposed() -> Result<(), String
     Ok(())
 }
 
+/// #20152: a labeled arm that ends in `return` is not an early exit, because
+/// `break out` leaves it for the next statement. Each test below fails when
+/// the changed line is wrong, so `exposed` stays.
+#[test]
+fn a_labeled_arm_left_through_its_label_keeps_exposed() -> Result<(), String> {
+    let left = "  expect(tier(6, true)).toBe(\"BASE6\");\n";
+    let left_and_returned =
+        "  expect(tier(5, true)).toBe(\"vip5\");\n  expect(tier(6, true)).toBe(\"BASE6\");\n";
+    for (label, arm, calls) in [
+        ("plain", "    if (p > 5) break out;\n", left),
+        ("block", "    if (p > 5) {\n      break out;\n    }\n", left),
+        (
+            "loop",
+            "    for (let i = 0; i < p; i++) {\n      if (i > 4) break out;\n    }\n",
+            left,
+        ),
+        ("both", "    if (p > 5) break out;\n", left_and_returned),
+    ] {
+        let source = format!(
+            "export function tier(p: number, vip: boolean): string {{\n  out: if (vip) {{\n{arm}    return \"vip\" + p;\n  }}\n  return \"BASE\" + p;\n}}\n"
+        );
+        let line = source.lines().count() - 1;
+        let test = format!(
+            "import {{ tier }} from \"../src/price\";\nimport {{ it, expect }} from \"vitest\";\nit(\"tier\", () => {{\n{calls}}});\n"
+        );
+        let finding = finding_at(
+            &format!("labeled-arm-left-{label}"),
+            &source,
+            line,
+            "  return \"base\" + p;",
+            "  return \"BASE\" + p;",
+            &test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// Fuzz finding: a CRLF checkout of the same files must read like the LF
+/// one. The unentered-guard witness refuses `\r` text, so before sources were
+/// folded to LF a skipped guard kept the ladder's `exposed`.
 #[test]
 fn crlf_sources_read_the_unentered_guard_like_lf() -> Result<(), String> {
     let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";
