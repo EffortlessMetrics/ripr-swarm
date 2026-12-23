@@ -2411,7 +2411,7 @@ impl TwinIndependence<'_> {
         let value = masked.trim();
         let value = value.strip_prefix('&').unwrap_or(value).trim();
         let rhs_base = self.compared_operand_base(operand);
-        !needs_resolution || self.rhs_independent(value, 0, usize::MAX, rhs_base.unwrap_or(0))
+        !needs_resolution || self.rhs_independent(value, 0, rhs_base.unwrap_or(0))
     }
 
     fn compared_operand_base(&self, operand: &str) -> Option<usize> {
@@ -2652,7 +2652,7 @@ impl TwinIndependence<'_> {
             .find(rhs.trim_start())
             .map(|rel| live_at + rel)
             .unwrap_or(live_at);
-        self.rhs_independent(&rhs, depth, live_at, rhs_base)
+        self.rhs_independent(&rhs, depth, rhs_base)
     }
 
     /// The last statement after `live_at`, at the declaration's own block
@@ -2941,7 +2941,7 @@ impl TwinIndependence<'_> {
     /// Whether a right-hand side is a struct literal, `vec![..]` or a call
     /// whose callees never reach the owner, every call argument and receiver
     /// binding of which is itself independent.
-    fn rhs_independent(&self, rhs: &str, depth: usize, before_use: usize, rhs_base: usize) -> bool {
+    fn rhs_independent(&self, rhs: &str, depth: usize, rhs_base: usize) -> bool {
         let rhs = super::match_transfer::strip_outer_parens(rhs);
         // A plain numeric literal (`20`, `20u32`, `1.5`) is independent; a
         // range (`0..n`) or a method on a literal (`1.max(n)`) is not.
@@ -2993,7 +2993,6 @@ impl TwinIndependence<'_> {
                         return self.rhs_independent(
                             &closure_rhs,
                             depth,
-                            before_use,
                             rhs_base.saturating_add(from),
                         );
                     }
@@ -3024,8 +3023,7 @@ impl TwinIndependence<'_> {
                     .next()
                     .is_some_and(|c| c.is_lowercase() || c == '_')
                 && twin_declares(&masked, word);
-            // Rebound aliases after this `let` are visible at the assertion read;
-            // `before_use` only bounds calls inside the current rhs text.
+            // Rebound aliases after this `let` are visible at the assertion read.
             !declared || self.binding_independent_at(word, depth + 1, usize::MAX)
         })
     }

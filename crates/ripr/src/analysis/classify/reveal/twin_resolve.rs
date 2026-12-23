@@ -4,16 +4,9 @@
 
 use super::super::activation;
 use super::{
-    flattened_use_paths, mask_comments_and_strings, twin_ident, twin_numeric_literal,
-    twin_path_step, twin_statement, twin_tokens,
+    mask_comments_and_strings, twin_ident, twin_numeric_literal, twin_path_step, twin_statement,
+    twin_tokens,
 };
-
-/// Lookup key for [`super::TwinIndependence::bodies`]: a bare `make_bag` call
-/// bound by `use crate::other::make_bag` becomes `other::make_bag`; an
-/// ambiguous or workspace-root import keeps the bare name.
-pub(super) fn twin_callee_lookup_key(test_body: &str, callee: &str) -> String {
-    twin_callee_lookup_key_at(test_body, callee, usize::MAX, true)
-}
 
 /// Import-aware callee key at a call site. When `apply_import` is false (a
 /// nested call inside an already-resolved helper body), only the bare name is
@@ -45,12 +38,6 @@ pub(super) fn twin_static_numeric_expr(text: &str) -> bool {
         }
         _ => false,
     }
-}
-
-/// When exactly one `use` in `test_body` binds `callee` to module-qualified
-/// path, the key without a `crate::`/`super::` prefix (`other::make_bag`).
-pub(super) fn twin_imported_callee_key(test_body: &str, callee: &str) -> Option<String> {
-    twin_imported_callee_key_at(test_body, callee, usize::MAX)
 }
 
 /// Import key for a call at `call_at`: the `use` must be the sole binding of
@@ -166,9 +153,8 @@ fn twin_enclosing_block_open(masked: &str, at: usize) -> usize {
     let end = at.min(masked.len().saturating_sub(1));
     masked[..=end]
         .char_indices()
-        .filter(|&(_, ch)| ch == '{')
-        .map(|(open, _)| open)
-        .last()
+        .rev()
+        .find_map(|(open, ch)| (ch == '{').then_some(open))
         .unwrap_or(0)
 }
 
@@ -204,11 +190,7 @@ fn twin_nested_fn_decl_count(test_body: &str, name: &str) -> usize {
         .count()
 }
 
-/// A nested `fn name(..) { .. }` in the test body, when present.
-pub(super) fn twin_local_fn_body(test_body: &str, name: &str) -> Option<String> {
-    twin_local_fn_body_at(test_body, name, usize::MAX)
-}
-
+/// A nested `fn name(..) { .. }` in the test body at `call_at`, when present.
 pub(super) fn twin_local_fn_body_at(test_body: &str, name: &str, call_at: usize) -> Option<String> {
     if !twin_sole_binding_of_name(test_body, name) {
         return None;
@@ -226,10 +208,10 @@ pub(super) fn twin_local_fn_body_at(test_body: &str, name: &str, call_at: usize)
             .is_some_and(|prev| prev == "fn")
             && !twin_path_step(before)
         {
-            if call_at != usize::MAX {
-                if from >= call_at || !twin_at_fn_body_top_level(test_body, from) {
-                    continue;
-                }
+            if call_at != usize::MAX
+                && (from >= call_at || !twin_at_fn_body_top_level(test_body, from))
+            {
+                continue;
             }
             let after_start = skip_ascii_whitespace(&masked, to);
             if masked.get(after_start..)?.starts_with('(') {
@@ -241,11 +223,6 @@ pub(super) fn twin_local_fn_body_at(test_body: &str, name: &str, call_at: usize)
         }
     }
     None
-}
-
-/// Right-hand side of `let name = |params| expr` or `let name = |params| { .. }`.
-pub(super) fn twin_local_closure_rhs(test_body: &str, name: &str) -> Option<String> {
-    twin_local_closure_rhs_at(test_body, name, usize::MAX)
 }
 
 /// Closure shadow active at `call_at`: sole top-level `let name = |..|` that
@@ -280,10 +257,10 @@ pub(super) fn twin_local_closure_rhs_at(
         if !stmt.starts_with('|') {
             continue;
         }
-        if call_at != usize::MAX {
-            if let_at >= call_at || !twin_at_fn_body_top_level(test_body, let_at) {
-                continue;
-            }
+        if call_at != usize::MAX
+            && (let_at >= call_at || !twin_at_fn_body_top_level(test_body, let_at))
+        {
+            continue;
         }
         let first_pipe = stmt.find('|')?;
         let second_rel = stmt[first_pipe + 1..].find('|')?;

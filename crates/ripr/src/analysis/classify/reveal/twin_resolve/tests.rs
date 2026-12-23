@@ -3,10 +3,11 @@ use super::*;
 
 #[test]
 fn unmasked_range_survives_comment_masking() {
-    let source = "fn make_bag(x: i32) -> Bag { /* hide */ raw_bag(x) }";
+    let source = "fn t() {\nfn make_bag(x: i32) -> Bag { /* hide */ raw_bag(x) }\nmake_bag(1);\n}";
     let masked = mask_comments_and_strings(source);
     assert_eq!(masked.len(), source.len());
-    let body = twin_local_fn_body(source, "make_bag");
+    let call_at = source.find("make_bag(1)").unwrap_or(0);
+    let body = twin_local_fn_body_at(source, "make_bag", call_at);
     assert!(
         body.as_ref().is_some_and(|extracted| {
             extracted.contains("raw_bag") && !extracted.contains("/*")
