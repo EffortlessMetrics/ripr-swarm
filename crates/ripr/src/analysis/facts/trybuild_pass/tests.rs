@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::facts::trybuild_pass"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 
 use super::*;
 use crate::analysis::facts::build_index;

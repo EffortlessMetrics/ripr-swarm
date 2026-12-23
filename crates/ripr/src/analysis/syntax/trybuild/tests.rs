@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::syntax::trybuild"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 
 use super::*;
 
