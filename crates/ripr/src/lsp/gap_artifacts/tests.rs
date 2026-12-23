@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use serde_json::json;
 use std::fs;
@@ -269,7 +270,13 @@ fn bind_portable_command_decides_every_root_spelling() -> Result<(), String> {
         "ripr agent verify --root=sub --json".to_string(),
         "ripr agent verify --root=./ --json".to_string(),
         "ripr agent verify '--root=./' --json".to_string(),
-        format!("ripr agent verify --root {} --json", inside.display()),
+        // A native absolute path, quoted with the product's `shell_arg`: a bare
+        // Windows path would lose its backslashes to the console tokenizer
+        // (#19516). The product itself binds slash-form roots (`bound_root`).
+        format!(
+            "ripr agent verify --root {} --json",
+            crate::agent::loop_commands::shell_arg(&inside.to_string_lossy())
+        ),
         // A backslash elsewhere must not skip the decision.
         "ripr agent verify --note 'p\\q' --root ./sub --json".to_string(),
         "ripr agent verify --note 'p\\q' --root=sub --json".to_string(),
@@ -612,6 +619,27 @@ fn no_action_gap_record() -> Value {
             }
         }
     })
+}
+
+#[test]
+#[cfg(feature = "lang-python")]
+fn gap_artifact_carries_nested_verify_cwd_for_top_packet() -> Result<(), String> {
+    let mut nested = unstamped_preview_gap_ledger();
+    nested["records"][0]["verify_cwd"] = json!("py");
+    let validated = validate_gap_artifact(
+        &stamped(nested),
+        &context(&[LanguageId::Rust, LanguageId::Python]),
+    )
+    .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(validated.verify_cwd(), Some("py"));
+
+    let root_level = validate_gap_artifact(
+        &preview_gap_ledger(),
+        &context(&[LanguageId::Rust, LanguageId::Python]),
+    )
+    .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(root_level.verify_cwd(), None);
+    Ok(())
 }
 
 #[test]
@@ -2621,6 +2649,43 @@ fn command_tokens_for_windows_agrees_with_the_recovery_parser() -> Result<(), St
                 "Windows console token did not round-trip: {rendered} -> {binder:?}"
             ));
         }
+    }
+    Ok(())
+}
+
+/// #8153: the fallback walk (taken when the recovery parser withholds a
+/// quoted comparison operator) reads the same console shape, so an unquoted
+/// pasted native root stays one token there too. The bash walk is untouched.
+#[test]
+fn windows_console_fallback_keeps_an_unquoted_native_root_one_token() -> Result<(), String> {
+    use crate::agent::command_specs::shell_words_for;
+
+    // A pasted native root, not a rendered one: `shell_arg_for` would quote
+    // the separators, so only this unquoted spelling reaches the rule.
+    let value = format!("{}:\\repo\\fallback", 'C');
+    // A quoted `>` is data for gap identities but makes the recovery parser
+    // withhold, so `command_tokens_for(..., true)` uses the fallback walk.
+    let command = format!(
+        "ripr receipt write --gap 'gap:amount > threshold' --root {value} --status not_run"
+    );
+    if shell_words_for(&command, true).is_some() {
+        return Err(format!(
+            "premise: the recovery parser must withhold {command}"
+        ));
+    }
+    let words = command_tokens_for(&command, true);
+    if !words
+        .windows(2)
+        .any(|pair| pair == ["--root", value.as_str()])
+    {
+        return Err(format!("fallback walk dropped a native root: {words:?}"));
+    }
+    // A foreign native root is still visible to the same walk, so the
+    // literal-separator rule does not hide a pasted command bound elsewhere.
+    let foreign_value = format!("{}:\\elsewhere", 'D');
+    let foreign = command.replace(value.as_str(), &foreign_value);
+    if !command_names_foreign_root(Path::new(value.as_str()), &foreign, true) {
+        return Err(format!("fallback walk lost the foreign root: {foreign}"));
     }
     Ok(())
 }

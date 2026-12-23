@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::super::find_related_tests;
 use crate::analysis::facts::{FileFacts, FunctionSourceRole, OwnedRustIndex};
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
@@ -1060,6 +1061,7 @@ fn a_trait_only_constructor_does_not_type_the_receiver() {
     make.item.container = crate::analysis::facts::FunctionContainer::TraitImpl {
         trait_path: "Make".to_string(),
         self_ty: "DecodeError".to_string(),
+        impl_generics: None,
     };
     let body = "let e = DecodeError::make(3);\nformat!(\"{:?}\", e);";
     let related = reasons_full(

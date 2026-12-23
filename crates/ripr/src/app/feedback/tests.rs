@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 use crate::domain::{FeedbackReason, ReviewStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
