@@ -3,26 +3,19 @@
 
 use rustpython_parser::ast::{self, Expr, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
-use std::path::Path;
 
 pub(super) const HOOK: &str = "pytest_collection_modifyitems";
 pub(super) const CONTROL: &str = "pytest.collection(pytest_collection_modifyitems)";
 
 #[derive(Clone)]
 pub(super) enum ItemFilter {
+    /// Removes the tests of every file with this name.
     Filename(String),
-    Keyword,
+    /// Removes the items whose keywords hold this one.
+    Keyword(String),
 }
 
 impl ItemFilter {
-    pub(super) fn may_remove(&self, file: &Path) -> bool {
-        match self {
-            Self::Filename(name) => file.file_name().is_some_and(|file| file == name.as_str()),
-            // Pytest keywords include parent nodes and marks added by plugins.
-            Self::Keyword => true,
-        }
-    }
-
     pub(super) fn from_module(source: &str, module: &[Stmt]) -> Option<Self> {
         if !source.contains(HOOK) {
             return None;
@@ -100,9 +93,9 @@ impl ItemFilter {
                 Some(Self::Filename(string_literal(right)?.to_owned()))
             }
             [ast::CmpOp::NotIn] => {
-                string_literal(&keep.left)?;
+                let keyword = string_literal(&keep.left)?;
                 name_is(attribute_receiver(right, "keywords")?, item.id.as_str())
-                    .then_some(Self::Keyword)
+                    .then(|| Self::Keyword(keyword.to_owned()))
             }
             _ => None,
         }

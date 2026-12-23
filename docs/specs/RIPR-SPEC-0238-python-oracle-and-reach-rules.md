@@ -2411,7 +2411,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     adapter recognizes a single `items[:] = [i for i in items if ...]`
     with `i.path.name != 'file.py'` or `'mark' not in i.keywords`. The
     first form withholds only matching basenames. The second withholds
-    when inherited or plugin-added keyword membership is unresolved.
+    only a test that may carry the keyword: a mark on the test, its class,
+    a base class or its module, a marked parametrize row, a marker or base
+    class from a project module that has the keyword or that this read
+    cannot follow, the test's, class's, file's or a folder's own name, or a
+    conftest or project plugin whose `add_marker` may add it. A filter applies only to tests under
+    the same pytest configuration folder, and only when `testpaths`,
+    `norecursedirs` and `--ignore` let pytest load its conftest. Keywords an
+    installed plugin or a third-party decorator adds, marks on rows of an
+    imported parametrize table, and a star-imported `pytestmark` are not read.
     Reordering the list or notifying `pytest_deselected` alone leaves
     credit intact. Other mutations and dynamic hook registration are
     outside this read (#15635). The read is

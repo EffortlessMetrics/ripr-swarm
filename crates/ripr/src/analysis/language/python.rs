@@ -492,6 +492,7 @@ use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
 mod collection_item_filter;
+mod collection_item_keywords;
 mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;

@@ -909,20 +909,258 @@ fn collection_item_filter_reaches_siblings_and_preserves_other_basenames() -> Re
     Ok(())
 }
 
+const SLOW_FILTER: &str = "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if 'slow' not in i.keywords]\n";
+const NAME_FILTER: &str = "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if i.path.name != 'test_calc.py']\n";
+
+/// #18521 review: the filter names its keyword, so only a test the project
+/// gives a sign for can be removed.
 #[test]
-fn collection_item_keyword_filter_withholds_unsettled_keyword_membership() -> Result<(), String> {
-    let files = [
+fn collection_item_keyword_filter_withholds_only_tests_that_may_carry_it() -> Result<(), String> {
+    let marked = |before: &str, decorator: &str| {
+        TEST_BODY
+            .replacen("def test", &format!("{decorator}def test"), 1)
+            .replacen("", before, 1)
+    };
+    for (name, body) in [
+        ("mark", marked("import pytest\n", "@pytest.mark.slow\n")),
         (
-            "suite/nested/conftest.py",
-            "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if 'slow' not in i.keywords]\n",
+            "mark-call",
+            marked("import pytest\n", "@pytest.mark.slow(reason='x')\n"),
         ),
-        ("tests/test_calc.py", TEST_BODY),
+        (
+            "mark-import",
+            marked("from pytest import mark as m\n", "@m.slow\n"),
+        ),
+        (
+            "mark-alias",
+            marked(
+                "import pytest\nfrom types import SimpleNamespace\n\
+                 heavy = pytest.mark.slow\nBAG = SimpleNamespace(heavy=heavy)\n\
+                 TABLE = {'heavy': heavy}\n\n\n\
+                 class Marks:\n    heavy = pytest.mark.slow\n\n\n\
+                 def wrap(test):\n    return heavy(test)\n",
+                "@heavy\n",
+            ),
+        ),
+        (
+            "mark-getattr",
+            marked("import pytest\n", "@getattr(pytest.mark, 'slow')\n"),
+        ),
+        (
+            "mark-project-module",
+            marked("from tests import marks\n", "@marks.heavy\n"),
+        ),
+        (
+            "mark-project",
+            marked("from tests.marks import heavy\n", "@heavy\n"),
+        ),
+        (
+            "mark-project-class",
+            marked("from tests.marks import Marks\n", "@Marks.heavy\n"),
+        ),
+        (
+            "mark-project-dict",
+            marked("from tests.marks import TABLE\n", "@TABLE['heavy']\n"),
+        ),
+        (
+            "mark-project-object",
+            marked("from tests.marks import BAG\n", "@BAG.heavy\n"),
+        ),
+        (
+            "mark-project-function",
+            marked("from tests.marks import wrap\n", "@wrap\n"),
+        ),
+        (
+            "mark-row",
+            marked(
+                "import pytest\n",
+                "@pytest.mark.parametrize('n', [1, pytest.param(2, marks=pytest.mark.slow)])\n",
+            ),
+        ),
+        (
+            "pytestmark",
+            marked(
+                "import pytest\npytestmark = [pytest.mark.db, pytest.mark.slow]\n",
+                "",
+            ),
+        ),
+    ] {
+        let files = [
+            ("tests/conftest.py", SLOW_FILTER),
+            (
+                "tests/marks.py",
+                "import pytest\nheavy = pytest.mark.slow\n",
+            ),
+            ("tests/test_calc.py", body.as_str()),
+        ];
+        assert_withheld(name, &files, super::collection_item_filter::CONTROL)?;
+    }
+    for (name, body) in [
+        ("unmarked", TEST_BODY.to_owned()),
+        (
+            "other-mark",
+            marked("import pytest\n", "@pytest.mark.fast\n"),
+        ),
+        (
+            "other-pytestmark",
+            marked("import pytest\npytestmark = pytest.mark.db\n", ""),
+        ),
+        (
+            "other-row",
+            marked(
+                "import pytest\n",
+                "@pytest.mark.parametrize('n', [1, pytest.param(2, marks=pytest.mark.db)])\n",
+            ),
+        ),
+        (
+            "outside-decorator",
+            marked(
+                "from freezegun import freeze_time\n",
+                "@freeze_time('2020-01-01')\n",
+            ),
+        ),
+        (
+            "project-decorator",
+            marked("from tests.marks import light\n", "@light\n"),
+        ),
+        (
+            "marked-neighbour",
+            format!("import pytest\n{TEST_BODY}\n@pytest.mark.slow\ndef other():\n    pass\n"),
+        ),
+    ] {
+        let files = [
+            ("tests/conftest.py", SLOW_FILTER),
+            (
+                "tests/marks.py",
+                "import pytest\nlight = pytest.mark.light\nheavy = pytest.mark.slow\n",
+            ),
+            ("tests/test_calc.py", body.as_str()),
+        ];
+        assert_credited(name, &files)?;
+    }
+    Ok(())
+}
+
+/// A folder of the keyword's name, and a conftest or project plugin that can
+/// add the keyword, are signs too.
+#[test]
+fn collection_item_keyword_filter_reads_paths_and_added_markers() -> Result<(), String> {
+    let slow_dir = [
+        ("conftest.py", SLOW_FILTER),
+        ("tests/slow/test_calc.py", TEST_BODY),
+        ("tests/fast/test_calc.py", TEST_BODY),
     ];
-    assert_withheld(
-        "item-keywords",
-        &files,
-        super::collection_item_filter::CONTROL,
-    )
+    assert_eq!(
+        controls_of("keyword-folder", &slow_dir, slow_dir[1].0)?,
+        [super::collection_item_filter::CONTROL]
+    );
+    assert!(controls_of("other-folder", &slow_dir, slow_dir[2].0)?.is_empty());
+    let added = |argument: &str| {
+        format!(
+            "import pytest\nskip = pytest.mark.skip(reason='x')\n\ndef pytest_itemcollected(item):\n    item.add_marker({argument})\n"
+        )
+    };
+    for (argument, withheld) in [
+        ("pytest.mark.slow", true),
+        ("'slow'", true),
+        ("choose(item)", true),
+        ("pytest.mark.fast", false),
+        ("'fast'", false),
+        ("skip", false),
+    ] {
+        let source = added(argument);
+        let files = [
+            ("tests/conftest.py", SLOW_FILTER),
+            ("conftest.py", source.as_str()),
+            ("tests/test_calc.py", TEST_BODY),
+        ];
+        let plugin = [
+            ("tests/conftest.py", SLOW_FILTER),
+            ("conftest.py", "pytest_plugins = ['tests.plugin']\n"),
+            ("tests/plugin.py", source.as_str()),
+            ("tests/test_calc.py", TEST_BODY),
+        ];
+        if withheld {
+            assert_withheld(argument, &files, super::collection_item_filter::CONTROL)?;
+            assert_withheld(argument, &plugin, super::collection_item_filter::CONTROL)?;
+        } else {
+            assert_credited(argument, &files)?;
+            assert_credited(argument, &plugin)?;
+        }
+    }
+    Ok(())
+}
+
+/// #18521 review: a mark on the class, a base class or the class body reaches
+/// its methods, and no others.
+#[test]
+fn collection_item_keyword_filter_reads_class_marks() -> Result<(), String> {
+    let source = "import pytest\nimport unittest\n\n@pytest.mark.slow\nclass TestMarked:\n    def test_a(self):\n        assert add(1, 2) == 3\n\nclass TestInherits(TestMarked):\n    def test_b(self):\n        assert add(1, 2) == 3\n\nclass TestBody:\n    pytestmark = pytest.mark.slow\n    def test_c(self):\n        assert add(1, 2) == 3\n\nclass TestPlain(unittest.TestCase):\n    def test_d(self):\n        self.assertEqual(add(1, 2), 3)\n";
+    let carriers = |keyword: &str| -> Result<Vec<bool>, String> {
+        let root = scratch("class-marks")?;
+        write(&root, "tests/test_calc.py", source)?;
+        let read = super::collection_item_keywords::Carriers::read(
+            &root,
+            Path::new("tests/test_calc.py"),
+            keyword,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        Ok([
+            "TestMarked.test_a",
+            "TestInherits.test_b",
+            "TestBody.test_c",
+            "TestPlain.test_d",
+        ]
+        .iter()
+        .map(|name| read.contains(name))
+        .collect())
+    };
+    assert_eq!(carriers("slow")?, [true, true, true, false]);
+    assert_eq!(carriers("TestPlain")?, [false, false, false, true]);
+    assert_eq!(carriers("fast")?, [false; 4]);
+    Ok(())
+}
+
+/// #18521 review: a session loads only the conftests its configuration lets
+/// it reach.
+#[test]
+fn collection_item_filter_stays_in_its_own_session() -> Result<(), String> {
+    let testpaths = "[pytest]\ntestpaths = tests\n";
+    for (name, config, conftest) in [
+        ("outside-testpaths", testpaths, "examples/conftest.py"),
+        (
+            "not-recursed",
+            "[pytest]\nnorecursedirs = vendor\n",
+            "vendor/conftest.py",
+        ),
+        ("other-project", "[pytest]\n", "svc/tests/conftest.py"),
+    ] {
+        let files = [
+            ("pytest.ini", config),
+            ("svc/pytest.ini", "[pytest]\n"),
+            (conftest, NAME_FILTER),
+            ("tests/test_calc.py", TEST_BODY),
+        ];
+        assert_credited(name, &files)?;
+    }
+    for (name, config, conftest) in [
+        ("inside-testpaths", testpaths, "tests/unit/conftest.py"),
+        (
+            "above-testpaths",
+            "[pytest]\ntestpaths = tests/unit tests\n",
+            "tests/conftest.py",
+        ),
+        ("whole-root", "[pytest]\n", "examples/conftest.py"),
+        ("no-config", "[other]\n", "examples/conftest.py"),
+    ] {
+        let files = [
+            ("pytest.ini", config),
+            (conftest, NAME_FILTER),
+            ("tests/test_calc.py", TEST_BODY),
+        ];
+        assert_withheld(name, &files, super::collection_item_filter::CONTROL)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -938,7 +1176,9 @@ fn collection_item_reorders_notifications_and_rebound_hooks_keep_credit() -> Res
         ("rebound-items", hook.replace("    items[:]", "    items = []\n    items[:]")),
         ("local-list", hook.replace("items[:] =", "items =")),
     ] {
-        let files = [("tests/conftest.py", source.as_str()), ("tests/test_calc.py", TEST_BODY)];
+        // Marked, so a filter read from any of these would withhold it.
+        let test = format!("import pytest\npytestmark = pytest.mark.slow\n{TEST_BODY}");
+        let files = [("tests/conftest.py", source.as_str()), ("tests/test_calc.py", test.as_str())];
         assert_credited(name, &files)?;
     }
     Ok(())
