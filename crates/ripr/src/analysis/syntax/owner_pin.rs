@@ -5709,8 +5709,11 @@ fn receiver_constructor(receiver: &ast::Expr) -> Option<String> {
 /// kin do call it there, so any other name keeps the exit live.
 const SKIPPED_ON_EMPTY: &[&str] = &["and_then", "filter", "inspect", "map"];
 
-/// Zero-argument calls whose result is an iterator over the receiver.
-const ITERATOR_STARTS: &[&str] = &["bytes", "chars", "into_iter", "iter", "iter_mut", "lines"];
+/// Zero-argument calls that give an iterator over an array or a `vec!`.
+const SEQUENCE_STARTS: &[&str] = &["into_iter", "iter", "iter_mut"];
+
+/// Zero-argument calls that give an iterator over a string.
+const STRING_STARTS: &[&str] = &["bytes", "chars", "lines"];
 
 /// #19988: whether a closure or fn item handed to `method` provably
 /// never runs: an eager `Option` / `Result` combinator on a `None` /
@@ -5729,30 +5732,90 @@ fn adaptor_handed_exit_never_runs(method: &ast::MethodCallExpr, name: &str) -> b
     LAZY_ADAPTORS.contains(&name) && starts_iterator(&receiver) && adaptor_result_never_runs(method)
 }
 
-/// Whether `receiver` is a chain of lazy adaptors over a range or over one
-/// of [`ITERATOR_STARTS`]. A start the file itself declares as a method may
-/// return anything, so such a chain is not read. On an iterator an adaptor
-/// name is the iterator's own method, whatever else the file declares.
+/// Whether `receiver` is a chain of lazy adaptors over a range, or over a
+/// [`SEQUENCE_STARTS`] / [`STRING_STARTS`] call on a value that is visibly
+/// the standard type that call belongs to. Any other type, in this file or
+/// another, may give those names a method that returns an `Option` or an
+/// array. On an iterator an adaptor name is the iterator's own method,
+/// whatever else the file declares.
 fn starts_iterator(receiver: &ast::Expr) -> bool {
     match receiver {
         ast::Expr::RangeExpr(_) => true,
         ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| starts_iterator(&inner)),
         ast::Expr::MethodCallExpr(call) => {
-            let Some(name) = call.name_ref() else {
+            let (Some(name), Some(source)) = (call.name_ref(), call.receiver()) else {
                 return false;
             };
-            if ITERATOR_STARTS.contains(&name.text()) {
-                return !file_declares_method(call.syntax(), name.text())
+            let name = name.text();
+            let starts = |names: &[&str], kind: StandardValue| {
+                names.contains(&name)
+                    && standard_value(&source) == Some(kind)
+                    && !file_declares_method(call.syntax(), name)
                     && call
                         .arg_list()
-                        .is_some_and(|arguments| arguments.args().next().is_none());
-            }
-            LAZY_ADAPTORS.contains(&name.text())
-                && call
-                    .receiver()
-                    .is_some_and(|receiver| starts_iterator(&receiver))
+                        .is_some_and(|arguments| arguments.args().next().is_none())
+            };
+            starts(SEQUENCE_STARTS, StandardValue::Sequence)
+                || starts(STRING_STARTS, StandardValue::Text)
+                || (LAZY_ADAPTORS.contains(&name) && starts_iterator(&source))
         }
         _ => false,
+    }
+}
+
+/// A value whose spelling settles that its type is a standard one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StandardValue {
+    /// An array or a `vec!`.
+    Sequence,
+    /// A string literal.
+    Text,
+}
+
+/// The standard type `value` visibly has: an array, a `vec![..]`, a string
+/// literal, a reference to one, or a name bound once in the function, by a
+/// `let` to one of those.
+fn standard_value(value: &ast::Expr) -> Option<StandardValue> {
+    match value {
+        ast::Expr::PathExpr(path) => {
+            let path = path.path()?;
+            if path.qualifier().is_some() {
+                return None;
+            }
+            let name = path.segment()?.name_ref()?;
+            let function = value.syntax().ancestors().find_map(ast::Fn::cast)?;
+            let mut bindings = function
+                .syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .filter(|pattern| {
+                    pattern
+                        .name()
+                        .is_some_and(|bound| unraw(bound.text()) == unraw(name.text()))
+                });
+            let (Some(binding), None) = (bindings.next(), bindings.next()) else {
+                return None;
+            };
+            let binding = ast::LetStmt::cast(binding.syntax().parent()?)?;
+            standard_literal(&binding.initializer()?)
+        }
+        _ => standard_literal(value),
+    }
+}
+
+/// [`standard_value`] of a value spelled in place.
+fn standard_literal(value: &ast::Expr) -> Option<StandardValue> {
+    match value {
+        ast::Expr::ParenExpr(inner) => standard_literal(&inner.expr()?),
+        ast::Expr::RefExpr(inner) => standard_literal(&inner.expr()?),
+        ast::Expr::ArrayExpr(_) => Some(StandardValue::Sequence),
+        ast::Expr::MacroExpr(call) => {
+            (call.macro_call()?.path()?.syntax().text() == "vec").then_some(StandardValue::Sequence)
+        }
+        ast::Expr::Literal(literal) => {
+            matches!(literal.kind(), ast::LiteralKind::String(_)).then_some(StandardValue::Text)
+        }
+        _ => None,
     }
 }
 

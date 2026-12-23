@@ -572,11 +572,14 @@ wrong credits.
    `None` / `Err` never do.
    `map`, `filter` and `inspect` are also eager methods of `Option`, `Result`,
    arrays and user types, so the lazy reading needs a receiver that visibly is
-   an iterator: a chain of lazy adaptors over a range or over an argument-free
-   `iter`, `iter_mut`, `into_iter`, `chars`, `bytes` or `lines` that the test's
-   file does not declare as a method of its own. Every other receiver
-   (`opt().map(..)`, `v.first().map(..)`, a bare name) keeps the exit live, as
-   does a combinator that calls its argument on `None` / `Err` (`or_else`,
+   an iterator: a chain of lazy adaptors over a range, over `iter`, `iter_mut`
+   or `into_iter` on an array or `vec![..]`, or over `chars`, `bytes` or `lines`
+   on a string literal, where the value is spelled in place or bound once by a
+   `let`. A type of any other file may give those names an eager result
+   (`library_value.iter()` returning an `Option`), so its calls are not read.
+   Every other receiver (`opt().map(..)`, `v.first().map(..)`, a bare name)
+   keeps the exit live, as does a combinator that calls its argument on
+   `None` / `Err` (`or_else`,
    `unwrap_or_else`, `map_err`) and any adaptor whose consumption ripr cannot
    see (#19988). An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,

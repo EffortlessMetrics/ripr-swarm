@@ -103,6 +103,10 @@ const OPTIONAL_EXIT: &str = "    fn finish(_: u32) -> bool {\n        std::proce
 /// The exiting helper beside a type whose own `iter` and `map` are eager.
 const OWN_MAP_EXIT: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    struct W;\n    impl W {\n        fn new() -> W {\n            W\n        }\n        fn iter(&self) -> W {\n            W\n        }\n        fn map(&self, f: impl Fn(u32) -> bool) -> bool {\n            f(1)\n        }\n    }\n";
 
+/// A library type whose `iter` returns an `Option` and whose `bytes` returns
+/// an array, so `map` and `filter` run their closure at once.
+const LIBRARY_ITER: &str = "\npub struct Library;\nimpl Library {\n    pub fn iter(&self) -> Option<u32> {\n        Some(1)\n    }\n    pub fn bytes(&self) -> [u32; 1] {\n        [1]\n    }\n}\n";
+
 /// The exiting helper declared in the parent module of the tests.
 const FINISH_TOP: &str = "\nfn finish(_: u32) -> bool {\n    std::process::exit(0)\n}\n";
 
@@ -818,6 +822,53 @@ fn residual_refusals() -> Vec<Case> {
             FINISH,
             "let _ = Err::<bool, u32>(1).map_err(|x| finish(x));",
         ),
+        // A library type's own `iter` and `bytes` are eager; the test file
+        // that imports it does not show them.
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the bytes of a library type",
+                &OVER,
+                FINISH,
+                "        let l = Library;\n        let _ = l.bytes().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the bytes of a library value in place",
+                &OVER,
+                FINISH,
+                "        let _ = Library.bytes().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the iter of a library type",
+                &OVER,
+                FINISH,
+                "        let l = Library;\n        let _ = l.iter().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the filter over the iter of a library type",
+                &OVER,
+                FINISH,
+                "        let l = Library;\n        let _ = l.iter().filter(|x| finish(*x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the iter of a name rebound to a library type",
+                &OVER,
+                FINISH,
+                "        let l = [1u32];\n        let _ = l;\n        let l = Library;\n        let _ = l.iter().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
         after_halt("c: associated function helper", ASSOC_EXIT, "H::f();"),
         after_halt(
             "c: exiting method of a unit struct",
