@@ -1,5 +1,18 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
-use super::changed_comparison_atom;
+use super::{atom_is_relational_or_equality_comparison, changed_comparison_atom};
+
+#[test]
+fn truthiness_conjunct_changes_are_out_of_scope() -> Result<(), String> {
+    if atom_is_relational_or_equality_comparison("self.port")
+        || atom_is_relational_or_equality_comparison("self.port is not None")
+    {
+        return Err("truthiness edits must not enter the compound boundary gate".to_string());
+    }
+    if !atom_is_relational_or_equality_comparison("self.minor == self.patch == 0") {
+        return Err("chained equalities must remain in scope".to_string());
+    }
+    Ok(())
+}
 
 #[test]
 fn parameter_only_or_branch_is_not_a_receiver_atom_gate() -> Result<(), String> {

@@ -31,6 +31,11 @@ pub(super) fn python_compound_atom_boundary_evidence(
     if !is_multi_atom_compound(&old_condition) && !is_multi_atom_compound(&new_condition) {
         return None;
     }
+    if !atom_is_relational_or_equality_comparison(&old_atom)
+        || !atom_is_relational_or_equality_comparison(&new_atom)
+    {
+        return None;
+    }
     if !atom_has_receiver_state_operand(owner, &new_atom)
         && !atom_has_receiver_state_operand(owner, &old_atom)
     {
@@ -174,6 +179,11 @@ fn strip_outer_parens(text: &str) -> &str {
     } else {
         inner.trim()
     }
+}
+
+/// Whether the atom is a relational or equality comparison, not truthiness or `is`/`in`.
+fn atom_is_relational_or_equality_comparison(atom: &str) -> bool {
+    comparison_pieces(atom).len() >= 2
 }
 
 fn atom_has_receiver_state_operand(owner: &PythonOwner, atom: &str) -> bool {
