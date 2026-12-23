@@ -226,8 +226,6 @@ fn inputs_outside_text(test: &PythonTest) -> bool {
                     .is_some_and(|names| names.iter().all(|name| attached(name)))
         })
         || rebinding.setup_reach
-        || rebinding.opaque
-        || rebinding.module_opaque
         || (in_class && rebinding.header_reach)
 }
 

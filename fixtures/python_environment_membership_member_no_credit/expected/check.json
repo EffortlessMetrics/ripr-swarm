@@ -44,7 +44,7 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `disabled`"},
-        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary."},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary."},
         "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
         "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
@@ -56,23 +56,33 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `disabled`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return value.casefold() in {\"1\", \"true\"} (line 6)", "related test tests/test_core.py:10 test_disabled_patch_dict uses strong exact value oracle: assert disabled() is True", "related test tests/test_core.py:16 test_disabled_setenv uses strong exact value oracle: assert disabled() is True"],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `disabled`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return value.casefold() in {\"1\", \"true\"} (line 6)", "related test tests/test_core.py:10 test_disabled_patch_dict uses strong exact value oracle: assert disabled() is True", "related test tests/test_core.py:16 test_disabled_setenv uses strong exact value oracle: assert disabled() is True", "missing discriminator value.casefold() == \"y\": The edit changes the members of a literal `value.casefold() in` collection whose subject `value` is read from the environment, and the environment values tests set are not read as inputs, so no test input is placed on the altered members. Add a test case whose environment makes `value.casefold()` equal \"y\""],
       "flow_sinks": [
         {"kind":"return_value","text":"return value.casefold() in {\"1\", \"true\"}","line":6}
       ],
-      "evidence": ["owner: disabled", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_core.py", "suggested_test_name: test_disabled_patch_dict", "suggested_test_node_id: tests/test_core.py::test_disabled_patch_dict", "suggested_verify_command: python -m pytest tests/test_core.py::test_disabled_patch_dict", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_disabled_patch_dict)", "test_fixtures: flag (test_disabled_patch_dict)", "test_parametrized: pytest (test_disabled_patch_dict)", "test_verify_command: python -m pytest tests/test_core.py::test_disabled_patch_dict (test_disabled_patch_dict)", "related_test_relation: syntactic_call (test_disabled_patch_dict)", "test_oracle: exact_value strong (test_disabled_patch_dict)", "test_framework: pytest (test_disabled_setenv)", "test_fixtures: flag, monkeypatch (test_disabled_setenv)", "test_parametrized: pytest (test_disabled_setenv)", "test_verify_command: python -m pytest tests/test_core.py::test_disabled_setenv (test_disabled_setenv)", "related_test_relation: syntactic_call (test_disabled_setenv)", "test_oracle: exact_value strong (test_disabled_setenv)"],
-      "missing": ["A strong Python oracle reaches `disabled`, but static evidence does not place a related test input at the changed predicate boundary. The edit changes the members of a literal `value.casefold() in` collection whose subject `value` is read from the environment, and static evidence does not read every environment value the related tests set, so whether a test already uses \"y\" is not established."],
+      "evidence": ["owner: disabled", "owner_kind: function", "missing_discriminator: value.casefold() == \"y\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_core.py", "suggested_test_name: test_disabled_patch_dict", "suggested_test_node_id: tests/test_core.py::test_disabled_patch_dict", "suggested_verify_command: python -m pytest tests/test_core.py::test_disabled_patch_dict", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_disabled_patch_dict)", "test_fixtures: flag (test_disabled_patch_dict)", "test_parametrized: pytest (test_disabled_patch_dict)", "test_verify_command: python -m pytest tests/test_core.py::test_disabled_patch_dict (test_disabled_patch_dict)", "related_test_relation: syntactic_call (test_disabled_patch_dict)", "test_oracle: exact_value strong (test_disabled_patch_dict)", "test_framework: pytest (test_disabled_setenv)", "test_fixtures: flag, monkeypatch (test_disabled_setenv)", "test_parametrized: pytest (test_disabled_setenv)", "test_verify_command: python -m pytest tests/test_core.py::test_disabled_setenv (test_disabled_setenv)", "related_test_relation: syntactic_call (test_disabled_setenv)", "test_oracle: exact_value strong (test_disabled_setenv)"],
+      "missing": ["A strong Python oracle reaches `disabled`, but static evidence does not place a related test input at the changed predicate boundary `value.casefold() == \"y\"`. The edit changes the members of a literal `value.casefold() in` collection whose subject `value` is read from the environment, and the environment values tests set are not read as inputs, so no test input is placed on the altered members. Add a test case whose environment makes `value.casefold()` equal \"y\"."],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
+          {
+            "value": "value.casefold() == \"y\"",
+            "reason": "The edit changes the members of a literal `value.casefold() in` collection whose subject `value` is read from the environment, and the environment values tests set are not read as inputs, so no test input is placed on the altered members. Add a test case whose environment makes `value.casefold()` equal \"y\"",
+            "flow_sink": {"kind":"return_value","text":"return value.casefold() in {\"1\", \"true\"}","line":6}
+          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
+        {
+          "value": "value.casefold() == \"y\"",
+          "reason": "The edit changes the members of a literal `value.casefold() in` collection whose subject `value` is read from the environment, and the environment values tests set are not read as inputs, so no test input is placed on the altered members. Add a test case whose environment makes `value.casefold()` equal \"y\"",
+          "flow_sink": {"kind":"return_value","text":"return value.casefold() in {\"1\", \"true\"}","line":6}
+        }
       ],
       "related_tests_total": 2,
       "related_tests": [
@@ -100,11 +110,42 @@
         "verify_command": "python -m pytest tests/test_core.py::test_disabled_patch_dict",
         "verify_command_confidence": "high"
        },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:pkg/core.py:disabled:return_value:return_value:value.casefold_in_1_true",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "disabled",
+        "changed_behavior": "return_value changed at pkg/core.py:6: `return value.casefold() in {\"1\", \"true\"}`",
+        "current_test_evidence": "tests/test_core.py:10 test_disabled_patch_dict currently has oracle_strength=strong, oracle_kind=exact_value: assert disabled() is True",
+        "missing_discriminator": "value.casefold() == \"y\"",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `value.casefold() == \"y\"`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_core.py",
+          "test_name": "test_disabled_patch_dict",
+          "pytest_node_id": "tests/test_core.py::test_disabled_patch_dict"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_core.py::test_disabled_patch_dict",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "",
-      "suggested_next_action": "",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `value.casefold() == \"y\"`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `value.casefold() == \"y\"`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",
@@ -126,5 +167,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"pkg/core.py","digest":"sha256:ba8a7a505d8897777d3102d5f88484fdfdd55cc15b193d0e92433c022ec24d6f"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"pkg/core.py","digest":"sha256:ba8a7a505d8897777d3102d5f88484fdfdd55cc15b193d0e92433c022ec24d6f"},{"path":"tests/test_core.py","digest":"sha256:5ce67e606e7306dffc208ddca40c993f24a0b73f9d88b1bc52c5772c303e3bad"}]}
 }
