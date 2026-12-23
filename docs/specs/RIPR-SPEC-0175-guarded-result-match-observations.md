@@ -288,12 +288,14 @@ the #13162 `expect_response` comparison shape.
   fixture battery enforces it). Named residuals: shadow shapes inside
   macro definitions or exotic whitespace spellings are real syntax or
   text the OTHER authority sees but this one does not (macro token trees
-  carry no `fn`/`let` nodes, so the producer reads their tokens: an
-  initialized `let <pattern> =`, a `fn <name>` and a
-  `use <path> as <name>;` written in a macro argument are recorded as the
-  same facts a statement outside the macro gives (#20180), while a `use`
-  that does not rename and a pattern in a `match` arm or `for` there are
-  not read; the byte scanner can see whole-word shapes
+  carry no `fn`/`let` nodes, so the producer reads their tokens (#20180):
+  an initialized `let <pattern> =` there is a `let_bindings` entry, a
+  `fn <name>` is a `nested_fn_names` entry as a nested `fn` statement is,
+  and a `use <path> as <name>;` whose name differs from the path's last
+  segment is a `let_bindings` entry for that name on its line, so only a
+  call of that name is affected. A `use` that does not rename, a pattern
+  in a `match` arm or `for`, and tokens under `stringify!` are not read;
+  the byte scanner can see whole-word shapes
   in non-ASCII identifier spellings the ASCII fact vocabulary does not
   tokenize), and the lexical byte scanner also defeats on a `let`/`fn`
   keyword split across lines that real parsing accepts — all

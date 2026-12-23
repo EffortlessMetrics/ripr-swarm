@@ -1575,13 +1575,33 @@ fn collect_body_shadow_facts(
     // #20180: a macro argument is an opaque token tree, so an item written
     // inside it (`assert_eq!({ fn owner() -> i32 { 777 } owner() }, 777)`) is
     // no `Fn` or `Use` node. Read the tokens: `fn <name>` declares a local
-    // function, and `use <path> as <name>;` binds the name to another item.
-    // Either one names something other than a same-named outer function for
-    // the calls beside it. Over-reading only withholds credit (fail closed).
+    // function there, as a nested `fn` statement does. Over-reading only
+    // withholds credit (fail closed). `stringify!` declares nothing.
     let in_token_tree = |token: &ra_ap_syntax::SyntaxToken| {
-        token
-            .parent_ancestors()
-            .any(|node| node.kind() == ra_ap_syntax::SyntaxKind::TOKEN_TREE)
+        let mut inside = false;
+        for node in token.parent_ancestors() {
+            if node.kind() != ra_ap_syntax::SyntaxKind::TOKEN_TREE {
+                continue;
+            }
+            inside = true;
+            // `stringify ! ( .. )`, as a call of its own or nested in
+            // another macro's argument, where it is tokens too.
+            let mut before = node.first_token().and_then(|first| first.prev_token());
+            let mut words = Vec::new();
+            while let Some(current) = before {
+                if !current.kind().is_trivia() {
+                    words.push(current.text().to_string());
+                    if words.len() == 2 {
+                        break;
+                    }
+                }
+                before = current.prev_token();
+            }
+            if words == ["!", "stringify"] {
+                return false;
+            }
+        }
+        inside
     };
     let next_word = |token: &ra_ap_syntax::SyntaxToken| {
         let mut next = token.next_token();
@@ -1594,6 +1614,24 @@ fn collect_body_shadow_facts(
         }
         None
     };
+    let previous_word = |token: &ra_ap_syntax::SyntaxToken| {
+        let mut previous = token.prev_token();
+        while let Some(current) = previous {
+            if !current.kind().is_trivia() {
+                return (current.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                    .then(|| current.text().trim_start_matches("r#").to_string());
+            }
+            previous = current.prev_token();
+        }
+        None
+    };
+    // `use <path> as <name>;` in a macro argument binds the name to another
+    // item from that line on. It is recorded like a `let` of that name, which
+    // only a call of that same name consults: an unrelated rename must not
+    // count as a nested function for the consumers that refuse on any. A
+    // rename to the path's own last segment (`use demo::owner as owner;`)
+    // changes nothing and is left out, like a `use` that does not rename.
+    let mut renamed_in_macro: Vec<(TextSize, String)> = Vec::new();
     for token in function
         .syntax()
         .descendants_with_tokens()
@@ -1603,13 +1641,20 @@ fn collect_body_shadow_facts(
         match token.kind() {
             ra_ap_syntax::SyntaxKind::FN_KW => nested_fn_names.extend(next_word(&token)),
             ra_ap_syntax::SyntaxKind::USE_KW => {
+                // One `use` statement; the bound keeps a keyword-like `use`
+                // in a token DSL from scanning the rest of the body.
                 let mut next = token.next_token();
+                let mut budget = 256usize;
                 while let Some(current) = next {
-                    if current.kind() == ra_ap_syntax::SyntaxKind::SEMICOLON {
+                    if current.kind() == ra_ap_syntax::SyntaxKind::SEMICOLON || budget == 0 {
                         break;
                     }
-                    if current.kind() == ra_ap_syntax::SyntaxKind::AS_KW {
-                        nested_fn_names.extend(next_word(&current));
+                    budget -= 1;
+                    if current.kind() == ra_ap_syntax::SyntaxKind::AS_KW
+                        && let Some(alias) = next_word(&current)
+                        && previous_word(&current).as_deref() != Some(alias.as_str())
+                    {
+                        renamed_in_macro.push((token.text_range().start(), alias));
                     }
                     next = current.next_token();
                 }
@@ -1729,6 +1774,11 @@ fn collect_body_shadow_facts(
                     shadow_after_offset,
                 });
             }
+        }
+    }
+    for (offset, name) in renamed_in_macro {
+        if let Some(line) = line_of(offset).checked_sub(fn_line) {
+            let_bindings.push(LetBindingFact { line, name });
         }
     }
     let_bindings.sort_by(|left, right| left.line.cmp(&right.line).then(left.name.cmp(&right.name)));

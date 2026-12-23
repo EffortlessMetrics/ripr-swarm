@@ -125,6 +125,16 @@ fn an_unrelated_item_inside_a_macro_argument_keeps_the_owner_call() -> Result<()
             "",
             "    assert_eq!({ use demo::owner; owner(100, 100) }, 90);\n",
         ),
+        // The real owner renamed to its own name.
+        (
+            "",
+            "    assert_eq!({ use demo::owner as owner; owner(100, 100) }, 90);\n",
+        ),
+        // `stringify!` declares nothing.
+        (
+            "use demo::owner;\n",
+            "    assert_eq!({ let _s = stringify!(fn owner() {}); owner(100, 100) }, 90);\n",
+        ),
         // Another item renamed to another name.
         (
             "use demo::owner;\n",
@@ -135,6 +145,22 @@ fn an_unrelated_item_inside_a_macro_argument_keeps_the_owner_call() -> Result<()
             class_with(imports, body)?,
             ExposureClass::Exposed,
             "the assertion reads the changed owner:\n{imports}{body}"
+        );
+    }
+    // An unrelated rename in a macro argument of a parameterised test: the
+    // case values still bind, as they do with the rename as a statement.
+    for rename in [
+        "    assert_eq!({ use std::fmt::Write as W; 1 }, 1);\n",
+        "    use std::fmt::Write as W;\n    assert_eq!({ 1 }, 1);\n",
+        "    assert_eq!({ use demo::owner as owner; 1 }, 1);\n",
+    ] {
+        let test = format!(
+            "use demo::owner;\nuse rstest::rstest;\n\n#[rstest]\n#[case(100, 100, 90)]\nfn t(#[case] a: i32, #[case] t: i32, #[case] e: i32) {{\n{rename}    assert_eq!(owner(a, t), e);\n}}\n"
+        );
+        assert_eq!(
+            class_of(LIBRARY, DIFF, &test, ProbeFamily::Predicate)?,
+            ExposureClass::Exposed,
+            "an unrelated rename does not unbind the case values:\n{test}"
         );
     }
     Ok(())
