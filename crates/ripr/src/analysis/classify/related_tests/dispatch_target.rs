@@ -26,11 +26,12 @@
 //! assertion helper whose facts the test carries are read in the helper's
 //! own body, its parameters typed by their annotations.
 
+use super::super::call_identity;
 use super::{
     FunctionContainer, FunctionSummary, RustIndex, TestSummary, call_site_resolves_to_type,
     compact_impl_type_name, first_argument_span, ident_boundary, ident_ending_at,
     impl_self_type_name, impl_trait_name_from_path, live_let_statement_before,
-    mask_comments_and_strings, matching_open, method_call_sites, owner_trait_name,
+    mask_comments_and_strings, matching_open, method_call_sites, owner_trait_name, package_prefix,
 };
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
@@ -1934,7 +1935,8 @@ fn test_reads_projected_const(
     let mut module = Vec::new();
     if let Some(library) = library
         && path.starts_with("src")
-        && test.file.starts_with("tests")
+        && call_identity::under_tests_dir(&test.file)
+        && package_prefix(&test.file).is_none()
         && !scope.local_modules.iter().any(|name| name == library)
         && let Some(parts) = module_path_of(path, item)
     {
