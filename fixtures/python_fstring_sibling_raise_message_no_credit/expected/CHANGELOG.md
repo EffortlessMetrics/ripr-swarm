@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_fstring_sibling_raise_message_no_credit (2)
+
+Reason:
+RIPR-SPEC-0028: #17436 error-path repair targets the test that expects the error
+
+Command:
+`cargo xtask goldens bless python_fstring_sibling_raise_message_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

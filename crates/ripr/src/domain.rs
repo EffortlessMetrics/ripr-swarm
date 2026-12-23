@@ -308,6 +308,37 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
     "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
 );
 
+pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
+    "Static analysis could not establish that pytest collects the related test.",
+    "Run `python -m pytest --collect-only -q` from the project root. If the test is missing, check the collection settings or add a test that pytest collects.",
+);
+
+/// Cause and next step for a nested Python function a test may reach only
+/// through a value its enclosing function hands out: the function it returns,
+/// or a callback it passes on (#17437). The witness pointer names the function
+/// the test reaches, so the next step stays route-level.
+pub(crate) const PYTHON_ENCLOSING_FACTORY_LIMIT: (&str, &str) = (
+    "No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace.",
+    "Check the tests that reach the enclosing function first. If it returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result.",
+);
+
+/// Route-specific Python static-limit `(cause, next step)` pairs the producer
+/// records on a finding's `missing` lines. Surfaces that show a limitation's
+/// reason and recovery read this before the limit kind's generic vocabulary
+/// (#19934).
+pub(crate) fn python_static_limit_guidance(
+    missing: &[String],
+) -> Option<(&'static str, &'static str)> {
+    [
+        PYTHON_CALL_ARGUMENT_LIMIT,
+        PYTHON_CASE_ID_LIMIT,
+        PYTHON_PYTEST_COLLECTION_LIMIT,
+        PYTHON_ENCLOSING_FACTORY_LIMIT,
+    ]
+    .into_iter()
+    .find(|(cause, _)| missing.iter().any(|line| line.starts_with(cause)))
+}
+
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";

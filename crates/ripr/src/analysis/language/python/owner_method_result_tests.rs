@@ -86,6 +86,75 @@ fn assert_unread(case: &str, body: &str) -> Result<(), String> {
     Ok(())
 }
 
+const TARGET_REBOUND_FACTORY: &str = "class Rival:\n    def total(self, token=\"rc\"):\n        return Target(5, \"1\")\n\n\nclass Target:\n    def __init__(self, n, pre=None):\n        self.n = n\n        self.pre = pre\n\n    @classmethod\n    def make(cls, n):\n        return cls(n)\n\n    make = Rival\n\n    def total(self, token=\"rc\"):\n        if token != \"\":\n            pre = \"1\"\n        else:\n            pre = token + \".1\"\n        return Target(self.n, pre)\n";
+const TARGET_SINGLE_FACTORY: &str = "class Rival:\n    def total(self, token=\"rc\"):\n        return Target(5, \"1\")\n\n\nclass Target:\n    def __init__(self, n, pre=None):\n        self.n = n\n        self.pre = pre\n\n    @classmethod\n    def make(cls, n):\n        return cls(n)\n\n    def total(self, token=\"rc\"):\n        if token != \"\":\n            pre = \"1\"\n        else:\n            pre = token + \".1\"\n        return Target(self.n, pre)\n";
+const TARGET_RETURN_LINE: usize = 18;
+const TARGET_RETURN_NEW: &str = "        if token != \"\":";
+const TARGET_RETURN_OLD: &str = "        if token == \"\":";
+
+#[test]
+fn a_class_body_rebound_factory_is_not_an_instance_factory() -> Result<(), String> {
+    let mut owners = extract_owners(Path::new("src/fx/core.py"), TARGET_REBOUND_FACTORY);
+    apply_class_facts(&mut owners);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Target.total")
+        .ok_or("fixture must define Target.total")?;
+    if !owner.class_facts.instance_factories.is_empty() {
+        return Err(format!(
+            "a class-body rebound of `make` must not list factories, got {:?}",
+            owner.class_facts.instance_factories
+        ));
+    }
+    let rebound_changed = TARGET_REBOUND_FACTORY.replace(TARGET_RETURN_OLD, TARGET_RETURN_NEW);
+    let finding = classify_in(
+        &rebound_changed,
+        "Target, Rival",
+        TARGET_RETURN_LINE,
+        TARGET_RETURN_NEW,
+        TARGET_RETURN_OLD,
+        "    assert Target.make(5).total(\"\") == Target(5, \"1\")\n",
+    )?;
+    if finding.class == ExposureClass::Exposed
+        || finding.alignment_reason.as_deref() == Some(REASON)
+    {
+        return Err(format!(
+            "factory rebound through Rival.total must not credit Target.total, got {:?} {:?}",
+            finding.class, finding.alignment_reason
+        ));
+    }
+    let mut owners = extract_owners(Path::new("src/fx/core.py"), TARGET_SINGLE_FACTORY);
+    apply_class_facts(&mut owners);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Target.total")
+        .ok_or("fixture must define Target.total")?;
+    if owner.class_facts.instance_factories.as_slice() != ["make".to_string()] {
+        return Err(format!(
+            "a single-bound `@classmethod make` stays a factory, got {:?}",
+            owner.class_facts.instance_factories
+        ));
+    }
+    let single_changed = TARGET_SINGLE_FACTORY.replace(TARGET_RETURN_OLD, TARGET_RETURN_NEW);
+    let credited = classify_in(
+        &single_changed,
+        "Target, Rival",
+        16,
+        TARGET_RETURN_NEW,
+        TARGET_RETURN_OLD,
+        "    v = Target.make(5)\n    assert v.total(\"\") == Target(5, \"1\")\n",
+    )?;
+    if credited.class != ExposureClass::Exposed
+        || credited.alignment_reason.as_deref() != Some(REASON)
+    {
+        return Err(format!(
+            "a single-bound factory on a Target instance should credit, got {:?} {:?}",
+            credited.class, credited.alignment_reason
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn alternate_constructors_are_recorded_per_class() -> Result<(), String> {
     let mut owners = extract_owners(Path::new("src/fx/core.py"), SOURCE);

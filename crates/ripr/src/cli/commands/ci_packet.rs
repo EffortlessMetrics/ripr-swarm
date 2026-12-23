@@ -448,7 +448,7 @@ impl PacketRun {
     fn copy(&self, from: &str, to: &str) -> StageResult {
         // Read, then write through the symlink-refusing advisory writer: a
         // plain `fs::copy` follows a planted destination link.
-        let bytes = fs::read(self.path(from))
+        let bytes = crate::bounded_input::read_repository_file_bytes(self.path(from))
             .map_err(|err| format!("cannot copy {from} to {to}: {err}; check the source exists and the destination is writable, then rerun"))?;
         crate::output::file_write::write(&self.path(to), &bytes)
             .map_err(|err| format!("cannot copy {from} to {to}: {err}; check the source exists and the destination is writable, then rerun"))?;
@@ -693,9 +693,11 @@ impl PacketRun {
         let top_seam = if self.only.is_empty() {
             self.top_seam.clone()
         } else {
-            fs::read(self.path("target/ripr/pilot/pilot-summary.json"))
-                .ok()
-                .and_then(|bytes| top_seam_id(&bytes))
+            crate::bounded_input::read_repository_file_bytes(
+                self.path("target/ripr/pilot/pilot-summary.json"),
+            )
+            .ok()
+            .and_then(|bytes| top_seam_id(&bytes))
         };
         self.stage(
             "Generate RIPR agent loop artifacts",
@@ -1354,7 +1356,9 @@ impl PacketRun {
                 WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
             )?;
         }
-        if let Ok(bytes) = fs::read(self.path("target/ripr/pilot/pilot-summary.json")) {
+        if let Ok(bytes) = crate::bounded_input::read_repository_file_bytes(
+            self.path("target/ripr/pilot/pilot-summary.json"),
+        ) {
             self.top_seam = top_seam_id(&bytes);
         }
         Ok(())
@@ -1636,7 +1640,9 @@ impl PacketRun {
             code,
             &argv,
             &self.settings.gate_mode,
-            fs::read(self.path(GATE_DECISION)).ok().as_deref(),
+            crate::bounded_input::read_repository_file_bytes(self.path(GATE_DECISION))
+                .ok()
+                .as_deref(),
         )
     }
 
@@ -1927,7 +1933,7 @@ impl PacketRun {
     }
 
     fn emit_annotations(&mut self) -> StageResult {
-        let bytes = fs::read(self.path(COMMENTS_JSON))
+        let bytes = crate::bounded_input::read_repository_file_bytes(self.path(COMMENTS_JSON))
             .map_err(|err| format!("cannot read {COMMENTS_JSON}: {err}; run the review-comments step that writes it first, then rerun"))?;
         let document = serde_json::from_slice::<Value>(&bytes).map_err(|err| {
             format!(

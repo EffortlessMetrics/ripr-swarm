@@ -1646,3 +1646,337 @@ fn given_a_nested_helper_behind_an_opaque_decorated_caller_then_no_limit_is_attr
     );
     Ok(())
 }
+
+#[test]
+fn given_a_test_of_a_caller_above_an_opaque_decorated_caller_then_the_limit_is_named()
+-> Result<(), String> {
+    // `test -> public_entry -> make (opaque) -> helper` (#19678): the walk
+    // continues upstream through `make`, names it and its decorator, and
+    // still grants no reach.
+    let source = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\n@validator\ndef make(x):\n    return helper(x)\n\n\ndef public_entry(x):\n    return make(x)\n\n\ndef outer(x):\n    return public_entry(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    for entry in ["public_entry", "outer"] {
+        let tests = format!(
+            "from src.version import {entry}\n\n\ndef test_entry():\n    assert {entry}(1)\n"
+        );
+        let all_tests = extract_tests(Path::new("tests/test_version.py"), &tests);
+        let finding = classify_change(
+            Path::new("src/version.py"),
+            5,
+            "    return x > 0",
+            &owners,
+            &all_tests,
+        )
+        .ok_or_else(|| "expected a finding".to_string())?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::DecoratorIndirection),
+            "{entry}: {finding:?}"
+        );
+        assert_ne!(finding.class, ExposureClass::NoStaticPath, "{entry}");
+        assert!(
+            finding.related_tests.is_empty(),
+            "an opaque decorator grants no reach"
+        );
+        assert!(
+            finding.evidence.iter().any(|line| line
+                == &format!(
+                    "static_limit decorator_indirection: `{entry}` reaches `helper` through `make`, decorated with `validator`"
+                )),
+            "{entry}: {:?}",
+            finding.evidence
+        );
+    }
+    // A test of a function that calls none of them keeps the silent gap.
+    let tests = "from src.version import helper\n\n\ndef test_other():\n    assert 1 == 1\n";
+    let all_tests = extract_tests(Path::new("tests/test_version.py"), tests);
+    let finding = classify_change(
+        Path::new("src/version.py"),
+        5,
+        "    return x > 0",
+        &owners,
+        &all_tests,
+    )
+    .ok_or_else(|| "expected a finding".to_string())?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn given_a_test_of_a_decorated_function_off_the_path_then_no_limit_is_named() -> Result<(), String>
+{
+    // The limit needs a path that crosses an opaque edge to the helper
+    // (#19780 review): a test of a decorated function that does not reach
+    // `helper` names nothing, and the helper keeps its silent gap.
+    let source = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\n@validator\ndef unrelated(x):\n    return x\n\n\ndef public_entry(x):\n    return unrelated(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    for entry in ["unrelated", "public_entry"] {
+        let tests = format!(
+            "from src.version import {entry}\n\n\ndef test_entry():\n    assert {entry}(1)\n"
+        );
+        let all_tests = extract_tests(Path::new("tests/test_version.py"), &tests);
+        let finding = classify_change(
+            Path::new("src/version.py"),
+            5,
+            "    return x > 0",
+            &owners,
+            &all_tests,
+        )
+        .ok_or_else(|| "expected a finding".to_string())?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{entry}");
+        assert_eq!(finding.static_limit_kind, None, "{entry}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_caller_matching_a_clean_and_a_crossed_path_then_the_crossed_path_names_the_limit()
+-> Result<(), String> {
+    // `both` calls `plain` (a clean path to `helper`) and `make` (opaque).
+    // `plain` comes first in file order, so a walk that kept only the first
+    // matching frontier entry would drop the crossing (#19780 review). The
+    // limit is read directly with no related candidates, the state in which
+    // the classifier asks for it.
+    let source = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\ndef plain(x):\n    return helper(x)\n\n\n@validator\ndef make(x):\n    return helper(x)\n\n\ndef both(x):\n    return plain(x) + make(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let helper = owners
+        .iter()
+        .find(|owner| owner.name == "helper")
+        .ok_or("expected the helper owner")?;
+    let tests = "from src.version import both\n\n\ndef test_both():\n    assert both(1)\n";
+    let all_tests = extract_tests(Path::new("tests/test_version.py"), tests);
+    let limit =
+        super::static_limits::opaque_decorated_caller_limit(helper, &owners, &all_tests, &[])
+            .ok_or("expected the decorator_indirection limit")?;
+    assert_eq!(limit.kind, StaticLimitKind::DecoratorIndirection);
+    assert_eq!(
+        limit.evidence,
+        "static_limit decorator_indirection: `both` reaches `helper` through `make`, decorated with `validator`"
+    );
+    Ok(())
+}
+
+fn module_leaf_finding(source: &str, tests_source: &str) -> Result<Finding, String> {
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let leaf = owners
+        .iter()
+        .find(|owner| owner.name == "leaf" && owner.qualified_name == "leaf")
+        .ok_or_else(|| "fixture must parse the module `leaf` owner".to_string())?;
+    let tests = extract_tests(Path::new("tests/test_version.py"), tests_source);
+    classify_change(
+        Path::new("src/version.py"),
+        leaf.start_line + 1,
+        "    return x > 0",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "expected a finding for the module `leaf` change".to_string())
+}
+
+#[test]
+fn given_a_shadowed_local_leaf_behind_an_opaque_decorated_caller_then_no_limit_is_attributed()
+-> Result<(), String> {
+    let helper = "from vendor import validator\n\n\ndef leaf(x):\n    return x > 0\n\n\n";
+    let cases = [
+        (
+            "nested def",
+            format!(
+                "{helper}def outer(x):\n    def leaf(x):\n        return x > 0\n\n    @validator\n    def entry(y):\n        return leaf(y)\n\n    return entry(x)\n"
+            ),
+        ),
+        (
+            "assignment",
+            format!(
+                "{helper}def outer(x):\n    leaf = lambda y: y > 0\n\n    @validator\n    def entry(y):\n        return leaf(y)\n\n    return entry(x)\n"
+            ),
+        ),
+        (
+            "parameter",
+            format!(
+                "{helper}def outer(leaf):\n    @validator\n    def entry(y):\n        return leaf(y)\n\n    return entry(1)\n"
+            ),
+        ),
+        (
+            "middle nesting",
+            format!(
+                "{helper}def outer(x):\n    def middle():\n        def leaf(y):\n            return y > 0\n\n        @validator\n        def entry(z):\n            return leaf(z)\n\n        return entry\n\n    return middle()(x)\n"
+            ),
+        ),
+        (
+            "class method in shadowing outer",
+            format!(
+                "{helper}def outer(x):\n    def leaf(y):\n        return y > 0\n\n    class Holder:\n        @validator\n        def entry(self, y):\n            return leaf(y)\n\n    return Holder().entry(x)\n"
+            ),
+        ),
+    ];
+    let tests = "from src.version import outer\n\n\ndef test_outer():\n    assert outer(1)\n";
+    for (label, source) in cases {
+        let finding = module_leaf_finding(&source, tests)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label}: {finding:?}"
+        );
+        assert_eq!(finding.static_limit_kind, None, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_an_unshadowed_module_leaf_behind_an_opaque_decorated_caller_then_the_limit_is_named()
+-> Result<(), String> {
+    let source = "from vendor import validator\n\n\ndef leaf(x):\n    return x > 0\n\n\n@validator\ndef make(x):\n    return leaf(x)\n\n\ndef public_entry(x):\n    return make(x)\n";
+    let tests =
+        "from src.version import public_entry\n\n\ndef test_entry():\n    assert public_entry(1)\n";
+    let finding = module_leaf_finding(source, tests)?;
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DecoratorIndirection)
+    );
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    assert!(
+        finding.evidence.iter().any(|line| {
+            line == "static_limit decorator_indirection: `public_entry` reaches `leaf` through `make`, decorated with `validator`"
+        }),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_global_leaf_then_enclosing_shadow_check_allows_the_module_name() -> Result<(), String> {
+    let source = "def leaf(x):\n    return x > 0\n\n\ndef bridge(x):\n    global leaf\n\n    @validator\n    def entry(y):\n        return leaf(y)\n\n    return entry(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let entry = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "bridge.entry")
+        .ok_or("expected nested `bridge.entry`")?;
+    assert!(
+        !related_tests::enclosing_function_shadows_bare_name(entry, "leaf", &owners),
+        "`global leaf` must not count as an enclosing shadow"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_shadow_only_in_an_unrelated_function_then_enclosing_shadow_check_is_false()
+-> Result<(), String> {
+    let source = "def leaf(x):\n    return x > 0\n\n\ndef other():\n    def leaf(y):\n        return y > 0\n\n    return leaf(1)\n\n\n@validator\ndef make(x):\n    return leaf(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let make = owners
+        .iter()
+        .find(|owner| owner.name == "make")
+        .ok_or("expected module `make`")?;
+    assert!(
+        !related_tests::enclosing_function_shadows_bare_name(make, "leaf", &owners),
+        "a shadow in an unrelated function must not suppress limits on the module helper"
+    );
+    Ok(())
+}
+
+/// #19035 (tomli `parse_basic_str`): a caller that binds the helper to a
+/// local in either branch and calls the local reaches the helper, as a bare
+/// call does. The relation stays reach-only.
+const ALIAS_CALL_PY: &str = "def escape(src, pos):\n    if src[pos] == 'n':\n        return pos + 1, '\\n'\n    return pos + 1, src[pos]\n\n\ndef escape_multi(src, pos):\n    return pos + 1, src[pos]\n\n\ndef parse_str(src, multiline):\n    if multiline:\n        parse_escapes = escape_multi\n    else:\n        parse_escapes = escape\n    pos, value = parse_escapes(src, 0)\n    return value\n\n\ndef loads(src):\n    return parse_str(src, False)\n";
+const ALIAS_CALL_TEST_PY: &str = "from src.version import loads\n\n\ndef test_loads_newline():\n    assert loads('n') == '\\n'\n";
+
+#[test]
+fn given_a_caller_that_calls_the_helper_through_a_local_alias_then_the_test_is_related()
+-> Result<(), String> {
+    for helper in ["escape", "escape_multi"] {
+        assert_eq!(
+            helper_relations(ALIAS_CALL_PY, ALIAS_CALL_TEST_PY, helper)?,
+            vec!["test_loads_newline via loads as helper_owner_call".to_string()],
+            "helper `{helper}`"
+        );
+    }
+    let owners = extract_owners(Path::new("src/version.py"), ALIAS_CALL_PY);
+    let tests = extract_tests(Path::new("tests/test_version.py"), ALIAS_CALL_TEST_PY);
+    let finding = classify_change(
+        Path::new("src/version.py"),
+        3,
+        "        return pos + 1, '\\n'",
+        &owners,
+        &tests,
+    )
+    .ok_or("expected a finding for the changed helper line")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.related_tests.len(), 1);
+    assert_eq!(
+        finding.related_tests[0].oracle_strength,
+        OracleStrength::Unknown
+    );
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn given_an_alias_the_caller_never_calls_or_that_names_no_module_function_then_no_edge()
+-> Result<(), String> {
+    let tests = "from src.version import run\n\n\ndef test_run():\n    assert run(1)\n";
+    for (case, caller) in [
+        (
+            "alias bound but never called",
+            "def run(x):\n    check = leaf\n    return check is not None\n",
+        ),
+        (
+            "alias of a parameter",
+            "def run(x, leaf=None):\n    check = leaf\n    return check(x)\n",
+        ),
+        (
+            "alias of a name the scope binds",
+            "def run(x):\n    leaf = lambda v: v\n    check = leaf\n    return check(x)\n",
+        ),
+        (
+            "call of a nested function's alias",
+            "def run(x):\n    def inner():\n        check = leaf\n        return check(x)\n    return x\n",
+        ),
+    ] {
+        let source = format!("def leaf(x):\n    return x > 0\n\n\n{caller}");
+        assert!(
+            helper_relations(&source, tests, "leaf")?.is_empty(),
+            "{case}: {source}"
+        );
+    }
+    // Control: the same caller calling the alias is related.
+    let source =
+        "def leaf(x):\n    return x > 0\n\n\ndef run(x):\n    check = leaf\n    return check(x)\n";
+    assert_eq!(
+        helper_relations(source, tests, "leaf")?,
+        vec!["test_run via run as helper_owner_call".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_six_stacked_diamonds_then_the_top_caller_is_related_and_the_walk_is_not_cut()
+-> Result<(), String> {
+    // Carry-over from the review of #19080: `a{n}` and `b{n}` both call the
+    // level below and `m{n}` calls both, so 18 distinct callers sit on many
+    // converging paths. A rewrite that expands each path separately would
+    // hit the caller cap.
+    let mut source = String::from("def leaf(x):\n    return x > 0\n");
+    for level in 1..=6 {
+        let below = if level == 1 {
+            "leaf".to_string()
+        } else {
+            format!("m{}", level - 1)
+        };
+        source.push_str(&format!(
+            "\n\ndef a{level}(x):\n    return {below}(x)\n\n\ndef b{level}(x):\n    return {below}(x)\n\n\ndef m{level}(x):\n    return a{level}(x) or b{level}(x)\n"
+        ));
+    }
+    let tests = "from src.version import m6\n\n\ndef test_top():\n    assert m6(1)\n";
+    assert_eq!(
+        helper_relations(&source, tests, "leaf")?,
+        vec!["test_top via m6 as helper_owner_call".to_string()]
+    );
+    let owners = extract_owners(Path::new("src/version.py"), &source);
+    let leaf = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "leaf")
+        .ok_or("fixture must parse owner `leaf`")?;
+    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners));
+    assert!(!related_tests::helper_caller_walk_incomplete(leaf, &owners));
+    Ok(())
+}

@@ -614,6 +614,8 @@ pub(crate) struct Snapshot {
     /// existed carry `None`; their card reads fail closed with
     /// `no_snapshot` instead of silently missing the card surface.
     pub(crate) card_producers: Option<super::repair_card::SnapshotCardProducers>,
+    /// The committed check input for the separate, on-demand CLI gap route.
+    pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
     pub(crate) budget: DiagnosticBudget,
     pub(crate) selection: DiagnosticBudgetResult,
     /// The producer's RIPR-SPEC-0112 working-tree facts bound at commit time
@@ -847,6 +849,7 @@ impl Snapshot {
             withheld,
             findings: output.findings.clone(),
             card_producers: None,
+            gap_repair_output: None,
             budget,
             selection,
             scope,
@@ -2884,6 +2887,12 @@ pub(crate) fn run_check_cancellable(
         // as the findings (#6825 review), so one committed snapshot cannot
         // disagree with itself across the two producers.
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
+        if output.findings.iter().any(|finding| {
+            finding.language == Some(crate::domain::LanguageId::Python)
+                && finding.canonical_gap.is_some()
+        }) {
+            snapshot.gap_repair_output = Some(output);
+        }
         Ok(snapshot)
     };
     use crate::analysis::cancellation::{
