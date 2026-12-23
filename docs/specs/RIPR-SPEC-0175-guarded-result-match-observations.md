@@ -299,9 +299,10 @@ the #13162 `expect_response` comparison shape.
   leaves a call outside it alone (the entry has no end line, so a test
   that calls the name both inside and outside the block reads as it did
   without the entry), and a local of that name keeps its single binding.
-  A path-qualified call outside the block (`demo::owner(..)`) is not a call
-  of the bare name: the entry stands, and a reading that needs the whole
-  test free of the name is withheld.
+  A call here is the bare name directly before `(`. A path-qualified call
+  (`demo::owner(..)`), a turbofish call or the name as a function value
+  outside the block does not count: the entry stands, and a reading that
+  needs the whole test free of the name is withheld.
   A `use`
   that does not rename, a pattern
   in a `match` arm or `for`, and tokens under `stringify!` are not read;

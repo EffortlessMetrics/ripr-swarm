@@ -80,8 +80,9 @@ use super::reveal::{
 };
 use super::tolerance_macro::ToleranceReading;
 use crate::analysis::extract::{
-    err_return_guard_twin, fact_body_defines_callee_fn, mask_comments_and_strings,
-    outer_assertion_condition, test_body_defines_callee_fn, test_body_let_shadow_line,
+    err_return_guard_twin, fact_body_defines_callee_fn, fact_body_let_shadow_line,
+    mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
+    test_body_let_shadow_line,
 };
 use crate::analysis::facts::drop_in::{DOCTEST_CLAIMS_ROOT, DropInManifests};
 use crate::analysis::facts::expanded_assertion_view;
@@ -22020,13 +22021,8 @@ fn std_operator_trait_imported(source: &str, trait_name: &str, index: &RustIndex
 }
 
 fn test_body_shadows_owner(test: &TestSummary, owner: &str) -> bool {
-    // Any binding fact of the name, also one without an offset: a renaming
-    // `use` inside a macro argument records none (#20180).
     if fact_body_defines_callee_fn(&test.nested_fn_names, owner)
-        || test
-            .let_bindings
-            .iter()
-            .any(|binding| binding.name == owner)
+        || fact_body_let_shadow_line(&test.let_bindings, owner).is_some()
     {
         return true;
     }
