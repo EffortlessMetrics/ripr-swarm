@@ -94,6 +94,8 @@ fn tool_dir(root: &Path) -> TestResult<PathBuf> {
         "cat",
         "head",
         "wc",
+        "find",
+        "sleep",
     ] {
         let real = ["/usr/bin", "/bin", "/usr/local/bin"]
             .iter()
@@ -1133,6 +1135,116 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
     Ok(())
 }
 
+/// Runs the check with `RIPR_CACHE_DIR` set, as the Action's step env does,
+/// and returns the step's `cache-written` output. `restored` seeds the cache
+/// directory first, dated an hour back, as a fallback-key restore leaves it.
+fn cache_written_after(label: &str, restored: bool, ripr: &str) -> TestResult<String> {
+    let root = scratch(label)?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", ripr)?;
+    let work = single_branch_clone(&root)?;
+    let output = work.join("step-output.txt");
+    let output_env = output.to_str().ok_or("path")?.to_string();
+    let cache = root.join("ripr-cache");
+    let cache_env = cache.to_str().ok_or("path")?.to_string();
+    if restored {
+        let entry = cache.join("repo-file-facts").join("old.json");
+        fs::create_dir_all(entry.parent().ok_or("parent")?)?;
+        fs::write(&entry, "restored")?;
+        let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&entry)?
+            .set_modified(hour_ago)?;
+    }
+    let run = check_steps(
+        &work,
+        &bin,
+        &[
+            ("RIPR_INPUT_BASE", "origin/feature~1"),
+            ("RIPR_INPUT_MODE", "draft"),
+            ("RIPR_INPUT_FORMAT", "human"),
+            ("RIPR_CACHE_DIR", &cache_env),
+            ("GITHUB_OUTPUT", &output_env),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    let output = fs::read_to_string(&output)?;
+    Ok(output
+        .lines()
+        .find_map(|line| line.strip_prefix("cache-written="))
+        .ok_or_else(|| format!("no cache-written output in {output}"))?
+        .to_string())
+}
+
+/// #18041: ripr 0.10.0 (the Action's pinned default until 0.11.0 ships)
+/// never writes `RIPR_CACHE_DIR`, so a save step that always ran warned
+/// "Path Validation Error" on every run. The check reports whether this run
+/// wrote a cache file, and the save step runs only then: entries restored
+/// from a fallback key that the check left untouched are not saved again
+/// under the new key.
+#[test]
+fn the_cache_is_saved_only_when_ripr_wrote_one() -> TestResult {
+    let write = "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts\" && echo entry > \"$RIPR_CACHE_DIR/repo-file-facts/a.json\"";
+    let rewrite = "echo changed > \"$RIPR_CACHE_DIR/repo-file-facts/old.json\"";
+    for (label, restored, ripr, expected) in [
+        ("cache-none", false, "echo 'no cache support'", "false"),
+        ("cache-written", false, write, "true"),
+        // An empty directory is not a cache worth saving.
+        (
+            "cache-empty",
+            false,
+            "mkdir -p \"$RIPR_CACHE_DIR\"",
+            "false",
+        ),
+        // A fallback restore followed by a check that wrote nothing.
+        ("cache-restored-noop", true, "echo 'all hits'", "false"),
+        ("cache-restored-new", true, write, "true"),
+        ("cache-restored-rewrite", true, rewrite, "true"),
+        // A warm run refreshes only its retention marker.
+        (
+            "cache-restored-use-marker",
+            true,
+            "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts/.build-use\" && : > \"$RIPR_CACHE_DIR/repo-file-facts/.build-use/564916a7acf5e690\"",
+            "false",
+        ),
+    ] {
+        assert_eq!(
+            cache_written_after(label, restored, ripr)?,
+            expected,
+            "{label}"
+        );
+    }
+
+    let save = ACTION
+        .split("- name: Save ripr analysis cache")
+        .nth(1)
+        .ok_or("no save step")?;
+    let save = save.split("\n    - name: ").next().unwrap_or(save);
+    assert!(
+        save.contains("steps.check.outputs.cache-written == 'true'"),
+        "{save}"
+    );
+    assert!(
+        save.contains("steps.restore.outputs.cache-hit != 'true'"),
+        "{save}"
+    );
+    assert!(save.contains("uses: actions/cache/save@"), "{save}");
+    // macOS find has no GNU `-quit`; an unsupported primary would silently
+    // read as "nothing written" there and never save.
+    let check = run_block(ACTION, "Run ripr check")?;
+    assert!(!check.contains("-quit"), "{check}");
+    assert!(
+        ACTION.contains("uses: actions/cache/restore@"),
+        "restore must not save in a post step"
+    );
+    assert!(
+        !ACTION.contains("uses: actions/cache@"),
+        "the combined cache action saves in a post step that cannot be skipped"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_check_that_could_not_complete_fails_with_its_reason() -> TestResult {
     let root = scratch("failed")?;
@@ -1544,6 +1656,209 @@ fn a_first_push_to_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
         recorded_argv(&work)?,
         "check --root . --mode draft --format human"
     );
+    Ok(())
+}
+
+#[test]
+fn a_run_with_no_push_on_another_ref_compares_with_the_fetched_default_branch() -> TestResult {
+    // #17884: a manual run on a feature branch and a merge queue group have
+    // no pull request base and no push; with the default shallow checkout
+    // ripr found no base branch and the step failed with exit 2. The merge
+    // queue case here is an event that carries no base commit.
+    for (label, event, git_ref) in [
+        ("manual-branch", "workflow_dispatch", "refs/heads/feature"),
+        (
+            "merge-group",
+            "merge_group",
+            "refs/heads/gh-readonly-queue/main/pr-7-0123abc",
+        ),
+        ("review", "pull_request_review", "refs/pull/7/merge"),
+    ] {
+        let root = scratch(label)?;
+        let bin = tool_dir(&root)?;
+        stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+        let work = shallow_clone(&root)?;
+        assert!(
+            !git_succeeds(&work, &["rev-parse", "--verify", "origin/main^{commit}"])?,
+            "{label}: fixture must start without origin/main"
+        );
+        let run = check_event(
+            &work,
+            &bin,
+            "",
+            &[
+                ("GITHUB_EVENT_NAME", event),
+                ("GITHUB_REF", git_ref),
+                ("RIPR_DEFAULT_BRANCH", "main"),
+                ("RIPR_EVENT_BEFORE", ""),
+            ],
+        )?;
+        assert!(run.ok(), "{label}: {}", run.text());
+        assert!(
+            git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+            "{label}: {}",
+            run.text()
+        );
+        assert_eq!(
+            recorded_argv(&work)?,
+            "check --root . --mode draft --format human --base origin/main",
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// A `--depth 1` clone of a merge queue branch that targets `release/1.x`,
+/// a branch with three backport commits `main` does not have. Returns the
+/// checkout and the release tip the queued commit was built on.
+fn shallow_release_queue_clone(root: &Path, queue: &str) -> TestResult<(PathBuf, String)> {
+    let origin = root.join("origin");
+    fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "-b", "main"])?;
+    fs::write(origin.join("a.txt"), "main")?;
+    git(&origin, &["add", "."])?;
+    git(&origin, &["commit", "-qm", "main"])?;
+    git(&origin, &["checkout", "-qb", "release/1.x"])?;
+    for n in 0..3 {
+        fs::write(origin.join("r.txt"), format!("backport {n}"))?;
+        git(&origin, &["add", "."])?;
+        git(&origin, &["commit", "-qm", "backport"])?;
+    }
+    git(&origin, &["checkout", "-qb", queue])?;
+    fs::write(origin.join("q.txt"), "queued")?;
+    git(&origin, &["add", "."])?;
+    git(&origin, &["commit", "-qm", "queued"])?;
+    git(&origin, &["checkout", "-q", "main"])?;
+    fs::write(origin.join("a.txt"), "main moved")?;
+    git(&origin, &["commit", "-qam", "main moved"])?;
+    let work = root.join("work");
+    let url = format!("file://{}", origin.display());
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--single-branch",
+            "--branch",
+            queue,
+            &url,
+            work.to_str().ok_or("path")?,
+        ],
+    )?;
+    let built_on = origin_rev(root, "release/1.x")?;
+    Ok((work, built_on))
+}
+
+#[test]
+fn a_merge_queue_group_compares_with_the_commit_it_was_built_on() -> TestResult {
+    // A queue that targets a release branch: comparing with the default
+    // branch would report the release branch's backports on every queued
+    // pull request, although the target already had them.
+    let queue = "gh-readonly-queue/release/1.x/pr-7-0123abc";
+    let root = scratch("merge-group-release")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let (work, built_on) = shallow_release_queue_clone(&root, queue)?;
+    assert!(
+        !git_succeeds(
+            &work,
+            &["cat-file", "-e", &format!("{built_on}^{{commit}}")]
+        )?,
+        "fixture must start without the commit the group was built on"
+    );
+    let git_ref = format!("refs/heads/{queue}");
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "merge_group"),
+            ("GITHUB_REF", &git_ref),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", ""),
+            ("RIPR_MERGE_GROUP_BASE", &built_on),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert_eq!(
+        recorded_argv(&work)?,
+        format!("check --root . --mode draft --format human --base {built_on}")
+    );
+    // The compared range is the queued commit alone: its parent is the base.
+    for (older, newer) in [(built_on.as_str(), "HEAD~1"), ("HEAD~1", built_on.as_str())] {
+        assert!(
+            git_succeeds(&work, &["merge-base", "--is-ancestor", older, newer])?,
+            "{older} is not an ancestor of {newer}: {}",
+            run.text()
+        );
+    }
+    assert!(
+        !git_succeeds(&work, &["rev-parse", "--verify", "origin/main^{commit}"])?,
+        "the default branch is not the base, so it is not fetched"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_merge_group_base_is_ignored_outside_a_merge_queue_run() -> TestResult {
+    // The value is read only for a merge queue event; a stray one on a
+    // manual run must not replace the default branch as the base.
+    let queue = "gh-readonly-queue/release/1.x/pr-7-0123abc";
+    let root = scratch("merge-group-stray")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let (work, built_on) = shallow_release_queue_clone(&root, queue)?;
+    let git_ref = format!("refs/heads/{queue}");
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_REF", &git_ref),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", ""),
+            ("RIPR_MERGE_GROUP_BASE", &built_on),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/main"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_run_with_no_push_on_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
+    // A manual or scheduled run on the default branch has no earlier commit
+    // to compare with; a stray `before` value must not become the base.
+    for event in ["workflow_dispatch", "schedule"] {
+        let root = scratch(&format!("default-{event}"))?;
+        let bin = tool_dir(&root)?;
+        stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+        let work = shallow_default_clone(&root)?;
+        let before = origin_rev(&root, "main~2")?;
+        let run = check_event(
+            &work,
+            &bin,
+            "",
+            &[
+                ("GITHUB_EVENT_NAME", event),
+                ("GITHUB_REF", "refs/heads/main"),
+                ("RIPR_DEFAULT_BRANCH", "main"),
+                ("RIPR_EVENT_BEFORE", &before),
+            ],
+        )?;
+        assert!(run.ok(), "{event}: {}", run.text());
+        assert_eq!(
+            recorded_argv(&work)?,
+            "check --root . --mode draft --format human",
+            "{event}"
+        );
+    }
     Ok(())
 }
 

@@ -287,6 +287,14 @@ const CATALOG: &[CommandCatalogEntry] = &[
     public_top("cmd:init", "init", CommandDispatch::Init),
     public_top("cmd:config", "config", CommandDispatch::Config),
     nested(
+        "cmd:config.show",
+        "config show",
+        CommandClass::Public,
+        CommandDispatch::Config,
+        CONFIG,
+        DiscoveryPosture::OrdinaryPublic,
+    ),
+    nested(
         "cmd:config.validate",
         "config validate",
         CommandClass::Public,

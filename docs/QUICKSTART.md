@@ -83,7 +83,9 @@ Or install the published CLI with Cargo, which compiles from source:
 cargo install ripr
 ```
 
-Cargo requires Rust 1.95 or newer. Git must be available for the diff workflow.
+Cargo requires Rust 1.95 or newer and a C compiler (gcc or clang on Linux,
+the Xcode Command Line Tools on macOS, the MSVC Build Tools on Windows) for
+the allocator ripr links. Git must be available for the diff workflow.
 The editor installation below normally does not require Cargo.
 
 If Cargo refuses because ripr requires rustc 1.95, run `rustup update stable`.
@@ -107,6 +109,49 @@ and that binary's help. The 0.10 CLI resolves its default base by trying
 `origin/HEAD`, then `origin/main`, `origin/master`, `main`, and `master`; use
 `--base REF` with another existing branch or commit when needed.
 
+### Python and npm packages (prerelease)
+
+Python and JavaScript developers can install ripr without Rust or a manual
+download. These registries carry 0.11 alpha prereleases for Linux x86-64 only;
+on macOS, Windows or ARM64, use an archive above.
+
+Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
+project):
+
+```bash
+uv tool install ripr-rs     # or: pipx install ripr-rs
+ripr --version
+```
+
+JavaScript or TypeScript, as a project dev dependency:
+
+```bash
+npm install --save-dev --save-exact @effortlessmetrics/ripr
+npx ripr --version
+```
+
+Use `npx ripr ...` (or `npm exec -- ripr ...`) for every command below, since a
+dev dependency is not on your PATH.
+
+These prereleases predate the development build this guide describes:
+
+- They analyze Python with no `ripr.toml`, but analyze TypeScript or
+  JavaScript only when a `ripr.toml` at the repository root enables it:
+
+  ```toml
+  [languages]
+  enabled = ["typescript"]
+  ```
+
+  Without it, `ripr check` reports the TypeScript files as not analyzed.
+- They do not read uncommitted edits by default. Commit the change on a
+  branch, then run `ripr check` (or `ripr check --base main` to name the
+  base).
+
+The [Python package README](../packaging/python/README.md) and
+[npm package README](../packaging/npm/launcher/README.md) cover the details,
+and [Install channels](INSTALL_CHANNELS.md) lists what each registry serves.
+
 ### Development build
 
 To use this guide's development features, install the development build
@@ -116,12 +161,12 @@ To use this guide's development features, install the development build
 cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr
 ```
 
-If the Windows Git install reports `error: path too long` during checkout, run
-`git config --global core.longpaths true` and retry. This enables long paths
-for Git repositories used by your Windows account. Some files under `metrics/`
-can exceed the 260-character Windows path limit inside
-`%USERPROFILE%\.cargo\git\checkouts`; the packaged crate
-(`cargo install ripr`) does not include them.
+Repository paths are kept short enough for this checkout under
+`%USERPROFILE%\.cargo\git\checkouts` on Windows (see
+[Windows long paths](WINDOWS.md#long-paths)). If the install still reports
+`error: path too long`, for example with a `CARGO_HOME` deeper than the
+default, run `git config --global core.longpaths true` and retry. This enables
+long paths for Git repositories used by your Windows account.
 
 From a `ripr-swarm` checkout, `cargo install --path crates/ripr` does the same.
 Every source route compiles, and a cold build takes a while: on GitHub-hosted
@@ -171,8 +216,10 @@ ripr check
 
 In this development build, `check` uses uncommitted tracked edits when present,
 otherwise committed history against the default base. On a clean checkout of
-the base branch, edit a tracked source file and run `ripr check` again. For a new
-file, first use `git add -N PATH` so it enters the tracked diff. See
+the base branch, a plain `ripr check` analyzes the last commit (`--base HEAD~1`)
+and says so on stderr. To inspect a new change, edit a tracked source file and
+run `ripr check` again. For a new file, first use `git add -N PATH` so it enters
+the tracked diff. See
 [Choose the change](#choose-the-change) for explicit diff selection.
 
 ### What you see
@@ -313,7 +360,13 @@ The CLI resolves its default base by trying `origin/HEAD`, then `origin/main`,
 ripr check --base REF
 ```
 
-On an unchanged base branch, an empty diff is expected. To analyze a saved patch,
+On a clean checkout of the base branch, the diff against that base is empty.
+A plain human-format `ripr check` there analyzes the last commit instead
+(`--base HEAD~1`) when HEAD has a parent and that commit changes files, and
+prints `ripr: analyzed the last commit (--base HEAD~1)` on stderr.
+Explicit `--base`, `--diff`, `--worktree` or `--scope` runs, output formats
+other than `human`, and `--output-dir` or `--write-artifact` runs keep the
+empty result. To analyze a saved patch,
 use `ripr check --diff PATH`, replacing `PATH` with your patch file. The common
 options are in `ripr help check`; `ripr help check --all` lists every option,
 output format, and environment variable.
@@ -560,7 +613,8 @@ or `ripr pilot`, and `ripr agent stub
 
 Install [EffortlessMetrics.ripr](https://marketplace.visualstudio.com/items?itemName=EffortlessMetrics.ripr)
 from VS Code Marketplace or [Open VSX](https://open-vsx.org/extension/EffortlessMetrics/ripr),
-then open a Rust/Cargo workspace. The released extension normally resolves a
+then open a Rust, Python or TypeScript/JavaScript project (Python and
+TypeScript/JavaScript are preview). The released extension normally resolves a
 matching native server without `cargo install ripr`.
 
 Open Problems and hover a ripr diagnostic to inspect the changed behavior,
@@ -597,15 +651,22 @@ ripr init --ci github
 ```
 
 Review the generated files before committing them. `init` writes a `ripr.toml`
-beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
-adds `python` or `typescript` when `init` detects that project (for example
-`enabled = ["rust", "python"]`). Once the file exists that list is
+beside the workflow. Its `[languages] enabled` list names the languages `init`
+detects: `python` or `typescript` for those projects, with `rust` first when the
+repository has Rust (for example `enabled = ["rust", "python"]`, or just
+`enabled = ["python"]` in a Python-only repository). Nothing detected keeps
+`["rust"]`. Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
 settings keeps the detected languages. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
+The summary comment and the changed-line annotations list Rust findings. For
+changed Python, TypeScript or JavaScript files, read the job summary: it
+counts their findings and names the first one, and the full list is
+`ripr/pr/check.json` in the `ripr-reports` artifact (with code scanning on,
+each also appears as a code-scanning comment on its line).
 The generated workflow is non-blocking by default; a policy gate is a separate,
 explicit adoption decision. It also uploads SARIF to the Security tab; that needs
 code scanning (free on public repositories, GitHub Code Security on private
@@ -790,7 +851,7 @@ line `ripr` prints. The common ones:
 
 | Symptom | Next step |
 | --- | --- |
-| Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). Fix the reported build or download problem before retrying. |
+| Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). A `cc` or `libmimalloc-sys` error means no C compiler was found; install one. Fix the reported build or download problem before retrying. |
 | ripr is installed, but repository setup fails. | Run `ripr doctor` and inspect its individual capability results. |
 | `check` sees no change after an edit. | Uncommitted tracked edits are included by default in this development build. Confirm the resolved base (`--base REF`). Untracked files stay out of the diff until `git add` or `git add -N`. Pass `--committed` to analyze committed history only. A published 0.10 install has no `--worktree` and reads committed history only: commit the edit (or pass a patch with `--diff PATH`), then run `ripr check --base REF`. |
 | The wrong base is selected. | Use `--base REF` with an existing reference in this repository. |

@@ -1,0 +1,67 @@
+{
+  "schema_version": "0.1",
+  "tool": "ripr",
+  "kind": "report_packet_index",
+  "status": "warn",
+  "root": ".",
+  "generated_at": "unix_ms:0",
+  "inputs": {
+    "reports_dir": "target/ripr/reports",
+    "review_dir": "target/ripr/review",
+    "receipts_dir": "target/ripr/receipts",
+    "workflow_dir": "target/ripr/workflow",
+    "agent_dir": "target/ripr/agent",
+    "pilot_dir": "target/ripr/pilot",
+    "ci_dir": "target/ci"
+  },
+  "summary": {
+    "entries": 1,
+    "available": 0,
+    "missing_expected": 0,
+    "warnings": 1,
+    "failures": 0,
+    "start_here": null,
+    "gate_authority": null,
+    "advisory": true
+  },
+  "groups": [
+    {
+      "group": "validation_receipts",
+      "label": "Validation receipts",
+      "summary": "Receipts and local readiness reports.",
+      "entries": [
+        {
+          "id": "agent_receipt",
+          "label": "Agent receipt",
+          "kind": "json",
+          "path": "target/ripr/reports/agent-receipt.json",
+          "json_path": "target/ripr/reports/agent-receipt.json",
+          "status": "malformed",
+          "available": false,
+          "required": false,
+          "authority": false,
+          "description": "Focused repair receipt.",
+          "next_command": "ripr agent status --root ."
+        }
+      ]
+    }
+  ],
+  "missing_expected": [],
+  "warnings": [
+    {
+      "kind": "malformed_artifact",
+      "message": "Agent receipt at target/ripr/reports/agent-receipt.json is malformed and was not counted as available: valid JSON but not a JSON object",
+      "source_artifact": "target/ripr/reports/agent-receipt.json"
+    }
+  ],
+  "limits": [
+    "Advisory report-packet index only.",
+    "Does not rerun analysis.",
+    "Does not edit source or generate tests.",
+    "Does not call providers.",
+    "Does not run mutation testing.",
+    "Does not publish inline comments.",
+    "Does not change default CI blocking.",
+    "Gate decision remains pass/fail authority when configured."
+  ]
+}

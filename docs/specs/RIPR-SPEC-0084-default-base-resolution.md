@@ -115,7 +115,7 @@ returns a named, actionable `Err` rather than a raw git error or a silent
 empty result. The message is:
 
 ```
-could not resolve a default base (no origin/main, origin/master, or local main/master found).<context> Pass `--base <ref>` to diff against a specific ref, or run `ripr pilot --root .` for whole-repository exploration.
+could not resolve a default base (no origin/main, origin/master, or local main/master found).<context> Pass `--base <ref>` to diff against a specific ref, set `analysis.base_ref` under `[analysis]` in ripr.toml to keep one, or run `ripr pilot --root .` for whole-repository exploration.
 ```
 
 `<context>` is empty or one sentence naming the repository fact that
@@ -337,7 +337,8 @@ to `git fsck` for a healthy store. Every ripr Git invocation sets
 `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`, so Git neither prompts
 on the terminal nor opens a Git Credential Manager window; a user-configured
 `GIT_ASKPASS`/`core.askPass` helper is left in place (CI token helpers rely
-on it) and is outside this guarantee. Everyday commands (`doctor`, `check`,
+on it) and is outside this guarantee; a `core.askPass` that only the
+repository's own configuration defines is reset (#17489). Everyday commands (`doctor`, `check`,
 `pilot`, `first-pr`, `cache status`, `help --json`, `init --ci github`)
 complete with the network sealed.
 
@@ -351,11 +352,32 @@ user's own system or global configuration gives it, or to nothing, and sets
 `log.showSignature=false` so `gpg.program` is not run on `git log`. A driver
 the user installed globally keeps working, including a `required` key
 written with no value, which stays true. The listing is read before each
-call and is not cached, runs inside the caller's deadline (a zero deadline
-starts no process), and an inherited `GIT_CONFIG` is removed so the listing
+call and is not cached, and runs inside the caller's deadline (a zero deadline
+starts no listing). A call that cannot run a filter driver starts no listing
+at all: the root probes and the `cat-file --batch` object session are among
+them, so each waits no longer than its own deadline, and a zero-budget object
+session enforces zero itself. An inherited `GIT_CONFIG` is removed so the listing
 reads the same configuration the call does. When the filter listing cannot be
 read, is ended by a signal, is truncated, or names a driver that cannot be reset on the command
 line, ripr does not run Git in that repository (Unix proof).
+
+The same reset covers the programs a partial clone's on-demand fetch of a
+missing object reads (#17489): a repository-defined `core.sshCommand` becomes
+the user's value, else the user's exported `GIT_SSH` program (single-quoted for
+the shell, since `core.sshCommand` outranks `GIT_SSH`), else plain `ssh`;
+`core.askPass` becomes the user's value or none, and
+repository credential helpers are cleared before the user's own
+`credential.helper` and `credential.<url>.helper` entries are added back in
+their original order. Every call also sets `GIT_ALLOW_PROTOCOL=https:http:ssh`
+unless the user exported one, which overrides every `protocol.*.allow` key:
+a `file://` promisor (whose `remote.<name>.uploadpack` and own configuration
+would run on this machine), an `ext::` command and a `git://` proxy are
+refused, and a `file://` partial clone gets the partial-clone message above.
+A call that starts no listing (`rev-parse`, `merge-base`, `config`,
+`ls-tree`, `check-ignore`, index-only `ls-files`) cannot reset those keys and
+never needs a missing blob, so it sets `GIT_NO_LAZY_FETCH=1` and, for a Git
+that predates that variable, an empty `GIT_ALLOW_PROTOCOL` that replaces any
+exported list (Unix proof).
 
 A populated submodule's own configuration is never read for a program to run
 (#15101): every diff and status call passes `--ignore-submodules=dirty`, so
@@ -367,8 +389,50 @@ leaves any other helper class the child might read. The cost is that
 uncommitted edits inside a submodule are no longer disclosed as a skipped
 pointer; a moved submodule commit still is (Unix proof).
 
+### Configured base (`[analysis] base_ref`, #17771)
+
+A repository whose trunk is neither `main` nor `master` and has no
+`origin/HEAD` names its comparison base once: `[analysis] base_ref = "develop"`
+in `ripr.toml`. The default-base resolver (`resolve_default_base_typed`, the
+one owner every consumer calls: check, pilot, diff, doctor's base-readiness
+line, the language server's default base and MCP refresh) consults it first:
+
+1. an explicit `--base`/`--diff` (or the editor's `baseRef`) never reaches the
+   resolver, so it wins;
+2. otherwise `analysis.base_ref` replaces the candidate search below;
+3. otherwise the candidate search above runs unchanged.
+
+CI is not a tier: a pull-request job resolves the same default as a local run
+(#17756). A configured ref that names no commit is refused, never replaced by
+the candidate search: the `base_unresolvable` message names the
+`analysis.base_ref` key and `ripr.toml`, and gives the literal next steps
+(`git fetch origin refs/heads/<branch>:refs/remotes/origin/<branch>` for an
+`origin/<branch>` value; for a bare name
+`git fetch origin refs/heads/<branch>:refs/heads/<branch>` or
+`analysis.base_ref = "origin/<branch>"` after the first fetch above; correct or
+remove the key; or pass `--base`). Every fetch names its destination, because a
+plain `git fetch origin <branch>` writes only `FETCH_HEAD` in a single-branch
+clone, and each carries `git -C <root>` when `--root` is not the current
+directory, so the repair acts on the analyzed repository. The message says the value came
+from `ripr.toml` but does not print the file's path.
+When `ripr check` uses the configured base it prints one stderr line saying
+the base came from `analysis.base_ref` in `ripr.toml`; stdout and machine
+formats are unchanged. A `ripr.toml` that is discovered but cannot be used (a
+symlink leaving the repository, which the loader also refuses, or an
+unreadable or invalid file) is not skipped: the resolver returns a
+`base_unresolvable` error naming `ripr.toml`, with the literal next steps
+`ripr config validate` and `--base <ref>`; only a missing file or one without
+`base_ref` reaches the candidate search. `pr-evidence` resolves from its
+`--root`, so a subdirectory's own `ripr.toml` governs. The key's grammar
+(non-empty, no whitespace, control or invisible format characters, no leading
+`-`) is validated at parse time, and the config error
+does not echo the configured value.
+
 ### Non-claims
 
+- The configured base is read from the working-tree `ripr.toml`, so a pull
+  request can change its own comparison base; the key is a convenience for
+  honest repositories, not a policy boundary.
 - This spec does NOT auto-run the suggested scope or pick an arbitrary ref.
 - This spec does NOT change the analysis result when `origin/main` already
   exists (the normal existing path is unaffected).
@@ -426,52 +490,63 @@ pointer; a moved submodule commit still is (Unix proof).
 ## Test Mapping
 
 - `crates/ripr/tests/hostile_repos.rs::submodule_ignore_settings_cannot_hide_pointer_changes`
-- `crates/ripr/src/analysis/diff/load.rs::tests::resolve_default_base_uses_origin_master_when_symbolic_ref_points_there`
-- `crates/ripr/src/analysis/diff/load.rs::tests::resolve_default_base_uses_local_main_when_no_remote`
-- `crates/ripr/src/analysis/diff/load.rs::tests::resolve_default_base_returns_named_error_when_nothing_resolves`
-- `crates/ripr/src/analysis/diff/load.rs::tests::explicit_base_is_used_as_is_without_resolution`
-- `crates/ripr/src/analysis/diff/load.rs::tests::load_diff_from_file_returns_content`
+- `crates/ripr/src/analysis/diff/load/tests.rs::resolve_default_base_uses_origin_master_when_symbolic_ref_points_there`
+- `crates/ripr/src/analysis/diff/load/tests.rs::resolve_default_base_uses_local_main_when_no_remote`
+- `crates/ripr/src/analysis/diff/load/tests.rs::resolve_default_base_returns_named_error_when_nothing_resolves`
+- `crates/ripr/src/analysis/diff/load/tests.rs::explicit_base_is_used_as_is_without_resolution`
+- `crates/ripr/src/analysis/diff/load/tests.rs::load_diff_from_file_returns_content`
 - `crates/ripr/tests/cli_smoke.rs::history_commands_resolve_the_default_base_without_origin`
-- `crates/ripr/src/lsp/backend.rs::bounded_failure_message_tests::non_git_workspace_warning_keeps_the_remedy_inside_the_bound`
+- `crates/ripr/src/lsp/backend/bounded_failure_message_tests.rs::non_git_workspace_warning_keeps_the_remedy_inside_the_bound`
   — positive: a long root keeps the remedy inside the 240-character bound.
-- `crates/ripr/src/lsp/backend.rs::bounded_failure_message_tests::non_git_workspace_warning_keeps_the_remedy_for_short_and_multibyte_roots`
+- `crates/ripr/src/lsp/backend/bounded_failure_message_tests.rs::non_git_workspace_warning_keeps_the_remedy_for_short_and_multibyte_roots`
   — the shortest root and a multibyte root keep the remedy inside the bound.
-- `crates/ripr/src/lsp/backend.rs::bounded_failure_message_tests::short_analysis_failure_warning_is_unchanged`
+- `crates/ripr/src/lsp/backend/bounded_failure_message_tests.rs::short_analysis_failure_warning_is_unchanged`
   — negative control: a short failure is shown unchanged.
 - `crates/ripr/tests/cli_smoke.rs::history_commands_without_a_resolvable_default_base_fail_named`
 - `crates/ripr/tests/cli_smoke.rs::first_pr_check_missing_packet_recovers_without_a_resolvable_base`
 - `crates/ripr/tests/cli_smoke.rs::first_pr_check_recovery_write_resolves_the_default_base`
-- `crates/ripr/src/cli/commands/check.rs::tests::default_base_equal_to_head_is_named_and_distinct_commits_stay_silent`
+- `crates/ripr/src/cli/commands/check_tests.rs::default_base_equal_to_head_is_named_and_distinct_commits_stay_silent`
 - `crates/ripr/tests/hostile_repos.rs::default_base_equal_to_head_is_called_out`
 - `crates/ripr/tests/hostile_repos.rs::corrupt_packed_refs_without_base_is_not_reported_as_unborn`
 - `crates/ripr/tests/hostile_repos.rs::corrupt_loose_refs_without_base_are_not_reported_as_unborn`
 - `crates/ripr/tests/hostile_repos.rs::looping_ref_without_base_is_not_reported_as_unborn`
 - `crates/ripr/tests/hostile_repos.rs::unreadable_ref_without_base_is_not_reported_as_unborn`
 - `crates/ripr/tests/hostile_repos.rs::repository_without_a_usable_base_refuses_with_a_route`
-- `crates/ripr/src/cli/parse.rs::tests::base_and_diff_conflict_error_names_the_command_and_both_flags`
-- `crates/ripr/src/cli/parse.rs::tests::attached_terminal_stdin_note_fires_only_for_a_terminal`
-- `crates/ripr/src/cli/parse.rs::tests::terminal_stdin_disclosure_emits_once_only_for_a_terminal_diff_source`
-- `crates/ripr/src/cli/commands.rs::tests::explain_rejects_base_and_diff_together_at_parse_time`
-- `crates/ripr/src/cli/commands.rs::tests::explain_keeps_base_and_diff_as_from_artifact_assertions`
-- `crates/ripr/src/cli/commands/context.rs::tests::context_rejects_base_and_diff_together_at_parse_time`
-- `crates/ripr/src/cli/commands/context.rs::tests::context_keeps_base_and_diff_as_from_artifact_assertions`
+- `crates/ripr/src/cli/parse/tests.rs::base_and_diff_conflict_error_names_the_command_and_both_flags`
+- `crates/ripr/tests/configured_base_ref.rs::configured_base_ref_resolves_a_develop_trunk_and_is_disclosed`
+- `crates/ripr/tests/configured_base_ref.rs::configured_base_ref_outranks_automatic_resolution`
+- `crates/ripr/tests/configured_base_ref.rs::explicit_base_overrides_the_configured_ref`
+- `crates/ripr/tests/configured_base_ref.rs::unresolvable_configured_ref_refuses_naming_the_key`
+- `crates/ripr/tests/configured_base_ref.rs::every_default_base_consumer_honors_the_key`
+- `crates/ripr/tests/configured_base_ref.rs::malformed_base_ref_is_a_config_error_that_does_not_echo_the_value`
+- `crates/ripr/tests/configured_base_ref.rs::trunk_without_the_key_has_no_default_base`
+- `crates/ripr/tests/configured_base_ref.rs::subdirectory_root_discovers_the_configured_base`
+- `crates/ripr/tests/configured_base_ref.rs::symlinked_config_outside_the_repository_is_refused`
+- `crates/ripr/tests/configured_base_ref.rs::malformed_config_refuses_the_default_base_instead_of_falling_back`
+- `crates/ripr/src/config/schema_parity_tests.rs::analysis_base_ref_parses_and_rejects_non_revisions_without_echo`
+- `crates/ripr/src/cli/parse/tests.rs::attached_terminal_stdin_note_fires_only_for_a_terminal`
+- `crates/ripr/src/cli/parse/tests.rs::terminal_stdin_disclosure_emits_once_only_for_a_terminal_diff_source`
+- `crates/ripr/src/cli/commands/tests.rs::explain_rejects_base_and_diff_together_at_parse_time`
+- `crates/ripr/src/cli/commands/tests.rs::explain_keeps_base_and_diff_as_from_artifact_assertions`
+- `crates/ripr/src/cli/commands/context_tests.rs::context_rejects_base_and_diff_together_at_parse_time`
+- `crates/ripr/src/cli/commands/context_tests.rs::context_keeps_base_and_diff_as_from_artifact_assertions`
 - `crates/ripr/tests/cli_smoke.rs::check_diff_stdin_from_a_pipe_stays_silent_about_terminal_disclosure`
 - `crates/ripr/tests/cli_smoke.rs::stdin_probe_stalled_child_returns_bounded_timeout`
 - `crates/ripr/tests/cli_smoke.rs::stdin_probe_early_exit_returns_write_error`
-- `crates/ripr/src/analysis/diff/load.rs::tests::missing_ref_repair_names_the_remote_tracking_form_it_can_resolve`
-- `crates/ripr/src/analysis/diff/load.rs::tests::missing_ref_repair_no_remote_arm_names_remote_tracking_refs`
-- `crates/ripr/src/analysis/diff/load.rs::tests::missing_ref_repair_tracking_advice_is_not_shadowed_by_a_tag`
-- `crates/ripr/src/analysis/diff/load.rs::tests::missing_ref_repair_probes_every_configured_remote`
-- `crates/ripr/src/analysis/diff/load.rs::tests::missing_ref_repair_probes_nested_branch_names`
+- `crates/ripr/src/analysis/diff/load/tests.rs::missing_ref_repair_names_the_remote_tracking_form_it_can_resolve`
+- `crates/ripr/src/analysis/diff/load/tests.rs::missing_ref_repair_no_remote_arm_names_remote_tracking_refs`
+- `crates/ripr/src/analysis/diff/load/tests.rs::missing_ref_repair_tracking_advice_is_not_shadowed_by_a_tag`
+- `crates/ripr/src/analysis/diff/load/tests.rs::missing_ref_repair_probes_every_configured_remote`
+- `crates/ripr/src/analysis/diff/load/tests.rs::missing_ref_repair_probes_nested_branch_names`
 - `crates/ripr/tests/cli_smoke.rs::check_missing_base_advice_names_the_resolvable_remote_tracking_ref`
-- `crates/ripr/src/analysis/diff/load.rs::tests::revision_range_repair_names_the_end_the_flag_wants`
-- `crates/ripr/src/analysis/diff/load.rs::tests::revision_range_repair_quotes_no_missing_or_unsafe_end`
-- `crates/ripr/src/analysis/diff/load.rs::tests::revision_range_repair_leaves_single_revisions_alone`
-- `crates/ripr/src/analysis/diff/load.rs::tests::revision_range_separator_is_read_outside_a_commit_message_search`
-- `crates/ripr/src/analysis/diff/load.rs::tests::missing_ref_repair_answers_a_range_before_any_remote_or_spelling_advice`
+- `crates/ripr/src/analysis/diff/load/tests.rs::revision_range_repair_names_the_end_the_flag_wants`
+- `crates/ripr/src/analysis/diff/load/tests.rs::revision_range_repair_quotes_no_missing_or_unsafe_end`
+- `crates/ripr/src/analysis/diff/load/tests.rs::revision_range_repair_leaves_single_revisions_alone`
+- `crates/ripr/src/analysis/diff/load/tests.rs::revision_range_separator_is_read_outside_a_commit_message_search`
+- `crates/ripr/src/analysis/diff/load/tests.rs::missing_ref_repair_answers_a_range_before_any_remote_or_spelling_advice`
 - `crates/ripr/tests/cli_smoke.rs::check_and_diff_answer_a_revision_range_as_a_range_not_a_missing_branch`
-- `crates/ripr/src/analysis/diff/load.rs::tests::offline_partial_clone_fetch_is_not_object_damage`
-- `crates/ripr/src/git.rs::tests::git_commands_disable_terminal_and_gcm_credential_prompts`
+- `crates/ripr/src/analysis/diff/load/tests.rs::offline_partial_clone_fetch_is_not_object_damage`
+- `crates/ripr/src/git/tests.rs::git_commands_disable_terminal_and_gcm_credential_prompts`
 - `crates/ripr/src/git_helper_pin_tests.rs::repository_clean_filter_program_does_not_run`
 - `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_planted_after_the_first_call_does_not_run`
 - `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_with_an_unspellable_driver_name_is_refused`
@@ -481,9 +556,14 @@ pointer; a moved submodule commit still is (Unix proof).
 - `crates/ripr/src/git_helper_pin_tests.rs::probe_exit_states_fail_closed_when_the_listing_is_unknown`
 - `crates/ripr/src/git_helper_pin_tests.rs::trusted_valueless_required_stays_required`
 - `crates/ripr/src/git_helper_pin_tests.rs::trusted_valueless_required_filter_still_refuses_raw_content`
+- `crates/ripr/src/git_helper_pin_tests.rs::repository_transport_programs_are_reset_and_user_helpers_return_in_order`
+- `crates/ripr/src/git_helper_pin_tests.rs::listing_pattern_names_planted_transport_programs`
+- `crates/ripr/src/git_helper_pin_tests.rs::listing_free_calls_never_fetch_and_every_call_limits_transports`
+- `crates/ripr/tests/cli_smoke/offline_network.rs::planted_promisor_transport_program_does_not_run`
 - `crates/ripr/src/git_helper_pin_tests.rs::inherited_git_config_selector_is_removed_from_every_call`
 - `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_added_to_an_included_file_does_not_run`
 - `crates/ripr/src/git_helper_pin_tests.rs::filter_listing_runs_inside_the_callers_deadline`
+- `crates/ripr/src/git_helper_pin_tests.rs::root_probes_and_the_object_session_start_no_filter_listing`
 - `crates/ripr/src/git_helper_pin_tests.rs::submodule_examining_calls_get_pointers_only`
 - `crates/ripr/tests/hostile_repos.rs::submodule_repository_helper_does_not_run`
 - `crates/ripr/tests/cli_smoke/offline_network.rs::offline_partial_clone_names_the_missing_download_not_object_damage`
@@ -491,11 +571,12 @@ pointer; a moved submodule commit still is (Unix proof).
 
 ## Implementation Mapping
 
-- `crates/ripr/src/analysis/diff/load.rs` — `resolve_default_base`,
-  `git_symbolic_ref_quiet`, `git_ref_exists` helpers; modified `load_diff`
-  to call `resolve_default_base` when `base` is `None`.
-- `policy/process_allowlist.txt` — updated `Command::new` count for
-  `load.rs` to cover the three production helpers plus test-module setup.
+- `crates/ripr/src/analysis/diff/load.rs` resolves an omitted base through
+  `resolve_default_base_typed`. Its `default_base_ref_exists` and
+  `default_base_probe` helpers preserve a Git timeout as a typed failure.
+  A timeout stops the search before any lower-priority candidate.
+- `crates/ripr/src/git.rs` owns `run_git_output_with_deadline`, the shared
+  Git subprocess boundary used by these probes.
 - `crates/ripr/src/cli/parse.rs` (#4319) —
   `attached_terminal_stdin_note` pure decision, the verbatim note const,
   and the single `disclose_attached_terminal_stdin_read` emission site;
