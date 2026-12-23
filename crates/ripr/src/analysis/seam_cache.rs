@@ -2546,7 +2546,10 @@ impl RepoCorpusFingerprintCache {
 /// `0.2`: a literal `#[path] mod` in a block is a `BlockPath` edge carrying
 /// the inline modules around the block (#19920, #19984); a `0.1` scan of the
 /// same text is incomplete and has no such edge.
-pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.2";
+/// `0.3`: an item-level `#[path] mod` inside inline modules is an
+/// `InlinePath` edge carrying those modules (#19984); a `0.2` scan of the
+/// same text is incomplete and has no such edge.
+pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.3";
 
 /// Most scans one bundle keeps. A workspace holds a few thousand Rust files;
 /// the bound stops a long-lived cache directory from growing with every

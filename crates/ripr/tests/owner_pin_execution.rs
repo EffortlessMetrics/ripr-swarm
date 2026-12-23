@@ -467,7 +467,16 @@ fn owner_pin_matched_static_and_runtime_controls() -> Result<(), String> {
                         && test["oracle_strength"] == "none"),
                 "{case}"
             );
-            if case != "no_assertion" {
+            if case == "out_of_line_cfg" {
+                // rustc strips `#[cfg(any())] #[path = ".."] mod dormant;`
+                // before it loads the file, so the asserting `dormant` test is
+                // not related and `smoke` has no assertion to disclose.
+                assert_eq!(
+                    tests.iter().map(|test| &test["name"]).collect::<Vec<_>>(),
+                    ["smoke"],
+                    "{case}: the compiled-out `dormant` test must not be related"
+                );
+            } else if case != "no_assertion" {
                 assert!(
                     finding["ripr"]["observe"]["summary"]
                         .as_str()

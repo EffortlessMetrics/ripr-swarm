@@ -1256,7 +1256,7 @@ fn module_declaration_facts(
         .collect::<BTreeSet<_>>();
     let top_level_spellings = item_level_targets
         .iter()
-        .map(String::as_str)
+        .map(|literal| normalized_path_literal(literal))
         .collect::<BTreeSet<_>>();
     declarations.retain(|declaration| {
         if !declaration.block_level {
@@ -1277,7 +1277,7 @@ fn module_declaration_facts(
             Some(target) => !top_level_targets.contains(&target),
             None => {
                 !(declaration.block_inline.is_empty()
-                    && top_level_spellings.contains(literal.as_str()))
+                    && top_level_spellings.contains(&normalized_path_literal(literal)))
             }
         }
     });
@@ -1329,6 +1329,33 @@ fn declared_under_a_cfg(module: &ast::Module) -> bool {
                 }
             })
         })
+}
+
+/// Lexically resolves `.` and `..` segments of a `/`-separated path literal,
+/// so two spellings of one target compare equal. A leading `..` that cannot
+/// be resolved lexically is kept, and a leading slash is kept so an absolute
+/// literal never compares equal to a relative one (#20040).
+fn normalized_path_literal(literal: &str) -> String {
+    let leading_slash = literal.starts_with(['/', '\\']);
+    let mut parts: Vec<&str> = Vec::new();
+    for part in literal.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else {
+                    parts.push(part);
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    if leading_slash {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
 }
 
 /// The file a literal `#[path]` names, relative to the directory the
