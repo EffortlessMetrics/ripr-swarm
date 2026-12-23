@@ -35,7 +35,7 @@
         "expression": "self.items.push(x)"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach add: compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal"},
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach add: compares_a_fresh_literal_through_a_same_file_helper, compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal"},
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence state write: self.items.push(x)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
@@ -48,17 +48,19 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach add: compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence state write: self.items.push(x)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches state write: self.items.push(x) (line 16)", "related test tests/api.rs:12 compares_a_fresh_literal_with_a_struct_literal uses strong whole object equality oracle: assert_eq!(other, Bag { items: vec![20] });", "related test tests/api.rs:4 compares_formatted_fields_of_a_fresh_literal uses strong whole object equality oracle: assert_eq!(format!(\"{:?}\", other.items), format!(\"{:?}\", vec![20]));", "source function argument value x = 20 at line 6", "source assertion argument value \"{:?}\" at line 8", "source assertion argument value 20 at line 8", "source function argument value x = 20 at line 14", "source assertion argument value 20 at line 16"],
+      "evidence_path": ["reach yes: Related tests appear to reach add: compares_a_fresh_literal_through_a_same_file_helper, compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence state write: self.items.push(x)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches state write: self.items.push(x) (line 16)", "related test tests/api.rs:24 compares_a_fresh_literal_through_a_same_file_helper uses strong whole object equality oracle: assert_eq!(format!(\"{:?}\", b.items), format!(\"{:?}\", vec![20]));", "related test tests/api.rs:12 compares_a_fresh_literal_with_a_struct_literal uses strong whole object equality oracle: assert_eq!(other, Bag { items: vec![20] });", "related test tests/api.rs:4 compares_formatted_fields_of_a_fresh_literal uses strong whole object equality oracle: assert_eq!(format!(\"{:?}\", other.items), format!(\"{:?}\", vec![20]));", "source function argument value x = 20 at line 6", "source assertion argument value \"{:?}\" at line 8", "source assertion argument value 20 at line 8", "source function argument value x = 20 at line 14", "source assertion argument value 20 at line 16", "source assertion argument value \"{:?}\" at line 20", "source assertion argument value 20 at line 20", "source function argument value x = 20 at line 26"],
       "flow_sinks": [
         {"kind":"state_write","text":"self.items.push(x)","line":16}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence state write: self.items.push(x)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach add: compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence state write: self.items.push(x)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach add: compares_a_fresh_literal_through_a_same_file_helper, compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal"],
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
         "6": "c.add(20);",
         "8": "assert_eq!(format!(\"{:?}\", other.items), format!(\"{:?}\", vec![20]));",
         "14": "c.add(20);",
-        "16": "assert_eq!(other, Bag { items: vec![20] });"
+        "16": "assert_eq!(other, Bag { items: vec![20] });",
+        "20": "assert_eq!(format!(\"{:?}\", b.items), format!(\"{:?}\", vec![20]));",
+        "26": "c.add(20);"
       },
       "activation": {
         "observed_values": [
@@ -86,6 +88,21 @@
             "line": 16,
             "value": "20",
             "context": "assertion_argument"
+          },
+          {
+            "line": 20,
+            "value": "\"{:?}\"",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 20,
+            "value": "20",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 26,
+            "value": "x = 20",
+            "context": "function_argument"
           }
         ],
         "missing_discriminators": [
@@ -116,12 +133,39 @@
           "line": 16,
           "value": "20",
           "context": "assertion_argument"
+        },
+        {
+          "line": 20,
+          "value": "\"{:?}\"",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 20,
+          "value": "20",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 26,
+          "value": "x = 20",
+          "context": "function_argument"
         }
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 2,
+      "related_tests_total": 3,
       "related_tests": [
+        {
+          "name": "compares_a_fresh_literal_through_a_same_file_helper",
+          "file": "tests/api.rs",
+          "line": 24,
+          "oracle_strength": "strong",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(format!(\"{:?}\", b.items), format!(\"{:?}\", vec![20]));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
         {
           "name": "compares_a_fresh_literal_with_a_struct_literal",
           "file": "tests/api.rs",
@@ -181,7 +225,7 @@
         "expression": "self.items.push(x)"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach add: compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal"},
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach add: compares_a_fresh_literal_through_a_same_file_helper, compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal"},
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence state write: self.items.push(x)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
@@ -194,17 +238,19 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach add: compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence state write: self.items.push(x)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches state write: self.items.push(x) (line 16)", "related test tests/api.rs:12 compares_a_fresh_literal_with_a_struct_literal uses strong whole object equality oracle: assert_eq!(other, Bag { items: vec![20] });", "related test tests/api.rs:4 compares_formatted_fields_of_a_fresh_literal uses strong whole object equality oracle: assert_eq!(format!(\"{:?}\", other.items), format!(\"{:?}\", vec![20]));", "source function argument value x = 20 at line 6", "source assertion argument value \"{:?}\" at line 8", "source assertion argument value 20 at line 8", "source function argument value x = 20 at line 14", "source assertion argument value 20 at line 16"],
+      "evidence_path": ["reach yes: Related tests appear to reach add: compares_a_fresh_literal_through_a_same_file_helper, compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence state write: self.items.push(x)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches state write: self.items.push(x) (line 16)", "related test tests/api.rs:24 compares_a_fresh_literal_through_a_same_file_helper uses strong whole object equality oracle: assert_eq!(format!(\"{:?}\", b.items), format!(\"{:?}\", vec![20]));", "related test tests/api.rs:12 compares_a_fresh_literal_with_a_struct_literal uses strong whole object equality oracle: assert_eq!(other, Bag { items: vec![20] });", "related test tests/api.rs:4 compares_formatted_fields_of_a_fresh_literal uses strong whole object equality oracle: assert_eq!(format!(\"{:?}\", other.items), format!(\"{:?}\", vec![20]));", "source function argument value x = 20 at line 6", "source assertion argument value \"{:?}\" at line 8", "source assertion argument value 20 at line 8", "source function argument value x = 20 at line 14", "source assertion argument value 20 at line 16", "source assertion argument value \"{:?}\" at line 20", "source assertion argument value 20 at line 20", "source function argument value x = 20 at line 26"],
       "flow_sinks": [
         {"kind":"state_write","text":"self.items.push(x)","line":16}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence state write: self.items.push(x)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach add: compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence state write: self.items.push(x)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach add: compares_a_fresh_literal_through_a_same_file_helper, compares_a_fresh_literal_with_a_struct_literal, compares_formatted_fields_of_a_fresh_literal"],
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
         "6": "c.add(20);",
         "8": "assert_eq!(format!(\"{:?}\", other.items), format!(\"{:?}\", vec![20]));",
         "14": "c.add(20);",
-        "16": "assert_eq!(other, Bag { items: vec![20] });"
+        "16": "assert_eq!(other, Bag { items: vec![20] });",
+        "20": "assert_eq!(format!(\"{:?}\", b.items), format!(\"{:?}\", vec![20]));",
+        "26": "c.add(20);"
       },
       "activation": {
         "observed_values": [
@@ -232,6 +278,21 @@
             "line": 16,
             "value": "20",
             "context": "assertion_argument"
+          },
+          {
+            "line": 20,
+            "value": "\"{:?}\"",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 20,
+            "value": "20",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 26,
+            "value": "x = 20",
+            "context": "function_argument"
           }
         ],
         "missing_discriminators": [
@@ -262,12 +323,39 @@
           "line": 16,
           "value": "20",
           "context": "assertion_argument"
+        },
+        {
+          "line": 20,
+          "value": "\"{:?}\"",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 20,
+          "value": "20",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 26,
+          "value": "x = 20",
+          "context": "function_argument"
         }
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 2,
+      "related_tests_total": 3,
       "related_tests": [
+        {
+          "name": "compares_a_fresh_literal_through_a_same_file_helper",
+          "file": "tests/api.rs",
+          "line": 24,
+          "oracle_strength": "strong",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(format!(\"{:?}\", b.items), format!(\"{:?}\", vec![20]));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
         {
           "name": "compares_a_fresh_literal_with_a_struct_literal",
           "file": "tests/api.rs",
