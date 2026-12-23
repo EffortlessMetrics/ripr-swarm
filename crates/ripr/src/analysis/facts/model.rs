@@ -1233,8 +1233,7 @@ pub struct LetBindingFact {
     #[serde(default)]
     pub scope_end: Option<usize>,
     /// One identifier bound by the pattern (`x` for `let mut x = ..`;
-    /// `value` for `let Config { score: value } = ..`). A binding with a
-    /// `scope_end` lists every whole word of its pattern.
+    /// `value` for `let Config { score: value } = ..`).
     pub name: String,
     /// Byte offset in the stored function body immediately after this `let`
     /// statement's closing `;`. Zero means a binding with a `scope_end` or a

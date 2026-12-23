@@ -1520,8 +1520,8 @@ pub(crate) fn let_pattern_binding_names(pattern: &str) -> Vec<String> {
 /// end-of-function over-approximation. A closure, `for`, match-arm,
 /// `if let`/`while let` or nested-`fn` parameter carries `scope_end` with
 /// the inclusive end line of its body or arm, so it defeats only uses inside
-/// that scope. A `let` lists the names its pattern binds; a scoped form
-/// lists every whole word of its pattern (`extract_pattern_words`).
+/// that scope. Each fact names an identifier the pattern binds, not a field
+/// label; a macro pattern lists every word in it.
 ///
 /// The lexical fallback in `analysis::extract::shadow` deliberately diverges
 /// for the scoped forms: it withholds the whole body rather than computing
@@ -1852,7 +1852,24 @@ fn collect_body_shadow_facts(
     (nested_fn_names, let_bindings)
 }
 
-/// Record one scoped binding fact per whole-word name in `pattern`, with the
+/// The names a scoped pattern binds, so a field label (`S { dt: value }`) is
+/// not one of them. A macro pattern may bind any word in it.
+fn scoped_pattern_names(pattern: &ast::Pat) -> Vec<String> {
+    let syntax = pattern.syntax();
+    if syntax
+        .descendants()
+        .any(|node| ast::MacroPat::can_cast(node.kind()))
+    {
+        return extract_pattern_words(&syntax.text().to_string());
+    }
+    let mut names = Vec::new();
+    push_pattern_binding_names(pattern, &mut names);
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Record one scoped binding fact per name that `pattern` binds, with the
 /// binding's body-relative start line and the inclusive end line of the
 /// body/arm that scopes it (#14508 review).
 fn push_scoped_binding_facts(
@@ -1872,7 +1889,7 @@ fn push_scoped_binding_facts(
     let Some(end) = line_of(last).checked_sub(fn_line) else {
         return;
     };
-    for name in extract_pattern_words(&pattern.syntax().text().to_string()) {
+    for name in scoped_pattern_names(&pattern) {
         let_bindings.push(LetBindingFact {
             line: start,
             scope_end: Some(end),

@@ -68,6 +68,48 @@ fn assert_scanner_equivalent(source: &str) -> Result<(), String> {
 }
 
 #[test]
+fn a_scoped_pattern_binds_its_names_and_not_its_field_labels() -> Result<(), String> {
+    for (source, bound, free) in [
+        (
+            "fn probe(input: S) {\n    match input {\n        S { score: value } => score(value),\n    }\n}\n",
+            "value",
+            "score",
+        ),
+        (
+            "fn probe(S { score: value }: S) {\n    score(value);\n}\n",
+            "value",
+            "score",
+        ),
+        (
+            "fn probe(input: S) {\n    for S { score, .. } in input {\n        score(1);\n    }\n}\n",
+            "score",
+            "S",
+        ),
+        (
+            "fn probe(input: S) {\n    match input {\n        bind!(score) => score(1),\n    }\n}\n",
+            "score",
+            "value",
+        ),
+    ] {
+        let (_, bindings) = parser_facts(source)?;
+        let names = |name: &str| {
+            bindings
+                .iter()
+                .any(|binding| binding.name == name && binding.scope_end.is_some())
+        };
+        assert!(
+            names(bound),
+            "`{bound}` is bound in:\n{source}\n{bindings:?}"
+        );
+        assert!(
+            !names(free),
+            "`{free}` is not bound in:\n{source}\n{bindings:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn let_inside_macro_token_tree_is_recorded_as_a_shadow() -> Result<(), String> {
     let (_, inside) =
         parser_facts("fn probe() {\n    assert_eq!({ let score = build(); score(1) }, 1);\n}\n")?;
