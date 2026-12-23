@@ -540,7 +540,14 @@ cannot be resolved or its writes cannot be bounded, an equality whose operands a
 aliases, `h` in `let h = s.history();`) does not confirm; a whole receiver
 (`assert_eq!(s, expected)` with `s` built by the self type), a free-call
 result, an unknown binding or an inline format capture keeps the Part C
-reading. The result is `weakly_exposed`, not `exposed`; a missed projection
+reading. An alias is the `let` in scope at the assertion, so a shadowed name
+reads its last value, and a name in a tuple `let` reads its own element when
+both sides are plain tuples of one length. One free call counts as a
+projection (#19159): the workspace's only function of that name, whose body is
+just a member chain on the receiver it borrows
+(`fn history_of(s: &Store) -> Vec<Event> { s.history().to_vec() }`), whose
+return type does not name the self type, and which reads no field the callee
+is known to write. The result is `weakly_exposed`, not `exposed`; a missed projection
 credit is the intended direction (`rust_effect_receiver_*` fixtures and
 honesty-corpus cases).
 

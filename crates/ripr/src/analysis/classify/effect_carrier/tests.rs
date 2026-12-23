@@ -964,12 +964,12 @@ fn whole_object_admits_indexes_let_bindings_once_per_test_body() {
 
 #[test]
 fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
-    let body = TestBody::new(tokenize(
+    let body = TestBody::from_source(
         "let keep; let keep: Vec<(u8, u8)> = vec![(0, 1)]; \
          let both = 1; { let both = 2; } let mut veto; let veto = 3; \
          let plain = { let inner = [1, 2]; inner[0] }; \
          let (unsupported,) = (4,); let pending: u8; let empty = ;",
-    ));
+    );
     for name in ["both", "veto", "missing", "unsupported", "pending"] {
         assert!(body.single_let_initializer(name).is_none(), "{name}");
     }
@@ -983,6 +983,101 @@ fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
         let ann = tokenize(annotation);
         let rhs = tokenize(value);
         assert_eq!(actual, Some((ann.as_slice(), rhs.as_slice())), "{name}");
+    }
+}
+
+/// The binding an assertion compares is the `let` still in scope on its line,
+/// even where the name has several.
+#[test]
+fn visible_let_reads_the_binding_in_scope_at_the_assertion() {
+    let body = TestBody::from_source(
+        "let x = 1; // café { let x = 9;\n\
+         assert!(x == 0);\n\
+         { let x = 2;\n\
+         assert!(x == 0); }\r\n\
+         assert!(x == 0);\n\
+         let x = x + 3;\n\
+         if let Some(x) = y {}\n\
+         assert!(x == 0);\n\
+         let x = 4; assert!(x == 0); let x = 5;\n",
+    );
+    let read = |line: usize| match body
+        .visible_let("x", body.position_of(line, &tokenize("assert!(x == 0);")))
+    {
+        VisibleLet::Bound {
+            initializer, at, ..
+        } => Some((initializer.to_vec(), at)),
+        VisibleLet::Opaque | VisibleLet::Unbound => None,
+    };
+    for (line, want) in [(1, "1"), (3, "2"), (4, "1"), (7, "x + 3"), (8, "4")] {
+        assert_eq!(
+            read(line).map(|(value, _)| value),
+            Some(tokenize(want)),
+            "line {line}"
+        );
+    }
+    // `let x = x + 3;` reads the outer `x`, not itself.
+    let outer = read(7).map(|(_, at)| body.visible_let("x", at));
+    assert!(
+        matches!(outer, Some(VisibleLet::Bound { initializer, .. }) if initializer == tokenize("1").as_slice()),
+        "{outer:?}"
+    );
+}
+
+#[test]
+fn visible_let_pairs_plain_tuples_and_refuses_other_shapes() {
+    let body = TestBody::from_source(
+        "let (a, b) = (s.history(), 1);\n\
+         let ((c, d), e) = (s, s.low);\n\
+         let (mut f, g) = (s.history(), 2);\n\
+         let (h, i) = s.parts();\n\
+         let (j, ..) = (s.history(), 3);\n\
+         let k = s.history(); let mut k = s;\n\
+         let l = s.history(); let Parts { l } = s.parts();\n\
+         { let m = s.history(); }\n\
+         end();\n",
+    );
+    let at = body.position_of(8, &tokenize("end();"));
+    for (name, want) in [("a", "s.history()"), ("b", "1"), ("e", "s.low"), ("g", "2")] {
+        let bound = body.visible_let(name, at);
+        assert!(
+            matches!(bound, VisibleLet::Bound { initializer, .. } if initializer == tokenize(want).as_slice()),
+            "{name}: {bound:?}"
+        );
+    }
+    for name in ["c", "d", "f", "h", "i", "j", "k", "l"] {
+        assert_eq!(body.visible_let(name, at), VisibleLet::Opaque, "{name}");
+    }
+    assert_eq!(body.visible_let("m", at), VisibleLet::Unbound);
+}
+
+#[test]
+fn projecting_borrow_param_needs_a_member_chain_on_the_receiver() {
+    let param = |source: &str| {
+        let tokens = tokenize(source);
+        let open = tokens.iter().position(|token| *token == Tok::Punct('{'))?;
+        super::projecting_borrow_param(&tokens[..open], &tokens[open..], "Store")
+    };
+    for source in [
+        "fn f(s: &Store) -> Vec<Event> { s.history().to_vec() }",
+        "fn f<'a>(n: usize, s: &'a Store) -> &'a [Event] { &s.log }",
+    ] {
+        assert_eq!(param(source).as_deref(), Some("s"), "{source}");
+    }
+    for source in [
+        "fn f(s: &Store) -> Store { s.clone() }",
+        "fn f(s: &Store) -> Option<Store> { s.copy() }",
+        "fn f(s: &Store) -> impl PartialEq { s.view() }",
+        "fn f(s: &Store) -> Alias { s.clone() }",
+        "fn f(s: &Store) -> Alias { s }",
+        "fn f(s: &Store) -> u32 { let t = s.stock; t }",
+        "fn f(s: &Store) -> u32 { if s.low { return 1; } s.stock }",
+        "fn f(s: &Store) -> bool { s.same(s) }",
+        "fn f(s: &Store) -> Vec<u32> { s.log.iter().map(|e| e.qty).collect() }",
+        "fn f(s: &mut Store) -> u32 { s.stock }",
+        "fn f(s: &Store, o: &Other) -> u32 { o.stock }",
+    ] {
+        assert_eq!(param(source), None, "{source}");
     }
 }
 
@@ -1808,6 +1903,72 @@ mod tests {
             "self.sink.record(&mut *self);",
         ] {
             assert!(!hands_receiver_mutably(call), "{call}");
+        }
+    }
+
+    /// #19159 item 2: a free helper's result, a shadowed `let` and a tuple
+    /// `let` are projections like the direct read. Each keeps its credit when
+    /// it may hold the whole receiver.
+    #[test]
+    fn unbounded_carrier_refuses_projections_behind_a_helper_shadow_or_tuple() {
+        const EXTRA: &str = "pub mod util { use super::Store; pub fn elsewhere(_: &mut Store) {} }\n\
+             pub fn history_of(s: &Store) -> Vec<Event> { s.history().to_vec() }\n\
+             pub fn copy_of(s: &Store) -> Store { s.clone() }\n";
+        let call = "util::elsewhere(self);";
+        let lib = source(call, EXTRA);
+        const HISTORY: &str = "vec![Event::Received { qty: 3 }]";
+        let admits = |setup: &str, compared: &str, expected: &str| {
+            let assertion = format!("assert_eq!({compared}, {expected});");
+            let test_src = format!(
+                "#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        \
+                 let mut s = Store::default();\n        s.receive(3);\n        {setup}\n        \
+                 {assertion}\n    }}\n}}\n"
+            );
+            let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", test_src.as_str())]);
+            let (_, open) = carriers(&index, call);
+            open.filter(|carrier| carrier.unbounded).map(|carrier| {
+                let test = the_test(&index);
+                carrier.admits(test, &super::source_whole_object(test, &assertion))
+            })
+        };
+        for (setup, compared) in [
+            ("", "s.history()"),
+            ("", "&s.log"),
+            ("", "history_of(&s)"),
+            ("let h = history_of(&s);", "h"),
+            ("let h = s.stock; let h = s.history().to_vec();", "h"),
+            ("let h = 1; { let h = 2; } let h = s.log.to_vec();", "h"),
+            ("let (h, _n) = (s.history().to_vec(), 1);", "h"),
+            (
+                "// let h = copy_of(&s);\n        let h = s.history().to_vec();",
+                "h",
+            ),
+        ] {
+            assert_eq!(
+                admits(setup, compared, HISTORY),
+                Some(false),
+                "{setup} {compared}"
+            );
+        }
+        for (setup, compared) in [
+            ("", "copy_of(&s)"),
+            ("", "(history_of(&s), s)"),
+            ("let h = s.history().to_vec(); let h = s;", "h"),
+            ("let h = s.history().to_vec(); let mut h = s;", "h"),
+            ("let (h, _n) = (copy_of(&s), s.history().to_vec());", "h"),
+            ("let ((_a, h), _n) = ((1, s), s.history().to_vec());", "h"),
+            ("let history_of = |s: &Store| copy_of(s);", "history_of(&s)"),
+        ] {
+            assert_eq!(
+                admits(setup, compared, "expected()"),
+                Some(true),
+                "{setup} {compared}"
+            );
+            assert_eq!(
+                admits(setup, compared, HISTORY),
+                Some(true),
+                "{setup} {compared}"
+            );
         }
     }
 }
