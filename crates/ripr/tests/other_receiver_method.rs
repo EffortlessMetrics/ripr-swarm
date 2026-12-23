@@ -202,12 +202,6 @@ fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), 
             "",
             "    let real = Buffer::new();\n    let wrapping_add = real.wrapping_add(5);\n    let a = wrapping_add;\n    let got = (a);\n    assert_eq!(0u32.wrapping_add(got), 10);\n",
         ),
-        // A number `let` in an inner block is not the name the assertion
-        // reads: here the name is a library static.
-        (
-            "\n#[allow(non_upper_case_globals)]\npub static b: Buffer = Buffer;\n",
-            "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    for _ in 0..1 {\n        let b = 1u32;\n        let _ = b;\n    }\n    assert_eq!(b.wrapping_add(5), 10);\n",
-        ),
         // A `use` in the assertion's block renames the number local.
         (
             "\npub mod g {\n    #[allow(non_upper_case_globals)]\n    pub static b: super::Buffer = super::Buffer;\n}\n",

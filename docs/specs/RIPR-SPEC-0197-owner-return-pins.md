@@ -3957,7 +3957,9 @@ hold together:
    `let x = 2.5f64;`). A test has no number local at all when it holds a
    nested item (a `use` in an inner block renames a local there), a macro
    call other than a standard assertion, a macro declaration, a raw
-   identifier or non-ASCII text.
+   identifier or non-ASCII text. The arguments of a standard assertion are
+   not searched for these: what one binds or imports inside its own braces
+   ends there, and condition 3 refuses an assertion that holds a block.
 2. The method is on a closed list of methods that every integer primitive
    (`wrapping_add`, `checked_mul`, `pow`, `count_ones`, ...) or both float
    primitives (`min`, `max`, `clamp`, `is_nan`, `is_finite`, `is_infinite`,

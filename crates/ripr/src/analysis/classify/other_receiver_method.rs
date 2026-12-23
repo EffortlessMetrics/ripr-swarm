@@ -299,17 +299,42 @@ fn assertion_is_written_in_test(test: &TestSummary, assertion: &OracleFact) -> b
 /// then qualifies when its name is declared exactly once in the function, by
 /// an immutable, by-value, unattributed `let` without `else` that is a direct
 /// statement of the function body and the name's first mention.
-struct SoleLets(std::collections::BTreeMap<String, (Option<String>, String)>);
+struct SoleLets {
+    lets: std::collections::BTreeMap<String, (Option<String>, String)>,
+    /// Whether each local's initializer reads only numbers, per owner name
+    /// asked once: a long assertion mentions one local many times.
+    number_only: std::cell::RefCell<std::collections::BTreeMap<String, bool>>,
+}
 
 impl SoleLets {
     fn get(&self, name: &str) -> Option<(&Option<String>, &str)> {
-        self.0
+        self.lets
             .get(name)
             .map(|(ascription, initializer)| (ascription, initializer.as_str()))
     }
 
+    /// Whether `word` is a local here whose initializer holds only number
+    /// literals, number locals and `.name(` calls. One owner name is asked
+    /// per `SoleLets`, so the word alone keys the memo.
+    fn initializer_reads_only_numbers(&self, word: &str, name: &str) -> bool {
+        if let Some(known) = self.number_only.borrow().get(word) {
+            return *known;
+        }
+        let verdict = self.get(word).is_some_and(|(_, initializer)| {
+            let initializer = mask_comments_and_strings(initializer);
+            reads_only_numbers(self, &initializer, name, false)
+        });
+        self.number_only
+            .borrow_mut()
+            .insert(word.to_string(), verdict);
+        verdict
+    }
+
     fn of_test(test: &TestSummary) -> Self {
-        Self(Self::read(test).unwrap_or_default())
+        Self {
+            lets: Self::read(test).unwrap_or_default(),
+            number_only: std::cell::RefCell::default(),
+        }
     }
 
     fn read(
@@ -556,11 +581,7 @@ fn reads_only_numbers(lets: &SoleLets, text: &str, name: &str, result_locals: bo
                 && !called
                 && !ranged
                 && (primitive_receiver(lets, word).is_some()
-                    || (result_locals
-                        && lets.get(word).is_some_and(|(_, initializer)| {
-                            let initializer = mask_comments_and_strings(initializer);
-                            reads_only_numbers(lets, &initializer, name, false)
-                        })))
+                    || (result_locals && lets.initializer_reads_only_numbers(word, name)))
         };
         if !admitted {
             return false;
