@@ -504,6 +504,7 @@ mod module_callees;
 mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
+mod str_affix_guard;
 mod string_transform;
 mod template_registration;
 mod term_activation;
@@ -3071,6 +3072,8 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 #[cfg(test)]
 mod loop_entry_tests;
+#[cfg(test)]
+mod str_affix_guard_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;

@@ -1175,8 +1175,15 @@ fn callee_precedes(before: &str) -> bool {
 /// Whether a conjunct can rebind or mutate a parameter another conjunct
 /// reads. The `isinstance(` and `len(` atoms the guard reader evaluates
 /// itself are not such a call; anything called inside or after them is.
+/// Neither is a `NAME.startswith(..)` / `NAME.endswith(..)` atom over string
+/// literals.
 pub(super) fn conjunct_can_rebind(conjunct: &str) -> bool {
     let conjunct = conjunct.trim();
+    // `NAME.startswith("lit")` calls a builtin `str` method on literals, or
+    // is left unread (`str_affix_guard.rs`).
+    if super::str_affix_guard::is_affix_conjunct(conjunct) {
+        return false;
+    }
     let rest = conjunct
         .strip_prefix("isinstance(")
         .or_else(|| conjunct.strip_prefix("len("))
