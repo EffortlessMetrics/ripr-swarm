@@ -1222,22 +1222,14 @@ impl FunctionSourceRole {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LetBindingFact {
     /// Body-relative line of the `let` statement's closing `;` (same line
-    /// basis as `FunctionSummary::start_line`), or of the pattern for a
-    /// binding with a `scope_end`.
+    /// basis as `FunctionSummary::start_line`).
     pub line: usize,
-    /// Last body-relative line where the binding is in scope (inclusive).
-    /// `None` for a `let` binding, which keeps the end-of-function
-    /// over-approximation; `Some(end)` for a closure, `for`, match-arm,
-    /// `if let`/`while let` or function parameter, whose scope ends at its
-    /// body or arm (#14508).
-    #[serde(default)]
-    pub scope_end: Option<usize>,
-    /// One identifier bound by the pattern (`x` for `let mut x = ..`;
+    /// One identifier bound by the `let` pattern (`x` for `let mut x = ..`;
     /// `value` for `let Config { score: value } = ..`).
     pub name: String,
     /// Byte offset in the stored function body immediately after this `let`
-    /// statement's closing `;`. Zero means a binding with a `scope_end` or a
-    /// legacy fact: callers fall back to `line`-only shadow rules.
+    /// statement's closing `;`. Zero means a legacy fact: callers fall back to
+    /// `line`-only shadow rules.
     #[serde(default)]
     pub shadow_after_offset: u32,
 }

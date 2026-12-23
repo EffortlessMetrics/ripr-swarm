@@ -493,6 +493,11 @@ impl<'a> CompactGripContext<'a> {
                 let_bindings: &test.test.let_bindings,
             }
             .body_may_shadow_callee_on_line("", call_name, body_line)
+                || crate::analysis::syntax::scoped_binding::scoped_binding_covers_line(
+                    &test.test.body,
+                    call_name,
+                    body_line,
+                )
         }
     }
 

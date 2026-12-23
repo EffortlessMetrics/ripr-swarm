@@ -5,7 +5,6 @@ use crate::analysis::facts::LetBindingFact;
 fn binding(line: usize, name: &str) -> LetBindingFact {
     LetBindingFact {
         line,
-        scope_end: None,
         name: name.to_string(),
         shadow_after_offset: 0,
     }
@@ -40,7 +39,6 @@ fn fact_let_shadow_is_first_matching_offset_and_positional() {
     fn offset_binding(line: usize, name: &str, shadow_after_offset: u32) -> LetBindingFact {
         LetBindingFact {
             line,
-            scope_end: None,
             name: name.to_string(),
             shadow_after_offset,
         }
@@ -404,34 +402,11 @@ fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
 }
 
 #[test]
-fn a_scoped_binding_defeats_a_call_inside_its_scope_only() {
-    let bindings = [LetBindingFact {
-        line: 2,
-        scope_end: Some(4),
-        name: "score".to_string(),
-        shadow_after_offset: 0,
-    }];
-    for (line, shadowed) in [(1, false), (2, true), (4, true), (5, false)] {
-        assert_eq!(
-            fact_body_shadows_callee_at_line(&[], &bindings, "score", line),
-            shadowed,
-            "line {line}"
-        );
-        assert_eq!(
-            fact_body_shadows_call_site(&[], &bindings, "score", 999, line),
-            shadowed,
-            "call site on line {line}"
-        );
-    }
-}
-
-#[test]
 fn a_let_that_ends_on_the_call_line_defeats_a_call_known_only_by_line() {
     let body = "fn probe() {\n    let score = |a| a; score(1);\n    score(2);\n}";
     let after = body.find("; score").map_or(0, |at| at + 1);
     let bindings = [LetBindingFact {
         line: 1,
-        scope_end: None,
         name: "score".to_string(),
         shadow_after_offset: u32::try_from(after).unwrap_or(0),
     }];

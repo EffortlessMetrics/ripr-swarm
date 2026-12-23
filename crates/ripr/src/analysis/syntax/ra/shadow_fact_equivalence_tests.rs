@@ -4,10 +4,6 @@
 //! masked body, so switching consumers between the two authorities
 //! cannot move a verdict. The battery pins scanner equivalence over the
 //! #3722/#3728 pin families plus the positional and same-line rules.
-//!
-//! This holds for `let` bindings and nested `fn` names. For the scoped forms
-//! (closure, `for`, match-arm, `if let`/`while let`, nested-`fn` parameters) the
-//! parser credits a call after the scope; the lexical fallback withholds it.
 
 use super::*;
 use crate::analysis::extract::{
@@ -62,48 +58,6 @@ fn assert_scanner_equivalent(source: &str) -> Result<(), String> {
             fact_body_let_shadow_line(&let_bindings, callee),
             test_body_let_shadow_line(&masked, callee),
             "let-shadow verdicts must agree for `{callee}` in:\n{source}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn a_scoped_pattern_binds_its_names_and_not_its_field_labels() -> Result<(), String> {
-    for (source, bound, free) in [
-        (
-            "fn probe(input: S) {\n    match input {\n        S { score: value } => score(value),\n    }\n}\n",
-            "value",
-            "score",
-        ),
-        (
-            "fn probe(S { score: value }: S) {\n    score(value);\n}\n",
-            "value",
-            "score",
-        ),
-        (
-            "fn probe(input: S) {\n    for S { score, .. } in input {\n        score(1);\n    }\n}\n",
-            "score",
-            "S",
-        ),
-        (
-            "fn probe(input: S) {\n    match input {\n        bind!(score) => score(1),\n    }\n}\n",
-            "score",
-            "value",
-        ),
-    ] {
-        let (_, bindings) = parser_facts(source)?;
-        let names = |name: &str| {
-            bindings
-                .iter()
-                .any(|binding| binding.name == name && binding.scope_end.is_some())
-        };
-        assert!(
-            names(bound),
-            "`{bound}` is bound in:\n{source}\n{bindings:?}"
-        );
-        assert!(
-            !names(free),
-            "`{free}` is not bound in:\n{source}\n{bindings:?}"
         );
     }
     Ok(())

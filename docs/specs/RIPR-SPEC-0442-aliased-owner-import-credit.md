@@ -149,6 +149,7 @@ the seam-grip and repo-exposure paths and adds no reach edge by itself.
 
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs`: the `given_direct_owner_alias_when_*` and `given_integration_test_when_owner_is_imported_under_an_alias_*` cases, including the library-child, bin-only-child and binary-child crate-root controls.
 - `crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs`: the `scoped_shadow_*` cases.
+- `crates/ripr/src/analysis/syntax/scoped_binding/tests.rs`: closure, loop, arm and parameter scopes.
 
 ## Implementation Mapping
 
