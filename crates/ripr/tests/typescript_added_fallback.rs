@@ -216,6 +216,71 @@ fn predicate_boundary_guidance_follows_the_compared_input() -> Result<(), String
     Ok(())
 }
 
+/// An arrow function's captured source ends before the declaration's `;`, so
+/// its last line is shorter than the file's. The comparison is still the whole
+/// body and the boundary call still witnesses it.
+#[test]
+fn an_arrow_body_on_its_own_line_keeps_its_boundary() -> Result<(), String> {
+    for (label, owner, line, old, args, expected) in [
+        (
+            "arrow-at-boundary",
+            "export const f = (a: number): boolean =>\n  a > 60;\n",
+            2,
+            "  a >= 60;",
+            "60",
+            "exposed",
+        ),
+        (
+            "arrow-far",
+            "export const f = (a: number): boolean =>\n  a > 60;\n",
+            2,
+            "  a >= 60;",
+            "90",
+            "weakly_exposed",
+        ),
+        (
+            "arrow-sum",
+            "export const f = (a: number, base = 0): boolean =>\n  base +\n  a > 60;\n",
+            3,
+            "  a >= 60;",
+            "58, 2",
+            "weakly_exposed",
+        ),
+    ] {
+        let found = finding(
+            label,
+            "f",
+            owner,
+            (line, old),
+            &format!("expect(f({args})).toBe({});", args == "90"),
+        )?;
+        assert_eq!(found.class, expected, "{label}: {}", found.text);
+        assert_eq!(
+            found.text.contains("a == 60"),
+            label == "arrow-far",
+            "{label}: {}",
+            found.text
+        );
+    }
+    Ok(())
+}
+
+/// A property that shares the owner's name is not a recursive call, so the
+/// boundary input is still named.
+#[test]
+fn a_property_named_like_the_owner_is_not_recursion() -> Result<(), String> {
+    let found = finding(
+        "owner-named-property",
+        "size",
+        "export function size(a: number): boolean {\n  const o = { size: a };\n  return o.size > 60;\n}\n",
+        (3, "  return o.size >= 60;"),
+        "expect(size(100)).toBe(true);",
+    )?;
+    assert_eq!(found.class, "weakly_exposed", "{}", found.text);
+    assert!(found.text.contains("o.size == 60"), "{}", found.text);
+    Ok(())
+}
+
 /// Checks `(label, assertion, expected class)` rows and reports each miss.
 fn assert_rows(
     name: &str,

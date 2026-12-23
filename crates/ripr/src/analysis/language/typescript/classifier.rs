@@ -12016,9 +12016,7 @@ fn classify_resolved_owner_once(
             .source_text
             .as_deref()
             .and_then(mock_payload_guard::masked_owner_body)
-            .is_some_and(|body| {
-                !mock_payload_guard::identifier_offsets(&body, &owner.name).is_empty()
-            });
+            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name));
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {

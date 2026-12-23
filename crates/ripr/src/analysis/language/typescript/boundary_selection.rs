@@ -653,6 +653,18 @@ pub(crate) fn typescript_changed_boundary_text<'a>(
     changed_boundary(file, family, old_line, new_line).0
 }
 
+/// Whether an owner's masked body uses the owner's own name as a value, called
+/// or passed on (`rows.map(f)`). A property key (`{ size: a }`) is not a use.
+pub(super) fn names_itself(body: &str, name: &str) -> bool {
+    super::mock_payload_guard::identifier_offsets(body, name)
+        .into_iter()
+        .any(|at| {
+            let key = body[at + name.len()..].trim_start().starts_with(':')
+                && body[..at].trim_end().ends_with(['{', ',']);
+            !key
+        })
+}
+
 /// A line starting with a comparison may actually finish an operand from the
 /// previous line (`return base +\n a > 60`). Confirm the parser's comparison
 /// still starts at the selected token in the complete owner.
@@ -673,7 +685,14 @@ pub(super) fn comparison_starts_at_column(
         return false;
     };
     let line_start = newline + 1;
-    if source[line_start..].lines().next() != Some(line_text.trim_end_matches('\r')) {
+    let line_text = line_text.trim_end_matches('\r');
+    let owner_line = match source[line_start..].split_once('\n') {
+        Some((owner_line, _)) => owner_line.trim_end_matches('\r') == line_text,
+        // The owner can end before its last line does: the `;` after an arrow
+        // function's expression body belongs to the enclosing declaration.
+        None => line_text.starts_with(&source[line_start..]),
+    };
+    if !owner_line {
         return false;
     }
     let start = line_start + column;
