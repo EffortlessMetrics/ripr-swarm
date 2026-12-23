@@ -2113,6 +2113,21 @@ default binding is an unrelated import that shadows the owner name, for the
 direct-call arm and for the shadowing check alike. A namespace binding is
 never an anchor for a bare call.
 
+A call to a static method uses the class's export binding (#18991).
+For `export default class Cart`, both `import Cart` and `import Basket`
+from that module can reach the method through their respective local
+names. An import of `{ Cart }` reaches that class only if the module also
+exports the same declaration by name (`export { Cart }`). An alias of the
+declaration (`export { Cart as Trolley }`) reaches it under the alias, direct
+or through a barrel; `export { Other as Cart }` does not. A shadowed local, a
+replaced method or a property such as `other.Basket` does not establish the
+imported receiver. A spread operand (`...Basket.items()`) is a use of
+`Basket`, so a declaration in the test body shadows it as in any other call. An
+object or array pattern in the test body that binds the local shadows it too,
+wherever the value comes from. A pattern that only mentions the name, as a
+property key (`{ Basket: copy }`) or a default value (`{ other = Basket }`),
+does not.
+
 Amended 2026-11-11 (#14241): a class declared first and exported as the default
 by a later statement (`class Cart {}` then `export default Cart;` or
 `export { Cart as default };`) is the module's default class like
