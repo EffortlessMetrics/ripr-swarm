@@ -1,0 +1,12 @@
+# The doctor reads a launch config only from a regular file, so a FIFO at a
+# config path is refused instead of blocking the run, and the config is not a
+# dependent that starts `ripr` by name (#18877).
+[[extend]]
+id = "RIPR-SPEC-0295"
+tests = [
+  "crates/ripr/src/output/doctor_binary/tests.rs::a_fifo_at_a_launch_config_path_does_not_block_the_dependents_read",
+  "crates/ripr/tests/doctor_mcp_config_fifos.rs::fifo_mcp_configs_do_not_block_doctor",
+]
+code = [
+  "crates/ripr/src/output/doctor_binary.rs",
+]

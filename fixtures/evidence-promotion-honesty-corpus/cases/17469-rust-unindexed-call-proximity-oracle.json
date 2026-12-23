@@ -1,0 +1,25 @@
+{
+  "id": "rust_unindexed_call_proximity_oracle_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/unindexed_call_proximity_oracle_control",
+  "vector": "same_file_exact_assertion_in_a_test_calling_only_unindexed_derived_or_std_names",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

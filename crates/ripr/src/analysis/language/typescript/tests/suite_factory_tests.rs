@@ -275,7 +275,182 @@ fn snapshot_strengths(pipeline: &Pipeline) -> Vec<OracleStrength> {
         .collect()
 }
 
+#[test]
+fn callback_wrappers_can_share_a_const_forwarding_helper() -> Result<(), String> {
+    let source = format!(
+        "{CALLBACK_HEADER}const register = (name, body) => vIt(name, body);\nconst alpha = (name, fn) => vDescribe(name, () => fn(register));\nconst beta = (name, fn) => vDescribe(name, () => fn(register));\nalpha('first', it => {{ it('wrapped', () => expect(sumAll([9])).toBe(9)); }});\nbeta('second', it => {{ it('wrapped', () => expect(sumAll([9])).toBe(9)); }});"
+    );
+    let got = pipeline("shared-register", &source, &[])?;
+    let names: Vec<_> = got.tests.iter().map(|test| test.name.as_str()).collect();
+    assert_eq!(names, ["first wrapped", "second wrapped"]);
+    assert!(got.tests.iter().all(|test| test.assertions.len() == 1));
+    assert!(got.gap.is_none());
+    for adapter in [
+        "function register(name, body) { vIt(name, body); }\nregister = () => {};",
+        "const register = (name, body) => vIt(name, body);\nregister = () => {};",
+    ] {
+        let mutable = source.replace("const register = (name, body) => vIt(name, body);", adapter);
+        let got = pipeline("reassigned-register", &mutable, &[])?;
+        assert!(got.tests.is_empty());
+    }
+    Ok(())
+}
+
+const CALLBACK_HEADER: &str = "import { describe as vDescribe, it as vIt, expect } from 'vitest';\nimport { sumAll } from '../src/sum';\n";
+const CALLBACK_CALL: &str =
+    "describe('sum', it => { it('adds', () => { expect(sumAll([2, 3, 4])).toBe(9); }); });\n";
+const CALLBACK_WRAPPER: &str = "const describe = (name, fn) => vDescribe(name, () => fn(vIt));\n";
+const CUSTOM_WRAPPER: &str = "const describe = (name, fn) => vDescribe(name, () => {\n  const register = (label, body) => vIt(label, () => body({ true: value => expect(value).toBe(true) }));\n  fn(register);\n});\n";
+
+#[test]
+fn callback_wrapper_preserves_value_helper_in_a_direct_test() -> Result<(), String> {
+    let source = format!(
+        "{CALLBACK_HEADER}import {{ test }} from 'vitest';\nfunction value() {{ return sumAll([2, 3, 4]); }}\ntest('direct', () => {{ expect(value()).toBe(9); }});\n{CALLBACK_WRAPPER}describe('suite', it => {{ it('wrapped', () => {{}}); }});"
+    );
+    let got = pipeline("wrapper-and-value-helper", &source, &[])?;
+    assert_eq!(got.tests.len(), 2);
+    assert_eq!(got.tests[0].name, "direct");
+    assert!(got.tests[0].body_text.contains("expect(sumAll([2, 3, 4]))"));
+    assert_eq!(got.tests[0].assertions.len(), 1);
+    assert_eq!(got.tests[1].name, "suite wrapped");
+    assert!(got.gap.is_none());
+    Ok(())
+}
+
+#[test]
+fn callback_parameter_wrappers_preserve_proven_registrations() -> Result<(), String> {
+    let written = written_out_class()?;
+    for wrapper in [
+        CALLBACK_WRAPPER,
+        "function describe(name, fn) { vDescribe(name, () => fn(vIt)); }\n",
+        "const register = (label, body) => vIt(label, body);\nconst describe = (name, fn) => vDescribe(name, () => fn(register));\n",
+        "const describe = (name, fn) => vDescribe(name, () => { const register = (label, body) => vIt(label, body); fn(register); });\n",
+    ] {
+        let source = format!("{CALLBACK_HEADER}{wrapper}{CALLBACK_CALL}");
+        assert_eq!(class_of("callback-wrapper", &source)?, written, "{wrapper}");
+        let got = pipeline("callback-wrapper", &source, &[])?;
+        assert_eq!(got.tests.len(), 1, "{wrapper}");
+        assert_eq!(got.tests[0].name, "sum adds");
+        assert_eq!(got.tests[0].line, source.lines().count());
+        assert_eq!(got.tests[0].assertions.len(), 1);
+        assert!(got.gap.is_none(), "{wrapper}");
+    }
+    let flat = format!(
+        "{CALLBACK_HEADER}function register(fn) {{ fn(vIt); }}\nregister(it => it('adds', () => expect(sumAll([2, 3, 4])).toBe(9)));\n"
+    );
+    let got = pipeline("flat-callback-wrapper", &flat, &[])?;
+    assert_eq!(got.tests.len(), 1);
+    assert_eq!(got.tests[0].name, "adds");
+    assert_eq!(got.tests[0].assertions.len(), 1);
+    assert!(got.gap.is_none());
+    let js = extract_tests(Path::new("test/sum.spec.js"), &flat);
+    assert_eq!(js.len(), 1);
+    assert_eq!(js[0].assertions.len(), 1);
+    let typed = format!(
+        "{}const describe = (name: string, fn: (run: typeof vIt) => void): void => {{ vDescribe(name, () => fn(vIt)); }};\n{CALLBACK_CALL}",
+        CALLBACK_HEADER.replace("it as vIt", "test as vIt")
+    );
+    let got = pipeline("typed-callback-wrapper", &typed, &[])?;
+    assert_eq!(got.tests.len(), 1);
+    assert_eq!(got.tests[0].assertions.len(), 1);
+    assert!(got.gap.is_none());
+    Ok(())
+}
+
+#[test]
+fn callback_parameter_wrapper_with_custom_assertions_keeps_only_reach() -> Result<(), String> {
+    let source = format!(
+        "{CALLBACK_HEADER}{CUSTOM_WRAPPER}describe('sum', it => {{\n  it('custom', t => {{ t.true(sumAll([2, 3, 4]) === 9); }});\n  it('mixed', t => {{ t.true(true); expect(sumAll([2, 3, 4])).toBe(9); }});\n}});\n"
+    );
+    let got = pipeline("custom-callback-wrapper", &source, &[])?;
+    assert_eq!(got.tests.len(), 2);
+    assert!(got.gap.is_none());
+    for (test, name) in got.tests.iter().zip(["sum custom", "sum mixed"]) {
+        assert_eq!(test.name, name);
+        assert!(test.body_text.contains("sumAll"));
+        assert!(test.assertions.is_empty());
+        assert_eq!(
+            test.assertion_admission,
+            TypeScriptAssertionAdmission::Unresolved
+        );
+    }
+    let class = class_of("custom-callback-wrapper", &source)?;
+    assert_ne!(class, ExposureClass::NoStaticPath);
+    assert_ne!(class, written_out_class()?);
+    Ok(())
+}
+
+#[test]
+fn callback_parameter_wrappers_require_active_body_forwarding() -> Result<(), String> {
+    for (label, wrapper, disclosed) in [
+        (
+            "substituted",
+            CUSTOM_WRAPPER.replace(
+                "() => body({ true: value => expect(value).toBe(true) })",
+                "() => {}",
+            ),
+            true,
+        ),
+        (
+            "skip-guard",
+            CUSTOM_WRAPPER
+                .replace(
+                    "=> vIt(label, () =>",
+                    "=> { if (skip(label)) return; vIt(label, () =>",
+                )
+                .replace(" }));\n", " })); };\n"),
+            true,
+        ),
+        (
+            "dropped-suite-callback",
+            CUSTOM_WRAPPER.replace("fn(register);", ""),
+            true,
+        ),
+        (
+            "cross-file",
+            "import { describe } from './wrapper';\n".to_string(),
+            true,
+        ),
+        ("not-yet-initialized", CALLBACK_WRAPPER.to_string(), false),
+    ] {
+        let source = if label == "not-yet-initialized" {
+            format!("{CALLBACK_HEADER}{CALLBACK_CALL}{wrapper}")
+        } else {
+            format!("{CALLBACK_HEADER}{wrapper}{CALLBACK_CALL}")
+        };
+        let got = pipeline(label, &source, &[])?;
+        assert!(got.tests.is_empty(), "{label}");
+        assert_eq!(got.gap.is_some(), disclosed, "{label}");
+    }
+    let h3 = "import { describeMatrix } from './shared';\ndescribeMatrix('app', (context, { it: register, expect }) => { register('adds', () => expect(sumAll([1])).toBe(1)); });\n";
+    let got = pipeline("cross-file-destructured", h3, &[])?;
+    assert!(got.tests.is_empty());
+    assert!(got.gap.is_some_and(|gap| gap.sample_line == 2));
+    let generator = format!(
+        "{CALLBACK_HEADER}{CUSTOM_WRAPPER}describe('sum', it => {{ it('adds', function* (t) {{ t.true(sumAll([1]) === 1); }}); }});"
+    );
+    let got = pipeline("generator-body", &generator, &[])?;
+    assert!(got.tests.is_empty());
+    assert!(got.gap.is_some());
+    Ok(())
+}
+
 const SNAPSHOT_FACTORY: &str = "import { sumAll } from '../src/sum';\n\nfunction runSuite(name: string, impl: (values: number[]) => number) {\n  describe(name, () => {\n    test('adds', () => {\n      expect(impl([2, 3, 4])).toMatchSnapshot();\n    });\n  });\n}\n";
+
+#[test]
+fn callback_runner_name_in_test_data_is_not_a_capture() -> Result<(), String> {
+    let source = format!(
+        "{CALLBACK_HEADER}{CALLBACK_WRAPPER}describe('suite', it => {{ it('wrapped', () => {{ /* it */ expect(String(sumAll([9]))).toBe('it works'); }}); }});"
+    );
+    let got = pipeline("wrapper-runner-name-in-data", &source, &[])?;
+    assert_eq!(got.tests.len(), 1);
+    assert_eq!(got.tests[0].assertions.len(), 1);
+    assert!(got.tests[0].body_text.contains("'it works'"));
+    let captured = source.replace("sumAll([9])", "sumAll([9]) + String(it)");
+    let got = pipeline("wrapper-runner-captured", &captured, &[])?;
+    assert!(got.tests.is_empty());
+    Ok(())
+}
 
 #[test]
 fn each_call_of_a_suite_factory_earns_its_own_committed_snapshot() -> Result<(), String> {
@@ -492,5 +667,27 @@ fn a_conditional_credit_disclosure_names_a_line_of_the_file() -> Result<(), Stri
         gap.sample_line == 7 || gap.sample_line == call_line,
         "{gap:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn reach_only_callback_wrapper_does_not_disclose_uncredited_conditions() -> Result<(), String> {
+    let source = format!(
+        "{CALLBACK_HEADER}{CUSTOM_WRAPPER}describe('sum', it => {{\n  it('custom', t => {{\n    if (flag) {{ expect(sumAll([9])).toBe(9); }}\n    t.true(true);\n  }});\n}});\n"
+    );
+    let file = Path::new("tests/sum.test.ts");
+    let (tests, gap, _) = extract_tests_with_expansion(file, &source);
+    assert_eq!(tests.len(), 1);
+    assert!(tests[0].assertions.is_empty());
+    assert!(gap.is_none(), "{gap:?}");
+
+    let source = format!(
+        "{source}vIt('direct', () => {{\n  if (otherFlag) {{ expect(sumAll([9])).toBe(9); }}\n}});\n"
+    );
+    let (_, gap, _) = extract_tests_with_expansion(file, &source);
+    let gap =
+        gap.ok_or_else(|| "the unrelated conditional assertion must stay disclosed".to_string())?;
+    assert_eq!(gap.condition, "otherFlag");
+    assert_eq!(gap.sites.len(), 1);
     Ok(())
 }

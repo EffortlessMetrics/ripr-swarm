@@ -103,6 +103,9 @@ cache_layers! {
     // conventions, one content-keyed envelope per workspace file.
     PythonFileFacts => "python-file-facts",
     ModuleTreeScans => "repo-module-tree-scans",
+    // Per-file workspace macro-site scans with their recorded context
+    // questions (#11613): content-keyed, written once.
+    MacroSiteScans => "repo-macro-site-scans",
     ScopedClassifiedSeams => "repo-scoped-classified-seams",
     // Test-only producer: `RepoSeamCountCache` is constructed only under
     // `#[cfg(test)]`. It stays registered so `cache clear` still removes
@@ -173,6 +176,7 @@ pub(crate) fn production_entry_dirs(base: &Path) -> Vec<(PathBuf, bool)> {
     #[cfg(feature = "lang-python")]
     dirs.push(PythonFileFactStore::at_base(base).entry_dir());
     dirs.push(RepoModuleTreeScanCache::at_base(base).entry_dir());
+    dirs.push(RepoMacroSiteScanCache::at_base(base).entry_dir());
     dirs.push(RepoScopedInventoryCache::at_base(base).entry_dir());
     dirs
 }
@@ -207,6 +211,16 @@ pub(crate) struct CachedSeamLimitInfo {
 
 /// Cache schema version. Bump when the on-disk file shape changes; old
 /// directories can be deleted on `cargo clean` or manually.
+///
+/// A change to extraction or classification alone takes no bump (#6852).
+/// Every persisted entry is keyed on `build_identity::cache_identity()`
+/// (#4564): the build commit, or the `build.rs` source digest for a dirty or
+/// commit-less build, plus the compiled language features. A build whose
+/// classification differs never reads entries another build wrote, whatever
+/// this constant says. A bump for a semantic change only serializes
+/// concurrent PRs on these lines and rewrites
+/// `source_subject.corpus.cache_schema_version` in every honesty report.
+/// The generations below that record semantic changes predate this rule.
 ///
 /// `0.1` → `0.2`: `RelatedTestGrip` gained `relation_reason` and
 /// `relation_confidence` fields in `analysis/related-test-precision-v1`.
@@ -874,7 +888,12 @@ pub(crate) struct CachedSeamLimitInfo {
 /// is claimed in flight (#17103).
 /// `1.248`: a changed binding returned as one tuple element is evaluated
 /// against exact tuple pins (#17430); 1.244 to 1.247 are claimed in flight.
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
+/// `1.253`: an exported assertion wrapper imported inside the inline test
+/// module that calls it names the macro-wrapped limit (#12886); 1.249 to
+/// 1.252 are claimed in flight.
+/// `1.254`: repair packets carry every target-file function name for suggested
+/// test uniquification (#19135).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1148,7 +1167,9 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
+/// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
+/// `0.256`: same target-file function-name authority as full `1.254` (#19135).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1424,7 +1445,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
+/// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1671,7 +1693,17 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.71`: stored test assertions admit single-bracket and spaced expect-test
 /// comparisons only with their parsed macro receiver, outside closures (#7878);
 /// `1.70` facts keep the old snapshot oracle kinds.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.71";
+/// `1.72`: the sole argument call of an `Err(..)` construction carries an
+/// `error_path` probe shape whatever its type is named (#18664); `1.71` facts
+/// give one only to payloads whose text contains `Error::`.
+/// `1.73`: only [`macro_binding_candidates`] skips method-shaped `.expect(..)`
+/// tokens; [`macro_binding_ambiguities`] keeps opaque `).expect(` captures
+/// uncertain (#7901); `1.72` facts may carry the stale binding.
+/// `1.74`: a literal `#[path] mod` in a block is a module declaration with
+/// `block_level` set and the inline modules around the block recorded
+/// (#19920, #19984, #19985); `1.73` facts lack such declarations, so a warm
+/// hit would keep crediting tests libtest never runs.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.74";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -1679,7 +1711,9 @@ pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.71";
 /// remaining audit budget on full-evidence JSON serialization.
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 20_000;
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str = "RIPR_REPO_SEAM_CACHE_LIMIT";
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 100_000;
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str =
     "RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS";
 /// Ordinary encoded single-entry or shard ceiling. Named store-path bound for
@@ -1704,6 +1738,10 @@ pub(crate) use build_retention::{
     BuildRetention, analyzer_version_from_entry_prefix, integer_schema_rank,
 };
 mod export;
+mod macro_site_scans;
+pub(crate) use macro_site_scans::{
+    PersistedMacroSiteScan, RepoMacroSiteScanCache, macro_site_scan_key,
+};
 pub(crate) mod path_dependencies;
 mod scoped_inventory;
 #[cfg(test)]
@@ -1908,12 +1946,14 @@ fn classified_seam_cache_store_limit_from_env(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn compact_classified_seam_cache_store_limit() -> Result<usize, String> {
     compact_classified_seam_cache_store_limit_from_env(std::env::var(
         COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV,
     ))
 }
 
+#[cfg(test)]
 fn compact_classified_seam_cache_store_limit_from_env(
     value: Result<String, std::env::VarError>,
 ) -> Result<usize, String> {
@@ -2309,17 +2349,21 @@ pub(crate) struct WorkspaceKeyContext<'a> {
 impl WorkspaceKeyContext<'_> {
     #[cfg(test)]
     pub(crate) fn cache_key(&self, files_content_hash: String) -> RepoSeamCacheKey {
-        self.cache_key_for_pass(
+        self.cache_key_and_portable_inputs_for_pass(
             files_content_hash,
             &super::workspace::ProviderPass::new(self.workspace_root),
         )
+        .0
     }
 
-    pub(crate) fn cache_key_for_pass(
+    /// The key plus the in-tree intermediates it computed on the way (#10166),
+    /// so the portable identity is folded from the very bytes the key hashed
+    /// and never re-walks the workspace.
+    pub(crate) fn cache_key_and_portable_inputs_for_pass(
         &self,
         files_content_hash: String,
         providers: &super::workspace::ProviderPass,
-    ) -> RepoSeamCacheKey {
+    ) -> (RepoSeamCacheKey, PortableKeyInputs) {
         let workspace_root_hash = hash_str(&self.workspace_root.to_string_lossy());
 
         // Encode the effective seam limit into the key so capped runs and
@@ -2330,6 +2374,7 @@ impl WorkspaceKeyContext<'_> {
         let seam_limit_key = seam_limit_key_for(repo_exposure_seam_limit());
 
         let mut workspace_manifests_hash = hash_workspace_manifests(self.workspace_root);
+        let manifests_identity = workspace_manifests_hash.clone();
         // An eligible provider changes the domain even on refusal: old entries
         // could pair a key and evidence from different verifications (#16445).
         for (provider, outcome) in [
@@ -2362,34 +2407,52 @@ impl WorkspaceKeyContext<'_> {
         // snapshot assertion can fail, so adding, deleting or (un)tracking
         // one must move the key. Existence and tracking are the inputs;
         // content is not.
+        let snapshots_identity =
+            super::rust_snapshot_files::SnapshotListing::read(self.workspace_root).identity();
         let workspace_manifests_hash = hash_str(&format!(
-            "{workspace_manifests_hash}:rust-snapshot-files:{}",
-            super::rust_snapshot_files::SnapshotListing::read(self.workspace_root).identity()
+            "{workspace_manifests_hash}:rust-snapshot-files:{snapshots_identity}"
         ));
         // #15040 (also before the Cargo identity): a workspace member outside
         // the root is read by classification (its crate name and the trait
         // names it declares) but is never walked by discovery, so the corpus
         // content hash does not see it. Fold what is read into the key. A
         // workspace with every member below the root keeps its key.
-        let workspace_manifests_hash =
-            match super::classify::out_of_root_member_identity(self.workspace_root) {
-                Some(identity) => hash_str(&format!(
-                    "{workspace_manifests_hash}:out-of-root-members:{identity}"
-                )),
-                None => workspace_manifests_hash,
-            };
+        let out_of_root_members = super::classify::out_of_root_member_identity(self.workspace_root);
+        let has_out_of_root_members = out_of_root_members.is_some();
+        let workspace_manifests_hash = match out_of_root_members {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:out-of-root-members:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
         // #16045 review: a symlinked crate root (`src -> real`,
         // `src/lib.rs -> ../real/lib.rs`) decides which files the repo
         // inventory lists, and the link can move with no manifest or Rust
         // file changing (discovery skips links). Fold where each built root
         // lands into the key. A workspace without linked roots keeps its key.
-        let workspace_manifests_hash =
-            match declared_root_identity(self.workspace_root, self.rust_config) {
-                Some(identity) => hash_str(&format!(
-                    "{workspace_manifests_hash}:linked-crate-roots:{identity}"
-                )),
-                None => workspace_manifests_hash,
-            };
+        let linked_roots_identity = declared_root_identity(self.workspace_root, self.rust_config);
+        let workspace_manifests_hash = match &linked_roots_identity {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:linked-crate-roots:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
+        // #17734: the bounded workspace listing answers negative questions
+        // (no other manifest owns a binary's macros, no Cargo target compiles
+        // a stray file, nothing else reaches an orphan) only while no symlink
+        // can hide an owner, and a link can appear, move or go with no
+        // manifest or Rust file changing. Fold each link and where it lands
+        // into the key. A workspace without symlinks keeps its key, and one
+        // without a Cargo manifest is not walked: only the Rust path asks.
+        let symlinks_identity = (!workspace_manifest_dir_prefixes(self.workspace_root).is_empty())
+            .then(|| super::workspace::workspace_symlink_identity(self.workspace_root))
+            .flatten();
+        let workspace_manifests_hash = match &symlinks_identity {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:workspace-symlinks:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.
@@ -2410,7 +2473,15 @@ impl WorkspaceKeyContext<'_> {
                 .as_str(),
         );
 
-        RepoSeamCacheKey {
+        let portable_inputs = PortableKeyInputs {
+            manifests: manifests_identity,
+            snapshots: snapshots_identity,
+            linked_roots: linked_roots_identity,
+            symlinks: symlinks_identity,
+            lockfile: lockfile_hash.clone(),
+            has_out_of_root_members,
+        };
+        let key = RepoSeamCacheKey {
             schema_version: CACHE_SCHEMA_VERSION.to_string(),
             analyzer_version: crate::build_identity::cache_identity().to_string(),
             workspace_root_hash,
@@ -2423,7 +2494,8 @@ impl WorkspaceKeyContext<'_> {
             lockfile_hash,
             toolchain_hash,
             seam_limit_key,
-        }
+        };
+        (key, portable_inputs)
     }
 }
 
@@ -2539,7 +2611,7 @@ impl StatWitness {
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?,
             len: metadata.len(),
-            ctime: metadata.ctime(),
+            ctime: observed_ctime_secs(metadata.ctime()),
             ctime_nsec: metadata.ctime_nsec(),
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -2562,6 +2634,25 @@ impl StatWitness {
         )
     }
 }
+
+/// The change time the witness compares. Production reads it unchanged; unit
+/// tests may add a per-thread skew so an inode-change-time movement is
+/// injected deterministically instead of depending on the filesystem's ctime
+/// granularity (#18023).
+#[cfg(all(unix, not(test)))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime
+}
+
+#[cfg(all(unix, test))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime.wrapping_add(ctime_skew_tests::current())
+}
+
+/// Test-only injection of a ctime movement into the stat witness, scoped to
+/// the calling thread and restored on drop.
+#[cfg(all(unix, test))]
+pub(crate) mod ctime_skew_tests;
 
 /// The stat-only signature itself. Compiled only where the ctime witness
 /// that makes it sound exists (issue #3848).
@@ -2719,6 +2810,15 @@ impl RepoCorpusFingerprintCache {
         fingerprint: &str,
         files_content_hash: &str,
     ) -> Result<(), String> {
+        // `dir` is `<base>/<layer>/<schema>`.
+        let base = self
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(&self.dir);
+        if let Some(reason) = cache_store_dir_escape_reason(base, &self.dir) {
+            return Err(reason);
+        }
         std::fs::create_dir_all(&self.dir)
             .map_err(|err| format!("create corpus fingerprint cache dir failed: {err}"))?;
         let envelope = CorpusFingerprintEnvelope {
@@ -2740,7 +2840,10 @@ impl RepoCorpusFingerprintCache {
 }
 
 /// Schema generation of the persisted module-tree scan bundle.
-pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.1";
+/// `0.2`: a literal `#[path] mod` in a block is a `BlockPath` edge carrying
+/// the inline modules around the block (#19920, #19984); a `0.1` scan of the
+/// same text is incomplete and has no such edge.
+pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.2";
 
 /// Most scans one bundle keeps. A workspace holds a few thousand Rust files;
 /// the bound stops a long-lived cache directory from growing with every
@@ -2883,6 +2986,7 @@ impl RepoModuleTreeScanCache {
     pub(crate) fn store(&self, scans: &BTreeMap<String, RustModuleTreeScan>) -> Result<(), String> {
         if let Some(reason) = cache_dir_not_a_directory_reason(&self.base)
             .or_else(|| cache_base_untrusted_reason(&self.base))
+            .or_else(|| cache_store_dir_escape_reason(&self.base, &self.dir))
         {
             return Err(reason);
         }
@@ -2949,8 +3053,8 @@ impl RepoSeamFactCache {
         )
     }
 
-    /// Construct the separate compact-classified cache used by repo badge
-    /// projection. It deliberately does not share entries with full repo
+    /// Construct the separate compact-classified cache (published alongside
+    /// the full family; no production format reads it since #18294). It deliberately does not share entries with full repo
     /// exposure because compact evidence omits the large related-test payload.
     pub(crate) fn at_compact_classified(workspace_root: &Path) -> Self {
         Self::at_named(
@@ -2961,16 +3065,11 @@ impl RepoSeamFactCache {
     }
 
     /// Cheap cache-presence probe for invocation-time cost disclosure (#12505).
-    pub(crate) fn seam_facts_cache_has_stored_entries(
-        workspace_root: &Path,
-        compact: bool,
-    ) -> bool {
-        let cache = if compact {
-            Self::at_compact_classified(workspace_root)
-        } else {
-            Self::at(workspace_root)
-        };
-        cache.has_stored_entries()
+    ///
+    /// Every cache-backed format, the repo-exposure summary included
+    /// (#18294), reads the full classified family.
+    pub(crate) fn seam_facts_cache_has_stored_entries(workspace_root: &Path) -> bool {
+        Self::at(workspace_root).has_stored_entries()
     }
 
     fn at_named(
@@ -3121,6 +3220,7 @@ impl RepoSeamFactCache {
         self.store_compact_classified_seams_with_limit_and_fallback(key, seams, &[], store_limit)
     }
 
+    #[cfg(test)]
     pub(crate) fn store_compact_classified_seams_with_limit_and_fallback(
         &self,
         key: &RepoSeamCacheKey,
@@ -3601,6 +3701,9 @@ pub(crate) struct RepoFileFactCache {
     /// corrupt-ignored with that reason so the once-per-build warning
     /// fires while the build re-parses in memory.
     unusable_base_reason: OnceLock<Option<String>>,
+    /// [`cache_store_dir_escape_reason`] for `dir`, judged once per instance
+    /// rather than once per stored file (#17514).
+    store_dir_escape_reason: OnceLock<Option<String>>,
 }
 
 /// Positive probe of the cache base: `Some` with a reason naming the
@@ -3654,6 +3757,21 @@ pub(crate) fn cache_base_untrusted_reason(base: &Path) -> Option<String> {
             base.display()
         )),
     }
+}
+
+/// Refusal reason when a store's entry directory resolves outside the cache
+/// `base` (#17514). The default containment guard judges only `target`,
+/// `target/ripr` and its direct children, so a link committed one level lower
+/// (a layer such as `repo-file-facts`, or its schema directory) would let
+/// `create_dir_all` and the write that follows land wherever the link points.
+/// Judged against `base` rather than the workspace so an explicit
+/// `RIPR_CACHE_DIR` keeps working. `None` for a missing base: nothing below it
+/// exists yet, so nothing below it can be a link.
+pub(crate) fn cache_store_dir_escape_reason(base: &Path, dir: &Path) -> Option<String> {
+    if !base.is_dir() {
+        return None;
+    }
+    crate::atomic_file::ensure_path_within_root(base, dir, "cache entry").err()
 }
 
 /// The stable phrase that marks the tracked-cache-base reason produced by
@@ -3823,6 +3941,7 @@ impl RepoFileFactCache {
             base,
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3834,6 +3953,7 @@ impl RepoFileFactCache {
                 .join(CacheLayer::FileFacts.name())
                 .join(FILE_FACT_CACHE_SCHEMA_VERSION),
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3850,6 +3970,7 @@ impl RepoFileFactCache {
             base: dir.clone(),
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -4037,6 +4158,15 @@ impl RepoFileFactCache {
         key: &RepoFileFactCacheKey,
         facts: &FileFacts,
     ) -> Result<(), FileFactStoreError> {
+        if let Some(message) = self
+            .store_dir_escape_reason
+            .get_or_init(|| cache_store_dir_escape_reason(&self.base, &self.dir))
+        {
+            return Err(FileFactStoreError {
+                stage: FileFactStoreStage::CreateDir,
+                message: message.clone(),
+            });
+        }
         std::fs::create_dir_all(&self.dir).map_err(|err| FileFactStoreError {
             stage: FileFactStoreStage::CreateDir,
             message: format!("create file fact cache dir failed: {err}"),
@@ -5113,6 +5243,236 @@ fn declared_root_identity(
     (!lines.is_empty()).then(|| hash_str(&lines.into_iter().collect::<Vec<_>>().join("\n")))
 }
 
+/// The in-tree values the cache key computes while it is built (#10166): the
+/// Cargo manifests and language markers, the `.snap` listing, linked crate
+/// roots, workspace symlinks, `Cargo.lock` and whether a workspace member lies
+/// outside the root. [`Self::fold`] turns them into the checkout-path
+/// independent workspace identity, so the producer pays no further workspace
+/// walk and the identity describes the same bytes as the key.
+pub(crate) struct PortableKeyInputs {
+    manifests: String,
+    snapshots: String,
+    linked_roots: Option<String>,
+    symlinks: Option<String>,
+    lockfile: String,
+    has_out_of_root_members: bool,
+}
+
+impl PortableKeyInputs {
+    /// Read the same values the key reads, for a caller with no key in hand
+    /// (the gate, which runs only on a machine-bound mismatch).
+    fn read(root: &Path, rust_config: &crate::config::RustLanguageConfig) -> Self {
+        Self {
+            manifests: hash_workspace_manifests(root),
+            snapshots: super::rust_snapshot_files::SnapshotListing::read(root).identity(),
+            linked_roots: declared_root_identity(root, rust_config),
+            symlinks: (!workspace_manifest_dir_prefixes(root).is_empty())
+                .then(|| super::workspace::workspace_symlink_identity(root))
+                .flatten(),
+            lockfile: hash_named_workspace_files(root, "Cargo.lock"),
+            has_out_of_root_members: super::classify::out_of_root_member_identity(root).is_some(),
+        }
+    }
+
+    /// The checkout-path independent workspace identity (#10166), disclosed
+    /// beside the machine-bound `workspace_manifests_hash` and never part of
+    /// any cache key.
+    ///
+    /// What is hashed is only what the tree holds: the values this struct
+    /// carries, the in-root `.cargo/config*` and `rust-toolchain*` bytes, and
+    /// one boolean, the value of
+    /// [`super::workspace::cargo_configuration_may_select_a_target`], which
+    /// decides the native-host default test features. That boolean is the only
+    /// machine-level fact folded in; computing it reads ancestor and Cargo-home
+    /// configuration and `CARGO_BUILD_TARGET`, but those bytes and values are
+    /// not hashed, so a producer and a gate that disagree on it never agree on
+    /// the identity while byte-identical trees at different paths otherwise do.
+    ///
+    /// `None` (the route stays closed) when the tree cannot be described by
+    /// itself: a member outside the root, an in-root manifest or Cargo
+    /// configuration naming a path outside the root (#19616), a symlink that
+    /// leaves the root or an
+    /// incomplete symlink listing, an unreadable in-root configuration file, or
+    /// a root whose Cargo inputs may come from a parent directory
+    /// ([`super::workspace::root_depends_on_ancestor_cargo_inputs`], which
+    /// consults the ancestor directories only to decide that withholding).
+    pub(crate) fn fold(&self, root: &Path) -> Option<String> {
+        self.fold_with(
+            root,
+            super::workspace::cargo_configuration_may_select_a_target(root),
+        )
+    }
+
+    fn fold_with(&self, root: &Path, may_select_a_target: bool) -> Option<String> {
+        if self.has_out_of_root_members
+            || super::workspace::root_depends_on_ancestor_cargo_inputs(root)
+            || names_a_path_outside_root(root)
+        {
+            return None;
+        }
+        let symlinks = match self.symlinks.as_deref() {
+            None => "none",
+            Some(identity) if identity == "incomplete" || identity.contains("\0out\0") => {
+                return None;
+            }
+            Some(identity) => identity,
+        };
+        let configuration = super::workspace::in_root_configuration_identity(root)?;
+        Some(hash_str(&format!(
+            "portable-workspace-v2\nmay-select-a-target={may_select_a_target}\nmanifests={}\nlockfile={}\nsnapshots={}\nlinked-roots={}\nsymlinks={symlinks}\ncargo-configuration={configuration}",
+            self.manifests,
+            self.lockfile,
+            self.snapshots,
+            self.linked_roots.as_deref().unwrap_or_default(),
+        )))
+    }
+}
+
+/// #19616: whether an in-root Cargo manifest or in-root Cargo configuration
+/// names a path that resolves outside `root`. Such a path (a `path`
+/// dependency, a `[patch]`/`[replace]` path, a target path, `package.build`,
+/// or a configuration `paths`/`directory`/`local-registry` value, or
+/// a `file:` registry `index`/`registry` URL) brings sources the
+/// portable identity never hashes, and at another checkout path it can name a
+/// different crate entirely, so the identity is withheld (like an
+/// out-of-root member). Any configuration `include` also withholds it: the
+/// included file is neither scanned here nor hashed by the in-root
+/// configuration identity. The check is lexical and fails closed: an absolute
+/// path, a path that climbs above the root, or a manifest or configuration
+/// file that cannot be read or parsed all count as leaving the root.
+fn names_a_path_outside_root(root: &Path) -> bool {
+    let mut manifests = Vec::new();
+    collect_named_workspace_files(root, root, "Cargo.toml", &mut manifests);
+    let manifest_leaves = manifests.iter().any(|(relative, bytes)| {
+        let Some(table) = parse_toml_bytes(bytes) else {
+            return true;
+        };
+        let directory = relative.parent().unwrap_or_else(|| Path::new(""));
+        // `package.build` (a string, or an array of scripts) and
+        // `package.workspace` (a member naming its workspace root) are paths
+        // under keys of their own.
+        let package_leaves = table.get("package").is_some_and(|package| {
+            ["build", "workspace"]
+                .iter()
+                .any(|key| match package.get(*key) {
+                    Some(toml::Value::String(path)) => relative_path_leaves_root(directory, path),
+                    Some(toml::Value::Array(paths)) => paths.iter().any(|path| {
+                        path.as_str()
+                            .is_none_or(|path| relative_path_leaves_root(directory, path))
+                    }),
+                    _ => false,
+                })
+        });
+        package_leaves || toml_paths_leave_root(&table, directory, &["path"])
+    });
+    if manifest_leaves {
+        return true;
+    }
+    // Cargo resolves configuration `paths` and source directories against the
+    // directory that holds `.cargo/` (the root itself). An `include` brings in
+    // another configuration file that neither this scan nor the in-root
+    // configuration identity reads, so any `include` withholds the identity.
+    [".cargo/config", ".cargo/config.toml"].iter().any(|name| {
+        let path = root.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+            Ok(_) => std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| parse_toml_bytes(&bytes))
+                .is_none_or(|table| {
+                    table.contains_key("include")
+                        || toml_paths_leave_root(
+                            &table,
+                            Path::new(""),
+                            &["path", "paths", "directory", "local-registry"],
+                        )
+                        || toml_names_a_file_url(&table, &["index", "registry"])
+                }),
+        }
+    })
+}
+
+fn parse_toml_bytes(bytes: &[u8]) -> Option<toml::Table> {
+    std::str::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()
+}
+
+/// Any string (or array-of-strings, or `{ path = .. }` table) value under one
+/// of `keys`, at any depth of `table`, that resolves outside the root.
+fn toml_paths_leave_root(table: &toml::Table, directory: &Path, keys: &[&str]) -> bool {
+    fn value_leaves(value: &toml::Value, directory: &Path, keys: &[&str], keyed: bool) -> bool {
+        match value {
+            toml::Value::String(path) => keyed && relative_path_leaves_root(directory, path),
+            toml::Value::Array(items) => items
+                .iter()
+                .any(|item| value_leaves(item, directory, keys, keyed)),
+            // A `path` key inside a keyed value (`include = [{ path = .. }]`)
+            // is read like the keyed value itself.
+            toml::Value::Table(table) => table.iter().any(|(key, value)| {
+                let keyed = keys.contains(&key.as_str()) || (keyed && key == "path");
+                value_leaves(value, directory, keys, keyed)
+            }),
+            _ => false,
+        }
+    }
+    table
+        .iter()
+        .any(|(key, value)| value_leaves(value, directory, keys, keys.contains(&key.as_str())))
+}
+
+/// Any string under one of `keys`, at any depth of `table`, that is a
+/// `file:` URL (a registry index or source read from the filesystem). Its
+/// target is an absolute path, so it always counts as outside the root.
+fn toml_names_a_file_url(table: &toml::Table, keys: &[&str]) -> bool {
+    table.iter().any(|(key, value)| match value {
+        toml::Value::String(url) => {
+            keys.contains(&key.as_str())
+                && url.trim_start().to_ascii_lowercase().starts_with("file:")
+        }
+        toml::Value::Table(inner) => toml_names_a_file_url(inner, keys),
+        _ => false,
+    })
+}
+
+/// Lexically: `path`, read from root-relative `directory`, is absolute or
+/// climbs above the root.
+fn relative_path_leaves_root(directory: &Path, path: &str) -> bool {
+    use std::path::Component;
+    // A `\` is a separator on Windows only; read it as one everywhere, so a
+    // manifest written on Windows withholds the same way on every host.
+    let path = path.replace('\\', "/");
+    // A path that starts with a drive letter and a colon is absolute or
+    // drive-relative on Windows and a plain name on Unix; read it as leaving
+    // everywhere.
+    if matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic()) {
+        return true;
+    }
+    let mut depth = 0usize;
+    for component in directory.components().chain(Path::new(&path).components()) {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return true,
+            },
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
+}
+
+/// The identity read standalone, walking the workspace itself: the gate side,
+/// which runs only after a machine-bound mismatch. The producer folds the
+/// same value from the inputs its cache key already computed, and the two are
+/// equal for the same tree (`producer_fold_equals_the_standalone_identity`).
+pub(crate) fn portable_workspace_identity(
+    root: &Path,
+    rust_config: &crate::config::RustLanguageConfig,
+) -> Option<String> {
+    PortableKeyInputs::read(root, rust_config).fold(root)
+}
+
 fn hash_named_workspace_files(root: &Path, file_name: &str) -> String {
     workspace_named_file_identity(root, file_name)
         .unwrap_or_else(|| hash_str("<no matching workspace files>"))
@@ -5489,6 +5849,9 @@ fn provider_cache_identity(
 
 #[cfg(test)]
 mod failure_merge_tests;
+
+#[cfg(test)]
+mod portable_workspace_identity_tests;
 
 #[cfg(test)]
 mod tests;
