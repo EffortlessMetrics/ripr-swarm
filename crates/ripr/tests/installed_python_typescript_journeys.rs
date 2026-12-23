@@ -3936,7 +3936,7 @@ fn gap_currentness_survives_only_proven_workflow_projection_cleanup() -> Result<
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn gap_projection_cleanup_ignores_the_derived_scan_bundle() -> Result<(), String> {
-    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.2/scans.json";
+    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.3/scans.json";
     let attempt = GapAttempt::start("gap-projection-cleanup-bundle")?;
     let bundle = attempt.root.join(BUNDLE);
     let parent = bundle.parent().ok_or("bundle has no parent")?;
