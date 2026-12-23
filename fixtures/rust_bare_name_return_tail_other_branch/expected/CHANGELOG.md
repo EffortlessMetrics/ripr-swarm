@@ -35,3 +35,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_bare_name_return_tail_other_branch (4)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_bare_name_return_tail_other_branch --reason "..."`
+
+Updated:
+- `expected/human.txt`

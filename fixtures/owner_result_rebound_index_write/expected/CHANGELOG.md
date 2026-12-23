@@ -50,3 +50,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — owner_result_rebound_index_write (5)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless owner_result_rebound_index_write --reason "..."`
+
+Updated:
+- `expected/human.txt`

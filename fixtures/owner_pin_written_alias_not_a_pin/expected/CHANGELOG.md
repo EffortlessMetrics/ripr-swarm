@@ -321,3 +321,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_pin_written_alias_not_a_pin (27)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless owner_pin_written_alias_not_a_pin --reason "..."`
+
+Updated:
+- `expected/human.txt`

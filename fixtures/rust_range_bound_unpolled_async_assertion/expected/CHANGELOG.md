@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_range_bound_unpolled_async_assertion (5)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_range_bound_unpolled_async_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

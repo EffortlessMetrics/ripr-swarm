@@ -308,3 +308,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — effect_assertion_std_qualified_live (25)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless effect_assertion_std_qualified_live --reason "..."`
+
+Updated:
+- `expected/human.txt`

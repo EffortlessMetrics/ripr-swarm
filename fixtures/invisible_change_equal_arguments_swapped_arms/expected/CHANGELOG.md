@@ -55,3 +55,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — invisible_change_equal_arguments_swapped_arms (6)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless invisible_change_equal_arguments_swapped_arms --reason "..."`
+
+Updated:
+- `expected/human.txt`

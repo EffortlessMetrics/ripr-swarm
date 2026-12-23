@@ -177,3 +177,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — undeclared_target_glob_public_call (16)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless undeclared_target_glob_public_call --reason "..."`
+
+Updated:
+- `expected/human.txt`

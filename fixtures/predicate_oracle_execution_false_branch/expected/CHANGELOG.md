@@ -498,3 +498,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_oracle_execution_false_branch (40)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless predicate_oracle_execution_false_branch --reason "..."`
+
+Updated:
+- `expected/human.txt`

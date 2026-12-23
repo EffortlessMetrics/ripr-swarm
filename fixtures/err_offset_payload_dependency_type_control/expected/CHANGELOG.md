@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — err_offset_payload_dependency_type_control (3)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless err_offset_payload_dependency_type_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_str_guard_early_return_skips_guard (3)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_str_guard_early_return_skips_guard --reason "..."`
+
+Updated:
+- `expected/human.txt`

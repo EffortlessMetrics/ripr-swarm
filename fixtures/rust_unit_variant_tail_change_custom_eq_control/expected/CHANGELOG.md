@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_unit_variant_tail_change_custom_eq_control (2)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless rust_unit_variant_tail_change_custom_eq_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

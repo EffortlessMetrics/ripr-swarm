@@ -524,3 +524,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_type_token_blind (35)
+
+Reason:
+RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+
+Command:
+`cargo xtask goldens bless match_arm_type_token_blind --reason "..."`
+
+Updated:
+- `expected/human.txt`
