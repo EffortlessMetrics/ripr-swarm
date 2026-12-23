@@ -153,12 +153,7 @@ fn a_pin_of_a_float_neither_version_returns_is_not_exposed() -> Result<(), Strin
             ("f64", "100.0", "100.5", "assert_eq!(rate(0), 7.25);"),
             ("f64", "100.0", "100.5", "assert_eq!(rate(0), 100.25);"),
             ("f64", "100.0", "100.5", "assert_eq!(7.25, rate(0));"),
-            (
-                "f64",
-                "100.0",
-                "100.5",
-                "assert_eq!(super::rate(0), 1.005e3);",
-            ),
+            ("f64", "100.0", "100.5", "assert_eq!(rate(0), 1.005e3);"),
             (
                 "f64",
                 "100.0",
@@ -244,6 +239,39 @@ fn a_recursive_arm_keeps_its_pin() -> Result<(), String> {
     let class = class_on(&lib, patch, ProbeFamily::MatchArm, 8)?;
     if class != ExposureClass::Exposed {
         return Err(format!("recursive arm: reads {class:?}"));
+    }
+    Ok(())
+}
+
+/// #20124 review: the pinned call names another function of the owner's
+/// name (a module wrapper, or a test-local `fn` shadowing the owner) that
+/// doubles the owner's result, so `200.0` passes before the change and fails
+/// after it.
+#[test]
+fn a_same_named_wrapper_keeps_the_arm_pin() -> Result<(), String> {
+    let owner = |value: &str| {
+        format!(
+            "#[derive(Clone, Copy)]\npub enum T {{\n    Base,\n    Next,\n}}\npub fn rate(t: T) -> f64 {{\n    match t {{\n        T::Base => {value},\n        T::Next => 1.0,\n    }}\n}}\n"
+        )
+    };
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5,7 +5,7 @@\n }\n pub fn rate(t: T) -> f64 {\n     match t {\n-        T::Base => 100.0,\n+        T::Base => 100.5,\n         T::Next => 1.0,\n     }\n }\n";
+    for (name, extra, pin) in [
+        (
+            "module wrapper",
+            "pub mod dbl {\n    pub fn rate(t: super::T) -> f64 {\n        super::rate(t) * 2.0\n    }\n}\n",
+            "assert_eq!(rate(T::Next), 1.0);\n        assert_eq!(dbl::rate(T::Base), 200.0);",
+        ),
+        (
+            "test-local shadow",
+            "",
+            "fn rate(t: T) -> f64 {\n            super::rate(t) * 2.0\n        }\n        assert_eq!(rate(T::Base), 200.0);",
+        ),
+    ] {
+        let lib = format!("{}{extra}{}", owner("100.5"), TESTS.replace("PIN", pin));
+        let class = class_on(&lib, patch, ProbeFamily::MatchArm, 8)?;
+        if class != ExposureClass::Exposed {
+            return Err(format!("{name}: reads {class:?}"));
+        }
     }
     Ok(())
 }

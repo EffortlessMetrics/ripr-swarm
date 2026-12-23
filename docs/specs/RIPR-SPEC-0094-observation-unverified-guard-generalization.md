@@ -751,10 +751,15 @@ exit (the whole tail, with no other return and no `?`) or the result of an
 arm of the `match` that is the owner's whole body (the same pattern and
 guard in both versions, and only literals, paths and negated literals in
 the match, so no call or operator can reach the owner again through
-another arm). Then an `assert_eq!` of the bare owner
-call against a float literal equal, at the owner's width, to neither the old
-nor the new literal fails on both versions, or passes on both when the call
-takes another arm. Neither the owner-return pin nor the arm selection
+another arm). The owner and its `impl` block carry only attributes that
+change no behavior (`inline`, `must_use`, lint levels, docs), since an
+attribute macro may rewrite the result. Then an `assert_eq!` of the bare
+owner call against a float literal equal, at the owner's width, to neither
+the old nor the new literal fails on both versions, or passes on both when
+the call takes another arm. For the arm, the call must be spelled bare
+(`rate(0)`, not `dbl::rate(0)` or `x.rate(0)`), the test must not shadow or
+import another function of the owner's name, and `assert_eq!` must not be
+rebound. Neither the owner-return pin nor the arm selection
 confirms it (#20124). Field names,
 called functions, methods and constants in the changed expression confirm
 as before. The constructed field's own name confirms even when it is also a

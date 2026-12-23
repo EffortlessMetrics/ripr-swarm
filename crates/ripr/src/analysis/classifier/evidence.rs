@@ -1308,6 +1308,9 @@ impl ClassifiedProbeEvidence {
         // Every diff-classifier consumer of a covered equality uses this same
         // decision. Keep the original TestSummary and assertion cardinality;
         // filtering a clone would manufacture singleton matching fallbacks.
+        let standard_equality = |test: &TestSummary, assertion: &OracleFact| {
+            pin_syntax.admits_equality_macros(test, assertion, context.index)
+        };
         let sibling_exclusion_admitted = |test: &TestSummary, assertion: &OracleFact| {
             pin_syntax.admits_assertion_context(test, assertion, context.index)
         };
@@ -2138,7 +2141,9 @@ impl ClassifiedProbeEvidence {
                             .assertion_calls_closed_constant(owner, test, assertion, path)
                     })
                 },
-                arm_float_change: arm_float_change.as_ref(),
+                arm_float_change: arm_float_change
+                    .as_ref()
+                    .map(|change| (change, &standard_equality as _)),
                 owner_parameters: &owner_parameters,
                 owner_value_helper_ignores_argument: &|test, name| {
                     context.index.files().get(&test.file).is_some_and(|facts| {

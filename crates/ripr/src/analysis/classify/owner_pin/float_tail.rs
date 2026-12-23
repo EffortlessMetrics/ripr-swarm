@@ -32,7 +32,7 @@ impl FloatTailChange {
         declared_return: Option<&str>,
         owner_file_changed_lines: Option<&[usize]>,
     ) -> Option<Self> {
-        if probe.family != ProbeFamily::ReturnValue {
+        if probe.family != ProbeFamily::ReturnValue || !inert_attributes(owner) {
             return None;
         }
         let width = match declared_return? {
@@ -110,7 +110,10 @@ impl ArmFloatChange {
             AstNode,
             ast::{self, HasName},
         };
-        if probe.family != ProbeFamily::MatchArm || probe.owner.as_ref() != Some(&owner.id) {
+        if probe.family != ProbeFamily::MatchArm
+            || probe.owner.as_ref() != Some(&owner.id)
+            || !inert_attributes(owner)
+        {
             return None;
         }
         let parse = crate::analysis::syntax::parse_clean_source_file(&owner.body)?;
@@ -264,24 +267,58 @@ impl ArmFloatChange {
         pins(left, right) || pins(right, left)
     }
 
+    /// A bare call `owner(..)`: a path or receiver may name another
+    /// function of the same name (#20124 review: `dbl::rate(..)`,
+    /// `wrapper.rate(..)`). The caller also refuses a test that shadows or
+    /// imports the owner's name.
     fn is_owner_call(&self, operand: &str) -> bool {
         let Some(open) = operand.find('(') else {
             return false;
         };
-        if super::super::reveal::matching_parenthesis(operand, open) != Some(operand.len() - 1) {
-            return false;
-        }
-        let Some(prefix) = operand[..open].strip_suffix(self.owner.as_str()) else {
-            return false;
-        };
-        // A plain path or a receiver chain of plain names: no operator,
-        // call or group that could transform the owner's result.
-        prefix.is_empty()
-            || (prefix.ends_with("::") || prefix.ends_with('.'))
-                && prefix
-                    .chars()
-                    .all(|ch| ch == '_' || ch == ':' || ch == '.' || ch.is_alphanumeric())
+        operand[..open].trim_end() == self.owner
+            && super::super::reveal::matching_parenthesis(operand, open) == Some(operand.len() - 1)
     }
+}
+
+/// #20124 review: an attribute macro may rewrite the owner's body or
+/// result (`#[scale::double]`), so its text no longer is what a call
+/// returns. Only attributes that change no behavior are admitted, on the
+/// owner and on its `impl` block.
+fn inert_attributes(owner: &FunctionSummary) -> bool {
+    const INERT: [&str; 10] = [
+        "inline",
+        "must_use",
+        "doc",
+        "allow",
+        "warn",
+        "deny",
+        "forbid",
+        "expect",
+        "cold",
+        "track_caller",
+    ];
+    owner
+        .attrs
+        .iter()
+        .chain(owner.impl_attrs.iter())
+        .all(|attr| {
+            let attr = attr.trim();
+            if attr.starts_with("///") || attr.starts_with("//!") {
+                return true;
+            }
+            let Some(inner) = attr
+                .strip_prefix("#[")
+                .and_then(|inner| inner.strip_suffix(']'))
+            else {
+                return false;
+            };
+            let name_end = inner
+                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .unwrap_or(inner.len());
+            let rest = inner[name_end..].trim_start();
+            INERT.contains(&&inner[..name_end])
+                && (rest.is_empty() || rest.starts_with('(') || rest.starts_with('='))
+        })
 }
 
 /// The pattern (with any guard) and result text of a one-line arm
@@ -419,8 +456,6 @@ mod tests {
             "assert_eq!(rate(0), 7.25);",
             "assert_eq!(7.25, rate(0))",
             "debug_assert_eq!(rate(0), 7.25);",
-            "assert_eq!(super::rate(0), 7.25);",
-            "assert_eq!(table.rate(0), 7.25);",
             "assert_eq!(rate(0), 7.25, \"rate {}\", 1);",
         ] {
             assert!(change.pin_cannot_notice(blind), "{blind}");
@@ -435,6 +470,9 @@ mod tests {
             "assert_eq!(scale(rate(0)), 7.25);",
             "assert_eq!(other_rate(0), 7.25);",
             "assert_eq!(x * y.rate(0), 7.25);",
+            // A path or receiver may name another function of that name.
+            "assert_eq!(dbl::rate(0), 7.25);",
+            "assert_eq!(table.rate(0), 7.25);",
             // Not an equality pin, or not a float literal.
             "assert_ne!(rate(0), 7.25);",
             "assert!(rate(0) > 7.25);",
