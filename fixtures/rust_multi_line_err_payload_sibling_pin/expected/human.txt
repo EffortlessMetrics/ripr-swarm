@@ -28,7 +28,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_multi_line_err_payload_sibling_pin/input --diff <cwd>/fixtures/rust_multi_line_err_payload_sibling_pin/diff.patch --mode fast probe:src_lib.rs:error_path:42f56271
   ripr context --root <cwd>/fixtures/rust_multi_line_err_payload_sibling_pin/input --diff <cwd>/fixtures/rust_multi_line_err_payload_sibling_pin/diff.patch --mode fast --at probe:src_lib.rs:error_path:42f56271
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that observes the changed error variant; follow the Next step above, then rerun `ripr check`
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that observes the changed error variant; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/rust_multi_line_err_payload_sibling_pin/input --at src/lib.rs:14 --kind error_path
   Evidence terms:

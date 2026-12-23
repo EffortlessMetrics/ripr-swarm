@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::stale_raised_type_pin"))]
 use super::StaleRaisedTypePin;
 
 #[test]

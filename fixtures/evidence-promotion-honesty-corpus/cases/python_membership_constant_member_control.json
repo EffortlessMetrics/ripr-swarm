@@ -1,0 +1,20 @@
+{
+  "id": "python_membership_constant_member_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_membership_constant_member_control",
+  "vector": "input_in_the_module_tuple_constant_enters_the_guard_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
