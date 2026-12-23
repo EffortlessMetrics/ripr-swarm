@@ -27318,6 +27318,10 @@ fn python_disabled_adapter_coverage(
                 .iter()
                 .map(|path| (*path).to_string())
                 .collect(),
+            changed_paths: sample_paths
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -27870,6 +27874,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
                 language: "perl".to_string(),
                 file_count: 1,
                 sample_paths: vec!["pricing.pl".to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: false,
                 nested_packages: Vec::new(),

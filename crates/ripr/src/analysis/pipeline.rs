@@ -3312,11 +3312,12 @@ fn preview_advisories_from_discovered(
             .iter()
             .filter(|path| is_javascript_family_path(std::path::Path::new(path)))
             .count();
-        let sample_paths: Vec<String> = files.into_iter().take(3).collect();
+        let sample_paths: Vec<String> = files.iter().take(3).cloned().collect();
         advisories.push(PreviewLanguageAdvisory {
             language: language.as_str().to_string(),
             file_count,
             sample_paths,
+            changed_paths: files,
             javascript_file_count,
             enabled: analyzed_only,
             nested_packages: Vec::new(),
@@ -3366,7 +3367,7 @@ fn detect_preview_advisories<'a, I>(
 where
     I: Iterator<Item = &'a diff::ChangedFile>,
 {
-    // `(language, file count, JavaScript-family count, sample paths)`.
+    // `(language, file count, JavaScript-family count, changed paths)`.
     let mut counts: Vec<(LanguageId, usize, usize, Vec<String>)> = Vec::new();
     for changed in paths {
         let Some(language) = super::language::route(&changed.path) else {
@@ -3390,12 +3391,10 @@ where
         let normalized = changed.path.to_string_lossy().replace('\\', "/");
         let javascript = usize::from(is_javascript_family_path(&changed.path));
         match counts.iter_mut().find(|(lang, _, _, _)| *lang == language) {
-            Some((_, count, javascript_count, samples)) => {
+            Some((_, count, javascript_count, paths)) => {
                 *count += 1;
                 *javascript_count += javascript;
-                if samples.len() < 3 {
-                    samples.push(normalized);
-                }
+                paths.push(normalized);
             }
             None => counts.push((language, 1, javascript, vec![normalized])),
         }
@@ -3403,13 +3402,15 @@ where
 
     let mut advisories: Vec<PreviewLanguageAdvisory> = Vec::new();
     for language in PREVIEW_LANGUAGE_ORDER {
-        if let Some((_, file_count, javascript_file_count, sample_paths)) =
+        if let Some((_, file_count, javascript_file_count, changed_paths)) =
             counts.iter().find(|(lang, _, _, _)| lang == language)
         {
+            let sample_paths: Vec<String> = changed_paths.iter().take(3).cloned().collect();
             advisories.push(PreviewLanguageAdvisory {
                 language: language.as_str().to_string(),
                 file_count: *file_count,
-                sample_paths: sample_paths.clone(),
+                sample_paths,
+                changed_paths: changed_paths.clone(),
                 javascript_file_count: *javascript_file_count,
                 enabled: enabled.contains(language) && language.is_available(),
                 nested_packages: Vec::new(),

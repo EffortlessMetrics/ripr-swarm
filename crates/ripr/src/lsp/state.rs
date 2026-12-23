@@ -1260,7 +1260,7 @@ pub(super) struct UnavailableAdapterCoverage {
     /// Nested Python package roots from a not-enabled Python advisory (#13761).
     pub(super) nested_python_packages: Vec<String>,
     /// Sample changed paths from that advisory, for package selection.
-    pub(super) nested_python_sample_paths: Vec<String>,
+    pub(super) nested_python_changed_paths: Vec<String>,
 }
 
 /// One language whose changed files were skipped because its adapter was
@@ -1279,7 +1279,7 @@ impl UnavailableAdapterCoverage {
         let mut incomplete_languages = Vec::new();
         let mut languages = Vec::new();
         let mut nested_python_packages = Vec::new();
-        let mut nested_python_sample_paths = Vec::new();
+        let mut nested_python_changed_paths = Vec::new();
         for advisory in advisories {
             if advisory.enabled {
                 continue;
@@ -1290,7 +1290,7 @@ impl UnavailableAdapterCoverage {
             });
             if advisory.language == "python" && nested_python_packages.is_empty() {
                 nested_python_packages = advisory.nested_packages.clone();
-                nested_python_sample_paths = advisory.sample_paths.clone();
+                nested_python_changed_paths = advisory.nested_python_disclosure_paths().to_vec();
             }
             named_paths.extend(advisory.sample_paths.iter().cloned());
             if advisory.sample_paths.len() < advisory.file_count {
@@ -1302,7 +1302,7 @@ impl UnavailableAdapterCoverage {
             incomplete_languages,
             languages,
             nested_python_packages,
-            nested_python_sample_paths,
+            nested_python_changed_paths,
         }
     }
 
@@ -1313,10 +1313,17 @@ impl UnavailableAdapterCoverage {
         if self.nested_python_packages.is_empty() {
             return None;
         }
+        let file_count = self
+            .languages
+            .iter()
+            .find(|language| language.language == "python")
+            .map(|language| language.file_count)
+            .unwrap_or(self.nested_python_changed_paths.len());
         Some(crate::output::nested_python_preview::disclosure_from_parts(
             root,
             &self.nested_python_packages,
-            &self.nested_python_sample_paths,
+            &self.nested_python_changed_paths,
+            file_count,
         ))
     }
 

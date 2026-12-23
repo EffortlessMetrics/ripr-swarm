@@ -101,7 +101,8 @@ pub(crate) fn disclosure_from_advisory(
     Some(disclosure_from_parts(
         root,
         &advisory.nested_packages,
-        &advisory.sample_paths,
+        advisory.nested_python_disclosure_paths(),
+        advisory.file_count,
     ))
 }
 
@@ -110,9 +111,11 @@ pub(crate) fn disclosure_from_parts(
     root: &Path,
     packages: &[String],
     changed_paths: &[String],
+    file_count: usize,
 ) -> NestedPythonDisclosure {
     let packages_with_changes = packages_containing_paths(packages, changed_paths);
-    let suggested_check_root = (packages_with_changes.len() == 1)
+    let paths_complete = changed_paths.len() >= file_count;
+    let suggested_check_root = (paths_complete && packages_with_changes.len() == 1)
         .then(|| absolute_check_root_display(root, &packages_with_changes[0]));
     NestedPythonDisclosure {
         packages: packages.to_vec(),

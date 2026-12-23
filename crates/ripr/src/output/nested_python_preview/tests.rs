@@ -9,6 +9,7 @@ fn single_changed_package_suggests_absolute_check_root() -> Result<(), String> {
         Path::new("/work/mono"),
         &["services/a".to_string(), "services/b".to_string()],
         &["services/b/src/y.py".to_string()],
+        1,
     );
     assert_eq!(
         disclosure.suggested_check_root.as_deref(),
@@ -31,6 +32,7 @@ fn multiple_changed_packages_offer_no_single_root() -> Result<(), String> {
             "services/a/src/x.py".to_string(),
             "services/b/src/y.py".to_string(),
         ],
+        2,
     );
     assert!(disclosure.suggested_check_root.is_none());
     let hint = disclosure
@@ -47,6 +49,7 @@ fn agent_lines_encode_packages_and_root() {
         Path::new("/mono"),
         &["pkg/a".to_string()],
         &["pkg/a/m.py".to_string()],
+        1,
     );
     let lines = disclosure.agent_lines();
     assert!(lines.contains("preview_python_nested_packages=pkg/a\n"));
@@ -60,6 +63,7 @@ fn advisory_projection_ignores_enabled_python() {
         language: "python".to_string(),
         file_count: 1,
         sample_paths: vec!["pkg/a.py".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled: true,
         nested_packages: vec!["pkg".to_string()],
@@ -85,11 +89,28 @@ fn absolute_path_strips_relative_root_against_current_dir() -> Result<(), String
 }
 
 #[test]
+fn incomplete_changed_path_list_omits_suggested_root() {
+    let disclosure = disclosure_from_parts(
+        Path::new("."),
+        &["api".to_string(), "web".to_string()],
+        &[
+            "api/f0.py".to_string(),
+            "api/f1.py".to_string(),
+            "api/f2.py".to_string(),
+        ],
+        9,
+    );
+    assert_eq!(disclosure.packages_with_changes, vec!["api".to_string()]);
+    assert!(disclosure.suggested_check_root.is_none());
+}
+
+#[test]
 fn unmatched_changes_list_packages_without_root() -> Result<(), String> {
     let disclosure = disclosure_from_parts(
         Path::new("."),
         &["services/a".to_string(), "services/b".to_string()],
         &["tools/x.py".to_string()],
+        1,
     );
     assert!(disclosure.suggested_check_root.is_none());
     assert!(disclosure.packages_with_changes.is_empty());

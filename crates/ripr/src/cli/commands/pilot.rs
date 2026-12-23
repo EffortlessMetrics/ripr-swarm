@@ -574,20 +574,28 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         &input.root,
         &current_change.changed_files(),
     );
-    let language_routes = output::pilot::PilotLanguageRoutes::from_discovered(
+    let mut language_routes = output::pilot::PilotLanguageRoutes::from_discovered(
         &input.root,
         !classified.is_empty(),
         config.languages().enabled(),
         config.source_text().is_none(),
         &analysis::workspace_preview_language_files(&input.root),
-    )
-    .with_python_check_routes_from_change(&input.root, &python_changed_for_route)
-    .with_unanalyzed(
-        analysis::workspace_unanalyzed_source_languages(&input.root),
-        !rust_files.is_empty(),
-    )
-    .with_rust_exclusion(rust_excluded)
-    .with_declined_rust_files(declined_rust_files.clone());
+    );
+    if !config
+        .languages()
+        .enabled()
+        .contains(&crate::domain::LanguageId::Python)
+    {
+        language_routes = language_routes
+            .with_python_check_routes_from_change(&input.root, &python_changed_for_route);
+    }
+    let language_routes = language_routes
+        .with_unanalyzed(
+            analysis::workspace_unanalyzed_source_languages(&input.root),
+            !rust_files.is_empty(),
+        )
+        .with_rust_exclusion(rust_excluded)
+        .with_declined_rust_files(declined_rust_files.clone());
     let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);
     timings.record("language_scan", scan_started, None);
     let context = output::pilot::PilotSummaryContext {
