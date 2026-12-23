@@ -358,22 +358,28 @@ a relative wrapper called with a titled inline callback that uses an `it` or
 `test` parameter in registration position is disclosed without resolving the
 other file. These calls share the same eight-expansion budget.
 
-Amended 2026-12-23 (#20184): a wrapper the reader refuses is disclosed however
-its registration is written, because the tests it registers run. Two forms
-raise `typescript_test_extraction_partial` with their line, and neither earns
-reach or credit. First, an unindexed call of a test runner the file binds (an
-import, a `require`, an alias or a member of the runner module) with a body
+Amended 2026-12-23 (#20184): a same-file wrapper the reader refuses is
+disclosed, not only when its helper writes the runner's callback inline. Two
+forms raise `typescript_test_extraction_partial` with their line, and neither
+earns reach or credit. First, an unindexed call of a test runner the file binds
+(an import, a `require`, an alias or a member of the runner module) with a body
 that is written inline, forwarded by name (`vIt(label, body)`), wrapped
 (`body.bind(null)`) or spread (`vIt(...args)`), as a statement or as a value
 (`return vIt(label, body)`). Second, the runner handed to an enclosing
-function's parameter, alone or in an object literal (`fn(vIt)`,
-`fn({ it: vIt })`), whose shape reads `test runner passed to a callback`.
-Reading the runner's name here needs its scope only: `eval`, a write to
-`this` or the runner escaping into a call does not silence the disclosure. A
-wrapper written out for every one of its calls stays silent, and so does a
-top-level helper once every wrapper that names it is written out. A skipped
-registration, a title without a body, a literal in the body's place and a
-function that is not the runner's raise nothing.
+function's parameter: by name, as one side of a choice, or in an object or
+array literal (`fn(vIt)`, `fn({ it: vIt })`). Its shape reads `test runner
+passed to a callback`. Reading the runner's name here needs its scope only:
+`eval`, a write to `this` or the runner escaping into a call does not silence
+the disclosure, and a call on `describe.skip` keeps what it holds dormant.
+
+A wrapper whose every call was written out stays silent, and so does a
+top-level helper once every wrapper that names it was. `RUNNER.skip`, a title
+without a body and a literal in the body's place raise nothing. The disclosure
+does not decide whether a helper or wrapper is ever called, so an unused one is
+disclosed. Still silent: a runner held in a mutable variable or a named
+object, one reached through `call`, `apply` or `Reflect`, a callback invoked
+other than by its parameter's name, and a registration whose `skip` option is
+not a literal.
 
 A local Vitest table helper can supply a related-test location without expanding
 its rows (#18542). The file must call the helper directly with an imported

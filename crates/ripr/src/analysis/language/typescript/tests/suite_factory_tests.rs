@@ -411,8 +411,9 @@ fn callback_parameter_wrappers_require_active_body_forwarding() -> Result<(), St
             "import { describe } from './wrapper';\n".to_string(),
             true,
         ),
-        // The call runs before the wrapper exists, so the reader refuses it;
-        // a refused wrapper is disclosed whatever the reason (#20184).
+        // The call runs before the wrapper exists, so loading this file
+        // throws. The finder does not order the two: it sees a wrapper that
+        // was not written out and says so (#20184).
         ("not-yet-initialized", CALLBACK_WRAPPER.to_string(), true),
     ] {
         let source = if label == "not-yet-initialized" {
@@ -706,6 +707,24 @@ fn a_refused_callback_wrapper_is_disclosed_however_it_forwards_the_body() -> Res
             hands_over("name, { it: vIt }", &TITLED.replace("it =>", "(t, { it }) =>")),
             3,
         ),
+        (
+            "runner-chosen",
+            hands_over("process.env.CI ? vIt : vIt.skip", TITLED),
+            3,
+        ),
+        (
+            "forwarder-in-an-object",
+            hands_over(
+                "name, { it: (label, body) => vIt(label, body) }",
+                &TITLED.replace("it =>", "(t, { it }) =>"),
+            ),
+            3,
+        ),
+        (
+            "exported-wrapper",
+            format!("export {}", hands_over("vIt", TITLED)),
+            3,
+        ),
     ] {
         let got = pipeline(label, &format!("{CALLBACK_HEADER}{body}"), &[])?;
         assert!(got.tests.is_empty(), "{label}: refused, so not indexed");
@@ -723,6 +742,14 @@ fn a_wrapper_that_drops_no_test_is_not_disclosed() -> Result<(), String> {
     for (label, body, tests) in [
         ("handed-over", format!("{CALLBACK_WRAPPER}{CALLBACK_CALL}"), 1),
         ("shared-helper", SHARED.to_string(), 2),
+        (
+            "skipped-suite",
+            format!(
+                "{}{CALLBACK_CALL}",
+                CALLBACK_WRAPPER.replace("vDescribe(", "vDescribe.skip(")
+            ),
+            0,
+        ),
         (
             "skipping-helper",
             "const register = (label, body) => { vIt.skip(label, body); };\nregister('adds', () => {});\n"

@@ -183,6 +183,18 @@ impl DeclarationBindings {
             && self.names_test_runner(expression)
     }
 
+    /// Whether `expression` names a skipped suite by scope alone (see
+    /// [`Self::names_test_runner`]).
+    pub(super) fn names_skipped_suite(&self, expression: &Expression<'_>) -> bool {
+        Alias::of(expression).is_some_and(|path| {
+            self.resolve(&path, 32)
+                == Some(Value::Root(
+                    tests_extract::TestDeclarationRoot::Describe,
+                    true,
+                ))
+        })
+    }
+
     pub(super) fn skipped_describe(&self, expression: &Expression<'_>) -> bool {
         self.value(expression)
             == Some(Value::Root(
