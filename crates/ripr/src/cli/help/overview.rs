@@ -114,6 +114,7 @@ Setup:
   ripr capabilities [--language NAME] [--json | --markdown]
   ripr completions <bash|zsh|fish|powershell>
   ripr init [--root PATH] [--ci github|gitlab] [--mcp] [--agents TARGET]... [--dry-run] [--force]
+  ripr config show [--root PATH] [--json]
   ripr config validate [--root PATH]
   ripr cache status [--root PATH] [--json]
   ripr cache export [--root PATH] --out NEW_DIRECTORY
@@ -204,7 +205,7 @@ Reports:
   ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr receipt write --gap <canonical_gap_id> --verify-command "<cmd>" --status <verify_status> [--packet <packet_id>] [--current-head SHA] [--root PATH] [--out PATH] [--json]
-  ripr receipt check [--path PATH] [--ledger PATH] [--gap <canonical_gap_id>] [--json]
+  ripr receipt check [--path PATH] [--ledger PATH] [--gap <canonical_gap_id>] [--root PATH] [--json]
   ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH] [--json] [options]
   ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
 

@@ -21,6 +21,7 @@ pub(super) struct Prepared {
 #[derive(PartialEq, Eq, Debug)]
 struct Plan {
     blank: Vec<bool>,
+    rendered_children: Vec<(Span, Span)>,
     operand_ends: BTreeSet<usize>,
 }
 
@@ -120,12 +121,18 @@ fn parse_plan(
         }
         let mut plan = Plan {
             blank: vec![false; source.len()],
+            rendered_children: Vec::new(),
             operand_ends: BTreeSet::new(),
         };
         plan.visit_program(&parsed.program);
         let end = start + text_len;
         Some(Plan {
             blank: plan.blank[start..end].to_vec(),
+            rendered_children: if source_type.is_jsx() && start == 0 {
+                super::jsx_render::rendered_child_calls(&parsed.program)
+            } else {
+                Vec::new()
+            },
             operand_ends: plan
                 .operand_ends
                 .range(start..end)
@@ -165,12 +172,12 @@ fn plan_for_uncached(text: &str, source_type: Option<SourceType>) -> Result<Opti
 
 /// Estimated bytes the memo may hold before it is dropped whole: each entry is
 /// charged its key text, its `blank` vector (one byte per source byte), its
-/// operand ends and a fixed per-entry overhead, so many tiny texts cannot
-/// grow it past the budget either.
+/// operand ends, child spans and a fixed per-entry overhead. Even many
+/// tiny texts cannot grow it past the budget.
 const PLAN_MEMO_TEXT_BUDGET: usize = 16 * 1024 * 1024;
 
-/// Fixed bytes charged per memo entry (String, Vec, set, `Arc` and hash slot).
-const PLAN_MEMO_ENTRY_OVERHEAD: usize = 160;
+/// Fixed bytes charged per memo entry (String, vectors, set, `Arc` and hash slot).
+const PLAN_MEMO_ENTRY_OVERHEAD: usize = 184;
 
 /// Memoized plans of one source type, keyed by exact text.
 type PlansByText = HashMap<String, Arc<Option<Plan>>>;
@@ -212,6 +219,7 @@ fn plan_for(text: &str, source_type: Option<SourceType>) -> Option<Arc<Option<Pl
         let charge = 2 * text.len()
             + plan.as_ref().as_ref().map_or(0, |plan| {
                 plan.operand_ends.len() * std::mem::size_of::<usize>()
+                    + plan.rendered_children.capacity() * std::mem::size_of::<(Span, Span)>()
             })
             + PLAN_MEMO_ENTRY_OVERHEAD;
         let memo = guard.get_or_insert_with(PlanMemo::default);
@@ -232,6 +240,28 @@ fn plan_for(text: &str, source_type: Option<SourceType>) -> Option<Arc<Option<Pl
             .insert(text.to_string(), Arc::clone(&plan));
     }
     Some(plan)
+}
+
+pub(super) fn has_rendered_child_call(
+    text: &str,
+    source_type: SourceType,
+    name: &str,
+    helpers: &[String],
+) -> bool {
+    !helpers.is_empty()
+        && text.contains("</")
+        && text.contains(name)
+        && plan_for(text, Some(source_type))
+            .as_deref()
+            .and_then(Option::as_ref)
+            .is_some_and(|plan| {
+                plan.rendered_children.iter().any(|(wrapper, child)| {
+                    child.source_text(text) == name
+                        && helpers
+                            .iter()
+                            .any(|helper| helper == wrapper.source_text(text))
+                })
+            })
 }
 
 pub(super) fn prepare(text: &str, source_type: Option<SourceType>) -> Prepared {

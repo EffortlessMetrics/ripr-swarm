@@ -5,6 +5,7 @@ mod classification_properties;
 mod classifier;
 mod classify;
 pub(crate) mod committed_source;
+pub(crate) mod confined_path;
 pub(crate) mod consumed_source;
 pub(crate) mod diagnostic_origin;
 mod diff;
@@ -205,9 +206,6 @@ pub(crate) use seam_inventory::evaluation_probe;
 pub(crate) use seam_inventory::file_fact_store_failure_rows;
 #[cfg(test)]
 pub(crate) use seam_inventory::hold_seam_limit_mutators;
-#[cfg(test)]
-pub(crate) use seam_inventory::inventory_compact_classified_seams_at_with_config;
-#[cfg(test)]
 #[cfg(test)]
 pub(crate) use seam_inventory::inventory_seams_from_index;
 pub(crate) use seam_inventory::{
@@ -491,7 +489,8 @@ pub(crate) fn detect_python_test_frameworks(root: &Path) -> Vec<&'static str> {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, is_test_file, resolve_package_discovery, verify_command_for_discovery,
+        TsPackageConfidence, file_has_node_test_registration, is_test_file,
+        resolve_package_discovery, verify_command_for_test_file,
     };
 
     let files = workspace_preview_language_files(root)
@@ -535,7 +534,12 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
             package_roots.insert(display_readiness_path(package_root));
         }
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
-        if file_is_test && verify_command_for_discovery(discovery, file).is_some() {
+        if file_is_test
+            && verify_command_for_test_file(discovery, file, || {
+                file_has_node_test_registration(root, &root.join(file))
+            })
+            .is_some()
+        {
             verify_command_count += 1;
         }
         for limitation in &discovery.limitations {

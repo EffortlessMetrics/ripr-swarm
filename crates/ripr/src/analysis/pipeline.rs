@@ -3738,14 +3738,14 @@ fn is_excluded_from_preview_analysis(
 }
 
 /// What the excluded-path limitation says an adapter skips. The TypeScript/JS
-/// adapter also refuses docs sites and tool configuration scripts (#13088,
-/// #15947); the Python adapter refuses its own non-product files (#17404),
+/// adapter also refuses docs sites, tool configuration scripts and the root
+/// `scripts/` directory (#13088, #15947, #17404); the Python adapter refuses its own non-product files (#17404),
 /// so each sentence names only what that adapter skips.
 fn excluded_path_skip_kinds(language: LanguageId) -> &'static str {
     match language {
         LanguageId::TypeScript => {
             "generated files, vendored, dependency, build-output and cache directories, \
-             docs sites and tool configuration scripts"
+             docs sites, tool configuration scripts and the root `scripts/` directory"
         }
         LanguageId::Python => {
             "generated files, vendored, dependency, build-output and cache directories, \

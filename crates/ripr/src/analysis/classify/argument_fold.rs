@@ -35,13 +35,17 @@ pub(super) struct FoldScope<'a> {
 }
 
 impl<'a> FoldScope<'a> {
-    /// The scope of `test`'s own file in `index`.
+    /// The scope of `test`'s own file in `index`. A doc example is its own
+    /// crate, so its declarations come from its synthetic source, never from
+    /// the file that holds the comment (#19478).
     pub(super) fn of_test(test: &TestSummary, index: &'a RustIndex) -> Self {
         Self {
-            file_source: index
-                .files()
-                .get(&test.file)
-                .map(|facts| facts.data().source.as_ref()),
+            file_source: index.doctest_source(test).or_else(|| {
+                index
+                    .files()
+                    .get(&test.file)
+                    .map(|facts| facts.data().source.as_ref())
+            }),
             test_line: test.start_line,
             property_singleton: index.proptest_singleton_value(test),
         }
@@ -83,6 +87,18 @@ impl<'a> FoldScope<'a> {
             return None;
         };
         self.sees_declaration(&masked, at).then_some(value)
+    }
+
+    /// The test's file source, when the scope knows it.
+    pub(super) fn file_source(self) -> Option<&'a str> {
+        self.file_source
+    }
+
+    /// Whether the one `const` of the file named `name` has the literal
+    /// initializer zero (#19595).
+    pub(super) fn zero_const(self, name: &str) -> bool {
+        self.const_value(name)
+            .is_some_and(|value| value.trim_start_matches('0').is_empty())
     }
 
     /// The decimal value the one nullary free function `fn name() -> u64 { 1000 }`

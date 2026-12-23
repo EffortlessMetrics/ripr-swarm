@@ -17,8 +17,9 @@ pub(in crate::analysis) use collection_argument::{
 mod collection_out_parameter;
 pub(in crate::analysis) use collection_out_parameter::{
     VectorPushComparison, assertion_pins_pushed_collection_count,
-    pushed_payload_lacks_separating_input, sole_pushed_buffer_at,
-    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    pushed_payload_agrees_at_every_call, pushed_payload_lacks_separating_input,
+    sole_pushed_buffer_at, test_count_pins_pushed_collection,
+    test_counts_pushed_collection_argument,
 };
 
 const SCHEMA_VERSION: u16 = 1;
@@ -442,6 +443,7 @@ pub(in crate::analysis) fn constant_tail_change_witness(
 pub(in crate::analysis) fn early_return_literal_witness(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
     sinks: &[FlowSinkFact],
 ) -> Option<PropagationWitnessV1> {
     if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
@@ -470,10 +472,11 @@ pub(in crate::analysis) fn early_return_literal_witness(
         // reads the owner as only `if COND { return RET; }` guards and a
         // tail in both versions (no closure, loop or nested exit). Which
         // exit a test's call takes is the closed pin's per-call question.
-        None if super::boundary_pairing::is_whole_decimal_literal(&payload)
-            && super::owner_pin::closed_guard_return_reads(
-                &owner.body,
-                &owner.name,
+        None if (super::boundary_pairing::is_whole_decimal_literal(&payload)
+            || super::owner_pin::closed_guard_literal_payload(&payload))
+            && super::owner_pin::closed_guard_return_reads_for_owner(
+                owner,
+                index,
                 changed_line,
                 &probe.expression,
                 probe.before.as_deref(),
@@ -2168,7 +2171,7 @@ pub(in crate::analysis) fn field_collection_insert_key(expression: &str) -> Opti
 
 /// Whether `subject` ends in a count of a collection (`.len()`,
 /// `.is_empty()`) rather than a read of its elements.
-fn reads_only_count(subject: &str) -> bool {
+pub(in crate::analysis) fn reads_only_count(subject: &str) -> bool {
     let compact: String = subject.chars().filter(|ch| !ch.is_whitespace()).collect();
     compact.ends_with(".len()") || compact.ends_with(".is_empty()")
 }
@@ -2187,7 +2190,10 @@ fn names_ident(text: &str, ident: &str) -> bool {
     })
 }
 
-fn subject_field_collection_read(subject: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(in crate::analysis) fn subject_field_collection_read(
+    subject: &str,
+    path: &str,
+) -> Option<FieldCollectionRead> {
     let mut bare = subject.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);

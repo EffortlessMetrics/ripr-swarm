@@ -891,7 +891,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.253`: an exported assertion wrapper imported inside the inline test
 /// module that calls it names the macro-wrapped limit (#12886); 1.249 to
 /// 1.252 are claimed in flight.
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.253";
+/// `1.254`: repair packets carry every target-file function name for suggested
+/// test uniquification (#19135).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1166,7 +1168,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.253";
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
+/// `0.256`: same target-file function-name authority as full `1.254` (#19135).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1443,7 +1446,7 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1693,7 +1696,14 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.72`: the sole argument call of an `Err(..)` construction carries an
 /// `error_path` probe shape whatever its type is named (#18664); `1.71` facts
 /// give one only to payloads whose text contains `Error::`.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
+/// `1.73`: only [`macro_binding_candidates`] skips method-shaped `.expect(..)`
+/// tokens; [`macro_binding_ambiguities`] keeps opaque `).expect(` captures
+/// uncertain (#7901); `1.72` facts may carry the stale binding.
+/// `1.74`: a literal `#[path] mod` in a block is a module declaration with
+/// `block_level` set and the inline modules around the block recorded
+/// (#19920, #19984, #19985); `1.73` facts lack such declarations, so a warm
+/// hit would keep crediting tests libtest never runs.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.74";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -1701,7 +1711,9 @@ pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
 /// remaining audit budget on full-evidence JSON serialization.
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 20_000;
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str = "RIPR_REPO_SEAM_CACHE_LIMIT";
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 100_000;
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str =
     "RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS";
 /// Ordinary encoded single-entry or shard ceiling. Named store-path bound for
@@ -1934,12 +1946,14 @@ fn classified_seam_cache_store_limit_from_env(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn compact_classified_seam_cache_store_limit() -> Result<usize, String> {
     compact_classified_seam_cache_store_limit_from_env(std::env::var(
         COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV,
     ))
 }
 
+#[cfg(test)]
 fn compact_classified_seam_cache_store_limit_from_env(
     value: Result<String, std::env::VarError>,
 ) -> Result<usize, String> {
@@ -2826,7 +2840,10 @@ impl RepoCorpusFingerprintCache {
 }
 
 /// Schema generation of the persisted module-tree scan bundle.
-pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.1";
+/// `0.2`: a literal `#[path] mod` in a block is a `BlockPath` edge carrying
+/// the inline modules around the block (#19920, #19984); a `0.1` scan of the
+/// same text is incomplete and has no such edge.
+pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.2";
 
 /// Most scans one bundle keeps. A workspace holds a few thousand Rust files;
 /// the bound stops a long-lived cache directory from growing with every
@@ -3203,6 +3220,7 @@ impl RepoSeamFactCache {
         self.store_compact_classified_seams_with_limit_and_fallback(key, seams, &[], store_limit)
     }
 
+    #[cfg(test)]
     pub(crate) fn store_compact_classified_seams_with_limit_and_fallback(
         &self,
         key: &RepoSeamCacheKey,
@@ -5271,7 +5289,9 @@ impl PortableKeyInputs {
     /// the identity while byte-identical trees at different paths otherwise do.
     ///
     /// `None` (the route stays closed) when the tree cannot be described by
-    /// itself: a member outside the root, a symlink that leaves the root or an
+    /// itself: a member outside the root, an in-root manifest or Cargo
+    /// configuration naming a path outside the root (#19616), a symlink that
+    /// leaves the root or an
     /// incomplete symlink listing, an unreadable in-root configuration file, or
     /// a root whose Cargo inputs may come from a parent directory
     /// ([`super::workspace::root_depends_on_ancestor_cargo_inputs`], which
@@ -5286,6 +5306,7 @@ impl PortableKeyInputs {
     fn fold_with(&self, root: &Path, may_select_a_target: bool) -> Option<String> {
         if self.has_out_of_root_members
             || super::workspace::root_depends_on_ancestor_cargo_inputs(root)
+            || names_a_path_outside_root(root)
         {
             return None;
         }
@@ -5305,6 +5326,140 @@ impl PortableKeyInputs {
             self.linked_roots.as_deref().unwrap_or_default(),
         )))
     }
+}
+
+/// #19616: whether an in-root Cargo manifest or in-root Cargo configuration
+/// names a path that resolves outside `root`. Such a path (a `path`
+/// dependency, a `[patch]`/`[replace]` path, a target path, `package.build`,
+/// or a configuration `paths`/`directory`/`local-registry` value, or
+/// a `file:` registry `index`/`registry` URL) brings sources the
+/// portable identity never hashes, and at another checkout path it can name a
+/// different crate entirely, so the identity is withheld (like an
+/// out-of-root member). Any configuration `include` also withholds it: the
+/// included file is neither scanned here nor hashed by the in-root
+/// configuration identity. The check is lexical and fails closed: an absolute
+/// path, a path that climbs above the root, or a manifest or configuration
+/// file that cannot be read or parsed all count as leaving the root.
+fn names_a_path_outside_root(root: &Path) -> bool {
+    let mut manifests = Vec::new();
+    collect_named_workspace_files(root, root, "Cargo.toml", &mut manifests);
+    let manifest_leaves = manifests.iter().any(|(relative, bytes)| {
+        let Some(table) = parse_toml_bytes(bytes) else {
+            return true;
+        };
+        let directory = relative.parent().unwrap_or_else(|| Path::new(""));
+        // `package.build` (a string, or an array of scripts) and
+        // `package.workspace` (a member naming its workspace root) are paths
+        // under keys of their own.
+        let package_leaves = table.get("package").is_some_and(|package| {
+            ["build", "workspace"]
+                .iter()
+                .any(|key| match package.get(*key) {
+                    Some(toml::Value::String(path)) => relative_path_leaves_root(directory, path),
+                    Some(toml::Value::Array(paths)) => paths.iter().any(|path| {
+                        path.as_str()
+                            .is_none_or(|path| relative_path_leaves_root(directory, path))
+                    }),
+                    _ => false,
+                })
+        });
+        package_leaves || toml_paths_leave_root(&table, directory, &["path"])
+    });
+    if manifest_leaves {
+        return true;
+    }
+    // Cargo resolves configuration `paths` and source directories against the
+    // directory that holds `.cargo/` (the root itself). An `include` brings in
+    // another configuration file that neither this scan nor the in-root
+    // configuration identity reads, so any `include` withholds the identity.
+    [".cargo/config", ".cargo/config.toml"].iter().any(|name| {
+        let path = root.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+            Ok(_) => std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| parse_toml_bytes(&bytes))
+                .is_none_or(|table| {
+                    table.contains_key("include")
+                        || toml_paths_leave_root(
+                            &table,
+                            Path::new(""),
+                            &["path", "paths", "directory", "local-registry"],
+                        )
+                        || toml_names_a_file_url(&table, &["index", "registry"])
+                }),
+        }
+    })
+}
+
+fn parse_toml_bytes(bytes: &[u8]) -> Option<toml::Table> {
+    std::str::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()
+}
+
+/// Any string (or array-of-strings, or `{ path = .. }` table) value under one
+/// of `keys`, at any depth of `table`, that resolves outside the root.
+fn toml_paths_leave_root(table: &toml::Table, directory: &Path, keys: &[&str]) -> bool {
+    fn value_leaves(value: &toml::Value, directory: &Path, keys: &[&str], keyed: bool) -> bool {
+        match value {
+            toml::Value::String(path) => keyed && relative_path_leaves_root(directory, path),
+            toml::Value::Array(items) => items
+                .iter()
+                .any(|item| value_leaves(item, directory, keys, keyed)),
+            // A `path` key inside a keyed value (`include = [{ path = .. }]`)
+            // is read like the keyed value itself.
+            toml::Value::Table(table) => table.iter().any(|(key, value)| {
+                let keyed = keys.contains(&key.as_str()) || (keyed && key == "path");
+                value_leaves(value, directory, keys, keyed)
+            }),
+            _ => false,
+        }
+    }
+    table
+        .iter()
+        .any(|(key, value)| value_leaves(value, directory, keys, keys.contains(&key.as_str())))
+}
+
+/// Any string under one of `keys`, at any depth of `table`, that is a
+/// `file:` URL (a registry index or source read from the filesystem). Its
+/// target is an absolute path, so it always counts as outside the root.
+fn toml_names_a_file_url(table: &toml::Table, keys: &[&str]) -> bool {
+    table.iter().any(|(key, value)| match value {
+        toml::Value::String(url) => {
+            keys.contains(&key.as_str())
+                && url.trim_start().to_ascii_lowercase().starts_with("file:")
+        }
+        toml::Value::Table(inner) => toml_names_a_file_url(inner, keys),
+        _ => false,
+    })
+}
+
+/// Lexically: `path`, read from root-relative `directory`, is absolute or
+/// climbs above the root.
+fn relative_path_leaves_root(directory: &Path, path: &str) -> bool {
+    use std::path::Component;
+    // A `\` is a separator on Windows only; read it as one everywhere, so a
+    // manifest written on Windows withholds the same way on every host.
+    let path = path.replace('\\', "/");
+    // A path that starts with a drive letter and a colon is absolute or
+    // drive-relative on Windows and a plain name on Unix; read it as leaving
+    // everywhere.
+    if matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic()) {
+        return true;
+    }
+    let mut depth = 0usize;
+    for component in directory.components().chain(Path::new(&path).components()) {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return true,
+            },
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
 }
 
 /// The identity read standalone, walking the workspace itself: the gate side,

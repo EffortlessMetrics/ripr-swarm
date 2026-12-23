@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 //! #18296: after a failed `ripr_refresh` every read served from the retained
 //! last-good snapshot carries the same stale marker the refresh and status
 //! documents carry (#17007), and a later successful refresh clears it. A real

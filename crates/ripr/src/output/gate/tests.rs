@@ -511,6 +511,32 @@ fn gate_gap_ledger_that_is_not_a_ledger_names_accepted_sources() -> Result<(), S
 }
 
 #[test]
+fn gate_rejects_a_future_gap_ledger_schema_before_reading_records() -> Result<(), String> {
+    let dir = temp_dir("gate-gap-ledger-schema")?;
+    let ledger = write_temp_json(
+        &dir,
+        "gap-decision-ledger.json",
+        r#"{"schema_version":"0.2","kind":"gap_decision_ledger","records":[{"gap_id":"gap:future"}]}"#,
+    )?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::VisibleOnly)?;
+    input.pr_guidance = None;
+    input.gap_ledger = Some(ledger);
+
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.status, "config_error");
+    let error = report
+        .config_errors
+        .iter()
+        .find(|error| error.contains("gap decision ledger input"))
+        .ok_or("missing gap-ledger schema config error")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("0.2"), "{error}");
+    assert!(error.contains("supports `0.1`"), "{error}");
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn gate_calibrated_mode_requires_explicit_baseline() -> Result<(), String> {
     let (_fixture_input, input) = fixture_input(GateMode::CalibratedGate)?;
     let report = build_gate_decision_report(&input)?;
@@ -1317,7 +1343,7 @@ fn gate_admits_consumable_document_with_known_refusal_status() -> Result<(), Str
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "no_records",
           "records": [],
@@ -1339,6 +1365,60 @@ fn gate_admits_consumable_document_with_known_refusal_status() -> Result<(), Str
 }
 
 #[test]
+fn gate_refuses_a_blocked_gap_ledger_and_admits_an_empty_clean_one() -> Result<(), String> {
+    // #19575: `reports gap-ledger` writes this `blocked` shape (no records,
+    // no refusal marker) when its source cannot be used, then exits 2. The
+    // gate must not read it as zero gaps and pass.
+    let dir = temp_dir("gate-blocked-gap-ledger")?;
+    let blocked = write_temp_json(
+        &dir,
+        "blocked.json",
+        r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "gap_decision_ledger",
+          "status": "blocked",
+          "inputs": {"source_kind": "records", "records": "not-json.txt"},
+          "records": []
+        }"#,
+    )?;
+    for mode in [GateMode::Acknowledgeable, GateMode::VisibleOnly] {
+        let (_fixture_input, mut input) = fixture_input(mode)?;
+        input.pr_guidance = None;
+        input.gap_ledger = Some(blocked.clone());
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "config_error", "{:?}", report.config_errors);
+        assert!(
+            report
+                .config_errors
+                .iter()
+                .any(|error| error.contains("`blocked` ledger") && error.contains("blocked.json")),
+            "the refusal names the blocked ledger: {:?}",
+            report.config_errors
+        );
+    }
+    // The same document with the clean empty status is admitted.
+    let empty = write_temp_json(
+        &dir,
+        "empty.json",
+        r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "gap_decision_ledger",
+          "status": "no_records",
+          "records": []
+        }"#,
+    )?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+    input.pr_guidance = None;
+    input.gap_ledger = Some(empty);
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.status, "pass", "{:?}", report.config_errors);
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn gate_gap_ledger_refuses_generic_non_consumable_record() -> Result<(), String> {
     // #10733: a document whose disclosed run_limitations entry is explicitly
     // non-consumable under an unknown typed status is still a refusal, caught
@@ -1348,7 +1428,7 @@ fn gate_gap_ledger_refuses_generic_non_consumable_record() -> Result<(), String>
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "advisory",
           "records": [],
@@ -3341,7 +3421,8 @@ fn gate_closed_gap_is_not_misreported_as_configured_off() -> Result<(), String> 
 fn gate_reads_root_planted_canonical_delta_for_causal_decisions() -> Result<(), String> {
     let dir = temp_dir("gate-root-planted-delta")?;
     let gap_ledger = write_temp_json(&dir, "gap-ledger.json", GAP_LEDGER_BLOCKING_JSON)?;
-    plant_canonical_delta(&dir, "introduced_by_change")?;
+    let head = commit_checkout(&dir)?;
+    plant_canonical_delta(&dir, "introduced_by_change", Some(&head))?;
     let input = GateEvaluateInput {
         root: dir.clone(),
         repo_exposure: None,
@@ -3381,11 +3462,153 @@ fn gate_reads_root_planted_canonical_delta_for_causal_decisions() -> Result<(), 
         "the blocker must carry the root-planted causal attribution: {rendered}"
     );
 
-    plant_canonical_delta(&dir, "baseline_existing")?;
+    plant_canonical_delta(&dir, "baseline_existing", Some(&head))?;
     let report = build_gate_decision_report(&input)?;
     assert_eq!(
         report.decisions[0].decision, "advisory",
         "a non-causal root-planted attribution must suppress blocking"
+    );
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #18061 honesty control: a canonical delta left from another head, or one
+/// that records no head at all, must not turn a blocker into an advisory.
+/// The same file applies (and flips the decision) when it records this
+/// checkout's head, so the refusal is bound to identity, not to the file's
+/// presence. The ignored file is disclosed as a warning naming both heads.
+#[test]
+fn gate_ignores_a_canonical_delta_recorded_for_another_head() -> Result<(), String> {
+    let dir = temp_dir("gate-stale-delta")?;
+    let gap_ledger = write_temp_json(&dir, "gap-ledger.json", GAP_LEDGER_BLOCKING_JSON)?;
+    let head = commit_checkout(&dir)?;
+    let input = GateEvaluateInput {
+        root: dir.clone(),
+        repo_exposure: None,
+        pr_guidance: None,
+        gap_ledger: Some(
+            gap_ledger
+                .strip_prefix(&dir)
+                .map_err(|err| err.to_string())?
+                .to_path_buf(),
+        ),
+        sarif_policy: None,
+        labels_json: None,
+        labels: Vec::new(),
+        agent_verify: None,
+        agent_receipt: None,
+        recommendation_calibration: None,
+        mutation_calibration: None,
+        baseline: None,
+        mode: GateMode::Acknowledgeable,
+        acknowledgement_labels: Vec::new(),
+        exception_policy: None,
+        acknowledgements: None,
+    };
+    let other_head = "0000000000000000000000000000000000000000";
+
+    for (label, recorded) in [("another head", Some(other_head)), ("no head", None)] {
+        plant_canonical_delta(&dir, "baseline_existing", recorded)?;
+        let report = build_gate_decision_report(&input)?;
+        assert!(
+            report.config_errors.is_empty(),
+            "{label}: a stale delta is ignored, not a config error: {:?}",
+            report.config_errors
+        );
+        assert_eq!(
+            report.decisions[0].decision, "blocking",
+            "{label}: a stale delta must not relax the blocker"
+        );
+        assert_eq!(report.status, "blocked", "{label}");
+        let rendered = render_gate_decision_json(&report)?;
+        assert!(
+            !rendered.contains("canonical delta comparison is complete"),
+            "{label}: an ignored delta must not be called complete: {rendered}"
+        );
+        let warning = report
+            .warnings
+            .iter()
+            .find(|warning| warning.contains("canonical delta"))
+            .ok_or_else(|| format!("{label}: the ignored delta must be disclosed"))?;
+        assert!(
+            warning.contains(&head),
+            "{label}: warning names this head: {warning}"
+        );
+        if let Some(recorded) = recorded {
+            assert!(
+                warning.contains(recorded),
+                "{label}: names the recorded head: {warning}"
+            );
+        }
+    }
+
+    // Positive control: the same attribution recorded for this head applies.
+    plant_canonical_delta(&dir, "baseline_existing", Some(&head))?;
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.decisions[0].decision, "advisory");
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #18061: with a PR guidance receipt, the gate binds the canonical delta to
+/// the receipt's base and head, not the checkout. A delta whose base and head
+/// are swapped, whose base is older, or that only matches the checkout's HEAD
+/// is ignored; the delta recorded for exactly the receipt's pair loads.
+#[test]
+fn gate_binds_the_canonical_delta_to_the_guidance_receipt() -> Result<(), String> {
+    let dir = temp_dir("gate-receipt-subject")?;
+    let checkout_head = commit_checkout(&dir)?;
+    let base = "1111111111111111111111111111111111111111";
+    let head = "2222222222222222222222222222222222222222";
+    let guidance = serde_json::json!({
+        "run_receipt": {"base_sha": base, "head_sha": head}
+    });
+    let subject = causal_delta_subject(&dir, &guidance);
+    let plant = |recorded_base: &str, recorded_head: &str| -> Result<(), String> {
+        let path = dir.join("target/ripr/pr/canonical-delta.json");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        let value = serde_json::json!({
+            "schema_version": "0.1",
+            "base": {"commit": recorded_base},
+            "head": {"commit": recorded_head},
+            "coverage": {"ambiguous_items": 0, "unknown_items": 0},
+            "deltas": []
+        });
+        fs::write(&path, value.to_string()).map_err(|err| err.to_string())
+    };
+    let loads = |label: &str| -> Result<bool, String> {
+        match causal::CausalDeltaAuthority::load(&dir, subject.as_ref())? {
+            crate::app::causal_projection::CanonicalDeltaLoad::Loaded(_) => Ok(true),
+            crate::app::causal_projection::CanonicalDeltaLoad::NotApplicable(_) => Ok(false),
+            crate::app::causal_projection::CanonicalDeltaLoad::Absent => {
+                Err(format!("{label}: planted delta must be found"))
+            }
+        }
+    };
+    plant(base, head)?;
+    assert!(
+        loads("receipt pair")?,
+        "the receipt's own base/head must load"
+    );
+    plant(head, base)?;
+    assert!(!loads("swapped")?, "swapped base/head must not load");
+    plant("3333333333333333333333333333333333333333", head)?;
+    assert!(
+        !loads("older base")?,
+        "a delta against another base must not load"
+    );
+    plant(base, &checkout_head)?;
+    assert!(
+        !loads("checkout head")?,
+        "the receipt, not the checkout, names the gate's head"
+    );
+    // No receipt: the checkout's HEAD is the subject, with no base claim.
+    let fallback = causal_delta_subject(&dir, &Value::Null);
+    assert_eq!(
+        fallback,
+        crate::app::causal_projection::CausalDeltaSubject::checkout_head(&dir)
     );
     ignore_remove_dir_all(dir);
     Ok(())
@@ -5535,14 +5758,26 @@ fn write_temp_json(dir: &Path, name: &str, contents: &str) -> Result<PathBuf, St
 /// Plant a producer-shaped canonical delta at the default location under an
 /// explicit root (`<root>/target/ripr/pr/canonical-delta.json`), covering
 /// both gate readers (the blocking authority and the rendered projection).
-fn plant_canonical_delta(dir: &Path, attribution: &str) -> Result<(), String> {
+/// `head_commit` is the head the artifact records (#18061); `None` plants a
+/// delta with no recorded identity, like one written before #18061.
+fn plant_canonical_delta(
+    dir: &Path,
+    attribution: &str,
+    head_commit: Option<&str>,
+) -> Result<(), String> {
     let path = dir.join("target/ripr/pr/canonical-delta.json");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("create delta dir failed: {err}"))?;
     }
+    let head = match head_commit {
+        Some(commit) => format!(r#"{{"revision": "HEAD", "commit": "{commit}"}}"#),
+        None => r#"{"revision": "HEAD"}"#.to_string(),
+    };
     let contents = format!(
         r#"{{
           "schema_version": "0.1",
+          "base": {{"revision": "main", "commit": "1111111111111111111111111111111111111111"}},
+          "head": {head},
           "coverage": {{
             "base_items": 1, "head_items": 1, "matched_items": 1,
             "ambiguous_items": 0, "unknown_items": 0
@@ -5561,6 +5796,29 @@ fn plant_canonical_delta(dir: &Path, attribution: &str) -> Result<(), String> {
     );
     fs::write(&path, contents).map_err(|err| format!("write canonical delta failed: {err}"))?;
     Ok(())
+}
+
+/// Make `dir` a Git checkout with one empty commit and return its `HEAD`
+/// commit, so a gate run there has a head to bind the canonical delta to.
+fn commit_checkout(dir: &Path) -> Result<String, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
+        crate::git::run_git(dir, args).map_err(|err| err.to_string())
+    };
+    git(&["init", "--quiet"])?;
+    git(&[
+        "-c",
+        "user.name=ripr",
+        "-c",
+        "user.email=ripr@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ])?;
+    git(&["rev-parse", "HEAD"])
 }
 
 fn read_repo_fixture(path: &Path) -> Result<String, String> {
