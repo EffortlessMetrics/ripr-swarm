@@ -3929,6 +3929,45 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
     Ok(())
 }
 
+/// #20167: another item on the `with` line runs before the body and can
+/// raise the expected error itself, so the class-build credit needs a header
+/// that lists the exception assertion alone. An `as` binding keeps it.
+#[test]
+fn another_with_item_gets_no_constructor_raise_credit() -> Result<(), String> {
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let raises = "pytest.raises(ValueError, match=\"retries must be non-negative\")";
+    let withheld = [
+        format!("{raises}, open(check_retries(-1))"),
+        format!("open(check_retries(-1)), {raises}"),
+        format!("{raises}, guard"),
+        format!("{raises} as err, guard()"),
+    ];
+    let credited = [raises.to_string(), format!("{raises} as err")];
+    for (header, expected) in withheld
+        .iter()
+        .map(|header| (header, false))
+        .chain(credited.iter().map(|header| (header, true)))
+    {
+        let test = test_module(
+            imports,
+            &format!("def test_negative():\n    with {header}:\n        Config(retries=-1)\n"),
+        );
+        let finding = classify_finding_with_source(init, 5, old, &test, false, Some(init))?;
+        let credited =
+            finding.alignment_reason.as_deref() == Some("strong_oracle_observes_constructor_call");
+        assert_eq!(credited, expected, "{header}");
+        let class = if expected {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(finding.class, class, "{header}");
+    }
+    Ok(())
+}
+
 /// #19746 item 5: a comparison of the raised error after the `with` block
 /// (rule 14) is not part of the exception body, so it neither hides the body
 /// from the constructor raise credit nor counts as a call in it. A call
