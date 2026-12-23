@@ -345,12 +345,17 @@ impl Given<'_> {
         })
     }
 
-    /// `if first != second: raise AssertionError(msg)` in a replaced
-    /// `assertEqual`.
+    /// `if first != second: raise AssertionError(msg)`, or the same with
+    /// `not first == second`, in a replaced `assertEqual`.
     fn raises_when_unequal(&self, guard: &ast::StmtIf) -> bool {
         self.name == "assertEqual"
             && matches!(guard.body.as_slice(), [Stmt::Raise(raise)] if self.fails(raise))
-            && self.compares_both(&guard.test, ast::CmpOp::NotEq)
+            && match guard.test.as_ref() {
+                Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => {
+                    self.compares_both(&unary.operand, ast::CmpOp::Eq)
+                }
+                test => self.compares_both(test, ast::CmpOp::NotEq),
+            }
     }
 
     /// `assert first == second` in a replaced `assertEqual`.

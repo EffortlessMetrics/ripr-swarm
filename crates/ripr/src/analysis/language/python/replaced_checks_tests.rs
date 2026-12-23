@@ -140,6 +140,13 @@ fn a_module_a_runner_selects_or_another_file_loads_keeps_its_credit() -> Result<
             ],
         ),
         (
+            "plain class a case inherits",
+            vec![(
+                "tests/tests.py",
+                "import unittest\n\nfrom pkg.sizes import size\n\n\nclass TestSize:\n    def test_one(self):\n        assert size(1) == \"1 Byte\"\n\n\nclass SizeTest(TestSize, unittest.TestCase):\n    pass\n",
+            )],
+        ),
+        (
             "case base from another module",
             vec![
                 (
@@ -339,6 +346,10 @@ fn a_replacement_that_hands_the_values_on_keeps_the_credit() -> Result<(), Strin
         (
             "raises when unequal",
             "    def assertEqual(self, first, second, msg=None):\n        if first != second:\n            raise AssertionError(msg)\n",
+        ),
+        (
+            "raises when not equal",
+            "    def assertEqual(self, first, second, msg=None):\n        if not first == second:\n            raise AssertionError(msg)\n",
         ),
         (
             "fail that raises",

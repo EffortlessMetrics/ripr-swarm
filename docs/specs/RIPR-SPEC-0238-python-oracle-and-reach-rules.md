@@ -2380,7 +2380,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
-    that class is `object` or a plain class of the module. A test in any other
+    that class is `object` or a plain class of the module and no `TestCase` in
+    the module inherits it. A test in any other
     module, such as `tests/size_cases.py`, takes
     `pytest.collection(module name)`, unless another workspace Python file
     names the module together with the test's class or function, star-imports

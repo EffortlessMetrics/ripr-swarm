@@ -2906,32 +2906,38 @@ pub(super) fn apply_replaced_checks(source: &str, statements: &[Stmt], tests: &m
     }
 }
 
-/// The top-level classes whose bases, through every class they lead to, are
-/// `object` or classes of the same scope: no runner reads one as a unittest
-/// case. A decorator or class keyword can return or build another class.
+/// The top-level classes no runner reads as a unittest case: every base,
+/// through every class it leads to, is `object` or a class of the same scope,
+/// and no class of the scope that may be a case inherits the class. A
+/// decorator or class keyword can return or build another class.
 pub(super) fn plain_class_names(statements: &[Stmt]) -> BTreeSet<String> {
     let scope = ScopeClasses::of(statements);
-    scope
-        .defs
-        .keys()
-        .filter(|name| {
-            !scope.redefined.contains(**name)
-                && scope.ancestors_or_self(name).iter().all(|ancestor| {
-                    scope.defs.get(ancestor).is_some_and(|(_, class)| {
-                        class.keywords.is_empty()
-                            && class.decorator_list.is_empty()
-                            && class
-                                .bases
-                                .iter()
-                                .all(|base| expr_full_name(base).is_some())
-                            && scope
-                                .bases_and_case(ancestor)
-                                .iter()
-                                .all(|base| matches!(base, MroEntry::Local(_)))
-                    })
+    let (plain, other): (Vec<&str>, Vec<&str>) = scope.defs.keys().copied().partition(|name| {
+        !scope.redefined.contains(*name)
+            && scope.ancestors_or_self(name).iter().all(|ancestor| {
+                scope.defs.get(ancestor).is_some_and(|(_, class)| {
+                    class.keywords.is_empty()
+                        && class.decorator_list.is_empty()
+                        && class
+                            .bases
+                            .iter()
+                            .all(|base| expr_full_name(base).is_some())
+                        && scope
+                            .bases_and_case(ancestor)
+                            .iter()
+                            .all(|base| matches!(base, MroEntry::Local(_)))
                 })
-        })
-        .map(|name| name.to_string())
+            })
+    });
+    // `class SizeTest(TestSize, unittest.TestCase)` runs `TestSize`'s tests.
+    let inherited: BTreeSet<&str> = other
+        .into_iter()
+        .flat_map(|name| scope.ancestors_or_self(name))
+        .collect();
+    plain
+        .into_iter()
+        .filter(|name| !inherited.contains(name))
+        .map(str::to_string)
         .collect()
 }
 
