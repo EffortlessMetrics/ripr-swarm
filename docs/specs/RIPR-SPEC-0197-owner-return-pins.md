@@ -539,6 +539,11 @@ wrong credits.
    nested function) does not count. Helpers are read beside the test, in its
    body, and in an enclosing module imported by `use super::*` or `use
    super::name`, never from another file. A macro operand calling one refuses its own assertion.
+   A call spelled with a path names the function that path resolves to, not a
+   bare namesake of the caller's scope: a quiet `n::finish(0)` beside an
+   exiting top-level `fn finish` keeps the credit of its later pins, and only
+   the bare spelling (`finish(..)`) or the exiting function's own spelled
+   path ends the run (#19988).
    The same hand-off through a callable argument refuses: a same-file wrapper whose
    fn-pointer (`fn(..) -> ..`) or generic `Fn`/`FnMut`/`FnOnce` parameter it calls
    whenever it runs (`fn run(p: fn() -> u32) -> u32 { p() }`), given an exiting helper
