@@ -2036,8 +2036,12 @@ The same pattern rule covers every way a test names the class or its instance
 (#20127): `new Basket()`, `new shop.Basket()`, a getter read, a subclass that
 inherits the method, a constructor call, and a factory function whose result
 holds the instance. A pattern whose whole initializer loads the owner's module
-again (`const { Cart } = await import("../src/cart")` or `require(...)`) binds
-the class itself and shadows nothing; a load of any other module does. A
+again (`const { Cart } = await import("../src/cart")`, `require(...)`, an awaited
+`vi.importActual(...)` or `jest.requireActual(...)`) binds the class itself and
+shadows nothing; a load of any other module does. Type arguments, comments,
+parentheses, an `as` cast and a type on the pattern do not change what is
+loaded. A module held in a local first, or loaded through a helper, is not
+followed and withholds credit. A
 constructor call on a class name the test never imports is credited by name
 alone, so there a module load keeps that credit whichever module it names.
 

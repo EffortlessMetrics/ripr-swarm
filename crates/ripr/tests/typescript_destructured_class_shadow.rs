@@ -45,6 +45,22 @@ const SHAPES: [(&str, &str, &str, usize); 6] = [
     ("{ Cart }", "Cart", "expect(new Cart(6).size).toBe(6);", 3),
 ];
 
+/// More ways to load the owner's module, written after the pattern.
+const OWNER_LOADS: [&str; 12] = [
+    " = await vi.importActual('../src/cart');",
+    " = await vi.importActual<typeof import('../src/cart')>('../src/cart');",
+    " = await vitest.importActual('../src/cart') as any;",
+    " = jest.requireActual('../src/cart');",
+    " = jest.requireActual<typeof import('../src/cart')>('../src/cart')",
+    " = await import(`../src/cart`);",
+    " = (await import('../src/cart'));",
+    " = (await import('../src/cart')) as any;",
+    " = (await vi.importActual('../src/cart') as unknown as Shop<number>);",
+    " = require('../src/cart') as typeof import('../src/cart');",
+    " = await import(/* webpackIgnore: true */ '../src/cart'); // real",
+    ": typeof import('../src/cart') = await import('../src/cart');",
+];
+
 /// The related test count of the one finding on `line` of `src/cart.ts`.
 fn related(class: &str, import: &str, body: &str, line: usize) -> Result<u64, Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
@@ -148,6 +164,7 @@ fn a_pattern_that_does_not_rebind_the_class_keeps_the_relation() -> Result<(), B
                 // A comment with a multi-byte character ahead of the load.
                 format!("// d\u{e9}j\u{e0}\n  const {{\n    {pick},\n  }} = await import(\n    '../src/cart',\n  );"),
             ]);
+            kept.extend(OWNER_LOADS.map(|load| format!("const {{ {pick} }}{load}")));
         }
         for pattern in kept {
             let body = format!("{pattern}\n  {body}");
@@ -170,6 +187,18 @@ fn a_load_of_another_module_is_a_shadow() -> Result<(), Box<dyn Error>> {
             "const {{ Cart }} = await import('../src/cart')\n    .then(() => ({{ Cart: {FAKE} }}));"
         ),
         format!("const {{ Cart }} = await import('../src/cart') && {{ Cart: {FAKE} }};"),
+        "const { Cart } = await vi.importActual('../src/other');".to_owned(),
+        "const { Cart } = jest.requireActual<typeof import('../src/cart')>('../src/other');"
+            .to_owned(),
+        "const { Cart } = await import(`../src/${name}`);".to_owned(),
+        "const { Cart } = await vi.importMock('../src/cart');".to_owned(),
+        "const { Cart } = jest.requireMock('../src/cart');".to_owned(),
+        // Without `await` the pattern reads a promise, not the module.
+        "const { Cart } = vi.importActual('../src/cart');".to_owned(),
+        format!("const {{ Cart }} = (await import('../src/cart') as any) && {{ Cart: {FAKE} }};"),
+        format!(
+            "const {{ Cart }} = await import('../src/cart') // real\n    .then(() => ({{ Cart: {FAKE} }}));"
+        ),
     ] {
         let body = format!("{load}\n  {body}");
         assert_eq!(

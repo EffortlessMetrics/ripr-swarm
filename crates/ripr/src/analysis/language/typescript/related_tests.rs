@@ -7242,8 +7242,8 @@ fn pattern_binds_name(pattern: &str, name: &str) -> bool {
 /// that is not a load of a module `from_module` accepts (#20127).
 ///
 /// `const { Cart } = helpers` shadows the import of the same name. `const {
-/// Cart } = await import('../src/cart')` (or `require(...)`) does not: it
-/// binds the export again. Only the first declarator of a statement, written
+/// Cart } = await import('../src/cart')` does not: it binds the export again,
+/// as every load `literal_module_load_source` reads does. Only the first declarator of a statement, written
 /// as an object pattern that picks one of the `exported` names at its top
 /// level and is initialized by nothing but the literal load, is read as such
 /// a load. Every other pattern that binds `local` counts as a shadow. A mere
@@ -7306,35 +7306,89 @@ fn pattern_picks_export(pattern: &str, local: &str, exported: &[&str]) -> bool {
     parts.next().is_none() && value.trim() == local && exported.contains(&key.trim())
 }
 
-/// The specifier of `= await import("<path>")` or `= require("<path>")`,
-/// read from the text after a destructuring pattern, when the load is the
-/// whole initializer.
+/// The specifier of a literal module load that is the whole initializer,
+/// read from the text after a destructuring pattern. The load is awaited
+/// `import`, `vi.importActual` or `vitest.importActual`, or `require` or
+/// `jest.requireActual`. A type annotation on the pattern, comments,
+/// parentheses and `as` casts around the load do not change its value.
 fn literal_module_load_source(after_pattern: &str) -> Option<&str> {
-    let init = after_pattern.trim_start().strip_prefix('=')?.trim_start();
-    let arguments = match init.strip_prefix("await") {
-        Some(rest) if rest.starts_with(char::is_whitespace) => {
-            rest.trim_start().strip_prefix("import(")?
-        }
-        _ => init.strip_prefix("require(")?,
+    let annotated = skip_trivia(after_pattern);
+    let mut text = skip_trivia(skip_type_annotation(annotated)?.strip_prefix('=')?);
+    let mut open = 0usize;
+    while let Some(inner) = text.strip_prefix('(') {
+        open += 1;
+        text = skip_trivia(inner);
     }
-    .trim_start();
+    let (source, mut tail) = match text.strip_prefix("await") {
+        Some(rest) if rest.starts_with(|c: char| c.is_whitespace() || c == '/') => literal_load(
+            skip_trivia(rest),
+            &["import", "vi.importActual", "vitest.importActual"],
+        ),
+        _ => literal_load(text, &["require", "jest.requireActual"]),
+    }?;
+    tail = skip_as_casts(tail)?;
+    for _ in 0..open {
+        tail = skip_as_casts(skip_trivia(tail).strip_prefix(')')?)?;
+    }
+    let next = skip_trivia(tail);
+    let ends_statement = next.is_empty()
+        || next.starts_with([';', '}'])
+        || (tail[..tail.len() - next.len()].contains('\n')
+            && !next.starts_with(['.', '[', '(', '?', '|', '&', ',']));
+    ends_statement.then_some(source)
+}
+
+/// The quoted argument of a call to one of `loaders`, and the text after the
+/// call. A type argument list and a trailing comma are skipped.
+fn literal_load<'a>(text: &'a str, loaders: &[&str]) -> Option<(&'a str, &'a str)> {
+    let mut rest = loaders.iter().find_map(|loader| {
+        text.strip_prefix(loader)
+            .map(skip_trivia)
+            .filter(|rest| rest.starts_with(['(', '<']))
+    })?;
+    if rest.starts_with('<') {
+        rest = skip_trivia(&rest[type_argument_list_end(rest)?..]);
+    }
+    let arguments = skip_trivia(rest.strip_prefix('(')?);
     let quote = arguments
         .chars()
         .next()
-        .filter(|c| matches!(c, '"' | '\''))?;
+        .filter(|c| matches!(c, '"' | '\'' | '`'))?;
     let (source, rest) = arguments[1..].split_once(quote)?;
-    let rest = rest.trim_start();
-    let rest = rest.strip_prefix(',').map_or(rest, str::trim_start);
-    let tail = rest.strip_prefix(')')?;
-    let line_end = tail.trim_start_matches([' ', '\t', '\r']);
-    let ends_statement = line_end.is_empty()
-        || line_end.starts_with(';')
-        || line_end.starts_with("//")
-        || (line_end.starts_with('\n')
-            && !line_end
-                .trim_start()
-                .starts_with(['.', '[', '(', '?', '|', '&', ',']));
-    ends_statement.then_some(source)
+    if quote == '`' && source.contains("${") {
+        return None;
+    }
+    let rest = skip_trivia(rest);
+    let rest = rest.strip_prefix(',').map_or(rest, skip_trivia);
+    Some((source, rest.strip_prefix(')')?))
+}
+
+/// The text after any `as any`, `as shop.Shape<T>` or `as typeof
+/// import("...")` casts. `None` when a cast's type is not read.
+fn skip_as_casts(mut text: &str) -> Option<&str> {
+    loop {
+        let Some(cast) = skip_trivia(text)
+            .strip_prefix("as")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+            .map(skip_trivia)
+        else {
+            return Some(text);
+        };
+        text = if let Some(module) = cast.strip_prefix("typeof ") {
+            literal_load(skip_trivia(module), &["import"])?.1
+        } else {
+            let name = |c: char| c == '.' || is_javascript_identifier_char(c);
+            let rest = cast.trim_start_matches(name);
+            if rest.len() == cast.len() {
+                return None;
+            }
+            if rest.starts_with('<') {
+                &rest[type_argument_list_end(rest)?..]
+            } else {
+                rest
+            }
+        };
+    }
 }
 
 /// Whether `source`, loaded from the test's file, is the owner's own module.
