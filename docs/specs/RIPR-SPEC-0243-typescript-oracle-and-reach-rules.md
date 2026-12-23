@@ -374,14 +374,14 @@ the disclosure, and a call on `describe.skip` keeps what it holds dormant.
 
 A wrapper whose every call was written out stays silent, and so does a
 top-level helper that only forwards the body once every wrapper that names it
-was; a helper with code of its own (the adapter above) stays disclosed. `RUNNER.skip`, a title
+was; a shared helper with code of its own (the adapter above) stays disclosed. `RUNNER.skip`, a title
 without a body and a literal in the body's place raise nothing. The disclosure
 does not decide whether a helper or wrapper is ever called, so an unused one is
 disclosed. Any other spelling stays silent, among them: a runner held in a
 mutable variable, a default parameter or a named object; a runner called
 through `?.`, `call`, `apply`, `bind`, `Reflect` or a computed member; a
 registration inside a literal or with a chained `.then`; a callback invoked
-other than by its parameter's name; a wrapper written as an object method; a
+through another name, `?.` or `Reflect`; a wrapper written as an object method; a
 registration with no title; and one whose `skip` option is not a literal.
 
 A local Vitest table helper can supply a related-test location without expanding
