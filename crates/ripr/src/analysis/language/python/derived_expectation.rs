@@ -176,8 +176,10 @@ fn comparison_pairs(assertion: &PythonAssertion) -> impl Iterator<Item = (&str, 
     });
     assertion
         .observed_operands
-        .chunks_exact(2)
-        .map(|pair| (pair[0].0.as_str(), pair[1].0.as_str()))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[(left, _), (right, _)]| (left.as_str(), right.as_str()))
         .chain(helper.map(|helper| (helper.left.as_str(), helper.right.as_str())))
 }
 
