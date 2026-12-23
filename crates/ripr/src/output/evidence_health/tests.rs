@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use crate::domain::DiscriminatorShape;
 use std::path::PathBuf;
 
@@ -11,6 +12,7 @@ use crate::analysis::test_grip_evidence::{
 use crate::domain::{
     Confidence, MissingDiscriminatorFact, StageEvidence, StageState, ValueContext, ValueFact,
 };
+use std::collections::BTreeMap;
 
 #[test]
 fn evidence_health_headline_states_the_counts_and_a_next_step() {
@@ -377,6 +379,7 @@ fn weak_boundary_seam_at_line(line: usize) -> ClassifiedSeam {
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     }
@@ -440,6 +443,7 @@ fn opaque_call_seam() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::Ungripped,
     }

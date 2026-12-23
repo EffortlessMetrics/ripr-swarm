@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the `cross_module_caller_call` relation (#12955): a test in
 //! another package that reaches a changed top-level helper only through a
 //! function of another module that imports and calls it reads
@@ -89,6 +90,36 @@ fn given_an_aliased_import_then_the_alias_call_is_the_edge() -> Result<(), Strin
 }
 
 #[test]
+fn given_a_module_import_then_the_module_qualified_call_is_the_edge() -> Result<(), String> {
+    // #17854: the wrapper binds the helper's module, not the helper, and
+    // calls it as `module.helper(...)`.
+    for wrapper in [
+        "from wscore import core\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+        "import wscore.core as pricing\n\n\ndef checkout(price):\n    return pricing.discount(price)\n",
+        "from wscore import core as pricing\n\n\ndef checkout(price):\n    return pricing.discount(price)\n",
+    ] {
+        let finding = finding_with(&[("app/app.py", wrapper)], CHECKOUT_TEST_PY)?;
+        assert_cross_module_unknown(&finding, "checkout (app/app.py)", "");
+    }
+    Ok(())
+}
+
+#[test]
+fn attribute_callees_read_one_bare_unbound_receiver() {
+    let parameters = [PythonParameter {
+        name: "handle".to_string(),
+        default: None,
+        keyword_only: false,
+        positional_only: false,
+    }];
+    let text = "def run(handle):\n    local = make()\n    # core.hidden(1)\n    text = \"core.quoted(1)\"\n    return core.discount(1) + pkg.core.deep(2) + handle.read() + local.go() + core.discount(3)\n";
+    assert_eq!(
+        super::module_callees::attribute_callees(text, &parameters),
+        vec!["core.discount".to_string()]
+    );
+}
+
+#[test]
 fn given_a_same_module_hop_behind_the_importer_then_the_chain_is_followed() -> Result<(), String> {
     let wrapper = "from wscore.core import discount\n\n\ndef _apply(price):\n    return discount(price)\n\n\ndef checkout(price):\n    return _apply(price)\n";
     let finding = finding_with(&[("app/app.py", wrapper)], CHECKOUT_TEST_PY)?;
@@ -124,9 +155,34 @@ fn given_a_binding_that_is_not_the_owner_then_no_edge_is_made() -> Result<(), St
             "from wscore.core import discount\n\n\ndef discount(price):\n    return price\n\n\ndef checkout(price):\n    return discount(price)\n",
             vec![],
         ),
-        // A namespace import read as an attribute call is not followed.
+        // A module receiver that is a parameter of the caller (#17854).
         (
-            "from wscore import core\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+            "from wscore import core\n\n\ndef checkout(price, core=None):\n    return core.discount(price)\n",
+            vec![],
+        ),
+        // A module receiver the caller's body rebinds.
+        (
+            "from wscore import core\n\n\ndef checkout(price):\n    core = object()\n    return core.discount(price)\n",
+            vec![],
+        ),
+        // A module receiver a module-level statement rebinds.
+        (
+            "from wscore import core\n\ncore = object()\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+            vec![],
+        ),
+        // The receiver is another module that also defines the name.
+        (
+            "from other import core\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+            vec![("other/core.py", "def discount(price):\n    return price\n")],
+        ),
+        // A longer dotted receiver is not read.
+        (
+            "import wscore.core\n\n\ndef checkout(price):\n    return wscore.core.discount(price)\n",
+            vec![],
+        ),
+        // Another attribute of the module is called, not the owner.
+        (
+            "from wscore import core\n\n\ndef checkout(price):\n    return core.other(price)\n",
             vec![],
         ),
         // The owner is passed as a value, not called.
@@ -330,6 +386,30 @@ fn given_a_method_caller_in_another_module_then_a_same_named_bare_call_makes_no_
 }
 
 #[test]
+fn given_a_cross_module_entry_six_calls_below_the_test_then_the_reading_stays_cross_module()
+-> Result<(), String> {
+    // #18927: the deeper walk follows the other module's top-level callers
+    // further, and the path stays marked as crossing.
+    let mut wrapper = String::from(WRAPPER_PY);
+    let mut callee = "checkout".to_string();
+    for hop in 1..=5 {
+        wrapper.push_str(&format!(
+            "\n\ndef w{hop}(price):\n    return {callee}(price)\n"
+        ));
+        callee = format!("w{hop}");
+    }
+    let tests =
+        "from app.app import w5\n\n\ndef test_checkout_at_boundary():\n    assert w5(100) == 90\n";
+    let finding = finding_with(&[("app/app.py", &wrapper)], tests)?;
+    assert_cross_module_unknown(
+        &finding,
+        "w5 (app/app.py)",
+        " through w4 -> w3 -> w2 -> w1 -> checkout",
+    );
+    Ok(())
+}
+
+#[test]
 fn given_a_method_behind_a_cross_module_hop_then_no_edge_is_made() -> Result<(), String> {
     // Exact-head review of #13890: past the module boundary a method is not a
     // caller at a later hop either, whether the test calls its name bare or on
@@ -353,5 +433,257 @@ fn given_a_method_behind_a_cross_module_hop_then_no_edge_is_made() -> Result<(),
             assert!(finding.related_tests.is_empty(), "{finding:?}");
         }
     }
+    Ok(())
+}
+
+/// #19926: the cross-module caller imports the owner inside its own body.
+#[test]
+fn given_an_import_in_the_callers_body_then_the_call_is_the_edge() -> Result<(), String> {
+    for wrapper in [
+        // The import and the call in the caller's own scope.
+        "def checkout(price):\n    from wscore.core import discount\n    return discount(price)\n",
+        // Aliased.
+        "def checkout(price):\n    from wscore.core import discount as cut\n    return cut(price)\n",
+        // Relative, from a sibling module of the same package.
+        "def checkout(price):\n    from .core import discount\n    return discount(price)\n",
+        // The call sits in a nested function the caller returns and runs
+        // (cachetools `cached` -> `decorator` -> `_wrapper`).
+        "def checkout(price):\n    from wscore.core import discount\n\n    def apply(value):\n        return discount(value)\n\n    return apply(price)\n",
+        // The import sits in a branch of the caller's own scope.
+        "def checkout(price):\n    if price:\n        from wscore.core import discount\n    return discount(price)\n",
+        // The call sits in a lambda default, which runs in the caller's scope.
+        "def checkout(price):\n    from wscore.core import discount\n    return (lambda value=discount(price): value)()\n",
+        // A module-level binding of the same name is shadowed by the local.
+        "discount = None\n\n\ndef checkout(price):\n    from wscore.core import discount\n    return discount(price)\n",
+    ] {
+        let file = if wrapper.contains("from .core") {
+            "wscore/app.py"
+        } else {
+            "app/app.py"
+        };
+        let tests = if file == "wscore/app.py" {
+            "from wscore.app import checkout\n\n\ndef test_checkout_at_boundary():\n    assert checkout(100) == 90\n"
+        } else {
+            CHECKOUT_TEST_PY
+        };
+        let finding = finding_with(&[(file, wrapper)], tests)?;
+        assert_cross_module_unknown(&finding, &format!("checkout ({file})"), "");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_an_import_in_the_callers_body_behind_a_same_module_hop_then_the_chain_is_followed()
+-> Result<(), String> {
+    let wrapper = "def _apply(price):\n    from wscore.core import discount\n    return discount(price)\n\n\ndef checkout(price):\n    return _apply(price)\n";
+    let finding = finding_with(&[("app/app.py", wrapper)], CHECKOUT_TEST_PY)?;
+    assert_cross_module_unknown(&finding, "checkout (app/app.py)", " through _apply");
+    Ok(())
+}
+
+#[test]
+fn given_an_in_body_import_that_may_not_be_the_owner_then_no_edge_is_made() -> Result<(), String> {
+    let cases = [
+        // The same name from another module.
+        (
+            "def checkout(price):\n    from other.core import discount\n    return discount(price)\n",
+            vec![("other/core.py", "def discount(price):\n    return price\n")],
+        ),
+        // A later local assignment shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    discount = len\n    return discount(price)\n",
+            vec![],
+        ),
+        // A second import may bind the name instead.
+        (
+            "def checkout(price):\n    try:\n        from wscore.core import discount\n    except ImportError:\n        from other.core import discount\n    return discount(price)\n",
+            vec![("other/core.py", "def discount(price):\n    return price\n")],
+        ),
+        // A star parameter of the caller has the same name and the import
+        // may not run.
+        (
+            "def checkout(price, *discount):\n    if price:\n        from wscore.core import discount\n    return discount(price)\n",
+            vec![],
+        ),
+        // A nested class's type parameter shadows the import where it calls.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    class Box[discount]:\n        value = discount(price)\n\n    return Box.value\n",
+            vec![],
+        ),
+        // A generator target in a nested def shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def total():\n        return sum(discount(price) for discount in (len,))\n\n    return total()\n",
+            vec![],
+        ),
+        // A `global` in a nested def hands the name to the module there.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def apply():\n        global discount\n        return discount(price)\n\n    return apply()\n",
+            vec![],
+        ),
+        // A keyword-only parameter of the caller has the same name.
+        (
+            "def checkout(price, *, discount=None):\n    if price:\n        from wscore.core import discount\n    return discount(price)\n",
+            vec![],
+        ),
+        // A `**kwargs` parameter of a nested def shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def apply(**discount):\n        return discount(price)\n\n    return apply()\n",
+            vec![],
+        ),
+        // A nested def's type parameter shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def apply[discount](value):\n        return discount(value)\n\n    return apply(price)\n",
+            vec![],
+        ),
+        // An `async def` nested two levels down binds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def outer():\n        async def inner():\n            discount = len\n            return discount(price)\n\n        return inner\n\n    return outer()\n",
+            vec![],
+        ),
+        // A set comprehension target shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    return {discount(price) for discount in (len,)}\n",
+            vec![],
+        ),
+        // A dict comprehension target shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    return {1: discount(price) for discount in (len,)}\n",
+            vec![],
+        ),
+        // A walrus in the caller's scope rebinds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    if (discount := len):\n        pass\n    return discount(price)\n",
+            vec![],
+        ),
+        // A `with ... as` target rebinds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    with open(price) as discount:\n        pass\n    return discount(price)\n",
+            vec![],
+        ),
+        // A `match` capture rebinds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    match price:\n        case [discount]:\n            pass\n    return discount(price)\n",
+            vec![],
+        ),
+        // A nested class body binds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    class Box:\n        discount = len\n        value = discount(price)\n\n    return Box.value\n",
+            vec![],
+        ),
+        // A walrus in a lambda default rebinds the name in the caller's scope.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    probe = lambda value=(discount := len): value\n    return discount(price)\n",
+            vec![],
+        ),
+        // A lambda parameter inside a lambda default shadows the import there.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    return (lambda value=(lambda discount: discount(price))(len): value)()\n",
+            vec![],
+        ),
+        // A walrus in a nested def's parameter annotation rebinds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def apply(value: (discount := len)):\n        return value\n\n    return discount(price)\n",
+            vec![],
+        ),
+        // A type alias's type parameter shadows the import in its value.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    type Rate[discount] = discount(price)\n    return Rate\n",
+            vec![],
+        ),
+        // A parameter of the caller has the same name.
+        (
+            "def checkout(price, discount=None):\n    from wscore.core import discount\n    return discount(price)\n",
+            vec![],
+        ),
+        // The nested function's parameter shadows the import where it calls.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def apply(value, discount):\n        return discount(value)\n\n    return apply(price, len)\n",
+            vec![],
+        ),
+        // A lambda parameter shadows the import where it calls.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    return (lambda discount: discount(price))(len)\n",
+            vec![],
+        ),
+        // A comprehension target shadows the import where it calls.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    return [discount(price) for discount in (len,)][0]\n",
+            vec![],
+        ),
+        // A nested function rebinds the name through `nonlocal`.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def swap():\n        nonlocal discount\n        discount = len\n\n    swap()\n    return discount(price)\n",
+            vec![],
+        ),
+        // A `global` declaration makes the import bind the module's name.
+        (
+            "def checkout(price):\n    global discount\n    from wscore.core import discount\n    return discount(price)\n",
+            vec![],
+        ),
+        // The import sits only in a nested function; the caller's own call
+        // reads the module's binding.
+        (
+            "def checkout(price):\n    def load():\n        from wscore.core import discount\n        return discount\n\n    return discount(price)\n",
+            vec![],
+        ),
+        // The owner is imported but never called.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    return price\n",
+            vec![],
+        ),
+        // The call is in a parameter default, which runs at module scope.
+        (
+            "def checkout(price, rate=discount(1)):\n    from wscore.core import discount\n    return price\n",
+            vec![],
+        ),
+        // A method is not a cross-module entry.
+        (
+            "class Checkout:\n    def checkout(self, price):\n        from wscore.core import discount\n        return discount(price)\n",
+            vec![],
+        ),
+    ];
+    for (wrapper, extra) in cases {
+        let mut sources = vec![("app/app.py", wrapper)];
+        sources.extend(extra);
+        let finding = finding_with(&sources, CHECKOUT_TEST_PY)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "wrapper must make no edge:\n{wrapper}\n{finding:?}"
+        );
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("cross_module_caller_call")),
+            "{wrapper}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn own_scope_import_callees_record_only_exact_called_imports() -> Result<(), String> {
+    let source = "def run(value):\n    from pkg.core import alpha, beta as b, gamma\n    from pkg.other import delta\n    delta = 1\n    return alpha(value) + b(value) + gamma\n";
+    let owners = extract_owners(Path::new("app/run.py"), source);
+    let run = owners
+        .iter()
+        .find(|owner| owner.name == "run")
+        .ok_or("fixture must parse run")?;
+    let recorded: Vec<(&str, &str, &str)> = run
+        .local_import_callees
+        .iter()
+        .map(|import| {
+            (
+                import.alias.as_str(),
+                import.imported.as_str(),
+                import.source_module.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![("alpha", "alpha", "pkg.core"), ("b", "beta", "pkg.core")]
+    );
     Ok(())
 }

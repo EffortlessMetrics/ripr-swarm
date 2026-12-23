@@ -643,7 +643,7 @@ pub(super) fn changed_boundary<'a>(
     (text, selected.opening_column)
 }
 
-#[cfg(test)]
+/// The text of [`changed_boundary`] alone, for readers that need no column.
 pub(crate) fn typescript_changed_boundary_text<'a>(
     file: &Path,
     family: &ProbeFamily,
