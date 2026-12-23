@@ -1312,7 +1312,7 @@ fn raised_text_class(
 /// A `pytest.raises` test whose `with` body is `call`, then `check`.
 fn raises_test(call: &str, check: &str) -> String {
     format!(
-        "def test_f():\n    with pytest.raises((ValueError, KeyError)) as e:\n        {call}\n    {check}\n"
+        "def test_f():\n    with pytest.raises((ValueError, KeyError)) as err:\n        {call}\n    {check}\n"
     )
 }
 
@@ -1323,7 +1323,7 @@ fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
     let sibling = |raised: &str| {
         format!("    if x > 5:\n        {raised}\n    return x\n\n\ndef g(x):\n    return x\n")
     };
-    let pair = "assert str(e.value) in (\"old\", \"big\")";
+    let pair = "assert str(err.value) in (\"old\", \"big\")";
     let kept = [
         ("alone", alone.to_string(), raises_test("f(-1)", pair)),
         (
@@ -1349,12 +1349,12 @@ fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
         (
             "one member",
             sibling("raise ValueError(\"big\")"),
-            raises_test("f(-1)", "assert str(e.value) in (\"old\",)"),
+            raises_test("f(-1)", "assert str(err.value) in (\"old\",)"),
         ),
         (
             "one member, any call",
             alone.to_string(),
-            raises_test("f(g(-1))", "assert str(e.value) in (\"old\",)"),
+            raises_test("f(g(-1))", "assert str(err.value) in (\"old\",)"),
         ),
     ];
     for (label, rest, tests) in &kept {
@@ -1364,7 +1364,7 @@ fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
             "{label}"
         );
     }
-    let unittest = "class T(unittest.TestCase):\n    def test_f(self):\n        with self.assertRaises(ValueError) as e:\n            f(9)\n        self.assertIn(str(e.exception), (\"old\", \"big\"))\n";
+    let unittest = "class T(unittest.TestCase):\n    def test_f(self):\n        with self.assertRaises(ValueError) as err:\n            f(9)\n        self.assertIn(str(err.exception), (\"old\", \"big\"))\n";
     let parametrized = format!(
         "@pytest.mark.parametrize(\"x\", [7, 9])\n{}",
         raises_test("f(x)", pair).replace("test_f()", "test_f(x)")
@@ -1380,7 +1380,7 @@ fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
         (
             "same text, one member",
             sibling("raise ValueError(\"old\")"),
-            raises_test("f(9)", "assert str(e.value) in (\"old\",)"),
+            raises_test("f(9)", "assert str(err.value) in (\"old\",)"),
         ),
         (
             "another raise, unittest",
@@ -1391,7 +1391,7 @@ fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
         (
             "another class",
             sibling("raise KeyError(\"big\")"),
-            raises_test("f(9)", "assert str(e.value) in (\"old\", \"'big'\")"),
+            raises_test("f(9)", "assert str(err.value) in (\"old\", \"'big'\")"),
         ),
         (
             "computed text",
@@ -1428,18 +1428,18 @@ fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
             alone.to_string(),
             format!(
                 "def str(v):\n    return \"old\"\n\n\n{}",
-                raises_test("f(-1)", "assert str(e.value) in (\"old\",)")
+                raises_test("f(-1)", "assert str(err.value) in (\"old\",)")
             ),
         ),
         (
             "own class",
             format!("{alone}\n\nclass ValueError(Exception):\n    pass\n"),
-            raises_test("f(-1)", "assert str(e.value) in (\"old\",)"),
+            raises_test("f(-1)", "assert str(err.value) in (\"old\",)"),
         ),
         (
             "other object's assertIn",
             alone.to_string(),
-            raises_test("f(-1)", "shop.assertIn(str(e.value), (\"old\",))"),
+            raises_test("f(-1)", "shop.assertIn(str(err.value), (\"old\",))"),
         ),
         (
             "test-side raise",
@@ -1452,7 +1452,7 @@ fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
         (
             "both messages",
             alone.to_string(),
-            raises_test("f(-1)", "assert str(e.value) in (\"old\", \"new\")"),
+            raises_test("f(-1)", "assert str(err.value) in (\"old\", \"new\")"),
         ),
     ];
     for (label, rest, tests) in &refused {
@@ -1476,7 +1476,7 @@ fn a_key_error_membership_reads_only_a_plain_repr() -> Result<(), String> {
     ] {
         let tests = raises_test(
             "f(-1)",
-            &format!("assert str(e.value) in (\"'old'\", \"{member}\")"),
+            &format!("assert str(err.value) in (\"'old'\", \"{member}\")"),
         );
         assert_eq!(
             raised_text_class("KeyError", new, rest, &tests)?,

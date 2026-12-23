@@ -282,14 +282,10 @@ fn single_raise_message_reads_only_one_literal_argument() {
 #[test]
 fn changed_message_reads_raise_from_none_when_unchanged() {
     let source = "def load(fp):\n    raise TypeError(\"placeholder\") from None\n";
-    let owners = extract_owners(Path::new("subject.py"), source);
-    let owner = owners
-        .iter()
-        .find(|owner| owner.name == "load")
-        .unwrap_or_else(|| panic!("expected load owner in {owners:?}"));
+    let owner = owner_from(source);
     let old = "    raise TypeError(\"old\") from None";
     let new = "    raise TypeError(\"new\") from None";
-    let change = changed_message(new, old, owner, Some(source), 2);
+    let change = changed_message(new, old, &owner, Some(source), 2);
     assert_eq!(
         change,
         Some((
