@@ -30,7 +30,7 @@ pub(super) struct SourceText<'a> {
 /// The spellings that reach `unittest.mock.ANY` in one test file: bare names
 /// bound by `from unittest.mock import ANY [as X]`, and receivers bound to
 /// the mock module itself (`mock`, `unittest.mock`, an import alias). It also
-/// names hand-written matcher classes proven permissive in the same file and
+/// names hand-written matcher classes shown permissive in the same file and
 /// module names bound to an instance of one (#17967).
 #[derive(Default)]
 pub(super) struct WildcardBindings {

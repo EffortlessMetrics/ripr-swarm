@@ -12,7 +12,7 @@ Spec: RIPR-SPEC-0238
 
 ## Then
 
-The finding is `weakly_exposed`: a proven permissive hand-written matcher pins no value, so the equality is a weak relational check (rule 1, #17967).
+The finding is `weakly_exposed`: a shown permissive hand-written matcher pins no value, so the equality is a weak relational check (rule 1, #17967).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
@@ -23,4 +23,4 @@ probe:src_lib.py:python_preview:b54b5c85 -> weakly_exposed
 
 ## Must Not
 
-Grade an equality against a proven permissive matcher object as an exact value and credit the change as `exposed`.
+Grade an equality against a shown permissive matcher object as an exact value and credit the change as `exposed`.

@@ -4,7 +4,7 @@
 //! pins no value. The reading follows the binding, not the spelling: a name
 //! `ANY` can be an enum member or a project constant, and those pin a value.
 //! A hand-written matcher class defined in the same file whose `__eq__` is
-//! proven permissive (it returns `True`, or only an `isinstance` check on the
+//! shown permissive (it returns `True`, or only an `isinstance` check on the
 //! compared value) pins no exact value either, for the same reason.
 
 use super::super::expr_full_name;
@@ -37,7 +37,7 @@ pub(super) fn could_be_wildcard_only(expr: &Expr) -> bool {
 }
 
 /// Whether `expr` is `unittest.mock.ANY` under this file's bindings, a
-/// proven permissive matcher instance under this file's bindings, or a
+/// shown permissive matcher instance under this file's bindings, or a
 /// non-empty list, tuple or dict display whose every element or value is.
 /// Such a side fixes a shape and dict keys but no value. A display that mixes
 /// `ANY` with pinned values keeps the exact reading.
@@ -127,7 +127,7 @@ fn has_permissive_eq(body: &[Stmt]) -> bool {
 /// second binding, a parameter of that name, an assignment to an `ANY`
 /// attribute) yields no binding, which keeps the exact reading.
 ///
-/// It also names module-level classes whose `__eq__` is proven permissive
+/// It also names module-level classes whose `__eq__` is shown permissive
 /// (see [`has_permissive_eq`]) and module names bound once to an instance of
 /// one. An imported, nested, rebound or value-comparing matcher class, and a
 /// matcher name that any nested scope may rebind, yield no binding.
