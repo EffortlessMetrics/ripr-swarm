@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Python: an edit that drops a forwarded parameter (or replaces it with `None` when the default is `None`) no longer reads `exposed` when no related test passes that parameter; it no longer reads `exposed` from a strong related test that never binds the parameter, and the finding names the parameter to pass. This covers a one-line call edit in a free function; methods, multi-line calls and other edits keep their ordinary reading, and an earlier, more specific rule can still decide the class (#17976).

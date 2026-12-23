@@ -237,7 +237,7 @@ pub(super) fn test_module_constant(test: &PythonTest, name: &str) -> Option<Stri
 }
 
 /// Whether the parsed test body binds `name` nowhere, in any scope.
-fn body_never_binds(test: &PythonTest, name: &str) -> bool {
+pub(super) fn body_never_binds(test: &PythonTest, name: &str) -> bool {
     let Ok(module) = parse_module_result(&test.file, &test.body_text) else {
         return false;
     };

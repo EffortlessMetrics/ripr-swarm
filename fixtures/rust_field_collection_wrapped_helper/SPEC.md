@@ -18,7 +18,11 @@ read (#19582), including a wrapped helper read bound to a local first
 side is a `.len()` read and the expected side reaches the same helper inside a
 block, `if` or `match` (#19093). A later assertion in the same test
 (`assert!(!c.items.is_empty())`, `assert!(true)`) does not lift either
-refusal (#19658).
+refusal (#19658), and neither does moving the wrapped comparison into a
+same-file test helper the test calls with its receiver
+(`check_formatted_against_helper(&c)`, #19658), or passing the helper
+result into such a helper as its expected argument
+(`check_formatted_against(&c, &make_bag(20).items)`, #20007).
 
 ## Then
 

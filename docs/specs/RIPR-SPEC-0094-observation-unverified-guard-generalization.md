@@ -735,7 +735,14 @@ expression matches any test input with the same digits. Such a token
 confirms observation only in an assertion that calls the owner, as
 `tax(subtotal)` does for `fn tax(subtotal: i64)`. In
 `assert_eq!(subtotal(3, 100), 300)` the words `subtotal` and `100` are
-coincidence for a changed `subtotal * 8 / 100` in `tax`. Field names,
+coincidence for a changed `subtotal * 8 / 100` in `tax`. A float literal
+is one value: a digit run of the changed expression found inside a float
+literal of the assertion (`100` in `100.25`) confirms only when that literal
+equals, by value, a number the changed or removed expression spells
+(`100.5`, `100.5f64`, `100.50`, `"100.5ms"`; `105.0` for a changed
+`105 as f64`; the widened value for a changed `100.1f32 as f64`). So `100.0`
+changed to `100.5` is not confirmed by a pin of `100.25` (#20083). A
+spelling with no readable value is matched as text. Field names,
 called functions, methods and constants in the changed expression confirm
 as before. The constructed field's own name confirms even when it is also a
 parameter (`storage` in the shorthand `HirLet { storage }`), and an
@@ -862,6 +869,8 @@ caller-walk tests in `classifier/evidence.rs` (including the six-hop bound),
 `return_path_gate_reads_the_tail_past_a_comment`, the
 `owner_name_collision_helper_keeps_credit` control,
 `numeric_literal_token_confirms_only_in_an_assertion_calling_the_owner`,
+`a_pin_that_shares_only_a_digit_run_with_a_float_literal_is_not_exposed` with
+its controls and the `rust_float_pin_digit_run_not_credited` fixture,
 `self_computed_expected_value_is_weak_and_unconfirmed`, the
 `owner_parameter_token_coincidence`, `self_computed_expected_value` and
 `self_computed_expected_helper` fixtures registered in the honesty corpus, and the

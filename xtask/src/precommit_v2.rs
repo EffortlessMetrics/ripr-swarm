@@ -479,6 +479,15 @@ fn run_composition_in(
             )?;
         }
     }
+    if !ci_policy && plan_lints_rust_only_ripr(&report.impact_plan) {
+        run_clippy(
+            &root,
+            &mut report,
+            status,
+            rust_only_ripr_lib_clippy_args(&root),
+            &[],
+        )?;
+    }
 
     if let Some(error) = deferred_instrument {
         report.status = PrecommitFailureKind::Infrastructure.status().to_string();
@@ -527,6 +536,13 @@ fn fail_with_diagnostic_report(
                 .skipped
                 .push(format!("Clippy for {package} was not run"));
         }
+    }
+    // #19956: the Rust-only ripr library Clippy runs last, so any earlier
+    // failure, including a default-feature Clippy failure, leaves it unrun.
+    if plan_lints_rust_only_ripr(&report.impact_plan) && !is_rust_only_ripr_clippy(&command) {
+        report
+            .skipped
+            .push(RUST_ONLY_RIPR_CLIPPY_SKIPPED.to_string());
     }
     record_failure(report, &command, &detail);
     if let Some(entry) = report.commands.last_mut() {
@@ -1318,6 +1334,47 @@ pub(crate) fn package_clippy_args(root: &Path, package: &str) -> Vec<String> {
         "-p".to_string(),
         package.to_string(),
         "--all-targets".to_string(),
+        "--".to_string(),
+        "-D".to_string(),
+        "warnings".to_string(),
+    ]
+}
+
+/// The merge queue's test shard lints the Rust-only build of the `ripr`
+/// library (`--no-default-features --features lang-rust`, #14263), where
+/// preview-only items warn as dead code. The default-feature `--all-targets`
+/// pass above cannot see that, so a plan that lints `ripr` runs it too
+/// (#19956).
+pub(crate) fn plan_lints_rust_only_ripr(plan: &ImpactPlan) -> bool {
+    plan.workspace_clippy
+        || plan
+            .impacted_packages
+            .iter()
+            .any(|package| package == "ripr")
+}
+
+/// Skipped-row text when an earlier failure stopped the run before the
+/// Rust-only ripr library Clippy.
+const RUST_ONLY_RIPR_CLIPPY_SKIPPED: &str =
+    "Rust-only ripr library Clippy (--no-default-features --features lang-rust) was not run";
+
+fn is_rust_only_ripr_clippy(command: &str) -> bool {
+    command.contains("clippy") && command.contains("--no-default-features")
+}
+
+/// The queue shard's exact Rust-only library Clippy command.
+pub(crate) fn rust_only_ripr_lib_clippy_args(root: &Path) -> Vec<String> {
+    vec![
+        "clippy".to_string(),
+        "--manifest-path".to_string(),
+        root.join("Cargo.toml").display().to_string(),
+        "-p".to_string(),
+        "ripr".to_string(),
+        "--lib".to_string(),
+        "--locked".to_string(),
+        "--no-default-features".to_string(),
+        "--features".to_string(),
+        "lang-rust".to_string(),
         "--".to_string(),
         "-D".to_string(),
         "warnings".to_string(),
@@ -2588,6 +2645,132 @@ mod tests {
             require(
                 disclosed == (expected == CoverageEnumeration::SkipUnaffectedChangeSet),
                 format!("{changed}: wrong skipped-enumeration disclosure: {report}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// #19956: a plan that lints `ripr` also runs the queue shard's Rust-only
+    /// library Clippy; a plan that does not lint `ripr` does not pay for it.
+    #[test]
+    fn composition_lints_the_rust_only_ripr_library_only_when_ripr_is_linted() -> Result<(), String>
+    {
+        for (changed, expect_rust_only) in [
+            ("crates/ripr/src/lib.rs", true),
+            ("crates/a/src/lib.rs", false),
+            // A workspace-wide control file widens to workspace Clippy.
+            ("clippy.toml", true),
+        ] {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/a\", \"crates/ripr\"]\nresolver = \"2\"\n",
+            )?;
+            for name in ["a", "ripr"] {
+                fixture.write(
+                    &format!("crates/{name}/Cargo.toml"),
+                    &format!(
+                        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                    ),
+                )?;
+                fixture.write(&format!("crates/{name}/src/lib.rs"), "pub fn f() {}\n")?;
+            }
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write(changed, "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let rust_only = rust_only_ripr_lib_clippy_args(&root);
+            let mut clippy_calls = Vec::new();
+            run_composition_in(root, false, &mut |_, _| Ok(()), &mut |program, args| {
+                if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                    clippy_calls.push(args.to_vec());
+                    // Stand in for Clippy without compiling the fixture.
+                    return run_status("git", &["--version".to_string()]);
+                }
+                run_status(program, args)
+            })?;
+            require(
+                clippy_calls.contains(&rust_only) == expect_rust_only,
+                format!("{changed}: Clippy calls {clippy_calls:?}"),
+            )?;
+            require(
+                !clippy_calls.is_empty(),
+                format!("{changed}: the default package Clippy did not run"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// #19956: when an earlier Clippy fails, the report discloses that the
+    /// Rust-only ripr library Clippy did not run; when that step itself
+    /// fails, it is not listed as skipped; ci-policy never runs it.
+    #[test]
+    fn rust_only_ripr_clippy_is_disclosed_when_unrun_and_never_runs_in_ci_policy()
+    -> Result<(), String> {
+        // (ci_policy, fail the default Clippy, fail the Rust-only Clippy,
+        //  expect a Rust-only call, expect the skipped row)
+        for (ci_policy, fail_default, fail_rust_only, expect_call, expect_skipped) in [
+            (false, true, false, false, true),
+            (false, false, true, true, false),
+            (true, false, false, false, false),
+        ] {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/ripr\"]\nresolver = \"2\"\n",
+            )?;
+            fixture.write(
+                "crates/ripr/Cargo.toml",
+                "[package]\nname = \"ripr\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f() {}\n")?;
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let rust_only = rust_only_ripr_lib_clippy_args(&root);
+            let mut clippy_calls = Vec::new();
+            let result = run_composition_in(
+                root.clone(),
+                ci_policy,
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                        clippy_calls.push(args.to_vec());
+                        let is_rust_only = args == rust_only.as_slice();
+                        if (is_rust_only && fail_rust_only) || (!is_rust_only && fail_default) {
+                            return run_status("git", &["no-such-subcommand".to_string()]);
+                        }
+                        // Stand in for Clippy without compiling the fixture.
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            );
+            let case = format!(
+                "ci_policy={ci_policy} fail_default={fail_default} fail_rust_only={fail_rust_only}"
+            );
+            require(
+                result.is_err() == (fail_default || fail_rust_only),
+                format!("{case}: result {result:?}"),
+            )?;
+            require(
+                clippy_calls.contains(&rust_only) == expect_call,
+                format!("{case}: Clippy calls {clippy_calls:?}"),
+            )?;
+            if ci_policy {
+                // ci-policy writes no local report on success.
+                require(
+                    clippy_calls.is_empty(),
+                    format!("{case}: ci-policy ran Clippy {clippy_calls:?}"),
+                )?;
+                continue;
+            }
+            let report = fs::read_to_string(root.join(REPORT_JSON))
+                .map_err(|error| format!("{case}: read report: {error}"))?;
+            require(
+                report.contains(RUST_ONLY_RIPR_CLIPPY_SKIPPED) == expect_skipped,
+                format!("{case}: report {report}"),
             )?;
         }
         Ok(())
