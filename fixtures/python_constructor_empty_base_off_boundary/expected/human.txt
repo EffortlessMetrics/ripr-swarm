@@ -1,0 +1,60 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_constructor_empty_base_off_boundary/input
+config: <cwd>/fixtures/python_constructor_empty_base_off_boundary/input/ripr.toml
+
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it
+  File: src/config.py:8
+  Language: python
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:python:src/config.py:Config.__init__:predicate_boundary:predicate:self.retries<=0
+  Changed behavior: if self.retries <= 0:
+  Missing check: A strong Python oracle reaches `__init__`, but static evidence does not place a
+    related test input at the changed predicate boundary `self.retries == 0`. No strong related test
+    call places self.retries equal to 0; observed self.retries values: -1, 2
+  Related test (1 of 2 matched rows): tests/test_config.py:6 test_negative
+  Suggested test file: tests/test_config.py
+  Suggested test: test_kept
+  Test node: tests/test_config.py::test_kept
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_empty_base_off_boundary/input && python -m pytest tests/test_config.py::test_kept) (high)
+  Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `self.retries == 0`
+  Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
+    - reach yes: 2 related Python test(s) found for owner `__init__`
+    - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
+    - 10 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_constructor_empty_base_off_boundary/input --diff <cwd>/fixtures/python_constructor_empty_base_off_boundary/diff.patch --mode fast probe:src_config.py:python_preview:b80471fc
+  ripr context --root <cwd>/fixtures/python_constructor_empty_base_off_boundary/input --diff <cwd>/fixtures/python_constructor_empty_base_off_boundary/diff.patch --mode fast --at probe:src_config.py:python_preview:b80471fc
+  no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
+
+More:
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

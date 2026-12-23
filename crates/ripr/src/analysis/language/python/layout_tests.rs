@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Project-relative module names (`related_tests::apply_project_module_names`),
 //! established end to end through `analyze_diff`: a module of a nested Python
 //! project is imported by its project-relative name (`from core import limit`
@@ -319,7 +320,7 @@ fn a_package_reexport_beside_a_same_named_module_claims_no_bare_name() -> Result
 
 /// Repo-scan counterpart: the class `build_repo_evidence` (the production
 /// path of repository scans) gives line 2 of `owner_file` (#13737).
-fn repo_scan_class(
+pub(super) fn repo_scan_class(
     label: &str,
     files: &[(&str, &str)],
     owner_file: &str,

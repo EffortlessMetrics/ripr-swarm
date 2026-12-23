@@ -715,11 +715,7 @@ pub(super) fn admit_dependents(
     // with no readable literal: a composed withheld binary's macros reach
     // the composing crate (#10191).
     let mut composition = ComposedTargets::default();
-    for file in &admitted {
-        if let Some(bytes) = read_source(root, file)? {
-            composition.note(file, &bytes);
-        }
-    }
+    composition.note_all(root, &admitted)?;
     let drop_ins = crate::analysis::facts::drop_in::DropInManifests::new(root);
     let members = crate::analysis::facts::member_crates::MemberCrates::new(root);
     // A package nested under a changed one relates like the owner's own, so
@@ -768,16 +764,17 @@ pub(super) fn admit_dependents(
             consumed.record(file, bytes.as_deref());
             // No content to index: the full selection skips it too.
             if let Some(bytes) = bytes {
-                composition.note(file, &bytes);
                 batch_bytes = batch_bytes.saturating_add(bytes.len());
                 loaded.push((file, bytes));
             }
         }
-        let scanned: Vec<Result<Option<(FileTokens, bool)>, String>> = loaded
+        type Scanned = (Option<ComposedReading>, Option<(FileTokens, bool)>);
+        let scanned: Vec<Result<Scanned, String>> = loaded
             .par_iter()
             .map(|(file, bytes)| {
                 cancellation::with_optional_token(token.as_ref(), || {
                     cancellation::checkpoint()?;
+                    let composed = ComposedTargets::read(file, bytes);
                     let harness_target = test_harnesses
                         .iter()
                         .any(|registration| registration.target == **file);
@@ -785,20 +782,23 @@ pub(super) fn admit_dependents(
                     // The routing probe parses the file, so it runs here on
                     // the worker beside the token scan, not on the serial
                     // fold below.
-                    Ok((!admit).then(|| {
+                    let withheld = (!admit).then(|| {
                         (
                             FileTokens::scan(bytes),
                             crate::analysis::workspace::withheld_source_disables_crate_root_routing(
                                 file, bytes,
                             ),
                         )
-                    }))
+                    });
+                    Ok((composed, withheld))
                 })
             })
             .collect();
         for ((file, bytes), scan) in loaded.iter().zip(scanned) {
             cancellation::checkpoint()?;
-            match scan? {
+            let (composed, scan) = scan?;
+            composition.absorb(composed);
+            match scan {
                 None => {
                     if !query.implemented_traits.is_empty() {
                         query.note_trait_receivers(&String::from_utf8_lossy(bytes));
@@ -1573,17 +1573,29 @@ struct ComposedTargets {
     literal_modules: BTreeSet<PathBuf>,
 }
 
+/// What one file adds to [`ComposedTargets`]. It is a function of the file's
+/// path and bytes alone, so the files of a batch are read on the rayon
+/// workers (the `#[path]` targets come from a parse) and absorbed afterwards;
+/// both sets are unions, so the order of absorption cannot matter (#19570).
+#[derive(Default)]
+struct ComposedReading {
+    binary_names: Vec<String>,
+    literal_modules: Vec<PathBuf>,
+}
+
 impl ComposedTargets {
-    fn note(&mut self, file: &Path, bytes: &[u8]) {
+    fn read(file: &Path, bytes: &[u8]) -> Option<ComposedReading> {
         if !crate::analysis::workspace::composes_modules(bytes) {
-            return;
+            return None;
         }
+        let mut reading = ComposedReading::default();
         let text = String::from_utf8_lossy(bytes);
         if text.contains("path")
             && let Some(directory) = file.strip_prefix(".").unwrap_or(file).parent()
             && let Some(targets) = crate::analysis::syntax::module_path_targets(&text)
         {
-            self.literal_modules
+            reading
+                .literal_modules
                 .extend(targets.into_iter().filter_map(|target| {
                     let crate::analysis::facts::ModulePathTarget::Literal(literal) = target else {
                         return None;
@@ -1599,13 +1611,56 @@ impl ComposedTargets {
         for literal in text.split('"') {
             if let Some(name) = literal.strip_suffix(".rs") {
                 let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-                self.binary_names.insert(format!("{base}.rs"));
+                reading.binary_names.push(format!("{base}.rs"));
                 spelled = true;
             }
         }
         if !spelled {
-            self.binary_names.insert("*".to_string());
+            reading.binary_names.push("*".to_string());
         }
+        Some(reading)
+    }
+
+    fn absorb(&mut self, reading: Option<ComposedReading>) {
+        if let Some(reading) = reading {
+            self.binary_names.extend(reading.binary_names);
+            self.literal_modules.extend(reading.literal_modules);
+        }
+    }
+
+    fn note(&mut self, file: &Path, bytes: &[u8]) {
+        self.absorb(Self::read(file, bytes));
+    }
+
+    /// [`Self::note`] for every readable file of `files`, in batches bounded
+    /// like the admission batches: the reads stay on this thread, in order
+    /// (they go through the per-thread committed-source overlay), and each
+    /// batch's readings run on the rayon workers.
+    fn note_all(&mut self, root: &Path, files: &[PathBuf]) -> Result<(), String> {
+        let mut next = 0;
+        while next < files.len() {
+            let mut loaded = Vec::with_capacity(ADMISSION_BATCH_FILES);
+            let mut batch_bytes = 0usize;
+            while next < files.len()
+                && loaded.len() < ADMISSION_BATCH_FILES
+                && batch_bytes < ADMISSION_BATCH_BYTES
+            {
+                let file = &files[next];
+                next += 1;
+                if let Some(bytes) = read_source(root, file)? {
+                    batch_bytes = batch_bytes.saturating_add(bytes.len());
+                    loaded.push((file, bytes));
+                }
+            }
+            let readings: Vec<Option<ComposedReading>> = loaded
+                .par_iter()
+                .map(|(file, bytes)| Self::read(file, bytes))
+                .collect();
+            for reading in readings {
+                self.absorb(reading);
+            }
+        }
+        Ok(())
     }
 }
 
