@@ -19,15 +19,18 @@
 //! or another area uses is listed in `policy/lib-test-area-shared.txt` and
 //! stays ungated. This check refuses a wrong gate, a gate on a file that is
 //! not such a test module (it would drop production code from a partial
-//! build), and a stale shared entry. A missing gate is only a note: the file
-//! still compiles in every partial build, so concurrent PRs that add test
-//! files are not refused.
+//! build), a stale shared entry, and a file that names a gated test module
+//! some partial build leaves out while it keeps the file (#20172). Any other
+//! missing gate is only a note: the file still compiles in every partial
+//! build, so concurrent PRs that add test files are not refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, Edition, SourceFile};
+
+use super::lib_test_area_uses::{file_uses, gated_uses};
 
 const SOURCE_ROOT: &str = "crates/ripr/src/";
 const SHARED_PATH: &str = "policy/lib-test-area-shared.txt";
@@ -71,7 +74,7 @@ fn is_plain_test_cfg(attr: &ast::Attr) -> bool {
     text == "#[cfg(test)]"
 }
 
-fn path_attribute(module: &ast::Module) -> Option<String> {
+pub(super) fn path_attribute(module: &ast::Module) -> Option<String> {
     module.attrs().find_map(|attr| {
         let text = attr.syntax().text().to_string();
         let compact = text
@@ -83,7 +86,7 @@ fn path_attribute(module: &ast::Module) -> Option<String> {
     })
 }
 
-fn normalize(path: &str) -> String {
+pub(super) fn normalize(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -101,17 +104,7 @@ fn normalize(path: &str) -> String {
 /// that `relative` declares outside any inline module. Each declaration
 /// yields its `#[path]` target or both default spellings; the caller keeps
 /// the ones that exist.
-pub(crate) fn declared_test_module_files(
-    relative: &str,
-    source: &str,
-) -> Result<Vec<Vec<String>>, String> {
-    let parse = SourceFile::parse(source, Edition::CURRENT);
-    if !parse.errors().is_empty() {
-        return Err(format!(
-            "does not parse ({} syntax error(s)); the lib-test area check cannot read its modules",
-            parse.errors().len()
-        ));
-    }
+pub(crate) fn declared_test_module_files(relative: &str, file: &SourceFile) -> Vec<Vec<String>> {
     let directory = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
     let file_name = relative.rsplit('/').next().unwrap_or(relative);
     let owns_directory = matches!(file_name, "mod.rs" | "lib.rs" | "main.rs");
@@ -128,12 +121,7 @@ pub(crate) fn declared_test_module_files(
         }
     };
     let mut declared = Vec::new();
-    for module in parse
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::Module::cast)
-    {
+    for module in file.syntax().descendants().filter_map(ast::Module::cast) {
         if module.item_list().is_some() || !module.attrs().any(|attr| is_plain_test_cfg(&attr)) {
             continue;
         }
@@ -159,7 +147,18 @@ pub(crate) fn declared_test_module_files(
             ]);
         }
     }
-    Ok(declared)
+    declared
+}
+
+fn parse(source: &str) -> Result<SourceFile, String> {
+    let parse = SourceFile::parse(source, Edition::CURRENT);
+    if !parse.errors().is_empty() {
+        return Err(format!(
+            "does not parse ({} syntax error(s)); the lib-test area check cannot read its modules",
+            parse.errors().len()
+        ));
+    }
+    Ok(parse.tree())
 }
 
 /// Violations and advisory notes for `sources` (path below `src` to text)
@@ -178,10 +177,12 @@ pub(crate) fn area_findings(
     let mut violations = Vec::new();
     let mut notes = Vec::new();
     let mut targets = BTreeSet::new();
+    let mut uses = BTreeMap::new();
     for (relative, text) in sources {
-        match declared_test_module_files(relative, text) {
-            Ok(declared) => {
-                for candidates in declared {
+        match parse(text) {
+            Ok(file) => {
+                uses.insert(relative.clone(), file_uses(relative, &file));
+                for candidates in declared_test_module_files(relative, &file) {
                     if let Some(found) = candidates.into_iter().find(|c| sources.contains_key(c)) {
                         targets.insert(found);
                     }
@@ -224,6 +225,23 @@ pub(crate) fn area_findings(
             )),
             (false, _, None) => {}
         }
+    }
+    for used in gated_uses(sources, &uses) {
+        let area = &used.target_area;
+        let user = &used.user;
+        let repair = if targets.contains(user) && !shared.contains(user) && area_for(user) == *area
+        {
+            format!("add `{}` as its first line", gate_line(area))
+        } else {
+            format!(
+                "remove the gate line of {SOURCE_ROOT}{0} and list {0} in {SHARED_PATH}, or stop using it there",
+                used.target
+            )
+        };
+        violations.push(format!(
+            "{SOURCE_ROOT}{user} uses {SOURCE_ROOT}{}, which a partial build without the `{area}` tests leaves out\n  reason: #17707, #20172: {repair}; otherwise `RIPR_LIB_TEST_AREAS` builds do not compile",
+            used.target
+        ));
     }
     for entry in shared {
         if !targets.contains(entry) {
