@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::super::super::rust_index::{
     FileFacts, FunctionFact, ProbeShapeFact, ProbeShapeKind, RustIndex,
 };

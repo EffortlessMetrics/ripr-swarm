@@ -151,6 +151,67 @@ fn assert_unknown(found: &OwnerFinding, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// #19250: the spread copies a supplied value before the owner reads it.
+/// The old and new fallbacks both remain unobserved on this input.
+fn copied_option(label: &str, body: &str) -> Result<OwnerFinding, String> {
+    let owner = "export function limit(options: { max?: number | string | boolean | null }) {\n  return options.max ?? 20;\n}\n";
+    let test = format!(
+        "import {{ expect, it }} from 'vitest';\nimport {{ limit }} from '../src/lib';\nit('copy', () => {{ {body} }});\n"
+    );
+    owner_finding(
+        label,
+        &[
+            ("src/lib.ts", owner),
+            ("tests/lib.test.ts", &test),
+            ("package.json", r#"{"devDependencies":{"vitest":"4.1.11"}}"#),
+        ],
+        "src/lib.ts",
+        (2, "  return options.max ?? 10;"),
+        "limit",
+    )
+}
+
+#[test]
+fn a_copied_literal_property_skips_the_changed_fallback() -> Result<(), String> {
+    for value in ["3", "0", "false", "''"] {
+        let body =
+            format!("const opts = {{ max: {value} }}; expect(limit({{ ...opts }})).toBe({value});");
+        let found = copied_option("copied-literal", &body)?;
+        assert_eq!(found.class, "infection_unknown", "{value}: {}", found.text);
+        let finding: Value =
+            serde_json::from_str(&found.text).map_err(|error| error.to_string())?;
+        assert_eq!(finding["related_tests"][0]["oracle_strength"], "strong");
+        assert_eq!(finding["ripr"]["infect"]["state"], "unknown");
+        assert_eq!(
+            finding["activation"]["missing_discriminators"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            finding["typescript_preview_card"]["repair_packet_ready"],
+            false
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fallback_reached_through_a_copy_keeps_its_witness() -> Result<(), String> {
+    for body in [
+        "const opts = {}; expect(limit({ ...opts })).toBe(10);",
+        "const opts = { max: null }; expect(limit({ ...opts })).toBe(10);",
+        "const opts = JSON.parse('{}'); expect(limit({ ...opts })).toBe(10);",
+        "const opts = { max: 3 }; expect(limit({ ...opts, max: null })).toBe(10);",
+        "const opts: { max?: number } = { max: 3 }; delete opts.max; expect(limit({ ...opts })).toBe(10);",
+        "const opts: { max?: number } = { max: 3 }; const other = opts; delete other.max; expect(limit({ ...opts })).toBe(10);",
+        "const opts = { get max() { return null; } }; expect(limit({ ...opts })).toBe(10);",
+        "const opts = { max: 3 }; expect(limit({ ...opts })).toBe(3); });\nit('omitted', () => { expect(limit({})).toBe(10);",
+    ] {
+        let found = copied_option("copied-enters", body)?;
+        assert_eq!(found.class, "exposed", "{body}: {}", found.text);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_standalone_literal_default_is_a_signature_edit() -> Result<(), String> {
     for (label, head, tail, import) in [
@@ -212,11 +273,40 @@ fn a_call_that_omits_the_changed_default_infects() -> Result<(), String> {
             found.text
         ));
     }
-    // Default application is infection evidence only: it grants no
-    // discrimination credit, so the class stays weakly exposed.
+    // #17065: literal evaluation shows `8` tracks `n = 3` vs `n = 4` here.
+    if found.class != "exposed" {
+        return Err(format!(
+            "omitting call with discriminating exact assertion must read exposed: {}",
+            found.text
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_same_result_default_change_stays_weakly_exposed() -> Result<(), String> {
+    let owner = "export function f(x: number, n: number = 4): number {\n  return x * n;\n}\n";
+    let old_line = "export function f(x: number, n: number = 3): number {";
+    let test = "import { expect, test } from 'vitest';\nimport { f } from '../src/lib';\ntest('case', () => {\n  expect(f(0)).toBe(0);\n});\n";
+    let found = owner_finding(
+        "same-value",
+        &[("src/lib.ts", owner), ("tests/lib.test.ts", test)],
+        "src/lib.ts",
+        (1, old_line),
+        "f",
+    )?;
+    if !found
+        .text
+        .contains("typescript_infection: yes (default_applied)")
+    {
+        return Err(format!(
+            "expected default_applied infection: {}",
+            found.text
+        ));
+    }
     if found.class != "weakly_exposed" {
         return Err(format!(
-            "omitting call must read weakly_exposed: {}",
+            "same evaluated result must not credit exposed: {}",
             found.text
         ));
     }
