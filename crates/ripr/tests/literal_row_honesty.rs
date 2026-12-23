@@ -469,6 +469,20 @@ fn residual_refusals() -> Vec<Case> {
         )
     };
     vec![
+        // #19988 row pins: a tuple whose owner element is folded, and a
+        // bound pin compared with the owner's own output, observe nothing.
+        case(
+            "row pin: tuple with a folded owner element",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, (0u32, 0u32)), (9, (0u32, 0u32))] {\n            assert_eq!((0u32, over(q) as u32 * 0), e);\n        }",
+        ),
+        case(
+            "row pin: let-bound pin against the owner's own output",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 10u32), (9, 9u32)] {\n            let a = over(q);\n            assert_eq!(a, over(e));\n        }",
+        ),
         // (b) folded oracles.
         folded(
             "b: qualified owner call",
@@ -801,6 +815,34 @@ fn residual_controls() -> Vec<Case> {
         )
     };
     vec![
+        control(
+            "row pin: let-bound owner call over rows",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, true), (9, false)] {\n            let a = over(q);\n            assert_eq!(a, e);\n        }",
+        ),
+        control(
+            "row pin: tuple row with owner call",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, (0u32, true)), (9, (0u32, false))] {\n            assert_eq!((0u32, over(q)), e);\n        }",
+        ),
+        control(
+            "row pin: tuple row with owner call on the right",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, (0u32, true)), (9, (0u32, false))] {\n            assert_eq!(e, (0u32, over(q)));\n        }",
+        ),
+        control(
+            "row pin: tuple pin against a literal tuple",
+            &OVER,
+            BOTH,
+            "",
+            "        assert_eq!((0u32, over(10)), (0u32, true));\n        assert_eq!((0u32, over(9)), (0u32, false));",
+        ),
         // #19988: the fn-pointer hand-off keeps credit when the wrapper may
         // not call the argument, or the argument is quiet.
         control(
@@ -1447,7 +1489,7 @@ fn controls() -> Vec<Case> {
         control(
             "owner re-imported by its own path in a nested for block",
             &OVER,
-            PREDICATE,
+            BOTH,
             "",
             "        for (q, e) in [(10, true), (9, false)] {\n            use super::over;\n            assert_eq!(over(q), e);\n        }",
         ),

@@ -594,6 +594,17 @@ wrong credits.
    one compared operand is a complete call of the owner's name with nothing
    chained after it, and the other operand does not mention the owner's
    name (`assert_eq!(f(4), f(2) + f(2))` compares the owner with itself).
+   Two row spellings read as that call (#19988): a name bound once by
+   `let a = owner(q);` inside a constant-row loop and compared with the
+   row's expected name (`assert_eq!(a, e)`), where the expected name's
+   constant column is read rather than treating its pattern binding as
+   opaque; and a tuple operand whose one element is that complete call
+   and whose every other element is a literal, compared with a tuple of
+   the same arity whose other elements are literals or with the row's
+   expected name (`assert_eq!((0u32, owner(q)), e)`), which pins that
+   element. A tuple whose owner element is folded or whose other
+   elements are not literals, and an expected name bound from
+   non-constant rows, keep the refusal.
    A function of the test's own file whose body names the owner, directly or
    through another such function, computes its value from the owner: an
    expected operand that calls it, or names a `let` or constant whose
