@@ -14,6 +14,13 @@
 //! Measured 2026-11-18 on Linux x86_64: 8 rows and 996 reads in 44 of 44
 //! one-worker runs; 1002 to 1011 reads in 50 four-worker runs.
 //!
+//! Measured 2026-12-20 on Linux x86_64, one worker: 1146 reads on main
+//! `88ed3090`, 1151 with the module-level shadow check (#14466). That check
+//! reads a related test's home file once per (file, owner) for the run, which
+//! is one read for each of this diff's five owners; before it kept a memo it
+//! read the file once per test and assertion (1304). The earlier ceiling of
+//! 1150 had four reads left, so it moves to 1320, about 15% over the measure.
+//!
 //! The ceiling has about 15% headroom on purpose. Analyzer changes add a few
 //! reads for good reasons, and a pin that every such change must bump stops
 //! meaning anything. A deliberate cost raises the ceiling in the same change
@@ -27,23 +34,23 @@ use super::run_command_with_env;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const TRACE_ENV: &str = "RIPR_PROBE_READ_TRACE";
+pub(super) const TRACE_ENV: &str = "RIPR_PROBE_READ_TRACE";
 const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 
 /// Classifier calls the five-gap diff produces: one row each.
 const PROBES: usize = 8;
 
-/// Total indexed reads across all rows. Measured: 996.
-const READS_CEILING: u64 = 1_150;
+/// Total indexed reads across all rows. Measured: 1151.
+const READS_CEILING: u64 = 1_320;
 
 /// Below this the trace has stopped counting or the subject has shrunk. A
 /// real saving this large lowers both bounds in the same change.
 const READS_FLOOR: u64 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Row {
-    reads: u64,
-    complete: bool,
+pub(super) struct Row {
+    pub(super) reads: u64,
+    pub(super) complete: bool,
 }
 
 /// Every probe-read row on `stderr`. A row that does not parse or lacks a
@@ -53,7 +60,7 @@ struct Row {
 /// only says how many of them are missing from its per-site detail (the row
 /// keeps 64 distinct reads), so it is not a reason to distrust the total and
 /// is not read here.
-fn rows_from_stderr(stderr: &str) -> Result<Vec<Row>, String> {
+pub(super) fn rows_from_stderr(stderr: &str) -> Result<Vec<Row>, String> {
     stderr
         .lines()
         .filter_map(|line| line.strip_prefix(ROW_PREFIX))

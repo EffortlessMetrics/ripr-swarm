@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/related_tests/default_spy_modules.rs", "crates/ripr/src/analysis/language/typescript/function_replacement.rs"]
+tests = ["crates/ripr/tests/typescript_default_export_spy.rs::unrelated_spy_preserves_the_non_crossing_input", "crates/ripr/tests/typescript_default_export_spy.rs::runner_remaps_the_apparently_unrelated_receiver", "crates/ripr/tests/typescript_default_export_spy.rs::unrelated_default_spies_keep_the_owner_oracle", "crates/ripr/tests/typescript_default_export_spy.rs::same_opaque_shadowed_or_mocked_receivers_still_withhold_the_observer"]

@@ -1,0 +1,9 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,4 +1,4 @@
+ export function process(n: number): number {
+-  console.log("processed " + n);
++  ;
+   return n * 2;
+ }

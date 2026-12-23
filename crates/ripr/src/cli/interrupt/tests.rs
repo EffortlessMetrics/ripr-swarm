@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::{
     InterruptFlags, SignalRegistration, check, install_server_interrupts, server_interrupt_flag,
     settle_server_attempt,

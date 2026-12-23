@@ -105,6 +105,16 @@ const PINS: &[Pin] = &[
         2,
     ),
     (
+        // #18716: this lane previously installed the compiler with a raw
+        // rustup run block, invisible to this inventory.
+        "focused-tests.yml",
+        "dtolnay/rust-toolchain",
+        "v1",
+        "683b588c487a69d01f6c6ddf40f036ff682cc2c8",
+        Some("toolchain: 1.100.0"),
+        1,
+    ),
+    (
         "future-clippy.yml",
         "Swatinem/rust-cache",
         "v2",
@@ -238,7 +248,7 @@ const PINS: &[Pin] = &[
         "v2",
         "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
         None,
-        1,
+        2, // Docs gate and the H-only policy preflight (#17438), read-only.
     ),
     (
         "routed-rust.yml",
@@ -246,7 +256,7 @@ const PINS: &[Pin] = &[
         "v1",
         "683b588c487a69d01f6c6ddf40f036ff682cc2c8",
         Some("toolchain: 1.100.0"),
-        2, // Docs gate and qualification-only admission formatting.
+        3, // Docs gate, qualification-only admission formatting and the H-only policy preflight (#17438).
     ),
     (
         "rust-corpus.yml",
@@ -301,7 +311,7 @@ const PINS: &[Pin] = &[
         "taiki-e/install-action",
         "v2.90.3",
         "cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
-        Some("tool: cargo-deny"),
+        Some("tool: cargo-deny@0.20.2"),
         1,
     ),
     (
@@ -353,6 +363,26 @@ fn source(name: &str) -> Result<String, String> {
             .join(name),
     )
     .map_err(|e| e.to_string())
+}
+
+/// #18716: a compiler setup installed by a raw rustup run block has no
+/// reviewed action revision or step-local input, so the pin contract below
+/// cannot see it. These command spellings are the install/select operations
+/// that create such a setup; `rustup which` and env selectors only consume a
+/// toolchain the pinned action already installed.
+const RAW_RUSTUP_SETUP_COMMANDS: [&str; 4] = [
+    "rustup toolchain install",
+    "rustup default",
+    "rustup override",
+    "rustup update",
+];
+
+fn raw_rustup_setup_commands(text: &str) -> Vec<&'static str> {
+    RAW_RUSTUP_SETUP_COMMANDS
+        .iter()
+        .copied()
+        .filter(|command| text.lines().any(|line| line.contains(command)))
+        .collect()
 }
 
 fn verify(text: &str, pin: &Pin) -> Result<usize, String> {
@@ -416,8 +446,8 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
         total += count;
     }
     assert_eq!(
-        total, 54,
-        "54 reviewed action steps retain their explicit selections"
+        total, 57,
+        "57 reviewed action steps retain their explicit selections"
     );
     Ok(())
 }
@@ -502,6 +532,11 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
             declared,
             "{name}: compiler setup has an unreviewed revision or missing step-local input"
         );
+        assert!(
+            raw_rustup_setup_commands(&text).is_empty(),
+            "{name}: compiler setup installs a toolchain outside the reviewed pinned action: {:?}",
+            raw_rustup_setup_commands(&text)
+        );
         let exceptions = [
             (1, (name == "ci.yml").then_some("msrv")),
             (
@@ -533,10 +568,28 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
     }
     assert_eq!(
         totals,
-        [67, 1, 2],
-        "67 owned-build setups, one source MSRV, two intentional stable controls"
+        [69, 1, 2],
+        "69 owned-build setups, one source MSRV, two intentional stable controls"
     );
     Ok(())
+}
+
+#[test]
+fn pin_contract_rejects_raw_rustup_compiler_setup() {
+    // #18716 discriminating negative: the pinned action stays invisible to
+    // the raw-setup detector, and consumers of an installed toolchain
+    // (`rustup which`, env selectors) are not setups.
+    let pinned = "      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1\n        with:\n          toolchain: 1.100.0\n      - run: rustup which --toolchain 1.100.0 cargo\n";
+    assert!(raw_rustup_setup_commands(pinned).is_empty());
+    for spelling in [
+        "          rustup toolchain install 1.100.0 --profile minimal\n",
+        "          rustup default 1.100.0\n",
+        "          rustup override set 1.100.0\n",
+        "          rustup update 1.100.0\n",
+    ] {
+        let text = format!("{pinned}      - run: |\n{spelling}");
+        assert_eq!(raw_rustup_setup_commands(&text).len(), 1, "{spelling}");
+    }
 }
 
 #[test]
@@ -572,7 +625,7 @@ fn pin_contract_rejects_missing_wrong_or_neighboring_inputs() -> Result<(), Stri
         .split("\n      - ")
         .filter(|step| step.lines().any(|line| line.trim() == header))
         .collect::<Vec<_>>();
-    assert_eq!(steps.len(), 2);
+    assert_eq!(steps.len(), 3);
     for step in steps {
         for replacement in [
             step.replace("          toolchain: 1.100.0", ""),

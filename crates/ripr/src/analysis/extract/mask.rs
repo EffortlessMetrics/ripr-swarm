@@ -169,6 +169,16 @@ thread_local! {
     static MASK_MEMO_MISSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// [`mask_comments_and_strings`] of a text cut out of a larger one (a call
+/// argument), only when the cut leaves no string or block comment open. A
+/// fragment that opens one it never closes (a comma split inside a comment)
+/// would mask everything after the opening, so it reads `None` and the caller
+/// keeps the raw text (#19606).
+pub(crate) fn mask_closed_fragment(text: &str) -> Option<String> {
+    let scanned = scan(text);
+    scanned.terminated.then_some(scanned.masked)
+}
+
 /// [`mask_comments_and_strings`], plus the byte range of every character
 /// literal it masked in code (quote to closing quote, inclusive), so a
 /// caller can read char and byte literals back from the original text.
@@ -253,6 +263,9 @@ struct Scanned {
     line_comment_ends: Vec<usize>,
     /// Byte offsets of the `//` opening each actual line comment.
     line_comment_starts: Vec<usize>,
+    /// Whether the scan ended in code or a line comment: no string or block
+    /// comment was left open at the end of the text.
+    terminated: bool,
 }
 
 /// One pass over `text` producing the masked output, the byte ranges of
@@ -272,6 +285,7 @@ fn scan(text: &str) -> Scanned {
             string_spans: Vec::new(),
             line_comment_ends: Vec::new(),
             line_comment_starts: Vec::new(),
+            terminated: true,
         };
     }
     scan_bytewise(text)
@@ -451,6 +465,7 @@ fn scan_bytewise(text: &str) -> Scanned {
         string_spans,
         line_comment_ends,
         line_comment_starts,
+        terminated: matches!(state, MaskState::Code | MaskState::LineComment),
     }
 }
 
