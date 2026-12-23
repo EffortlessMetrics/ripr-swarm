@@ -49,8 +49,8 @@
       "flow_sinks": [
         {"kind":"struct_field","text":"adult: age >= 18,","line":4}
       ],
-      "evidence": ["owner: buildProfile", "missing_discriminator: adult == age >= 18", "typescript_oracle_observed: buildProfile(\"bo\", 18)", "typescript_oracle_expected: { name: \"bo\" }", "typescript_oracle_confidence: low", "typescript_oracle_evidence_ref: tests/profile.test.ts:5", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `t.is(buildProfile(\"bo\", 18), expected)`", "raw_evidence_ref: file=src/profile.ts;line=4;kind=typescript_preview_probe;source_id=probe:src_profile.ts:typescript_preview:e289b930;owner=buildProfile", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: ava", "typescript_test_runner: ava", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install ava tests/profile.test.ts"],
-      "missing": ["Related test reaches `buildProfile` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference)."],
+      "evidence": ["owner: buildProfile", "missing_discriminator: adult == age >= 18", "typescript_oracle_observed: buildProfile(\"bo\", 18)", "typescript_oracle_expected: { name: \"bo\" }", "typescript_oracle_confidence: low", "typescript_oracle_evidence_ref: tests/profile.test.ts:5", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `expect(buildProfile(\"bo\", 18)).toBe(expected)`", "raw_evidence_ref: file=src/profile.ts;line=4;kind=typescript_preview_probe;source_id=probe:src_profile.ts:typescript_preview:e289b930;owner=buildProfile", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: ava", "typescript_test_runner: ava", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install ava tests/profile.test.ts"],
+      "missing": ["Related test reaches `buildProfile` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value equality assertion from the test's own assertion library, or an error assertion with an exact payload (string, object, or class reference)."],
       "assertion_texts": {
       },
       "activation": {
@@ -112,7 +112,7 @@
           "name": "profile records adulthood"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `t.is(buildProfile(\"bo\", 18), expected)`",
+        "repair_route": "add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `expect(buildProfile(\"bo\", 18)).toBe(expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Add an exact field/object assertion for the constructed value.",
@@ -125,7 +125,7 @@
         "allowed_edit_surface": [
           "tests/profile.test.ts"
         ],
-        "assertion_shape": "t.is(buildProfile(\"bo\", 18), expected)",
+        "assertion_shape": "expect(buildProfile(\"bo\", 18)).toBe(expected)",
         "authority_boundary": "preview_advisory_only",
         "canonical_gap_id": "gap:typescript:typescript_preview:e289b930",
         "file": "src/profile.ts",
@@ -145,7 +145,7 @@
           "Do not treat preview-language evidence as gate authority."
         ],
         "owner": "buildProfile",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:e289b930 --verify-command 'npx --no-install ava tests/profile.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-e289b930.json",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:e289b930 --verify-command 'npx --no-install ava tests/profile.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Ae289b930.json'",
         "repair_kind": "AddValueAssertion",
         "schema_version": "0.5",
         "source": "typescript_preview_projection",
@@ -172,7 +172,7 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `t.is(buildProfile(\"bo\", 18), expected)`",
+        "repair_route": "add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `expect(buildProfile(\"bo\", 18)).toBe(expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },

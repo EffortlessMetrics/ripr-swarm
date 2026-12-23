@@ -35,6 +35,7 @@ mod check_fast_selector;
 mod cli_exit_contract;
 mod command;
 pub mod convergence;
+mod corpus_identity;
 mod covered_by_reach;
 mod dispatch;
 mod dogfood;
@@ -56,6 +57,7 @@ mod release_authority;
 mod release_crates_io_transaction;
 mod release_github_transaction;
 mod source_package_contents;
+mod source_traceability;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;
@@ -281,7 +283,8 @@ pub(crate) use evidence_promotion::{
     validate_evidence_promotion_honesty_corpus_at, write_evidence_promotion_external_report,
 };
 pub(crate) use evidence_promotion::{
-    check_evidence_promotion_honesty, validate_evidence_promotion_honesty_corpus,
+    check_evidence_promotion_honesty, recapture_honesty_report,
+    validate_evidence_promotion_honesty_corpus,
 };
 pub(crate) use evidence_quality::{
     EVIDENCE_QUALITY_TREND_PREVIOUS_ARTIFACT_UNAVAILABLE, audit_evidence_class_work_queue,
@@ -865,8 +868,9 @@ fn precommit_policy_remaining(
 /// went red twice on 2026-10-17 because renderer wording changed without
 /// re-blessing the fixtures that print it. Running `goldens check` on every
 /// precommit is too slow (minutes), so it runs only when the diff against
-/// `origin/main` touches output-surface code or a fixture expectation. A
-/// dependency-preparation gap is reported as such, never as a pass.
+/// `origin/main` touches output-surface code, production analysis source
+/// (#19956) or a fixture expectation. A dependency-preparation gap is reported
+/// as such, never as a pass.
 fn precommit_goldens_for_output_changes() -> Result<(), String> {
     let mut changed = changed_files_vs_base(Path::new("."))?;
     changed.extend(git_changed_files(Path::new("."), "HEAD")?);
@@ -6897,7 +6901,7 @@ fn check_spec_format() -> Result<(), String> {
     )
 }
 
-const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
+const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | source-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
 
 fn specs(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
@@ -6905,11 +6909,16 @@ fn specs(args: &[String]) -> Result<(), String> {
             println!("{}", next_spec_id(Path::new("."))?);
             Ok(())
         }
-        Some("fixture-links") => {
+        Some(kind @ ("fixture-links" | "source-links")) => {
             let [_, id] = args else {
                 return Err(SPECS_USAGE.to_string());
             };
-            print!("{}", fixture_traceability::fragment(id)?);
+            let fragment = if kind == "fixture-links" {
+                fixture_traceability::fragment(id)?
+            } else {
+                source_traceability::fragment(id)?
+            };
+            print!("{fragment}");
             Ok(())
         }
         Some("maintenance") => reports::spec_maintenance(&args[1..]),
@@ -7603,6 +7612,31 @@ fn acceptance_list_item(line: &str) -> Option<&str> {
         .then(|| rest.trim_start_matches([' ', '\t']))
 }
 
+// An inline example such as the literal comment opener in RIPR-SPEC-0279
+// must not hide the remaining sections. Only a matching backtick run closes
+// a span. An unmatched run is ordinary text.
+fn spec_comment_start(line: &str) -> Option<usize> {
+    let mut rest = line;
+    while let Some(start) = rest.find("<!--") {
+        let Some(open) = rest[..start].find('`') else {
+            return Some(line.len() - rest.len() + start);
+        };
+        let after = rest[open..].trim_start_matches('`');
+        let width = rest.len() - open - after.len();
+        let mut tail = after;
+        rest = after;
+        while let Some(close) = tail.find('`') {
+            let run = &tail[close..];
+            tail = run.trim_start_matches('`');
+            if run.len() - tail.len() == width {
+                rest = tail;
+                break;
+            }
+        }
+    }
+    None
+}
+
 fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut fence: Option<(char, usize)> = None;
     let mut comment = false;
@@ -7623,7 +7657,11 @@ fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
         }
         if !comment
             && fence_indent <= 3
-            && (fence_text.starts_with("```") || fence_text.starts_with("~~~"))
+            // A backtick fence cannot have backticks in its info string.
+            // The indented inline examples in RIPR-SPEC-0279 are code spans.
+            && (fence_text.starts_with("~~~")
+                || (fence_text.starts_with("```")
+                    && !fence_text.trim_start_matches('`').contains('`')))
         {
             let delimiter = if fence_text.starts_with('`') {
                 '`'
@@ -7645,7 +7683,7 @@ fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
                 };
                 comment = false;
                 remainder = &remainder[end + 3..];
-            } else if let Some(start) = remainder.find("<!--") {
+            } else if let Some(start) = spec_comment_start(remainder) {
                 visible.push_str(&remainder[..start]);
                 comment = true;
                 remainder = &remainder[start + 4..];
@@ -7903,6 +7941,27 @@ fn is_ascii_digits(value: &str) -> bool {
 /// here instead of editing the shared `.ripr/traceability.toml` arrays that
 /// every PR otherwise appends to.
 const TRACEABILITY_FRAGMENT_DIR: &str = ".ripr/traceability.d";
+
+fn trace_behavior_for_links(spec: &str) -> Result<TraceBehavior, String> {
+    if !is_spec_id(spec) {
+        return Err(format!("expected RIPR-SPEC-NNNN, got `{spec}`"));
+    }
+    let (behaviors, violations) =
+        load_traceability_behaviors(Path::new(".ripr/traceability.toml"))?;
+    if !violations.is_empty() {
+        return Err(violations.join("\n"));
+    }
+    let mut matching = behaviors
+        .into_iter()
+        .filter(|entry| entry.id.as_deref() == Some(spec));
+    let behavior = matching
+        .next()
+        .ok_or_else(|| format!("no registered behavior for {spec}"))?;
+    if matching.next().is_some() {
+        return Err(format!("multiple behaviors declare {spec}"));
+    }
+    Ok(behavior)
+}
 
 /// The base manifest plus every fragment, with `[[extend]]` entries folded
 /// into the behavior they name. An `[[extend]]` whose id no behavior carries
@@ -23382,6 +23441,15 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
         );
     }
 
+    if matches!(
+        path,
+        "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts"
+            | "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts"
+    ) {
+        return Some(
+            "The #10760 CLI and MCP test analyzes the same TypeScript owner and test.for rows that Vitest executes. The Rust mcp_stdio target owns the replay.",
+        );
+    }
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")
@@ -23393,6 +23461,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     {
         return Some(
             "Fixture workspaces may contain TypeScript / JavaScript / Python source as analyzed inputs for the Campaign 27 preview adapters (RIPR-SPEC-0027 / RIPR-SPEC-0028).",
+        );
+    }
+
+    if path.starts_with("fixtures/go-judged-corpus/input/") && path.ends_with(".go") {
+        return Some(
+            "The governed Go synthetic corpus must keep its subjects and tests as Go source: they are content-pinned, never executed inputs whose exact spans and tree hashes `cargo xtask check-fixture-contracts` validates (RIPR-SPEC-0414, #6545).",
         );
     }
 
@@ -23476,6 +23550,8 @@ fn is_process_policy_candidate(path: &str) -> bool {
 
 fn is_network_policy_candidate(path: &str) -> bool {
     path.ends_with(".rs")
+        // #15786: Node CommonJS surfaces (.cjs) hold real transports too.
+        || path.ends_with(".cjs")
         || path.ends_with(".ts")
         || path.ends_with(".tsx")
         || path.ends_with(".py")
@@ -23550,6 +23626,11 @@ fn network_policy_patterns() -> Vec<String> {
         concat!("url", "open"),
         concat!("import so", "cket"),
         concat!("http.", "client"),
+        // Node core transports (#15786): the http/https module request API
+        // and raw tls/net sockets were invisible to the gate.
+        concat!("http.", "request("),
+        concat!("tls.", "connect("),
+        concat!("net.", "connect("),
     ]
     .iter()
     .map(|value| value.to_string())

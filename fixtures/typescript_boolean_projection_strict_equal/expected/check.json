@@ -49,8 +49,8 @@
       "flow_sinks": [
         {"kind":"return_value","text":"return info.value + 1;","line":3}
       ],
-      "evidence": ["owner: read", "missing_discriminator: return value == info.value + 1", "typescript_oracle_observed: read({ a: 1 }, \"a\") > 0", "typescript_oracle_expected: true", "typescript_oracle_confidence: low", "typescript_oracle_evidence_ref: tests/read.test.ts:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `assert.strictEqual(read({ a: 1 }, \"a\"), expected)`", "raw_evidence_ref: file=src/read.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_read.ts:typescript_preview:46c1b090;owner=read", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/read.test.ts"],
-      "missing": ["Related test reaches `read` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference)."],
+      "evidence": ["owner: read", "missing_discriminator: return value == info.value + 1", "typescript_oracle_observed: read({ a: 1 }, \"a\") > 0", "typescript_oracle_expected: true", "typescript_oracle_confidence: low", "typescript_oracle_evidence_ref: tests/read.test.ts:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `expect(read({ a: 1 }, \"a\")).toBe(expected)`", "raw_evidence_ref: file=src/read.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_read.ts:typescript_preview:46c1b090;owner=read", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/read.test.ts"],
+      "missing": ["Related test reaches `read` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value equality assertion from the test's own assertion library, or an error assertion with an exact payload (string, object, or class reference)."],
       "assertion_texts": {
       },
       "activation": {
@@ -112,7 +112,7 @@
           "name": "read returns a positive value"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `assert.strictEqual(read({ a: 1 }, \"a\"), expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `expect(read({ a: 1 }, \"a\")).toBe(expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Add an exact return-value assertion for the changed output.",
@@ -125,7 +125,7 @@
         "allowed_edit_surface": [
           "tests/read.test.ts"
         ],
-        "assertion_shape": "assert.strictEqual(read({ a: 1 }, \"a\"), expected)",
+        "assertion_shape": "expect(read({ a: 1 }, \"a\")).toBe(expected)",
         "authority_boundary": "preview_advisory_only",
         "canonical_gap_id": "gap:typescript:typescript_preview:46c1b090",
         "file": "src/read.ts",
@@ -145,7 +145,7 @@
           "Do not treat preview-language evidence as gate authority."
         ],
         "owner": "read",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:46c1b090 --verify-command 'node --test tests/read.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-46c1b090.json",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:46c1b090 --verify-command 'node --test tests/read.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A46c1b090.json'",
         "repair_kind": "AddValueAssertion",
         "schema_version": "0.5",
         "source": "typescript_preview_projection",
@@ -172,7 +172,7 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `assert.strictEqual(read({ a: 1 }, \"a\"), expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `expect(read({ a: 1 }, \"a\")).toBe(expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },

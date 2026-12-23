@@ -17,6 +17,7 @@
 //! timeout) marks nothing: the files stay analyzed, which can add findings
 //! but never hides one.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -113,7 +114,10 @@ pub(crate) fn parse_check_attr_z(output: &[u8]) -> Vec<(PathBuf, LinguistMark)> 
         .split(|byte| *byte == 0)
         .map(String::from_utf8_lossy)
         .collect::<Vec<_>>();
+    // Records arrive grouped per path; the index keeps one entry per path in
+    // first-seen order without rescanning the output for every record.
     let mut marked: Vec<(PathBuf, LinguistMark)> = Vec::new();
+    let mut position: HashMap<PathBuf, usize> = HashMap::new();
     for [path, attribute, info] in fields.as_chunks::<3>().0 {
         if !matches!(info.as_ref(), "set" | "true") {
             continue;
@@ -124,13 +128,18 @@ pub(crate) fn parse_check_attr_z(output: &[u8]) -> Vec<(PathBuf, LinguistMark)> 
             _ => continue,
         };
         let path = PathBuf::from(path.as_ref());
-        match marked.iter_mut().find(|(existing, _)| *existing == path) {
-            Some((_, existing)) => {
-                if mark == LinguistMark::Generated {
+        match position.get(&path) {
+            Some(&index) => {
+                if mark == LinguistMark::Generated
+                    && let Some((_, existing)) = marked.get_mut(index)
+                {
                     *existing = mark;
                 }
             }
-            None => marked.push((path, mark)),
+            None => {
+                position.insert(path.clone(), marked.len());
+                marked.push((path, mark));
+            }
         }
     }
     marked
@@ -170,17 +179,20 @@ pub(crate) fn partition_linguist_marked(
             exclusions: Vec::new(),
         });
     }
+    // One index for partitioning and labeling: a regeneration diff can mark
+    // thousands of files, and a scan per changed file would be quadratic.
+    let marks: HashMap<PathBuf, LinguistMark> = marked.into_iter().collect();
     let (excluded, kept): (Vec<_>, Vec<_>) = changed_files
         .into_iter()
-        .partition(|file| marked.iter().any(|(path, _)| *path == file.path));
+        .partition(|file| marks.contains_key(&file.path));
     let mut listed = Vec::new();
     let mut exclusions = Vec::new();
     for file in &excluded {
         let text = file.path.to_string_lossy().replace('\\', "/");
-        let mark = marked
-            .iter()
-            .find(|(path, _)| *path == file.path)
-            .map_or(LinguistMark::Generated, |(_, mark)| *mark);
+        let mark = marks
+            .get(&file.path)
+            .copied()
+            .unwrap_or(LinguistMark::Generated);
         exclusions.push((text.clone(), format!(".gitattributes {}", mark.attribute())));
         listed.push(text);
     }

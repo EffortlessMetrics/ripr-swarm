@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/jsx_render.rs",
+  "crates/ripr/src/analysis/language/typescript/literal_mask.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/spec0243_owner_tests.rs::jsx_owner_relation_follows_expression_containers",
+  "crates/ripr/src/analysis/language/typescript/tests/spec0243_owner_tests.rs::jsx_text_and_indirect_expressions_do_not_restore_a_hidden_call",
+  "crates/ripr/src/analysis/language/typescript/tests/spec0243_owner_tests.rs::jsx_render_spelling_cannot_prove_the_result_is_observed",
+  "crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs::rendered_children_reuse_the_expression_plan",
+]
