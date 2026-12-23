@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0001"
+fixtures = ["fixtures/rust_trait_default_const_tuple_override"]
+tests = ["crates/ripr/tests/rust_trait_default_override_receivers.rs::constant_receiver_projections_select_only_the_overriding_value"]
+code = ["crates/ripr/src/analysis/classify/related_tests/dispatch_target.rs"]
