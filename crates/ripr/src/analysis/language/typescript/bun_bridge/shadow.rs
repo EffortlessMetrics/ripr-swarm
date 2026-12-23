@@ -242,6 +242,14 @@ fn non_claims() -> Vec<EdgeNonClaimV1> {
     .collect()
 }
 
+fn registered_edge_advisory_verdict(hint: &TypeScriptBunBridgeHint) -> TypeScriptBunBridgeVerdict {
+    if hint.confidence == TypeScriptBunBridgeConfidence::Unknown {
+        TypeScriptBunBridgeVerdict::BridgeUnknown
+    } else {
+        hint.verdict
+    }
+}
+
 impl NativeBridge {
     fn id(&self) -> String {
         format!(
@@ -286,15 +294,16 @@ impl NativeBridge {
                 EdgeStrengthV1::Unsupported,
             )
         };
+        let advisory_verdict = registered_edge_advisory_verdict(&self.hint);
         let mut limitations = vec![EdgeLimitationV1 {
             limitation_id: "preview_advisory_only".into(),
-            category: self.hint.verdict.as_str().into(),
-            message: self.hint.verdict.expected_action().into(),
+            category: advisory_verdict.as_str().into(),
+            message: advisory_verdict.expected_action().into(),
         }];
         limitations.extend(missing.iter().map(|leg| EdgeLimitationV1 {
             limitation_id: (*leg).into(),
             category: "missing_graph_leg".into(),
-            message: self.hint.verdict.cross_language_state().into(),
+            message: advisory_verdict.cross_language_state().into(),
         }));
         CrossLanguageEdgeV1 {
             edge_id: self.id(),
@@ -530,11 +539,12 @@ impl BunShadow {
                 return Err(fail(Difference::Authority));
             }
             let missing = row.missing();
+            let advisory_verdict = registered_edge_advisory_verdict(&row.hint);
             if edge.first_unresolved_leg.as_deref() != missing.first().copied()
                 || edge.limitations.first().is_none_or(|l| {
                     l.limitation_id != "preview_advisory_only"
-                        || l.category != row.hint.verdict.as_str()
-                        || l.message != row.hint.verdict.expected_action()
+                        || l.category != advisory_verdict.as_str()
+                        || l.message != advisory_verdict.expected_action()
                 })
                 || edge.limitations.len() != missing.len() + 1
                 || edge
@@ -545,7 +555,7 @@ impl BunShadow {
                     .any(|(l, leg)| {
                         l.limitation_id != leg
                             || l.category != "missing_graph_leg"
-                            || l.message != row.hint.verdict.cross_language_state()
+                            || l.message != advisory_verdict.cross_language_state()
                     })
             {
                 return Err(fail(Difference::Legs));
