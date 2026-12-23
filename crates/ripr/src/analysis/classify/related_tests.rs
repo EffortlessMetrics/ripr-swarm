@@ -1887,6 +1887,7 @@ fn find_related_tests_with_candidates<'a>(
             test.calls.iter().any(|call| {
                 chain.hops.iter().any(|hop| {
                     hop.caller.name == call.name
+                        && entry_result_is_read(index, chain, &hop.caller, owner_fn, probe)
                         && ((is_spaced_direct_call_site(
                             &masked_call_line_for(candidates, index, test, call.line, &call.text),
                             &hop.caller.name,
@@ -1895,13 +1896,12 @@ fn find_related_tests_with_candidates<'a>(
                             test,
                             &hop.caller,
                             call.line,
-                        )) || (member_entry_shares_the_owners_package(&hop.caller, owner_fn)
-                            && own_crate_qualified_entry_call(
-                                index,
-                                test,
-                                &hop.caller,
-                                call.line,
-                            )))
+                        )) || own_crate_qualified_entry_call(
+                            index,
+                            test,
+                            &hop.caller,
+                            call.line,
+                        ))
                         // #6780 Devin review: a test-local closure or nested
                         // fn named like the hop caller shadows it, so the
                         // call never reaches the helper.
@@ -3394,17 +3394,26 @@ fn own_crate_qualified_entry_call(
     own_crate_qualified_entry_path(index, test, caller, call_line).is_some()
 }
 
-/// #20001: whether a workspace member's entry `caller` may relate its own
-/// tests to `owner`: only when both are items of one package. A chain that
-/// crosses into another member forwards no result this analysis reads, so
-/// relating the test would replace the named reach limit with a gap the test
-/// may already close. The root package's entries keep their existing reading.
-fn member_entry_shares_the_owners_package(
+/// #20001/#20139: whether a helper chain's entry `caller` may relate its tests
+/// to `owner`. Inside one package it may. Across packages the only result this
+/// analysis reads is a comparison's boundary input through an exact
+/// cross-crate hop (RIPR-SPEC-0407). For any other change, relating the test
+/// would replace the named reach limit with a gap the test may already close.
+fn entry_result_is_read(
+    index: &RustIndex,
+    chain: &super::helper_transfer::HelperChain,
     caller: &FunctionSummary,
     owner: Option<&FunctionSummary>,
+    probe: &Probe,
 ) -> bool {
-    let package = package_prefix(&caller.file);
-    package.is_none() || owner.is_some_and(|owner| package_prefix(&owner.file) == package)
+    let same_package = owner.is_some_and(|owner| {
+        super::call_identity::package_key_in(index, &caller.file)
+            == super::call_identity::package_key_in(index, &owner.file)
+    });
+    same_package
+        || (probe.family == crate::domain::ProbeFamily::Predicate
+            && super::infection::holds_a_comparison(&probe.expression)
+            && chain.hops.iter().any(|hop| hop.crate_qualifier.is_some()))
 }
 
 /// [`own_crate_qualified_entry_call`] with the established spelling: the

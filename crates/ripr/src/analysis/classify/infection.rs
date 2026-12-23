@@ -2691,6 +2691,14 @@ fn boundary_literals(expression: &str) -> Vec<String> {
     literals
 }
 
+/// Whether a predicate compares two operands in any top-level condition, so
+/// that it has a boundary input. `flag` and `items.is_empty()` have none.
+pub(super) fn holds_a_comparison(expression: &str) -> bool {
+    boolean_conditions(expression)
+        .into_iter()
+        .any(|condition| comparison_operands(condition).is_some())
+}
+
 /// The top-level conditions of a boolean predicate: `a > 1 && (b < 2 ||
 /// c)` -> `a > 1`, `b < 2`, `c`. Enclosing parentheses and a leading `!`
 /// are peeled before cutting; `&&`/`||` inside strings, comments, nested
