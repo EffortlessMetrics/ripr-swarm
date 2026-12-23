@@ -1213,30 +1213,34 @@ impl FunctionSourceRole {
 /// parser-backed file is a real "no binding" result, not missing data.
 ///
 /// Scanner-equivalent granularity, deliberately (see
-/// `analysis::extract::shadow`): `line` is the 0-based line of the `let`
-/// token RELATIVE TO the function body start, and `name` is one whole-word
-/// identifier token extracted from the binding's pattern text with the same
-/// ASCII word class the shared lexical authority
-/// (`extract::shadow::pattern_contains_word`) uses. No scope extents, no
-/// columns: a binding defeats uses at and after its own body-relative line.
+/// `analysis::extract::shadow`): `line` is the body-relative line holding
+/// the binding's closing `;`, `shadow_after_offset` is the byte offset in
+/// the stored function body (anchored at the `fn` keyword) immediately after
+/// that `;`, and `name` is one identifier the binding's pattern actually
+/// binds. A call at or after `shadow_after_offset` may be shadowed; calls in
+/// the initializer are not.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LetBindingFact {
-    /// 0-based line of the binding token relative to the enclosing function's
-    /// body start (the same body-relative line math the lexical shadow
-    /// scanners use).
+    /// Body-relative line of the `let` statement's closing `;` (same line
+    /// basis as `FunctionSummary::start_line`), or of the pattern for a
+    /// binding with a `scope_end`.
     pub line: usize,
     /// Last body-relative line where the binding is in scope (inclusive).
-    /// `None` for a `let` binding, which keeps the shipped end-of-function
+    /// `None` for a `let` binding, which keeps the end-of-function
     /// over-approximation; `Some(end)` for a closure, `for`, match-arm,
-    /// `if let`/`while let` or nested-fn parameter, whose scope ends at its
-    /// body or arm (#14508 review).
+    /// `if let`/`while let` or function parameter, whose scope ends at its
+    /// body or arm (#14508).
     #[serde(default)]
     pub scope_end: Option<usize>,
-    /// One whole-word identifier from the binding's pattern (`x` for
-    /// `let mut x = ..`, `a` and `b` for `let (a, b) = ..`). Extracted with
-    /// the lexical authority's whole-word semantics so the fact-derived and
-    /// lexical shadow decisions stay equivalent.
+    /// One identifier bound by the pattern (`x` for `let mut x = ..`;
+    /// `value` for `let Config { score: value } = ..`). A binding with a
+    /// `scope_end` lists every whole word of its pattern.
     pub name: String,
+    /// Byte offset in the stored function body immediately after this `let`
+    /// statement's closing `;`. Zero means a binding with a `scope_end` or a
+    /// legacy fact: callers fall back to `line`-only shadow rules.
+    #[serde(default)]
+    pub shadow_after_offset: u32,
 }
 
 /// The item container a function is declared in, read from the parser

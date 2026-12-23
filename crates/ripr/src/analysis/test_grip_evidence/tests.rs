@@ -24773,6 +24773,10 @@ fn given_direct_owner_alias_when_a_scoped_binding_shadows_it_then_owner_takes_no
             "nested fn parameter",
             "use lib_proptest::discounted_total as dt;\n\n#[test]\nfn mixed() {\n    assert_eq!(dt(100, 100), 90);\n    fn helper(dt: fn(i32, i32) -> i32) -> i32 {\n        dt(7, 7)\n    }\n    assert_eq!(helper(|a, b| a + b), 14);\n}\n",
         ),
+        (
+            "let that ends on the call's line",
+            "use lib_proptest::discounted_total as dt;\n\n#[test]\nfn mixed() {\n    assert_eq!(dt(100, 100), 90);\n    let dt = |a: i32, b: i32| a + b; assert_eq!(dt(7, 7), 14);\n}\n",
+        ),
     ];
     for (label, tests_src) in cases {
         assert_scoped_alias_shadow(tests_src, label)?;

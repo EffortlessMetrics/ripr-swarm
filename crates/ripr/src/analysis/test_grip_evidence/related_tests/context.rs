@@ -486,13 +486,13 @@ impl<'a> CompactGripContext<'a> {
             .is_some_and(|facts| facts.used_lexical_fallback);
         if lexical {
             crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
-                .body_shadows_callee_at_line(&masked, call_name, body_line)
+                .body_may_shadow_callee_on_line(&masked, call_name, body_line)
         } else {
             crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
                 nested_fn_names: &test.test.nested_fn_names,
                 let_bindings: &test.test.let_bindings,
             }
-            .body_shadows_callee_at_line("", call_name, body_line)
+            .body_may_shadow_callee_on_line("", call_name, body_line)
         }
     }
 
