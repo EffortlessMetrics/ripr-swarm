@@ -83,10 +83,15 @@ fn exact_assertion_text_for(test: &crate::domain::RelatedTest) -> Option<String>
     }
     let text = test.oracle.as_deref()?;
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || is_synthetic_oracle_template(trimmed) {
         return None;
     }
     Some(trimmed.to_string())
+}
+
+/// Analyzer-built oracle summaries that must not masquerade as source excerpts.
+fn is_synthetic_oracle_template(text: &str) -> bool {
+    text.ends_with("{ return Err(..) }")
 }
 
 /// Producer oracle kinds that may carry a source-excerpt assertion string.

@@ -315,6 +315,30 @@ fn exact_assertion_text_omits_synthetic_guarded_match_oracle() {
 }
 
 #[test]
+fn exact_assertion_text_omits_err_return_guard_template_even_for_exact_value_kind() {
+    let finding = finding(
+        None,
+        vec![related_test_with_oracle(
+            "err_guard",
+            "tests/mod.rs",
+            14,
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+            None,
+            Some("if got != 3 { return Err(..) }"),
+        )],
+        &[],
+    );
+    let entry = finding
+        .test_evidence_summary()
+        .related_tests
+        .into_iter()
+        .next()
+        .expect("err guard test entry");
+    assert_eq!(entry.exact_assertion_text, None);
+}
+
+#[test]
 fn finding_projection_retains_static_limit_kind_with_stop_reasons() {
     let mut finding = finding(None, Vec::new(), &[]);
     finding.probe.owner = Some(SymbolId("pricing::discounted_total".to_string()));
