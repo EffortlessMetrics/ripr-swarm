@@ -96,14 +96,9 @@ fn drop_in_macro_path(path: &str) -> Option<&str> {
     matches!(name, "assert_eq" | "assert_ne").then_some(name)
 }
 
-/// Whether `item` imports one of the drop-in macros under its own name: the
-/// whole path, read through every enclosing use tree, is exactly the drop-in
-/// path and no `as` renames it.
-fn imports_drop_in_macro(item: &ast::UseTree) -> bool {
-    if item.star_token().is_some() || item.use_tree_list().is_some() {
-        return false;
-    }
-    // Comments and whitespace inside the path are not part of it.
+/// The whole path a use tree names, read through every enclosing tree.
+/// Comments and whitespace inside the path are not part of it.
+fn whole_use_path(item: &ast::UseTree) -> String {
     let mut paths: Vec<String> = item
         .syntax()
         .ancestors()
@@ -119,7 +114,38 @@ fn imports_drop_in_macro(item: &ast::UseTree) -> bool {
         })
         .collect();
     paths.reverse();
-    let Some(name) = drop_in_macro_path(&paths.join("::")).map(str::to_string) else {
+    paths.join("::")
+}
+
+/// Whether `item` is a plain import that binds the drop-in crate's name to
+/// something reached through a longer path (`use helpers::pretty_assertions;`,
+/// `use helpers::pretty_assertions::{self}`): a module of that name declared
+/// in another file then stands where the crate would.
+fn imports_drop_in_name(item: &ast::UseTree) -> bool {
+    if item.rename().is_some() || item.star_token().is_some() || item.use_tree_list().is_some() {
+        return false;
+    }
+    let path = whole_use_path(item);
+    let mut segments: Vec<&str> = path
+        .trim_start_matches("::")
+        .split("::")
+        .map(|segment| segment.trim_start_matches("r#"))
+        .collect();
+    if segments.len() > 1 && segments.last() == Some(&"self") {
+        segments.pop();
+    }
+    segments.len() > 1 && segments.last() == Some(&DROP_IN_CRATE)
+}
+
+/// Whether `item` imports one of the drop-in macros under its own name: the
+/// whole path, read through every enclosing use tree, is exactly the drop-in
+/// path and no `as` renames it.
+fn imports_drop_in_macro(item: &ast::UseTree) -> bool {
+    if item.star_token().is_some() || item.use_tree_list().is_some() {
+        return false;
+    }
+    let path = whole_use_path(item);
+    let Some(name) = drop_in_macro_path(&path).map(str::to_string) else {
         return false;
     };
     // `as assert_eq` on `assert_eq` binds the same name; any other alias
@@ -143,16 +169,21 @@ fn file_declares_drop_in_name(node: &ra_ap_syntax::SyntaxNode) -> bool {
 }
 
 fn declares_drop_in_name(root: &ra_ap_syntax::SyntaxNode) -> bool {
-    // Only a module or an alias can stand at the root of a path; a function
-    // or constant of that name lives in another namespace.
+    // Only a module, an alias or an import of the name can stand at the root
+    // of a path; a function or constant of that name lives in another
+    // namespace.
     root.descendants()
-        .filter_map(ast::Name::cast)
-        .filter(|name| {
-            name.syntax().parent().is_some_and(|parent| {
-                ast::Module::can_cast(parent.kind()) || ast::Rename::can_cast(parent.kind())
+        .filter_map(ast::UseTree::cast)
+        .any(|item| imports_drop_in_name(&item))
+        || root
+            .descendants()
+            .filter_map(ast::Name::cast)
+            .filter(|name| {
+                name.syntax().parent().is_some_and(|parent| {
+                    ast::Module::can_cast(parent.kind()) || ast::Rename::can_cast(parent.kind())
+                })
             })
-        })
-        .any(|name| name.text().trim_start_matches("r#") == DROP_IN_CRATE)
+            .any(|name| name.text().trim_start_matches("r#") == DROP_IN_CRATE)
 }
 
 /// The macro names this reading matches as text.

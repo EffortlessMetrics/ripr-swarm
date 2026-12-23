@@ -3806,7 +3806,8 @@ list) is not counted as an import that binds a read name, and the same two
 macros spelled through that path are read as the standard ones are. An import
 renamed to anything but its own name, a longer or differently rooted path, any
 other crate, and a file that declares a module or alias named
-`pretty_assertions` (`mod`, `use .. as`, `extern crate .. as`) keep the second
+`pretty_assertions` (`mod`, `use .. as`, `extern crate .. as`) or imports that
+name through a longer path (`use helpers::pretty_assertions;`) keep the second
 guard above. Whether the name resolves
 to the registry package is the macro-binding question, and it is answered
 first: when an assertion macro the test invokes may be rebound (a dependency

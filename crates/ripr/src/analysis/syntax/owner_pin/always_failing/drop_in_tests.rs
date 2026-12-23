@@ -52,6 +52,11 @@ fn an_imported_drop_in_assertion_still_reads_as_always_failing() {
             "use pretty_assertions::assert_eq;\nfn pretty_assertions() {}\nfn t() { assert_eq!(1, 2); }\n",
             "assert_eq!(1, 2)",
         ),
+        // Naming the crate itself binds nothing new.
+        (
+            "use pretty_assertions;\nuse pretty_assertions::assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
+            "assert_eq!(1, 2)",
+        ),
         // The import replaces neither `assert!` nor `panic!`.
         (
             "use pretty_assertions::assert_eq;\nfn t() { assert!(false); }\n",
@@ -127,6 +132,11 @@ fn a_binding_that_may_not_be_the_drop_in_macro_keeps_the_refusal() {
         "mod pretty_assertions;\nuse pretty_assertions::assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
         "use other as pretty_assertions;\nuse pretty_assertions::assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
         "extern crate other as pretty_assertions;\nuse pretty_assertions::assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
+        // An import of a module of that name declared in another file.
+        "use crate::helpers::pretty_assertions;\nuse pretty_assertions::assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
+        "use helpers::{pretty_assertions, other};\nuse pretty_assertions::assert_ne;\nfn t() { assert_ne!(1, 1); }\n",
+        "use shim::pretty_assertions::{self};\nuse pretty_assertions::assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
+        "use shim::r#pretty_assertions;\nfn t() { pretty_assertions::assert_eq!(1, 2); }\n",
         "mod pretty_assertions;\nfn t() { pretty_assertions::assert_eq!(1, 2); }\n",
         "use other as pretty_assertions;\nfn t() { pretty_assertions::assert_eq!(1, 2); }\n",
         "mod r#pretty_assertions;\nfn t() { pretty_assertions::assert_eq!(1, 2); }\n",
