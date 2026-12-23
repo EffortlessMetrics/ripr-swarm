@@ -2,6 +2,7 @@
 use crate::domain::{self, Probe, ValueContext};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// A [`domain::ValueFact`] plus the file it was read from. The file stays
 /// producer-side: it is not serialized and is dropped by
@@ -67,13 +68,18 @@ impl LocatedActivationEvidence {
             .iter()
             .map(|v| v.file.clone())
             .collect();
+        let mut observed_values: Vec<_> = self
+            .observed_values
+            .into_iter()
+            .map(LocatedValueFact::into_public)
+            .collect();
+        // The map runs in place, so the list keeps the larger facts' whole
+        // allocation. A finding keeps this list for the rest of the run, and a
+        // large diff holds millions of values (#19968).
+        observed_values.shrink_to_fit();
         (
             domain::ActivationEvidence {
-                observed_values: self
-                    .observed_values
-                    .into_iter()
-                    .map(LocatedValueFact::into_public)
-                    .collect(),
+                observed_values,
                 missing_discriminators: self.missing_discriminators,
             },
             files,
@@ -95,8 +101,82 @@ pub struct ValueOrigins(std::collections::BTreeMap<domain::SourceLocation, Vec<O
 pub struct OriginReceipt {
     probe: Probe,
     values: ValuesDigest,
-    files: Vec<Option<PathBuf>>,
+    files: ValueFiles,
 }
+/// One file per observed value, each distinct path held once. A finding's
+/// thousands of values come from a few test files, and a path per value held
+/// about 1.7 GB on a 9,300-line diff (#19968). The one-path-per-value list is
+/// built only for a receipt somebody reads.
+#[derive(Clone, Debug)]
+struct ValueFiles {
+    paths: Vec<PathBuf>,
+    /// Per value, its path's position in `paths`, or `None` when unknown.
+    by_value: Vec<Option<NonZeroPosition>>,
+    expanded: OnceLock<Vec<Option<PathBuf>>>,
+}
+/// A position in [`ValueFiles::paths`] plus one, so `Option` costs no space.
+type NonZeroPosition = std::num::NonZeroU32;
+impl ValueFiles {
+    /// `None` when there are more distinct paths than a position can name.
+    fn new(files: Vec<Option<PathBuf>>) -> Option<Self> {
+        let mut positions = std::collections::HashMap::<PathBuf, NonZeroPosition>::new();
+        let mut paths = Vec::new();
+        let mut by_value = Vec::with_capacity(files.len());
+        for file in files {
+            let Some(file) = file else {
+                by_value.push(None);
+                continue;
+            };
+            let position = match positions.get(&file) {
+                Some(position) => *position,
+                None => {
+                    paths.push(file.clone());
+                    let position = NonZeroPosition::new(u32::try_from(paths.len()).ok()?)?;
+                    positions.insert(file, position);
+                    position
+                }
+            };
+            by_value.push(Some(position));
+        }
+        Some(Self {
+            paths,
+            by_value,
+            expanded: OnceLock::new(),
+        })
+    }
+    fn len(&self) -> usize {
+        self.by_value.len()
+    }
+    /// Each value's file, in value order.
+    fn iter(&self) -> impl Iterator<Item = Option<&Path>> {
+        self.by_value.iter().map(|position| {
+            position
+                .and_then(|position| self.paths.get(position.get() as usize - 1))
+                .map(PathBuf::as_path)
+        })
+    }
+    fn as_slice(&self) -> &[Option<PathBuf>] {
+        self.expanded.get_or_init(|| {
+            self.iter()
+                .map(|file| file.map(Path::to_path_buf))
+                .collect()
+        })
+    }
+    fn rebase(&mut self, rebase: impl Fn(&Path) -> PathBuf) {
+        for path in &mut self.paths {
+            *path = rebase(path);
+        }
+        self.expanded = OnceLock::new();
+    }
+}
+/// Equal when every value names the same file: a rebase may map two paths to
+/// one, and whether the list was read is no part of the value.
+impl PartialEq for ValueFiles {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+impl Eq for ValueFiles {}
 /// The identity of an ordered observed-value list: its length and a SHA-256
 /// digest over each value's line, text, value and context, every field
 /// length-prefixed so no two different lists frame the same bytes.
@@ -141,7 +221,7 @@ impl ValueOrigins {
         Some(OriginReceipt {
             probe: finding.probe.clone(),
             values: ValuesDigest::of(&finding.activation.observed_values),
-            files,
+            files: ValueFiles::new(files)?,
         })
     }
     /// Adds `receipt`, keeping any receipts already recorded for the same
@@ -185,7 +265,7 @@ impl ValueOrigins {
         if matches.any(|other| other.files != first.files) {
             return None;
         }
-        Some(&first.files)
+        Some(first.files.as_slice())
     }
     /// Used only by producer-local contexts while finalizing a known probe.
     pub fn rebind_probe(&mut self, before: &Probe, after: &Probe) {
@@ -202,9 +282,7 @@ impl ValueOrigins {
         let receipts = std::mem::take(&mut self.0).into_values().flatten();
         for mut receipt in receipts {
             receipt.probe.location.file = rebase(&receipt.probe.location.file);
-            for file in receipt.files.iter_mut().flatten() {
-                *file = rebase(file);
-            }
+            receipt.files.rebase(&rebase);
             self.insert_receipt(receipt);
         }
     }

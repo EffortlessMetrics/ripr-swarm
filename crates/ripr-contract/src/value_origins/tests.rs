@@ -31,11 +31,18 @@ fn values() -> Vec<domain::ValueFact> {
         })
         .to_vec()
 }
+fn held(list: Vec<Option<PathBuf>>) -> ValueFiles {
+    ValueFiles::new(list).unwrap_or(ValueFiles {
+        paths: Vec::new(),
+        by_value: Vec::new(),
+        expanded: OnceLock::new(),
+    })
+}
 fn receipt(file: &str) -> OriginReceipt {
     OriginReceipt {
         probe: probe(),
         values: ValuesDigest::of(&values()),
-        files: vec![Some(file.into()), None],
+        files: held(vec![Some(file.into()), None]),
     }
 }
 // Check receipt matching independently of a Finding fixture's narration.
@@ -106,7 +113,7 @@ fn every_value_field_and_field_boundary_is_bound() {
 #[test]
 fn malformed_occurrence_count_and_same_location_probe_collision_fail_closed() {
     let mut malformed = receipt("tests/a.py");
-    malformed.files.pop();
+    malformed.files = held(vec![Some("tests/a.py".into())]);
     let ctx = context(vec![malformed]);
     assert!(lookup(&ctx, &probe(), &values()).is_none());
     let mut other = receipt("tests/b.py");
@@ -223,7 +230,7 @@ fn origins_are_recorded_only_when_there_is_one_per_observed_value() {
     let prepared = ValueOrigins::prepare(&subject, files(&[None, Some("tests/b.rs")]));
     assert_eq!(
         prepared.map(|receipt| receipt.files),
-        Some(files(&[None, Some("tests/b.rs")]))
+        Some(held(files(&[None, Some("tests/b.rs")])))
     );
 }
 
@@ -275,4 +282,58 @@ fn located_evidence_splits_into_public_facts_and_ordered_origins() {
     assert_eq!(origins, files(&[Some("tests/a.rs"), None]));
     // A public fact carries no origin, so converting it back invents none.
     assert_eq!(LocatedValueFact::from(values()[0].clone()).file, None);
+}
+
+#[test]
+fn each_distinct_file_is_held_once_and_reads_back_per_value() {
+    let list: Vec<Option<PathBuf>> = ["a", "b", "a", "a"]
+        .map(|name| Some(PathBuf::from(name)))
+        .into_iter()
+        .chain([None, Some("b".into())])
+        .collect();
+    let kept = held(list.clone());
+    assert_eq!(kept.paths, ["a", "b"].map(PathBuf::from));
+    assert_eq!(kept.as_slice(), list);
+    assert_eq!(kept.len(), list.len());
+}
+#[test]
+fn equality_and_rebase_follow_the_files_not_how_they_are_held() {
+    let read = held(vec![Some("a".into()), Some("b".into())]);
+    let unread = read.clone();
+    assert_eq!(read.as_slice().len(), 2);
+    assert_eq!(read, unread);
+    assert_ne!(read, held(vec![Some("b".into()), Some("a".into())]));
+    assert_ne!(read, held(vec![Some("a".into()), None]));
+    assert_ne!(read, held(vec![Some("a".into())]));
+
+    // Two paths that rebase to one leave two entries that name one file, and
+    // a list read before the rebase is not served after it.
+    let mut merged = read;
+    merged.rebase(|_| PathBuf::from("c"));
+    let once = held(vec![Some("c".into()), Some("c".into())]);
+    assert_ne!(merged.paths, once.paths);
+    assert_eq!(merged, once);
+    assert_eq!(merged.as_slice(), once.as_slice());
+}
+#[test]
+fn a_public_value_list_keeps_no_spare_capacity() {
+    let located: Vec<LocatedValueFact> = (0..1000)
+        .map(|line| LocatedValueFact {
+            file: Some("a".into()),
+            line,
+            text: String::new(),
+            value: String::new(),
+            context: ValueContext::FunctionArgument,
+        })
+        .collect();
+    let (public, files) = LocatedActivationEvidence {
+        observed_values: located,
+        missing_discriminators: vec![],
+    }
+    .into_public();
+    assert_eq!(public.observed_values.len(), files.len());
+    assert_eq!(
+        public.observed_values.capacity(),
+        public.observed_values.len()
+    );
 }
