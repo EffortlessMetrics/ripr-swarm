@@ -6506,6 +6506,20 @@ fn loop_boundary_imported_inf_seed_needs_an_unrebound_import() -> Result<(), Str
         ),
         // No import at all.
         ("no import", format!("def largest(xs):\n{selector}"), 4),
+        // A relative import can bind a package-local `inf`, not the stdlib one.
+        (
+            "relative import",
+            format!("from .math import inf\n\ndef largest(xs):\n{selector}"),
+            6,
+        ),
+        // A namespace write replaces the imported binding.
+        (
+            "globals write",
+            format!(
+                "from math import inf\nglobals()[\"inf\"] = 0.0\n\ndef largest(xs):\n{selector}"
+            ),
+            7,
+        ),
     ] {
         let finding = classify_edit_case(&source, tests, line, edit.0, edit.1)?;
         assert_ne!(

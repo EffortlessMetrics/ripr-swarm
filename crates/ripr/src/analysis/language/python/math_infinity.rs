@@ -54,7 +54,8 @@ pub(super) fn imported_math_inf_unrebound(source: &str) -> bool {
             .iter()
             .filter(|statement| {
                 matches!(statement, ast::Stmt::ImportFrom(import)
-                if import.module.as_ref().is_some_and(|name| name.as_str() == "math")
+                if import.level.is_none_or(|level| level.to_u32() == 0)
+                    && import.module.as_ref().is_some_and(|name| name.as_str() == "math")
                     && import.names.iter().any(|alias| {
                         alias.name.as_str() == "inf" && alias.asname.is_none()
                     }))
@@ -89,6 +90,21 @@ impl Fold<TextRange> for InfUses {
         ast::fold::fold_expr_name(self, node)
     }
 
+    fn fold_expr_subscript(&mut self, node: ast::ExprSubscript) -> Result<ast::ExprSubscript, ()> {
+        // `globals()["inf"] = 0` (or `vars()` / module-level `locals()`)
+        // replaces the imported binding through the namespace dict.
+        let namespace_call = matches!(node.value.as_ref(), ast::Expr::Call(call)
+            if call.args.is_empty()
+                && matches!(call.func.as_ref(), ast::Expr::Name(name)
+                    if matches!(name.id.as_str(), "globals" | "vars" | "locals")));
+        let inf_key = matches!(node.slice.as_ref(), ast::Expr::Constant(constant)
+            if matches!(&constant.value, ast::Constant::Str(text) if text.as_str() == "inf"));
+        if namespace_call && inf_key && node.ctx != ExprContext::Load {
+            return Err(());
+        }
+        ast::fold::fold_expr_subscript(self, node)
+    }
+
     fn fold_stmt_import(&mut self, node: ast::StmtImport) -> Result<ast::StmtImport, ()> {
         for alias in &node.names {
             let bound = alias.asname.as_ref().map_or_else(
@@ -106,10 +122,13 @@ impl Fold<TextRange> for InfUses {
         &mut self,
         node: ast::StmtImportFrom,
     ) -> Result<ast::StmtImportFrom, ()> {
-        let from_math = node
-            .module
-            .as_ref()
-            .is_some_and(|module| module.as_str() == "math");
+        // A relative import (`from .math import inf`) can bind a
+        // package-local value, not the standard library infinity.
+        let from_math = node.level.is_none_or(|level| level.to_u32() == 0)
+            && node
+                .module
+                .as_ref()
+                .is_some_and(|module| module.as_str() == "math");
         for alias in &node.names {
             if alias.name.as_str() == "*" {
                 return Err(());
