@@ -549,6 +549,13 @@ fn changed_owner_line_context<'a>(
         &context.mock_paths,
         module_graph,
     );
+    // #18083: a runner setup mock limits only an owner that uses its module.
+    offpath_mocks::add_inherited_owner_mocks(
+        &mut context.mock_paths,
+        owner,
+        &context.related_candidates,
+        module_graph,
+    );
     context
 }
 

@@ -280,51 +280,117 @@ fn a_setup_mock_is_attributed_to_the_changed_lines_actual_callee() -> Result<(),
     Ok(())
 }
 
-/// The replaced callee sits on a line the edit did not touch, so rule 8 does
-/// not read it, and the edited value still passes through the mock: the test
-/// passes on both versions. The limit has to stay on the finding. The twin
-/// owner in the same file never calls the import and is not limited.
+/// The replaced value reaches the result from a line the edit did not touch,
+/// so rule 8 does not read it, and the test passes on both versions. The limit
+/// has to stay, however the owner gets to the mocked module. The last three
+/// owners do not use it, or reach a mocked package only through another module.
 #[test]
-fn a_setup_mock_the_owner_uses_off_the_changed_line_keeps_the_limit() -> Result<(), String> {
-    let source = "import { fee } from './other';\nexport function price(amount: number) {\n  const net = amount - 20;\n  return fee(net);\n}\nexport function half(amount: number) {\n  return amount / 4;\n}\n";
-    let setup =
-        "import { vi } from 'vitest';\nvi.mock('../src/other', () => ({ fee: () => 7 }));\n";
-    for (label, old, assertion, owner, limit) in [
+fn a_setup_mock_the_owner_can_reach_keeps_the_limit() -> Result<(), String> {
+    const LOCAL: &str = "vi.mock('../src/rate', () => ({ rate: () => 0 }));";
+    const PACKAGE: &str = "vi.mock('rate-kit', () => ({ rate: () => 0 }));";
+    let limited = Some("mocked_module");
+    for (label, mock, head, result, limit) in [
         (
-            "through-the-mock",
-            (3, "  const net = amount - 10;"),
-            "expect(price(150)).toBe(7);",
-            "price",
-            Some("mocked_module"),
+            "later-line",
+            LOCAL,
+            "import { rate } from './rate';",
+            "y * rate()",
+            limited,
         ),
         (
-            "beside-the-mock",
-            (7, "  return amount / 2;"),
-            "expect(half(8)).toBe(4);",
-            "half",
+            "barrel",
+            LOCAL,
+            "import { rate } from './barrel';",
+            "y * rate()",
+            limited,
+        ),
+        (
+            "module-constant",
+            LOCAL,
+            "import { rate } from './rate';\nconst K = rate();",
+            "y * K",
+            limited,
+        ),
+        (
+            "same-file-helper",
+            LOCAL,
+            "import { rate } from './rate';\nconst scale = (n: number) => n * rate();",
+            "scale(y)",
+            limited,
+        ),
+        (
+            "other-module",
+            LOCAL,
+            "import { twice } from './user';",
+            "y * twice()",
+            limited,
+        ),
+        (
+            "dynamic-import",
+            LOCAL,
+            "const load = () => import('./rate');",
+            "load().then((m) => y * m.rate())",
+            limited,
+        ),
+        (
+            "package",
+            PACKAGE,
+            "import { rate } from 'rate-kit';",
+            "y * rate()",
+            limited,
+        ),
+        (
+            "dynamic-package",
+            PACKAGE,
+            "const load = () => import('rate-kit');",
+            "load().then((m) => y * m.rate())",
+            limited,
+        ),
+        ("unused-module", LOCAL, "", "y * 2", None),
+        ("unused-package", PACKAGE, "", "y * 2", None),
+        (
+            "package-below-another-module",
+            PACKAGE,
+            "import { kit } from './kit';",
+            "y * kit()",
             None,
         ),
     ] {
-        let test = format!(
-            "import {{ it, expect }} from 'vitest';\nimport {{ price, half }} from '../src/price';\nit('prices', () => {{ {assertion} }});\n"
+        let source = format!(
+            "{head}\nexport function f(a: number) {{\n  const y = a - 20;\n  return {result};\n}}\n"
         );
+        let line = 2 + head.split('\n').count();
+        let setup = format!("import {{ vi }} from 'vitest';\n{mock}\n");
         let finding = owner_finding(
             label,
             &[
                 ("vitest.config.ts", VITEST_CONFIG),
-                ("test/setup.ts", setup),
+                ("test/setup.ts", &setup),
+                ("src/rate.ts", "export const rate = () => 2;\n"),
+                ("src/barrel.ts", "export * from './rate';\n"),
                 (
-                    "src/other.ts",
-                    "export function fee(amount: number) { return amount; }\n",
+                    "src/user.ts",
+                    "import { rate } from './rate';\nexport const twice = () => rate() * 2;\n",
                 ),
-                ("src/price.ts", source),
-                ("test/price.test.ts", &test),
+                (
+                    "src/kit.ts",
+                    "import { rate } from 'rate-kit';\nexport const kit = () => rate();\n",
+                ),
+                ("src/f.ts", &source),
+                (
+                    "test/f.test.ts",
+                    "import { it, expect } from 'vitest';\nimport { f } from '../src/f';\nit('scales', async () => { expect(await f(150)).toBe(0); });\n",
+                ),
             ],
-            "src/price.ts",
-            old,
-            owner,
+            "src/f.ts",
+            (line, "  const y = a - 10;"),
+            "f",
         )?;
-        assert_eq!(finding.static_limit.as_deref(), limit, "{label}");
+        let mocked = finding
+            .static_limit
+            .as_deref()
+            .filter(|kind| *kind == "mocked_module");
+        assert_eq!(mocked, limit, "{label}");
     }
     Ok(())
 }

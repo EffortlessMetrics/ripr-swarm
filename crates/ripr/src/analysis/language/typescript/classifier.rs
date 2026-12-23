@@ -10875,14 +10875,7 @@ pub(crate) fn owner_line_context<'a>(
         alias_map,
         relation_index,
     );
-    let mut mock_paths = mock_paths_from_candidates(&related_candidates);
-    setup_file_mocks::add_inherited_owner_mocks(
-        &mut mock_paths,
-        owner,
-        &related_candidates,
-        alias_map,
-        workspace_root,
-    );
+    let mock_paths = mock_paths_from_candidates(&related_candidates);
     // One relation-index enumeration feeds both named-limitation scans
     // (#10925); each used to enumerate the same candidates itself.
     let index_candidates = relation_index.candidates(owner, all_tests);

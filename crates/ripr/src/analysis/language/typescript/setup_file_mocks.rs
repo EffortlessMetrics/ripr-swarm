@@ -41,19 +41,12 @@
 //! relation, never grant one.
 
 use super::bounded_read::read_config_capped;
-use super::mock_payload_guard::identifier_offsets;
 use super::owners::extract_imports_for_test_file;
 use super::parse::parse_on_worker;
 use super::paths::{is_relative_specifier, normalized_path};
-use super::related_tests::{normalized_module_path, specifier_mocks_module};
 use super::source_type_for;
-use super::static_limit::mock_names_import_module;
 use super::tests_extract::{UNRESOLVED_MOCK_SPECIFIER, extract_mocks_from_statements};
-use super::tsconfig::TsAliasMap;
-use super::types::{
-    Shared, TypeScriptImport, TypeScriptMockRegistration, TypeScriptOwner,
-    TypeScriptRelatedCandidate, TypeScriptTest,
-};
+use super::types::{Shared, TypeScriptMockRegistration, TypeScriptTest};
 use oxc_ast::ast::{Expression, ObjectProperty, Statement, StringLiteral, TemplateLiteral};
 use oxc_parser::Parser;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -155,61 +148,6 @@ pub(crate) fn apply_setup_file_mocks(
         start = end;
     }
     local_mock_counts
-}
-
-/// Adds to `mock_paths` each inherited mock that bears on `owner`: one of the
-/// owner's own module, one whose specifier cannot be read, or one of a module
-/// the owner uses (its file imports the module and its source names the
-/// import). In the last case the substituted value can reach the assertion
-/// from a line other than the changed one, so rule 8 does not see it and the
-/// limit has to disclose it. A mock of any other module says nothing about
-/// this owner (#18083). The name is looked up in the raw source, where a
-/// comment or string can only keep more mocks.
-pub(crate) fn add_inherited_owner_mocks(
-    mock_paths: &mut Vec<String>,
-    owner: &TypeScriptOwner,
-    candidates: &[TypeScriptRelatedCandidate<'_>],
-    alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
-) {
-    let used: Vec<&TypeScriptImport> = owner
-        .imports
-        .iter()
-        .filter(|import| {
-            owner
-                .source_text
-                .as_deref()
-                .is_none_or(|source| !identifier_offsets(source, &import.local).is_empty())
-        })
-        .collect();
-    let owner_module = normalized_module_path(&owner.file);
-    for candidate in candidates {
-        let test = candidate.test;
-        for mock in test.mocks_in_file.iter().skip(candidate.local_mock_count) {
-            let path = mock.specifier();
-            if !mock_paths.iter().any(|existing| existing == path)
-                && (specifier_mocks_module(
-                    path,
-                    &test.file,
-                    &owner_module,
-                    alias_map,
-                    workspace_root,
-                ) || used.iter().any(|import| {
-                    mock_names_import_module(
-                        path,
-                        &test.file,
-                        import,
-                        &owner.file,
-                        alias_map,
-                        workspace_root,
-                        false,
-                    )
-                }))
-            {
-                mock_paths.push(path.to_string());
-            }
-        }
-    }
 }
 
 /// Setup-file mocks per config directory (workspace-relative, `""` for the

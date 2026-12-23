@@ -5642,7 +5642,7 @@ pub(crate) fn mock_paths_from_candidates(
     for candidate in candidates {
         // An inherited mock already filtered substituted routes during relation
         // resolution. Its registration alone says nothing about this owner;
-        // `setup_file_mocks::add_inherited_owner_mocks` adds those that do.
+        // `offpath_mocks::add_inherited_owner_mocks` adds those that do.
         let mocks = &candidate.test.mocks_in_file;
         for mock in mocks.iter().take(candidate.local_mock_count) {
             let path = mock.specifier();
