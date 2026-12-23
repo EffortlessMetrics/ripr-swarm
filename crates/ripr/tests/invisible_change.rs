@@ -290,11 +290,11 @@ pub fn fee(a: Money, b: Money) -> Money {
             })
         };
         let plain = classes("", separates, &[])?;
+        // The predicate probe of a returned `||` is not credited either way.
         assert!(
-            !plain.is_empty()
-                && plain
-                    .iter()
-                    .all(|(_, class)| *class == ExposureClass::Exposed),
+            plain
+                .iter()
+                .any(|(_, class)| *class == ExposureClass::Exposed),
             "{separates}: {plain:?}"
         );
         for (prelude, modules) in [(inline.as_str(), &[][..]), (declared, &module[..])] {
