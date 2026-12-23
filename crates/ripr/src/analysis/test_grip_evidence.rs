@@ -6466,6 +6466,7 @@ fn branch_gate_withholds(
                     test,
                     index,
                     false,
+                    crate::analysis::classify::UnreadItems::Refuse,
                 )
             }) == Some(false)
         })

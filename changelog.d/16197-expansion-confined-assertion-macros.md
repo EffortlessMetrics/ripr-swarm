@@ -9,3 +9,5 @@
   that library's ordinary module path, now keeps its credit. Tests in the
   macro call's own file, and files that only a build-script-generated mount
   compiles, stay withheld (#16197, #17332).
+  A test whose inputs give the same result on both versions, or that skips the
+  changed line, still earns no credit beside an unread `include!`.

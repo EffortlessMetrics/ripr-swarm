@@ -1677,39 +1677,31 @@ impl OwnerPinSyntax {
     /// An unresolved macro-use declaration may bind every assertion name.
     /// For an invisible-change reading only, follow declarations to indexed
     /// module files whose binding sites this same scan examines (#17911).
+    ///
+    /// #16197: a site that binds a name only through a macro expansion counts
+    /// only when it reaches one of `related_tests`, as it does for the pin.
     pub(in crate::analysis) fn input_assertion_rebinding(
         &self,
         index: &RustIndex,
+        related_tests: &[&TestSummary],
     ) -> super::infection::InputAssertionRebinding {
-        *index
-            .call_identity_memos
-            .input_assertion_rebinding
-            .get_or_init(|| {
-                // The invisible-change reading also reads nested literal `matches!` (#15414).
-                let names = [
-                    "assert",
-                    "debug_assert",
-                    "assert_eq",
-                    "assert_ne",
-                    "matches",
-                ];
-                let possible = super::activation::macro_names_rebound(index, &names);
-                let resolved = |path: &Path, line: usize, declaration: &str| {
-                    module_declaration_resolved(
-                        self.resolved_module_declarations(index),
-                        index,
-                        path,
-                        line,
-                        declaration,
-                    )
-                };
-                let after_module_resolution =
-                    possible && super::activation::rebound_scan(index, &names, &resolved);
-                super::infection::InputAssertionRebinding {
-                    possible,
-                    after_module_resolution,
-                }
-            })
+        // The invisible-change reading also reads nested literal `matches!` (#15414).
+        let names = [
+            "assert",
+            "debug_assert",
+            "assert_eq",
+            "assert_ne",
+            "matches",
+        ];
+        let reaches = |resolve| {
+            super::activation::names_rebound_sites(index, &names, resolve)
+                .reach_any(index, related_tests.iter().copied())
+        };
+        let possible = reaches(false);
+        super::infection::InputAssertionRebinding {
+            possible,
+            after_module_resolution: possible && reaches(true),
+        }
     }
 
     /// Every out-of-line `mod name;` the module composition resolved to an
@@ -1718,16 +1710,8 @@ impl OwnerPinSyntax {
         &self,
         index: &RustIndex,
     ) -> &BTreeSet<(PathBuf, usize, String)> {
-        self.resolved_modules.get_or_init(|| {
-            index
-                .execution_module_parents
-                .as_ref()
-                .into_iter()
-                .flat_map(|parents| parents.values())
-                .flatten()
-                .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
-                .collect()
-        })
+        self.resolved_modules
+            .get_or_init(|| resolved_module_edges(index))
     }
 
     pub(in crate::analysis) fn admits(
@@ -2081,6 +2065,18 @@ impl OwnerPinSyntax {
         let own_package = unplaced
             .then(|| self.own_package_ambiguities(test, index))
             .flatten();
+        // RIPR-SPEC-0352 reads an indexed expansion site as any other: one
+        // outside the test's own package is the doubt the limit names. A
+        // withheld file still refuses.
+        let expansion_ambiguous = if own_package.is_some() {
+            self.withheld_expansion_site(name, &test.file, index)
+                .is_some()
+        } else {
+            self.trusted_macro_ambiguities(index);
+            self.expansion_names_for(test, index)
+                .iter()
+                .any(|candidate| candidate == name)
+        };
         self.targeted_source_provenance_is_admitted_skipping(test, index, skip_module_child)
             && !match own_package {
                 // RIPR-SPEC-0352: with placement unavailable, a site in
@@ -2106,10 +2102,7 @@ impl OwnerPinSyntax {
                 .crate_names_for(test, index)
                 .iter()
                 .any(|candidate| candidate == name)
-            && !self
-                .expansion_names_for(test, index)
-                .iter()
-                .any(|candidate| candidate == name)
+            && !expansion_ambiguous
             && !self
                 .module_names_for(test, index)
                 .iter()
@@ -3987,13 +3980,7 @@ impl TargetRoots {
     fn new(index: &RustIndex) -> Self {
         // A lexical-fallback file records no module declarations, so its
         // children get no edge either.
-        let src_dirs: BTreeSet<PathBuf> = index
-            .files()
-            .iter()
-            .flat_map(|(path, _)| path.ancestors().skip(1))
-            .filter(|directory| directory.file_name().is_some_and(|name| name == "src"))
-            .map(Path::to_path_buf)
-            .collect();
+        let src_dirs = package_src_dirs(index);
         let mut tainted = BTreeSet::new();
         let mut include_reaches_workspace = false;
         let mut workspace_include = None;
@@ -4298,29 +4285,8 @@ impl OwnerPinSyntax {
             .collect()
     }
 
-    /// #16197: whether a macro-expanded site in `holding`
-    /// ([`expansion_prelude_site`]) may rebind a core-prelude assertion
-    /// macro for a test in `test_file`.
-    ///
-    /// A name a macro expansion defines or imports cannot shadow the core
-    /// prelude for a call outside that expansion: rustc refuses the bare
-    /// call as ambiguous (E0659, "macro-expanded name vs less
-    /// macro-expanded name from outer scope"). So the only tests such a
-    /// site can silently rebind are those compiled inside the expansion:
-    /// the macro call's own tokens, or files the expansion mounts. Two
-    /// readings rule that out:
-    ///
-    /// 1. for an item-position `include!` (`own_file == false`), the test
-    ///    sits in the including file, which its own include cannot mount
-    ///    (rustc stops at the recursion limit). A macro whose arguments may
-    ///    hold the test itself has no such exception, and neither reading
-    ///    clears it;
-    /// 2. the test file is another file, compiled through an ordinary module path from a
-    ///    library root whose unit tests `cargo test` runs. That copy is
-    ///    compiled outside every expansion, so it keeps the standard macro
-    ///    and stays a running discriminator, whatever else the site mounts.
-    ///
-    /// Any other test, or a site read with no test file, stays reached.
+    /// [`expansion_site_reaches`], where a site read with no test file stays
+    /// reached.
     fn expansion_reaches(
         &self,
         holding: &Path,
@@ -4328,31 +4294,8 @@ impl OwnerPinSyntax {
         test_file: Option<&Path>,
         index: &RustIndex,
     ) -> bool {
-        let Some(test_file) = test_file else {
-            return true;
-        };
-        if holding == test_file {
-            // An ordinary compile of the test's own file still runs the
-            // macro, so reading 2 cannot clear a site that may hold the test.
-            return own_file;
-        }
-        !self.ordinarily_tested(test_file, index)
-    }
-
-    /// #16197: whether `file` is compiled through established module edges
-    /// from a library root whose unit tests `cargo test` runs
-    /// (`MemberCrates::library_root_runs_unit_tests`), and composition
-    /// did not withhold it as compiled only into skipped targets.
-    fn ordinarily_tested(&self, file: &Path, index: &RustIndex) -> bool {
-        if index.cargo_test_skipped_files.contains(file) {
-            return false;
-        }
-        let src_dirs = &self.target_roots(index).src_dirs;
-        target_context_roots(file, index, src_dirs).is_some_and(|roots| {
-            roots
-                .iter()
-                .any(|root| index.member_crates.library_root_runs_unit_tests(root))
-        })
+        test_file
+            .is_none_or(|test_file| expansion_site_reaches(holding, own_file, test_file, index))
     }
 
     /// Trusted names a private file-level foreign glob makes ambiguous for
@@ -5515,22 +5458,125 @@ fn scan_macro_sites(
     scanned
 }
 
+/// The whole-index rebound scan with each out-of-line module declaration the
+/// composition resolved read in its own indexed file (#17911).
+pub(super) fn rebound_scan_through_modules(
+    index: &RustIndex,
+    names: &[&str],
+) -> super::activation::ReboundSites {
+    let resolved = resolved_module_edges(index);
+    super::activation::rebound_scan(index, names, &|path, line, declaration| {
+        module_declaration_resolved(&resolved, index, path, line, declaration)
+    })
+}
+
+/// Every out-of-line `mod name;` the module composition resolved to an
+/// indexed file, keyed by declaring file, line and declaration text.
+fn resolved_module_edges(index: &RustIndex) -> BTreeSet<(PathBuf, usize, String)> {
+    index
+        .execution_module_parents
+        .as_ref()
+        .into_iter()
+        .flat_map(|parents| parents.values())
+        .flatten()
+        .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
+        .collect()
+}
+
+/// #16197: whether a macro-expanded site in `holding`
+/// ([`binds_through_expansion`]) may rebind a prelude macro for a test in
+/// `test_file`.
+///
+/// A name a macro expansion defines or imports cannot shadow the prelude for
+/// a call outside that expansion: rustc refuses the bare call as ambiguous
+/// (E0659, "macro-expanded name vs less macro-expanded name from outer
+/// scope"). So the only tests such a site can silently rebind are those
+/// compiled inside the expansion: the macro call's own tokens, or files the
+/// expansion mounts. Two readings rule that out:
+///
+/// 1. for an item-position `include!` (`own_file == false`), the test sits in
+///    the including file, which its own include cannot mount (rustc stops at
+///    the recursion limit). A macro whose arguments may hold the test itself
+///    has no such exception, and neither reading clears it;
+/// 2. the test file is another file, compiled through an ordinary module path
+///    from a library root whose unit tests `cargo test` runs. That copy is
+///    compiled outside every expansion, so it keeps the standard macro and
+///    stays a running discriminator, whatever else the site mounts.
+///
+/// Any other test stays reached. The pin's trust and the readings that hold
+/// a pin back ask this one question, so they never disagree about a site.
+pub(super) fn expansion_site_reaches(
+    holding: &Path,
+    own_file: bool,
+    test_file: &Path,
+    index: &RustIndex,
+) -> bool {
+    if holding == test_file {
+        // An ordinary compile of the test's own file still runs the macro, so
+        // reading 2 cannot clear a site that may hold the test.
+        return own_file;
+    }
+    !ordinarily_tested(test_file, index)
+}
+
+/// #16197: whether `file` is compiled through established module edges from a
+/// library root whose unit tests `cargo test` runs
+/// (`MemberCrates::library_root_runs_unit_tests`), and composition did not
+/// withhold it as compiled only into skipped targets.
+fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
+    if index.cargo_test_skipped_files.contains(file) {
+        return false;
+    }
+    let memos = &index.call_identity_memos;
+    if let Some(known) = memos.ordinarily_tested.borrow().get(file) {
+        return *known;
+    }
+    let src_dirs = memos.src_dirs.get_or_init(|| package_src_dirs(index));
+    let tested = target_context_roots(file, index, src_dirs).is_some_and(|roots| {
+        roots
+            .iter()
+            .any(|root| index.member_crates.library_root_runs_unit_tests(root))
+    });
+    memos
+        .ordinarily_tested
+        .borrow_mut()
+        .insert(file.to_path_buf(), tested);
+    tested
+}
+
+/// Every indexed `<package>/src` directory.
+fn package_src_dirs(index: &RustIndex) -> BTreeSet<PathBuf> {
+    index
+        .files()
+        .iter()
+        .flat_map(|(path, _)| path.ancestors().skip(1))
+        .filter(|directory| directory.file_name().is_some_and(|name| name == "src"))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
 /// #16197: whether `site` binds the core-prelude macro `name` only through
 /// a macro expansion ripr does not read: an unread item-position `include!`
 /// (the spliced text is an expansion of `include!`) or a macro whose
 /// arguments mention the name. Such a site is routed by
 /// [`OwnerPinSyntax::expansion_reaches`] instead of reaching every test.
 fn expansion_prelude_site(name: &str, site: &MacroBindingSite) -> bool {
+    binds_through_expansion(site) && crate::analysis::syntax::CORE_PRELUDE_MACROS.contains(&name)
+}
+
+/// Whether `site` binds its name only through a macro expansion ripr does
+/// not read ([`expansion_prelude_site`]).
+pub(super) fn binds_through_expansion(site: &MacroBindingSite) -> bool {
     matches!(
         site.kind,
         MacroBindingKind::Included | MacroBindingKind::MacroArgument(_)
-    ) && crate::analysis::syntax::CORE_PRELUDE_MACROS.contains(&name)
+    )
 }
 
 /// Whether an [`expansion_prelude_site`] may rebind its name for a test in
 /// its own file: a macro's arguments may hold the test itself, an
 /// `include!` cannot mount its own file.
-fn expansion_reaches_own_file(site: &MacroBindingSite) -> bool {
+pub(super) fn expansion_reaches_own_file(site: &MacroBindingSite) -> bool {
     !matches!(site.kind, MacroBindingKind::Included)
 }
 
@@ -12218,14 +12264,7 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
         .call_identity_memos
         .owner_macro_binding_sites
         .get_or_init(|| {
-            let resolved: BTreeSet<(PathBuf, usize, String)> = index
-                .execution_module_parents
-                .as_ref()
-                .into_iter()
-                .flat_map(|parents| parents.values())
-                .flatten()
-                .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
-                .collect();
+            let resolved = resolved_module_edges(index);
             let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
                 index.files().iter().collect();
             map_scans(&files, |(file, facts)| {
