@@ -148,8 +148,8 @@ fn imports_drop_in_macro(item: &ast::UseTree) -> bool {
     let Some(name) = drop_in_macro_path(&path).map(str::to_string) else {
         return false;
     };
-    // `as assert_eq` on `assert_eq` binds the same name; any other alias
-    // (`as _` included) binds something else.
+    // `as assert_eq` on `assert_eq` binds the same name; any other alias is
+    // left to the reading of bound names below.
     item.rename().is_none_or(|rename| {
         rename
             .name()

@@ -57,6 +57,11 @@ fn an_imported_drop_in_assertion_still_reads_as_always_failing() {
             "use pretty_assertions;\nuse pretty_assertions::assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
             "assert_eq!(1, 2)",
         ),
+        // `as _` binds no name, so the standard macro is still the one read.
+        (
+            "use pretty_assertions::assert_eq as _;\nfn t() { assert_eq!(1, 2); }\n",
+            "assert_eq!(1, 2)",
+        ),
         // The import replaces neither `assert!` nor `panic!`.
         (
             "use pretty_assertions::assert_eq;\nfn t() { assert!(false); }\n",
@@ -121,7 +126,6 @@ fn a_binding_that_may_not_be_the_drop_in_macro_keeps_the_refusal() {
         "use pretty_assertions::assert_ne as assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
         "use pretty_assertions::{assert_ne as assert_eq};\nfn t() { assert_eq!(1, 2); }\n",
         "use pretty_assertions::assert_eq as assert;\nfn t() { assert!(false); }\n",
-        "use pretty_assertions::assert_eq as _;\nfn t() { assert_eq!(1, 2); }\n",
         // Another path that only ends like the drop-in one.
         "use crate::pretty_assertions::assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
         "use self::pretty_assertions::assert_eq;\nfn t() { assert_eq!(1, 2); }\n",
