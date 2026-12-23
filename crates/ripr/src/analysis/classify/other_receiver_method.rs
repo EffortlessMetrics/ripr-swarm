@@ -20,6 +20,10 @@ use super::super::rust_index::{RustIndex, TestSummary};
 use super::helper_transfer::{impl_self_type, receiver_expression};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
+use ra_ap_syntax::{
+    AstNode,
+    ast::{self, HasName},
+};
 
 /// Whether `assertion_text` reads only other types' same-named methods.
 /// `reaches_owner` answers whether a function name has a name path to the
@@ -75,6 +79,14 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
             return false;
         };
         let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver) else {
+            // #20159: a receiver the test wrote as a primitive number runs
+            // that primitive's method, which no workspace code can be.
+            if primitive_receiver(test, &receiver)
+                .is_some_and(|primitive| workspace_cannot_supply_method(index, name, primitive))
+            {
+                calls += 1;
+                continue;
+            }
             return false;
         };
         if method_may_run_owner(other, name, reaches_owner) {
@@ -185,6 +197,158 @@ fn other_type_method<'a>(
             .is_some_and(|named| named == candidate_type)
             && sole_method_of_type(index, candidate, &candidate_type)
     })
+}
+
+/// The primitive number types a receiver can be read as.
+const PRIMITIVES: &[&str] = &[
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
+    "f64",
+];
+
+/// The primitive a suffixed number literal states (`5u32`, `1_000i64`,
+/// `2.5f32`), parentheses and a leading minus aside.
+fn suffixed_literal(text: &str) -> Option<&'static str> {
+    let mut text = text.trim();
+    while let Some(inner) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        text = inner.trim();
+    }
+    let text = text.strip_prefix('-').unwrap_or(text).trim_start();
+    let primitive = PRIMITIVES
+        .iter()
+        .find(|primitive| text.ends_with(**primitive))?;
+    let digits = text.strip_suffix(primitive)?;
+    let digits = digits.strip_suffix('_').unwrap_or(digits);
+    let mut characters = digits.chars();
+    (characters
+        .next()
+        .is_some_and(|first| first.is_ascii_digit())
+        && characters.all(|ch| ch.is_ascii_digit() || ch == '_' || ch == '.'))
+    .then_some(*primitive)
+}
+
+/// #20159: the primitive number type the test wrote `receiver` as. Either a
+/// suffixed literal, or a plain name that the test function binds exactly
+/// once, by an immutable `let name` whose initializer is a number literal
+/// that is suffixed or ascribed the primitive. A name bound anywhere else in the
+/// test (a second `let`, a parameter, a pattern, a loop variable), a local
+/// macro and anything that does not parse answer `None`.
+fn primitive_receiver(test: &TestSummary, receiver: &str) -> Option<&'static str> {
+    if let Some(primitive) = suffixed_literal(receiver) {
+        return Some(primitive);
+    }
+    let name = receiver.trim();
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        return None;
+    }
+    if test.body.contains("macro_rules") {
+        return None;
+    }
+    let parse = crate::analysis::syntax::parse_clean_source_file_memoized(&test.body)?;
+    let root = parse.tree();
+    let mut bound = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter(|pattern| pattern.name().is_some_and(|bound| bound.text() == name));
+    let pattern = bound.next()?;
+    if bound.next().is_some()
+        || pattern.ref_token().is_some()
+        || pattern.mut_token().is_some()
+        || pattern.pat().is_some()
+    {
+        return None;
+    }
+    // Any other declaration of the name (a parameter, a nested item) leaves
+    // the receiver unread.
+    let declared = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::Name::cast)
+        .filter(|declared| declared.text() == name)
+        .count();
+    if declared != 1 {
+        return None;
+    }
+    let statement = pattern.syntax().parent().and_then(ast::LetStmt::cast)?;
+    if statement.let_else().is_some() {
+        return None;
+    }
+    // The value is a number literal either way, so the local cannot carry
+    // the owner's result under a primitive ascription.
+    let initializer = statement.initializer()?.syntax().text().to_string();
+    match statement.ty() {
+        Some(ty) => {
+            let written = ty.syntax().text().to_string();
+            let primitive = PRIMITIVES
+                .iter()
+                .find(|primitive| **primitive == written.trim())
+                .copied()?;
+            (suffixed_literal(&initializer).is_none_or(|suffix| suffix == primitive)
+                && plain_number(&initializer))
+            .then_some(primitive)
+        }
+        None => suffixed_literal(&initializer),
+    }
+}
+
+/// Whether `text` is one decimal number literal, suffixed or not, with an
+/// optional leading minus.
+fn plain_number(text: &str) -> bool {
+    let text = text.trim();
+    let text = text.strip_prefix('-').unwrap_or(text).trim_start();
+    let digits = PRIMITIVES
+        .iter()
+        .find_map(|primitive| text.strip_suffix(primitive))
+        .unwrap_or(text);
+    let mut characters = digits.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_digit())
+        && characters.all(|ch| ch.is_ascii_digit() || ch == '_' || ch == '.')
+}
+
+/// #20159: whether no workspace code can be the method `name` called on a
+/// value of `primitive`. An inherent method cannot be added to a primitive,
+/// so only a trait method could be workspace code: the answer is `true` when
+/// the index holds no function of that name outside an inherent `impl`, no
+/// source can generate one out of sight (a macro that declares a `fn`, an
+/// `include!`), and no source rebinds the primitive's name to another type.
+/// Any doubt answers `false`.
+fn workspace_cannot_supply_method(index: &RustIndex, name: &str, primitive: &str) -> bool {
+    let functions = index.functions();
+    let only_inherent = index
+        .call_identity_memos
+        .function_positions_named(index, name)
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .all(|function| matches!(function.item.container, FunctionContainer::Inherent { .. }));
+    only_inherent
+        && index.files().values().all(|file| {
+            let source: &str = file.data().source.as_ref();
+            !(source.contains("include!")
+                || source.contains("no_implicit_prelude")
+                || source.contains("no_core")
+                || source.contains(&format!("r#{primitive}"))
+                || source.contains(&format!("r#{name}"))
+                || (source.contains("macro_rules")
+                    && super::absorbing_tail::word_follows(source, "fn", |_| true))
+                || (source.contains("macro_rules") && source.contains("fn $"))
+                || ["type", "struct", "enum", "union", "trait", "mod"]
+                    .iter()
+                    .any(|keyword| {
+                        super::absorbing_tail::word_follows(source, keyword, |next| {
+                            next == primitive
+                        })
+                    })
+                || super::absorbing_tail::use_renames_to(source, primitive))
+        })
 }
 
 /// Whether `candidate` is the only function named like it in an `impl` of

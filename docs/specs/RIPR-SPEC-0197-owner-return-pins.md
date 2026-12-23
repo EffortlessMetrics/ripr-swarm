@@ -3941,6 +3941,25 @@ owner only through an import or `#[macro_use]` in the owner's own crate,
 which is itself a site. The workspace scan is memoized per index and skips
 files whose stored binding candidates rule out every trusted name.
 
+### Same-named method on a number receiver (#20159)
+
+An assertion that spells the changed inherent method's name does not observe
+the owner when every call of that name in it is a method call on a number the
+test wrote: a suffixed literal (`5u32.wrapping_add(5)`), or a local the test
+function binds exactly once, immutably, by `let` to a number literal that is
+suffixed or ascribed a primitive number type (`let b = 5u32;`,
+`let b: u32 = 5;`). An inherent method cannot be added to a primitive, so the
+call runs the standard library's method unless a trait supplies one. The
+reading therefore applies only when the workspace cannot supply it: every
+indexed function of that name is in an inherent `impl`, no source declares a
+`fn` beside `macro_rules` or uses `include!`, and no source rebinds the
+primitive's name. Otherwise the earlier reading stands.
+
+Left as before: a receiver whose number type is not written in the test (a
+function's return, a field, an associated constant, an unsuffixed and
+unascribed literal, a `mut` local), a local whose initializer is anything but a
+number literal, and an assertion that also calls the name on another receiver.
+
 ## Required Evidence
 
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`

@@ -122,3 +122,88 @@ fn an_assertion_on_another_types_same_named_method_is_not_credited() -> Result<(
     }
     Ok(())
 }
+
+/// `Buffer::wrapping_add` is the changed owner; `u32::wrapping_add` is std's.
+const NUMBER_LIBRARY: &str = "pub struct Buffer;\n\n\
+impl Buffer {\n    pub fn new() -> Buffer {\n        Buffer\n    }\n\n    \
+pub fn wrapping_add(&self, x: u32) -> u32 {\n        if x >= 5 {\n            \
+10\n        } else {\n            20\n        }\n    }\n}\n";
+
+const NUMBER_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,3 +8,3 @@ impl Buffer {\n     pub fn wrapping_add(&self, x: u32) -> u32 {\n-        if x > 5 {\n+        if x >= 5 {\n             10\n";
+
+fn number_class_with(extra: &str, body: &str) -> Result<ExposureClass, String> {
+    if NUMBER_LIBRARY.lines().nth(8) != Some("        if x >= 5 {") {
+        return Err("the library does not spell the changed line where the diff says".to_string());
+    }
+    let library = format!("{NUMBER_LIBRARY}{extra}");
+    let test = format!("use chan::*;\n\n#[test]\nfn method_call() {{\n{body}}}\n");
+    class_of(&library, NUMBER_DIFF, &test, ProbeFamily::Predicate)
+}
+
+/// #20159: a receiver the test wrote as a number literal runs the primitive's
+/// own method, so the assertion passes whichever way the owner goes.
+#[test]
+fn an_assertion_on_a_number_literals_same_named_method_is_not_credited() -> Result<(), String> {
+    for body in [
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b: u32 = 5;\n    assert_eq!(b.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    assert_eq!(5u32.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b: i64 = -5;\n    assert_eq!(b.wrapping_add(5), 0);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5_u32;\n    let got = b.wrapping_add(5);\n    assert_eq!(got, 10);\n",
+    ] {
+        assert_ne!(
+            number_class_with("", body)?,
+            ExposureClass::Exposed,
+            "the assertion reads `u32::wrapping_add`, not the owner:\n{body}"
+        );
+    }
+    Ok(())
+}
+
+/// The number reading leaves alone every receiver that can hold the owner's
+/// result, and every workspace that can supply the method for a number.
+#[test]
+fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), String> {
+    for (extra, body) in [
+        (
+            "",
+            "    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(5), 10);\n",
+        ),
+        // The ascribed local holds the owner's result.
+        (
+            "",
+            "    let real = Buffer::new();\n    let v: u32 = real.wrapping_add(5);\n    assert_eq!(v.wrapping_add(0), 10);\n",
+        ),
+        // The owner's result is the number method's argument.
+        (
+            "",
+            "    let real = Buffer::new();\n    let got = real.wrapping_add(5);\n    assert_eq!(0u32.wrapping_add(got), 10);\n",
+        ),
+        (
+            "",
+            "    let real = Buffer::new();\n    let got = real.wrapping_add(5);\n    let z = 0u32;\n    assert_eq!(z.wrapping_add(got), 10);\n",
+        ),
+        // The number assertion is beside the owner's, not instead of it.
+        (
+            "",
+            "    let real = Buffer::new();\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n    assert_eq!(real.wrapping_add(5), 10);\n",
+        ),
+    ] {
+        assert_eq!(
+            number_class_with(extra, body)?,
+            ExposureClass::Exposed,
+            "the assertion reads the changed owner:\n{body}"
+        );
+    }
+    // A workspace trait method of the name may be what the number runs, so
+    // the reading is the one the workspace had before this rule.
+    let with_trait = "\npub trait Route {\n    fn wrapping_add(&self, x: u32) -> u32;\n}\n\n\
+impl Route for u64 {\n    fn wrapping_add(&self, x: u32) -> u32 {\n        Buffer.wrapping_add(x)\n    }\n}\n";
+    let plain = "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n";
+    assert_eq!(
+        number_class_with(with_trait, plain)?,
+        ExposureClass::Exposed,
+        "a workspace trait method of the name keeps the name reading"
+    );
+    Ok(())
+}
