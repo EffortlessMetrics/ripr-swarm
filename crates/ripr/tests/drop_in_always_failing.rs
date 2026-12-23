@@ -153,7 +153,7 @@ fn a_dependency_renamed_onto_another_package_keeps_the_binding_refusal() -> Resu
     let renamed = "pretty_assertions = { package = \"fake-assertions\", path = \"../fake\" }";
     for body in [
         format!("assert_eq!(1, 2);\n        {PIN}"),
-        format!("assert_eq!(1, 2);\n        std::assert_eq!(weight(4), 12);"),
+        "assert_eq!(1, 2);\n        std::assert_eq!(weight(4), 12);".to_string(),
     ] {
         assert_eq!(
             class_of(renamed, "use pretty_assertions::assert_eq;", &body)?,
