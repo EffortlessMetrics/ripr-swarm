@@ -3122,6 +3122,76 @@ fn nested_guards_satisfied_by_different_inputs_are_not_called_unsatisfied() -> R
     Ok(())
 }
 
+/// The reason names an exit only when an input takes it and a guard only when
+/// an input fails it. `hash(a)` cannot be evaluated here, so nothing is said
+/// about whether an input satisfies it.
+#[test]
+fn a_reason_names_only_the_exits_taken_and_the_guards_failed() -> Result<(), String> {
+    const TWO_EXITS: &str = "def f(a, b, c):\n    if a >= 90:\n        return \"A\"\n    if a < 0:\n        return \"X\"\n    if hash(b) > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    const UNREAD_OUTER: &str = "def f(a, b, c):\n    if hash(a) > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    const NESTED: &str = "def f(a, b, c):\n    if a > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    const UNREAD_PART: &str = "def f(a, b, c):\n    if a > 0 and len(str(b)) > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    for (source, line, calls, want, absent) in [
+        (
+            TWO_EXITS,
+            8,
+            "    assert f(95, 1, 1) == \"A\"\n    assert f(10, 1, 0) == \"F\"\n",
+            "either satisfies a preceding early-exit condition (`a >= 90`) and exits the owner before the changed line, or leaves an enclosing guard (`c > 0`) untaken",
+            ["a < 0", "hash(b)"],
+        ),
+        (
+            TWO_EXITS,
+            8,
+            "    assert f(95, 1, 1) == \"A\"\n",
+            "satisfies at least one preceding early-exit condition (`a >= 90`)",
+            ["a < 0", "hash(b)"],
+        ),
+        (
+            UNREAD_OUTER,
+            4,
+            "    assert f(1, 1, 0) == \"F\"\n",
+            "no strong related test input satisfies `c > 0`",
+            ["hash(a)", "early-exit"],
+        ),
+        (
+            UNREAD_PART,
+            4,
+            "    assert f(1, 1, 0) == \"F\"\n",
+            "no strong related test input satisfies `c > 0`",
+            ["len(str(b))", "early-exit"],
+        ),
+        // One input fails the outer guard and the other is not evaluated
+        // there, so no single guard is known to fail for both.
+        (
+            NESTED,
+            4,
+            "    assert f(-1, 1, 1) == \"F\"\n    assert f(abs(1), 1, 0) == \"F\"\n",
+            "leaves an enclosing guard (`a > 0`, `c > 0`) untaken",
+            ["no strong related test input satisfies", "early-exit"],
+        ),
+    ] {
+        let finding = classify_replaced_case(
+            source,
+            &format!("from src.subject import f\n\ndef test_f():\n{calls}"),
+            line,
+            "            return \"C\"",
+            "            return \"D\"",
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        let reason = finding
+            .activation
+            .missing_discriminators
+            .first()
+            .map(|missing| missing.reason.clone())
+            .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains(want), "{calls}\n{reason}");
+        for text in absent {
+            assert!(!reason.contains(text), "{calls}\n{text}\n{reason}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn fallthrough_return_ignores_early_exit_text_inside_a_docstring() -> Result<(), String> {
     // The `if`/`return` lines live in the docstring, so they are not code and

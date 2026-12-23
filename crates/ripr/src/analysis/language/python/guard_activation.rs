@@ -405,6 +405,22 @@ fn guarded_arm_gap(
             format!("; observed {}", observed.join(", "))
         }
     };
+    // An exit is named when some input takes it, and a guard when some input
+    // fails it. A condition no input evaluates supports neither sentence.
+    let settled = |listed: &[(usize, String)], readable: &[(usize, String)], result: bool| {
+        listed
+            .iter()
+            .filter(|(line, _)| {
+                readable
+                    .iter()
+                    .filter(|(readable_line, _)| readable_line == line)
+                    .any(|condition| rows.iter().any(|row| holds(condition, row) == Some(result)))
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let taken_exits = settled(&early_exits, &readable_exits, true);
+    let failed_guards = settled(&conditions, &readable_guards, false);
     let exiting_rows = rows.iter().filter(|row| exits_early(row)).count();
     let every_row_exits = exiting_rows == rows.len();
     let mut parts = Vec::new();
@@ -412,22 +428,22 @@ fn guarded_arm_gap(
     if every_row_exits {
         parts.push(format!(
             "each strong related test input satisfies at least one preceding early-exit condition ({}) and exits the owner before the changed line{}",
-            quoted(&early_exits),
-            observed_in(&[&early_exits])
+            quoted(&taken_exits),
+            observed_in(&[&taken_exits])
         ));
     } else if exiting_rows > 0 && else_chains.is_empty() {
         guards_named = true;
         parts.push(format!(
             "each strong related test input either satisfies a preceding early-exit condition ({}) and exits the owner before the changed line, or leaves an enclosing guard ({}) untaken{}",
-            quoted(&early_exits),
-            quoted(&conditions),
-            observed_in(&[&early_exits, &conditions])
+            quoted(&taken_exits),
+            quoted(&failed_guards),
+            observed_in(&[&taken_exits, &failed_guards])
         ));
     } else if exiting_rows > 0 {
         parts.push(format!(
             "some strong related test inputs satisfy a preceding early-exit condition ({}) and exit the owner before the changed line{}",
-            quoted(&early_exits),
-            observed_in(&[&early_exits])
+            quoted(&taken_exits),
+            observed_in(&[&taken_exits])
         ));
     }
     if !else_chains.is_empty() {
@@ -445,13 +461,14 @@ fn guarded_arm_gap(
         ));
     }
     if !guards_named {
-        let readable_conditions = spelled(readable_whole(&conditions));
-        for (line, condition) in &conditions {
-            let satisfied = readable_conditions
-                .iter()
-                .filter(|(readable_line, _)| readable_line == line)
-                .any(|guard| rows.iter().any(|row| holds(guard, row) == Some(true)));
-            if satisfied {
+        for (line, condition) in &failed_guards {
+            let every_row_fails = rows.iter().all(|row| {
+                readable_guards
+                    .iter()
+                    .filter(|(readable_line, _)| readable_line == line)
+                    .any(|guard| holds(guard, row) == Some(false))
+            });
+            if !every_row_fails {
                 continue;
             }
             let observed = condition_observed_values(condition, &rows);
@@ -470,11 +487,11 @@ fn guarded_arm_gap(
         }
     }
     if parts.is_empty() {
-        // Each guard is satisfied by some input, but no input satisfies all.
+        // Every input fails some guard, but no one guard fails for all of them.
         parts.push(format!(
             "each strong related test input leaves an enclosing guard ({}) untaken{}",
-            quoted(&conditions),
-            observed_in(&[&conditions])
+            quoted(&failed_guards),
+            observed_in(&[&failed_guards])
         ));
     }
     let reason = format!(

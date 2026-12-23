@@ -76,8 +76,10 @@ bind:
   The reason states only what holds for the observed inputs (#17848): it says
   each input exits only when every one does. When some calls exit and the
   others fail a guard, it says each input does one or the other and names both
-  condition lists. An exit no call takes is left out, and a guard some call
-  satisfies is never called unsatisfied.
+  condition lists. It names an exit only when some call takes it, and a guard
+  only when some call fails it. It says no input satisfies a guard only when
+  every call provably fails that guard, so a guard ripr cannot evaluate is
+  never called unsatisfied.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
