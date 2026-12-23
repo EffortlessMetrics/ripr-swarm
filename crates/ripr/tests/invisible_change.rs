@@ -980,6 +980,19 @@ fn a_tuple_tail_behind_an_early_return_is_credited_only_where_a_call_reaches_it(
             "{new}: {predicate:?}"
         );
     }
+    let branch_return = "pub fn pair(a: i32, b: i32) -> (bool, i32) {\n    if b > 1 { return (a >= 0, b); }\n    (true, b)\n}\n\npub fn tail() {}\n";
+    let branch_findings = findings_at(
+        branch_return,
+        2,
+        "a > 0",
+        "use invisible::pair;\n\n#[test]\nfn reaches_branch() {\n    assert_eq!(pair(0, 3), (true, 3));\n}\n",
+    )?;
+    let branch_predicate = of_family(&branch_findings, "predicate")?;
+    assert_eq!(
+        branch_predicate.class,
+        ExposureClass::Exposed,
+        "{branch_predicate:?}"
+    );
     Ok(())
 }
 

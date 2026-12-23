@@ -2729,6 +2729,20 @@ impl ClassifiedProbeEvidence {
                                     &assertion.text,
                                     &owner.name,
                                     returned.component_index,
+                                    &|helper| {
+                                        context.index.files().get(&test.file).is_some_and(
+                                            |facts| {
+                                                let source = facts.data().source.as_ref();
+                                                crate::analysis::classify::helper_ignores_its_argument(
+                                                    source, helper,
+                                                ) || crate::analysis::classify::helper_tuple_projection_masks_kept_component(
+                                                    source,
+                                                    helper,
+                                                    returned.component_index,
+                                                )
+                                            },
+                                        )
+                                    },
                                 ) || (returned.may_be_bypassed
                                     && !reached_tail_pin(test, assertion))
                             })

@@ -257,15 +257,6 @@ pub(in crate::analysis) fn owner_field_value_flow(
     flow
 }
 
-/// #14726: whether any part of `assertion_text`'s compared operands reads
-/// the owner's returned record other than through `kept_field`, read as
-/// [`owner_field_value_flow`] reads it but with a masked part masking the
-/// whole operand and an unfollowed `let` local counting as masked. Same-test
-/// boundary pairing for a predicate on that field refuses such an
-/// assertion: `assert_eq!((boundary.retries, opts("-v").verbose), (3, true))`
-/// mentions the boundary binding, yet the field it reads there is another
-/// one. Fail-closed: text the reader cannot parse masks when it names the
-/// owner.
 /// #16006: whether `assertion_text` reads the owner's returned tuple through
 /// any component other than `kept_index`, as [`owner_record_read_masked_anywhere`]
 /// does for record fields (#14726).
@@ -274,6 +265,7 @@ pub(in crate::analysis) fn owner_tuple_component_read_masked_anywhere(
     assertion_text: &str,
     owner: &str,
     kept_index: usize,
+    helper_masks_kept_tuple_component: &dyn Fn(&str) -> bool,
 ) -> bool {
     if owner.is_empty() {
         return false;
@@ -298,7 +290,7 @@ pub(in crate::analysis) fn owner_tuple_component_read_masked_anywhere(
         credit: false,
         strict: true,
         test_index: None,
-        helper_ignores_argument: &|_| false,
+        helper_ignores_argument: helper_masks_kept_tuple_component,
         owner_aliases: OnceCell::new(),
     };
     operands
@@ -313,6 +305,13 @@ pub(in crate::analysis) fn owner_tuple_component_read_masked_anywhere(
         })
 }
 
+/// #14726: whether any part of `assertion_text`'s compared operands reads
+/// the owner's returned record other than through `kept_field`, read as
+/// [`owner_field_value_flow`] reads it but with a masked part masking the
+/// whole operand and an unfollowed `let` local counting as masked. Same-test
+/// boundary pairing for a predicate on that field refuses such an
+/// assertion. Fail-closed: text the reader cannot parse masks when it names
+/// the owner.
 pub(in crate::analysis) fn owner_record_read_masked_anywhere(
     test: &TestSummary,
     assertion_text: &str,
@@ -1454,47 +1453,60 @@ impl Reader<'_> {
             return unfollowed;
         };
         let read = |item: &String| self.text_sink(item, depth);
-        let sink = match name.as_deref() {
-            // `matches!(scrutinee, pattern)`.
-            Some("matches") => match items.first().map(read) {
-                // #14562: a pattern over the record observes the changed
-                // field only when it names it.
-                Some(Sink::Record) => {
-                    let names_kept = self.kept_field.is_some_and(|kept| {
-                        items
-                            .iter()
-                            .skip(1)
-                            .any(|pattern| contains_as_whole_word(pattern, kept))
-                    });
-                    if names_kept {
-                        Sink::Value
-                    } else {
-                        Sink::Masked
+        let sink =
+            match name.as_deref() {
+                // `matches!(scrutinee, pattern)`.
+                Some("matches") => match items.first().map(read) {
+                    // #14562: a pattern over the record observes the changed
+                    // field only when it names it.
+                    Some(Sink::Record) => {
+                        let names_kept = self.kept_field.is_some_and(|kept| {
+                            items
+                                .iter()
+                                .skip(1)
+                                .any(|pattern| contains_as_whole_word(pattern, kept))
+                        });
+                        if names_kept {
+                            Sink::Value
+                        } else {
+                            Sink::Masked
+                        }
+                    }
+                    Some(sink) if sink.reaches() => {
+                        if let Some(kept) = self.kept_tuple_index {
+                            if items.iter().skip(1).all(|pattern| {
+                                tuple_match_pattern_observes_component(pattern, kept)
+                            }) {
+                                Sink::Value
+                            } else {
+                                Sink::Masked
+                            }
+                        } else {
+                            Sink::Value
+                        }
+                    }
+                    _ => Sink::Masked,
+                },
+                Some("vec") => self.container(items.iter().map(read)),
+                // `claims`-style extraction (`let v = assert_ok!(parse(5));`)
+                // asserts the variant and returns its payload, so the result is
+                // the owner's value again.
+                Some(name) if PAYLOAD_EXTRACTING_MACROS.contains(&name) => {
+                    match items.first().map(read) {
+                        // #14562: the extracted payload is still the record.
+                        Some(Sink::Record) => Sink::Record,
+                        Some(sink) if sink.reaches() => Sink::Value,
+                        _ => Sink::Masked,
                     }
                 }
-                Some(sink) if sink.reaches() => Sink::Value,
-                _ => Sink::Masked,
-            },
-            Some("vec") => self.container(items.iter().map(read)),
-            // `claims`-style extraction (`let v = assert_ok!(parse(5));`)
-            // asserts the variant and returns its payload, so the result is
-            // the owner's value again.
-            Some(name) if PAYLOAD_EXTRACTING_MACROS.contains(&name) => {
-                match items.first().map(read) {
-                    // #14562: the extracted payload is still the record.
-                    Some(Sink::Record) => Sink::Record,
-                    Some(sink) if sink.reaches() => Sink::Value,
+                // Every argument is formatted into the result.
+                Some("format") => self.any_value(items.iter().map(read)),
+                Some("dbg") => match items.as_slice() {
+                    [item] => read(item),
                     _ => Sink::Masked,
-                }
-            }
-            // Every argument is formatted into the result.
-            Some("format") => self.any_value(items.iter().map(read)),
-            Some("dbg") => match items.as_slice() {
-                [item] => read(item),
+                },
                 _ => Sink::Masked,
-            },
-            _ => Sink::Masked,
-        };
+            };
         if sink == Sink::Absent {
             unfollowed
         } else {
@@ -1857,6 +1869,79 @@ impl Reader<'_> {
 /// #17066: whether `source`, the test's file, declares exactly one free
 /// `fn name` with exactly one parameter, and that function's body never reads
 /// the parameter. The parameter is `_`, or every use of its name is a
+fn parse_embedded_match_pattern(pattern: &str) -> Option<ast::Pat> {
+    let source = format!("fn __ripr_probe() {{ match 0u8 {{ {pattern} => {{}} _ => {{}} }} }}");
+    let parse = parse_clean_source_file_memoized(&source)?;
+    parse.tree().syntax().descendants().find_map(|node| {
+        ast::MatchExpr::cast(node)
+            .and_then(|matched| matched.match_arm_list()?.arms().next()?.pat())
+    })
+}
+
+fn tuple_match_pattern_observes_component(pattern: &str, kept_index: usize) -> bool {
+    parse_embedded_match_pattern(pattern)
+        .is_some_and(|parsed| tuple_pat_component_observes_value(&parsed, kept_index))
+}
+
+fn tuple_pat_component_observes_value(pattern: &ast::Pat, kept_index: usize) -> bool {
+    match pattern {
+        ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => false,
+        ast::Pat::IdentPat(ident) if ident.pat().is_none() && ident.ref_token().is_none() => false,
+        ast::Pat::LiteralPat(_) | ast::Pat::PathPat(_) => true,
+        ast::Pat::ParenPat(parenthesized) => parenthesized
+            .pat()
+            .is_some_and(|inner| tuple_pat_component_observes_value(&inner, kept_index)),
+        ast::Pat::TuplePat(tuple) => tuple
+            .fields()
+            .nth(kept_index)
+            .is_some_and(|field| tuple_pat_component_observes_value(&field, kept_index)),
+        ast::Pat::OrPat(alternative) => alternative
+            .pats()
+            .all(|arm| tuple_pat_component_observes_value(&arm, kept_index)),
+        ast::Pat::RefPat(reference) => reference
+            .pat()
+            .is_some_and(|inner| tuple_pat_component_observes_value(&inner, kept_index)),
+        _ => false,
+    }
+}
+
+/// #16006: a test helper that only returns a non-`kept_index` tuple field
+/// (`fn snd(p: (bool, u32)) -> u32 { p.1 }`) masks the kept component.
+pub(in crate::analysis) fn helper_tuple_projection_masks_kept_component(
+    source: &str,
+    name: &str,
+    kept_index: usize,
+) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let tree = parse.tree();
+    let mut helpers = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| {
+            item.name()
+                .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+        });
+    let (Some(helper), None) = (helpers.next(), helpers.next()) else {
+        return false;
+    };
+    let Some(body) = helper.body() else {
+        return false;
+    };
+    let Some(tail) = body.tail_expr() else {
+        return false;
+    };
+    match tail {
+        ast::Expr::FieldExpr(field) => field
+            .name_ref()
+            .and_then(|name| name.text().to_string().parse::<usize>().ok())
+            .is_some_and(|index| index != kept_index),
+        _ => false,
+    }
+}
+
 /// discarding statement (`let _ = v;`, `_ = v;`, `v;`). Such a helper returns
 /// the same value for any argument, so an owner call passed to it cannot
 /// reach the comparison.

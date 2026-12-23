@@ -276,23 +276,41 @@ fn a_kept_tuple_component_refuses_other_field_reads() {
         let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
         generated: None,
     };
+    let mask_helper = |_: &str| false;
     assert!(owner_tuple_component_read_masked_anywhere(
         &test,
         "assert_eq!(pair(0).0, 0);",
         "pair",
-        1
+        1,
+        &mask_helper,
     ));
     assert!(!owner_tuple_component_read_masked_anywhere(
         &test,
         "assert_eq!(pair(0), (0, true));",
         "pair",
-        1
+        1,
+        &mask_helper,
     ));
     assert!(!owner_tuple_component_read_masked_anywhere(
         &test,
         "assert_eq!(pair(0).1, true);",
         "pair",
-        1
+        1,
+        &mask_helper,
+    ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(pair(0), (_, 3)));",
+        "pair",
+        0,
+        &mask_helper,
+    ));
+    assert!(!owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(pair(0), (true, 3)));",
+        "pair",
+        0,
+        &mask_helper,
     ));
 }
 

@@ -4622,6 +4622,132 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
     .unwrap_or(false)
 }
 
+/// #16006: whether a call reaches a tuple returned from a guard statement
+/// (`if guard { return (.., ..); }`) rather than the body's tuple tail.
+fn guarded_return_tuple_reached_by_call(
+    owner: &FunctionSummary,
+    tuple_text: &str,
+    tuple_line: usize,
+    oracle_text: &str,
+    test_body: &str,
+    constant: &dyn Fn(&str) -> Option<(String, String)>,
+) -> Option<bool> {
+    if equality_assertion_shape(oracle_text)?.0
+        || oracle_text
+            .trim_start()
+            .trim_start_matches("::")
+            .starts_with("debug_")
+    {
+        return None;
+    }
+    let call_arguments = single_compared_owner_call_in(owner, oracle_text, test_body, false)?;
+    let parse = parse_clean_source_file(owner.body.as_str())?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let param_list = function.param_list()?;
+    if param_list.self_param().is_some() {
+        return None;
+    }
+    let mut names = Vec::new();
+    let mut types = Vec::new();
+    for param in param_list.params() {
+        let ast::Pat::IdentPat(ident) = param.pat()? else {
+            return None;
+        };
+        if ident.pat().is_some() || ident.ref_token().is_some() || ident.mut_token().is_some() {
+            return None;
+        }
+        names.push(ident.name()?.text().to_string());
+        types.push(param.ty()?.syntax().text().to_string());
+    }
+    if names.len() != call_arguments.len() {
+        return None;
+    }
+    let block = function.body()?;
+    let body = owner.body.as_str();
+    let seam_body_line = tuple_line.checked_sub(owner.start_line)? + 1;
+    let target = normalized_expression(tuple_text);
+    let range = named_integer_range(&function.syntax().text().to_string())?;
+    let mut ints = BTreeMap::new();
+    let mut bools = BTreeMap::new();
+    let fold = |text: &str, ints: &BTreeMap<String, i128>, bools: &BTreeMap<String, bool>| {
+        fold_typed(text, ints, bools, constant, Some(range))
+    };
+    for ((name, ty), argument) in names.into_iter().zip(&types).zip(&call_arguments) {
+        match (ty.trim(), argument.trim()) {
+            ("bool", "true") => {
+                bools.insert(name, true);
+            }
+            ("bool", "false") => {
+                bools.insert(name, false);
+            }
+            (ty, text) => {
+                let (low, high) = declared_integer_range(ty)?;
+                let value = fold_expression(text, &BTreeMap::new())?;
+                if !(low..=high).contains(&value) {
+                    return None;
+                }
+                ints.insert(name, value);
+            }
+        }
+    }
+    let mut guarded_condition = None;
+    for statement in block.statements() {
+        let ast::Stmt::ExprStmt(expr_stmt) = statement else {
+            continue;
+        };
+        let ast::Expr::IfExpr(guard) = expr_stmt.expr()? else {
+            continue;
+        };
+        if guard.else_branch().is_some() {
+            continue;
+        }
+        let Some(then) = guard.then_branch() else {
+            continue;
+        };
+        let return_expr = then.tail_expr().and_then(|expr| match expr {
+            ast::Expr::ReturnExpr(return_expr) => Some(return_expr),
+            _ => None,
+        });
+        let return_expr = if let Some(return_expr) = return_expr {
+            return_expr
+        } else {
+            let mut statements = then.statements();
+            let (Some(statement), None) = (statements.next(), statements.next()) else {
+                continue;
+            };
+            let ast::Stmt::ExprStmt(expr_stmt) = statement else {
+                continue;
+            };
+            let ast::Expr::ReturnExpr(return_expr) = expr_stmt.expr()? else {
+                continue;
+            };
+            return_expr
+        };
+        let Some(value) = return_expr.expr() else {
+            continue;
+        };
+        let ast::Expr::TupleExpr(_) = value else {
+            continue;
+        };
+        if line_of_offset(body, usize::from(return_expr.syntax().text_range().start()))
+            != seam_body_line
+        {
+            continue;
+        }
+        if normalized_expression(&value.syntax().text().to_string()) != target {
+            continue;
+        }
+        guarded_condition = Some(guard.condition()?.syntax().text().to_string());
+        break;
+    }
+    let condition = guarded_condition?;
+    Some(bool_value(fold(&condition, &ints, &bools)?)?)
+}
+
 /// #16006: [`return_seam_tail_reached_by_call`] for an owner whose body tail
 /// is one tuple holding the changed comparison: whether the oracle's call
 /// statically passes every earlier guard and returns that tuple. The rules
@@ -4650,6 +4776,15 @@ pub(in crate::analysis) fn returned_tuple_tail_reached_by_call(
         constant,
     )
     .unwrap_or(false)
+        || guarded_return_tuple_reached_by_call(
+            owner,
+            tuple_text,
+            tuple_line,
+            oracle_text,
+            test_body,
+            constant,
+        )
+        .unwrap_or(false)
 }
 
 /// `qualified_owner_path` is the one path the caller established as the
