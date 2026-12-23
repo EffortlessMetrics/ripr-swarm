@@ -646,7 +646,7 @@ test("blob copies shared buffers", async () => {
         TypeScriptBunBridgeConfidence::ConfiguredHint,
     )?;
     let finding_b = bun_cross_language_finding_for_source_with_confidence(
-        source_b,
+        &source_b,
         TypeScriptBunBridgeConfidence::ConfiguredHint,
     )?;
     assert_legacy_bun_bridge_dto_present(&finding_a);
@@ -1127,11 +1127,12 @@ test("Blob copies ArrayBuffer-backed bytes", async () => {
         &finding,
         "typescript_bun_ub_advisory_fact: stable_byte_copy_oracle",
     );
-    assert_evidence_contains(&finding, "cross_language_registered_edge_v1:");
-    assert_evidence_contains(&finding, "rust_owner=Blob::from_js_without_defer_gc");
-    assert_evidence_contains(&finding, "rust_owner=copy_to_unshared");
-    assert_registered_edge_limitation_category(&finding, "ts_missing_resizable");
+    assert_evidence_lacks(&finding, "cross_language_registered_edge_v1:");
     assert_legacy_bun_bridge_dto_present(&finding);
+    assert_evidence_contains(
+        &finding,
+        "typescript_bun_ub_bridge_verdict: ts_missing_resizable",
+    );
     assert_evidence_contains(
         &finding,
         "typescript_bun_ub_bridge_boundary: preview_advisory_only",

@@ -141,12 +141,11 @@ fn artifacts(
 }
 
 fn subject(input: Source<'_>, language: &str, id: String) -> CrossLanguageSubjectV1 {
-    let _witness_path = normalized_path(input.path);
     CrossLanguageSubjectV1 {
         language: language.into(),
         subject_id: id,
         subject_body_digest: format!("sha256:{:x}", Sha256::digest(input.text.as_bytes())),
-        display_name: None,
+        display_name: Some(normalized_path(input.path)),
         project: input.project.clone(),
     }
 }

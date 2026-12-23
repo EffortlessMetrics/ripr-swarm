@@ -89,12 +89,15 @@ impl TypeScriptBunBridgeHint {
         })
     }
 
-    pub(crate) fn evidence_lines(
-        &self,
-        facts: &[TypeScriptBunArrayBufferFact],
-        external_source_text: Option<&str>,
-    ) -> Vec<String> {
-        self.registered_bridge_evidence_lines(facts, 1, self.rust_boundary, external_source_text)
+    /// Legacy bridge DTO rows for TypeScript-owner findings where no changed
+    /// Rust seam line supplies registered-edge coordinates (#6434).
+    pub(crate) fn typescript_path_bridge_evidence_lines(&self) -> Vec<String> {
+        let mut lines = self.legacy_bridge_dto_evidence_lines();
+        lines.push(Self::bridge_boundary_evidence_line().to_string());
+        if let Some(placement) = self.test_placement_evidence_line() {
+            lines.push(placement);
+        }
+        lines
     }
 
     pub(crate) fn legacy_bridge_dto_evidence_lines(&self) -> Vec<String> {

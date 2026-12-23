@@ -13463,13 +13463,7 @@ fn classify_resolved_owner_once(
         evidence.push(fact.evidence_line());
     }
     for hint in &bun_bridge_hints {
-        let external_source_text = workspace_root.and_then(|root| {
-            super::bun_bridge::external_test_source_text(root, &hint.ts_test_file)
-        });
-        evidence.extend(hint.evidence_lines(
-            &bun_array_buffer_facts,
-            external_source_text.as_deref(),
-        ));
+        evidence.extend(hint.typescript_path_bridge_evidence_lines());
     }
     if let Some(limit) = &static_limit {
         evidence.extend(limit.evidence.iter().cloned());
