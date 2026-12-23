@@ -1895,12 +1895,13 @@ fn find_related_tests_with_candidates<'a>(
                             test,
                             &hop.caller,
                             call.line,
-                        )) || own_crate_qualified_entry_call(
-                            index,
-                            test,
-                            &hop.caller,
-                            call.line,
-                        ))
+                        )) || (member_entry_shares_the_owners_package(&hop.caller, owner_fn)
+                            && own_crate_qualified_entry_call(
+                                index,
+                                test,
+                                &hop.caller,
+                                call.line,
+                            )))
                         // #6780 Devin review: a test-local closure or nested
                         // fn named like the hop caller shadows it, so the
                         // call never reaches the helper.
@@ -3393,6 +3394,19 @@ fn own_crate_qualified_entry_call(
     own_crate_qualified_entry_path(index, test, caller, call_line).is_some()
 }
 
+/// #20001: whether a workspace member's entry `caller` may relate its own
+/// tests to `owner`: only when both are items of one package. A chain that
+/// crosses into another member forwards no result this analysis reads, so
+/// relating the test would replace the named reach limit with a gap the test
+/// may already close. The root package's entries keep their existing reading.
+fn member_entry_shares_the_owners_package(
+    caller: &FunctionSummary,
+    owner: Option<&FunctionSummary>,
+) -> bool {
+    let package = package_prefix(&caller.file);
+    package.is_none() || owner.is_some_and(|owner| package_prefix(&owner.file) == package)
+}
+
 /// [`own_crate_qualified_entry_call`] with the established spelling: the
 /// `<crate>::<module path>::<entry>` path the call at `call_line` writes,
 /// which the helper-transfer entry pin (#9638) reads as the entry's operand.
@@ -3405,25 +3419,42 @@ pub(super) fn own_crate_qualified_entry_path(
     if !super::call_identity::under_tests_dir(&test.file)
         || path_is_absolute_form(&test.file)
         || path_is_absolute_form(&caller.file)
-        || package_prefix(&test.file).is_some()
-        || package_prefix(&caller.file).is_some()
+        || package_prefix(&test.file) != package_prefix(&caller.file)
     {
         return None;
     }
-    // The entry is an item of the root package's library: at the crate root,
+    // The entry is an item of its package's library: at the crate root,
     // or (#8999) in a `src/` file module or inline module whose path is read
     // from the layout with no `#[path]` remap in the package and no binary
-    // sharing the module.
+    // sharing the module. #20001: the package may be a workspace member, so
+    // the library root is that member's own `src/lib.rs`.
+    let caller_package = package_prefix(&caller.file);
+    let library_root = super::call_identity::library_root_path(caller_package.as_deref());
     let composes_under_library_root =
         super::owner_pin::target_root(&caller.file, index, &BTreeSet::new())
-            .is_some_and(|root| root == Path::new("src/lib.rs"));
+            .is_some_and(|root| root == library_root);
     let module = super::call_identity::root_library_item_module_path(index, caller)
         .filter(|_| composes_under_library_root)?;
     let facts = index.files().get(&test.file)?;
     // The one identifier the package's library is imported as: `[lib] name`
     // when set, else the package name (hyphens folded). The package name is
-    // not a second spelling when `[lib] name` differs.
-    let crate_name = index.root_library_name.as_deref()?;
+    // not a second spelling when `[lib] name` differs. For the root package
+    // this is the root manifest's name; for a member it is the one import
+    // name the member's manifest gives this test (#20001).
+    let member_crate_name;
+    let crate_name = match &caller_package {
+        None => index.root_library_name.as_deref()?,
+        Some(_) => {
+            let names = index.member_crates.import_names(&test.file, &library_root);
+            match names.as_slice() {
+                [only] => {
+                    member_crate_name = only.clone();
+                    member_crate_name.as_str()
+                }
+                _ => return None,
+            }
+        }
+    };
     let masked_file = mask_comments_and_strings(&facts.source);
     let code_line = call_line
         .checked_sub(1)
@@ -3688,7 +3719,16 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
     crate_name: &str,
 ) -> bool {
     let normalized_test = normalize_path(file);
-    let test_segments: Vec<&str> = normalized_test.split('/').collect();
+    // #20001: read the shape package-relative, so a workspace member's
+    // `m/tests/<name>.rs` is a test-crate root just as the root package's is.
+    let package_relative = match package_prefix(file) {
+        Some(package) => normalized_test
+            .strip_prefix(&package)
+            .unwrap_or(&normalized_test)
+            .to_string(),
+        None => normalized_test.clone(),
+    };
+    let test_segments: Vec<&str> = package_relative.split('/').collect();
     is_test_crate_root_shape(&test_segments)
         && crate_name_unshadowed_in_file(index, file, body, crate_name)
 }
