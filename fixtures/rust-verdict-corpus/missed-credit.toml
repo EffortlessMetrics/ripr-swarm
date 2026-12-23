@@ -138,7 +138,7 @@ reason = "Tests discriminate the change but ripr abstains because the test reach
 
 [[entry]]
 case = "lib-trybuild-pass-file-runs-assert"
-reason = "Tests discriminate the change but ripr abstains because the test reaches the owner only through a path ripr cannot bind statically (no test path found, or tests share only a name token or file with the owner) (#12769; parent #12766). Delete this entry when the row credits."
+reason = "Tests discriminate the change but ripr abstains because the changed syntax is not mapped to a probe family, so infection stays static_unknown despite trybuild pass reach (#6646/#12770; parent #12766). Delete this entry when the row credits."
 
 [[entry]]
 case = "loop-accumulator-bound-input"
