@@ -7,6 +7,7 @@ use super::activation::{
 use super::owner_pin::short_circuit::ShortCircuitTail;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::probes::same_connectives;
+use crate::analysis::test_grip_evidence::FoldHelpers;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 #[cfg(test)]
@@ -707,6 +708,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
             owner_file_source: None,
             receiver_discriminants: None,
             receiver_constructors: None,
+            fold_helpers: None,
             index: &crate::analysis::RustIndex::default(),
         },
         true,
@@ -740,6 +742,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// #14816: one `if` condition replaced by a bool literal, with the
     /// base-side owner text the diff establishes.
     pub(in crate::analysis) literal_condition: Option<&'a super::LiteralConditionChange>,
+    /// #18353: the helper functions the owner calls that the invisibility
+    /// fold may evaluate; `None` folds no call.
+    pub(in crate::analysis) fold_helpers: Option<&'a FoldHelpers>,
     /// #17347: where the file holding the owner is indexed, read only for
     /// the module integer consts its body names, with the new-side lines the
     /// diff adds or removes in it. `None` when either is not at hand.
@@ -1033,6 +1038,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         slice_counter_boundary,
         unary_tail,
         literal_condition,
+        fold_helpers,
         owner_file_source,
         receiver_discriminants,
         receiver_constructors,
@@ -1430,6 +1436,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         crate::analysis::test_grip_evidence::ReceiverReadings {
                             discriminants: receiver_discriminants,
                             constructors: receiver_constructors,
+                            helpers: fold_helpers,
                         },
                         !integer_names_rebound,
                         Some(index),

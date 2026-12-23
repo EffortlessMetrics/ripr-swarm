@@ -310,6 +310,7 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
         let receiver = ReceiverReadings {
             discriminants: None,
             constructors: constructors.as_ref(),
+            helpers: None,
         };
         assert_eq!(
             change_is_invisible_at_receiver(
