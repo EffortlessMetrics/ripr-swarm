@@ -156,7 +156,7 @@ impl RustAdapter {
             (None, None) => None,
             _ => {
                 return Err(
-                    "scip index and manifest must be supplied together for semantic references"
+                    "scip index and manifest must be supplied together for semantic references; pass both paths or neither"
                         .into(),
                 );
             }
