@@ -60,7 +60,9 @@ fn bounded_scan_advisories(environment: &DoctorEnvironment) -> Vec<(&'static str
     advisories
 }
 
-fn language_detection_partial_advisory(outcome: &LanguageDetectionOutcome) -> Option<String> {
+pub(super) fn language_detection_partial_advisory(
+    outcome: &LanguageDetectionOutcome,
+) -> Option<String> {
     if !outcome.partial {
         return None;
     }
