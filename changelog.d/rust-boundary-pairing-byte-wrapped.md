@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Rust: same-test boundary pairing now pairs byte-string literal arguments and rustfmt-wrapped `assert_eq!` rows under the same rules as string literals on one line, and `admits_closed_form` counts those rows when infection is credited. Length-guard findings can read `exposed` instead of a false `same_test_pairing_missing` gap when the related tests discriminate the change (#19887).

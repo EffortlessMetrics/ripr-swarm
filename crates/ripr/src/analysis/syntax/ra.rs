@@ -1619,6 +1619,21 @@ pub(crate) fn module_path_targets(source: &str) -> Option<Vec<ModulePathTarget>>
     )
 }
 
+/// The block-level out-of-line `mod name;` declarations of `source`, through
+/// the producer the index uses: an `include!`d fragment that is not an indexed
+/// Rust file still pastes them into its including unit (#20044). `None` when
+/// the source is not parser-valid.
+pub(crate) fn block_module_declarations(source: &str) -> Option<Vec<ModuleDeclarationFact>> {
+    let parse = parse_clean_source_file(source)?;
+    let line_index = LineIndex::new(source);
+    Some(
+        module_declaration_facts(&parse.tree(), &line_index)
+            .into_iter()
+            .filter(|declaration| declaration.block_level)
+            .collect(),
+    )
+}
+
 /// Classifies the `#[path]` attributes of one declaration into the bounded
 /// target shape. Exactly one plain string-literal attribute resolves; absence
 /// falls back to default name resolution; anything else (multiple `path`

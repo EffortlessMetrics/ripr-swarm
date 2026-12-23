@@ -2682,6 +2682,68 @@ fn adaptor_element_boundary_pairs_only_a_run_that_reaches_it() {
     assert!(!pairs(any, "x > 0", "assert!(gate(&[-2, 0]) == false);"));
 }
 
+/// #17961: the whole-tail `return_value` probe re-reads as the closure
+/// comparison's predicate view only when the closure body compares the
+/// element against a literal boundary; the paired view then requires a
+/// pinned run that reaches that boundary.
+#[test]
+fn adaptor_tail_return_probe_pairs_as_its_closure_predicate() {
+    let view_for = |body: &str, expression: &str| {
+        let mut owner = gate_owner();
+        owner.body = format!("pub fn gate(xs: &[i32]) -> usize {{ {body} }}").into();
+        owner.item.has_body = true;
+        let mut probe = predicate_probe(expression);
+        probe.family = ProbeFamily::ReturnValue;
+        adaptor_tail_return_pairing_probe(&probe, &owner)
+    };
+    let tail = "xs.iter().filter(|&&x| x > 0).count()";
+    let view = view_for(tail, tail);
+    assert!(view.is_some(), "comparison tail re-reads as its predicate");
+    let Some(view) = view else {
+        return;
+    };
+    assert_eq!(view.family, ProbeFamily::Predicate);
+    assert_eq!(view.expression, "x > 0");
+    // The view pairs only on a run that reaches the boundary.
+    let mut owner = gate_owner();
+    owner.body = format!("pub fn gate(xs: &[i32]) -> usize {{ {tail} }}").into();
+    owner.item.has_body = true;
+    let pairs = |assertion: &str| {
+        let test = test_summary(
+            "element",
+            assertion,
+            vec![call("gate", assertion)],
+            vec![exact(assertion)],
+            &[],
+        );
+        pairing_with_admitted_oracles(
+            &view,
+            Some(&owner),
+            &[&test],
+            &ActivationEvidence::default(),
+        )
+    };
+    assert!(pairs("assert_eq!(gate(&[-1, 0, 3]), 1);"));
+    assert!(!pairs("assert_eq!(gate(&[3, 7]), 2);"));
+    // An arithmetic closure body and a non-tail expression keep the
+    // return-value reading.
+    assert!(
+        view_for(
+            "xs.iter().map(|&x| x * 2).sum()",
+            "xs.iter().map(|&x| x * 2).sum()"
+        )
+        .is_none()
+    );
+    assert!(view_for(tail, "x > 0").is_none());
+    assert!(
+        view_for(
+            "xs.iter().filter(|&&x| x > LIMIT).count()",
+            "xs.iter().filter(|&&x| x > LIMIT).count()"
+        )
+        .is_none()
+    );
+}
+
 /// RIPR-SPEC-0265: activation's element fact on a `let` line never
 /// makes the bound local a boundary local; `r[1]` and `r.len()`
 /// observe projections that cannot tell `x > 0` from `x >= 0`.
