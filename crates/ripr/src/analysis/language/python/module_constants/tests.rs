@@ -391,8 +391,8 @@ fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
         // An f-string reading the attribute names no writer.
         "class Ver:\n    def __str__(self):\n        return f\"{self.patch}-{self.pre}\"\n",
         // Accepted gap (#18112): a mock module passed in as a parameter is not
-        // seen by this function; the test-side mock-syntax limit covers tests.
-        "def f(mock_lib):\n    mock_lib.patch('pkg.X', 5)\n",
+        // followed, so a target the call does not spell is not seen (#18337).
+        "def f(mock_lib, target):\n    mock_lib.patch(target, 5)\n",
     ] {
         assert!(!super::writes_namespace_dynamically(source), "{source}");
     }
@@ -449,7 +449,7 @@ fn patch_read_off_an_imported_name_is_a_dynamic_write() {
         "import helpers\n\nclass Box:\n    lib = helpers\n\nBox.lib.patch",
         "import helpers\n\nclass Box:\n    def __init__(self):\n        self.lib = helpers\n\n    def arm(self):\n        self.lib.patch",
         "import helpers\nfor h in (helpers,):\n    h.patch",
-        "import helpers\nwith helpers.tools() as h:\n    h.patch",
+        "import helpers\nwith helpers.tools() as tool:\n    tool.patch",
         "import helpers\nh = helpers\ngetattr(h, \"patch\")",
         "import helpers\nNAME = \"patch\"\ngetattr(helpers, NAME)",
         "import helpers\nfrom operator import attrgetter\nattrgetter(\"patch\")(helpers)",
@@ -465,6 +465,37 @@ fn patch_read_off_an_imported_name_is_a_dynamic_write() {
         "import helpers\n\ndef get():\n    return helpers.patch\n",
     ] {
         assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
+/// #18337: a module can reach the call as a value, with nothing here naming
+/// where it came from. The call's own shape says it is mock's.
+#[test]
+fn patch_called_the_way_mock_is_called_is_a_dynamic_write_off_any_receiver() {
+    for source in [
+        "import helpers\n\ndef go(m):\n    m.patch(\"demo.LIMIT\", 5).start()\n\ndef arm():\n    go(helpers)\n",
+        // The test passes `helpers` in, or sets the attribute.
+        "def arm(m):\n    m.patch(\"demo.LIMIT\", 5).start()\n",
+        "class Tools:\n    tool = None\n\ndef arm():\n    Tools.tool.patch(\"demo.LIMIT\", 5).start()\n",
+        "import helpers\n\ndef arm():\n    (lambda m: m.patch(\"demo.LIMIT\", 5).start())(helpers)\n",
+        "import helpers\n\ndef arm():\n    list(map(lambda m: m.patch(\"demo.LIMIT\", 5).start(), [helpers]))\n",
+        "def go(*m):\n    m[0].patch(\"demo.LIMIT\", 5).start()\n",
+        "import helpers\n\ndef arm():\n    match helpers:\n        case tool:\n            tool.patch(\"demo.LIMIT\", 5).start()\n",
+        // Other spellings of the target, and the other patchers.
+        "def arm(m):\n    m.patch(\n        \"demo.\"\n        \"LIMIT\",\n        5,\n    ).start()\n",
+        "def arm(m):\n    m.patch(target=\"demo.LIMIT\", new=5).start()\n",
+        "def arm(m, demo):\n    m.patch.object(demo, \"LIMIT\", 5).start()\n",
+        "def arm(m, demo):\n    m.patch.dict(demo.__dict__, LIMIT=5).start()\n",
+        "def arm(m, demo):\n    m.patch.multiple(demo, LIMIT=5).start()\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+    for source in [
+        "class Client:\n    def patch(self, url):\n        return url\n\ndef arm():\n    return Client().patch(\"http://x\")\n",
+        "def send(client):\n    client.patch(\"/x\")\n    client.patch(\"items/1.5\")\n    client.patch(\"name\")\n    client.patch()\n",
+        "def level(version):\n    return version.patch.real\n",
+    ] {
+        assert!(!super::writes_namespace_dynamically(source), "{source}");
     }
 }
 

@@ -7,4 +7,5 @@
   `mock`, `mocker` or a dynamic importer (#18112), including an import after
   a suite colon such as `if True: from helpers import patch`, and when it is
   read off an imported name, such as `helpers.patch(...)` or
-  `getattr(helpers, "patch")(...)` after `import helpers` (#18337).
+  `getattr(helpers, "patch")(...)` after `import helpers`, or called on a
+  dotted target such as `m.patch("demo.LIMIT", 5)` (#18337).

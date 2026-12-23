@@ -1682,8 +1682,9 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             Err(_) => return writes_namespace_in_text(source),
         }
     }
-    let patch_reachable =
-        patch_writer_reachable(&tokens) || imported_patch::patch_read_from_import(&tokens, source);
+    let patch_reachable = patch_writer_reachable(&tokens)
+        || imported_patch::patch_called_as_mock(&tokens)
+        || imported_patch::patch_read_from_import(&tokens, source);
     // 0: nothing pending, 1: just read `sys`, 2: just read `sys.`.
     let mut after_sys = 0;
     // An `import` statement binds a name; it writes nothing (#11102).
@@ -1767,7 +1768,8 @@ fn writes_namespace_dynamically(source: &str) -> bool {
 /// Whether `patch` can be `unittest.mock.patch` (or a `mock` / pytest-mock
 /// patcher) in this module (#18112): an import binds the name `patch`, a star
 /// import may, or the module names `mock`, `mocker` or a dynamic importer.
-/// [`imported_patch`] adds the `patch` read off a name an import binds.
+/// [`imported_patch`] adds the `patch` read off a name an import binds, and the
+/// one called on a dotted target such as `"demo.LIMIT"` off any receiver.
 /// Otherwise `patch` is only a module-local name (a parameter, `def`,
 /// attribute or dict key such as `version.patch`) and writes nothing.
 ///

@@ -1207,7 +1207,10 @@ This order is the existing behavior and is normative:
   `import helpers as h` or `h = helpers`, and `getattr(helpers, "patch")(...)`
   all keep `patch` a writer, because `helpers` may re-export mock's. An operand
   such as `version.patch == 0` neither calls nor stores it and does not count.
-  A module passed in as an argument is not followed (#18337). A writer inside a `test*` body or an
+  Off any receiver, a call on a dotted target (`m.patch("demo.LIMIT", 5)`) and
+  `m.patch.object(...)`, `.dict(...)` or `.multiple(...)` also keep it a writer.
+  A module that arrives as a value is not followed, so `m.patch(TARGET, 5)`, with
+  `m` passed in and the target held in a name, is still missed (#18337). A writer inside a `test*` body or an
   undecorated module-level helper does not count, because such a body runs only
   when something calls it, after the decorators were applied; a module that
   names that function outside a `test*` or helper body (a call at import, an

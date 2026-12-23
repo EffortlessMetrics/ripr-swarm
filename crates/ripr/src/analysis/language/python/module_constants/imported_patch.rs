@@ -6,6 +6,9 @@
 //! from an expression that mentions a carrier. A read of `.patch` off a
 //! carrier counts, except as an operand of an operator (`version.patch == 0`),
 //! which cannot call or store it. A false match only keeps `patch` a writer.
+//!
+//! A module that arrives as a value (`def arm(m): m.patch("demo.LIMIT", 5)`)
+//! is not followed. There the call itself says it is mock's.
 
 use rustpython_parser::Tok;
 use rustpython_parser::text_size::TextRange;
@@ -55,6 +58,46 @@ pub(super) fn patch_read_from_import(tokens: &[(Tok, TextRange)], source: &str) 
             _ => false,
         })
     })
+}
+
+/// Whether the module calls `patch` off any receiver the way only mock's is
+/// called: on a dotted target (`m.patch("demo.LIMIT", 5)`), or through
+/// `m.patch.object(...)`, `m.patch.dict(...)` or `m.patch.multiple(...)`. A
+/// client's `patch("/x")` or `patch("http://x")` is neither.
+pub(super) fn patch_called_as_mock(tokens: &[(Tok, TextRange)]) -> bool {
+    tokens.windows(3).enumerate().any(|(index, window)| {
+        let [(Tok::Dot, _), (Tok::Name { name }, _), (next, _)] = window else {
+            return false;
+        };
+        let rest = &tokens[index + 3..];
+        name == "patch"
+            && match next {
+                Tok::Lpar => names_dotted_target(rest),
+                Tok::Dot => matches!(
+                    rest,
+                    [(Tok::Name { name }, _), (Tok::Lpar, _), ..]
+                        if matches!(name.as_str(), "object" | "dict" | "multiple")
+                ),
+                _ => false,
+            }
+    })
+}
+
+/// Whether call arguments open with a string that is a dotted name of two or
+/// more parts, bare or as `target=`. Adjacent literals are one string.
+fn names_dotted_target(arguments: &[(Tok, TextRange)]) -> bool {
+    let arguments = match arguments {
+        [(Tok::Name { name }, _), (Tok::Equal, _), rest @ ..] if name == "target" => rest,
+        _ => arguments,
+    };
+    let target: String = arguments
+        .iter()
+        .map_while(|(token, _)| match token {
+            Tok::String { value, .. } => Some(value.as_str()),
+            _ => None,
+        })
+        .collect();
+    target.contains('.') && target.split('.').all(is_identifier)
 }
 
 /// `helpers.patch` spelled whole in a string, as `pydoc.locate` takes it.
