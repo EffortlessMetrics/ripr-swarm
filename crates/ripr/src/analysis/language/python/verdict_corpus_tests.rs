@@ -1466,6 +1466,106 @@ fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
 }
 
 #[test]
+fn a_membership_check_an_error_from_a_call_may_pass_is_no_pin() -> Result<(), String> {
+    // #17436 second review: `int("z")` raises a text no statement spells.
+    let class = |owner: &str, call: &str, other: &str| {
+        let line = owner
+            .lines()
+            .position(|line| line.contains("(\"new\")"))
+            .ok_or_else(|| format!("no changed line in {owner}"))?;
+        let old = owner
+            .lines()
+            .nth(line)
+            .unwrap_or_default()
+            .replace("new", "old");
+        classify_with_owner_source(
+            owner,
+            line + 1,
+            &old,
+            &test_module(
+                "import pytest\n\nfrom src.shop import f",
+                &raises_test(
+                    call,
+                    &format!("assert str(err.value) in (\"old\", \"{other}\")"),
+                ),
+            ),
+        )
+    };
+    let guard = "    if x == 0:\n        raise ValueError(\"new\")\n";
+    let handler = |caught: &str| {
+        format!(
+            "def f(x):\n    try:\n        n = int(x)\n    except {caught}:\n        raise ValueError(\"new\")\n    return n\n"
+        )
+    };
+    let kept = [
+        ("call after a taken guard", format!("def f(x):\n{guard}    return int(x)\n"), "f(0)"),
+        ("handler takes both classes", handler("Exception"), "f(\"z\")"),
+        ("type guard", "def f(x):\n    if not isinstance(x, str):\n        raise ValueError(\"new\")\n    return x\n".to_string(), "f(0)"),
+    ];
+    for (label, owner, call) in &kept {
+        assert_eq!(
+            class(owner, call, "other")?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let body = |before: &str| format!("def f(x):\n    {before}\n{guard}    return x\n");
+    let refused = [
+        (
+            "helper of another module",
+            body("check(x)"),
+            "f(\"z\")",
+            "other",
+        ),
+        ("conversion", body("n = int(x)"), "f(\"z\")", "other"),
+        ("lookup", body("n = TABLE[x]"), "f(\"z\")", "other"),
+        ("unpacking", body("a, b = x"), "f(\"z\")", "other"),
+        ("arithmetic", body("n = x + 1"), "f(\"z\")", "other"),
+        ("with", body("with x: pass"), "f(\"z\")", "other"),
+        (
+            "call after an undecided guard",
+            format!("def f(x):\n{guard}    return int(x)\n"),
+            "f(VALUE)",
+            "other",
+        ),
+        (
+            "handler takes another class",
+            handler("TypeError"),
+            "f(\"z\")",
+            "other",
+        ),
+        (
+            "parameter rebound",
+            format!(
+                "def f(x):\n    if x == \"z\":\n        x = \"zz\"\n{guard}    return int(x)\n"
+            ),
+            "f(\"z\")",
+            "other",
+        ),
+        (
+            "missing argument",
+            format!("def f(x, y):\n{guard}    return x\n"),
+            "f(0)",
+            "other",
+        ),
+        (
+            "comparison error",
+            body("n = x < 1"),
+            "f(\"z\")",
+            "'<' not supported between instances of 'str' and 'int'",
+        ),
+    ];
+    for (label, owner, call, other) in &refused {
+        assert_eq!(
+            class(owner, call, other)?,
+            ExposureClass::WeaklyExposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_key_error_membership_reads_only_a_plain_repr() -> Result<(), String> {
     // `str(KeyError("it's"))` is `"it's"` in double quotes.
     let rest = "    return x\n\n\ndef g(x):\n    return x\n";

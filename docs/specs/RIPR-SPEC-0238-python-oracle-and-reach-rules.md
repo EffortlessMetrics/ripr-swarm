@@ -1803,8 +1803,15 @@ the rule; ripr still reports only what the static shape shows.
     the members. One whose message is not a plain literal, or whose
     class is not a builtin exception, counts as one that can. For `KeyError`,
     which shows its argument's `repr`, a message with a quote, a backslash or
-    a non-printable character does not promote. An error raised without a
-    `raise` statement (`int(text)`) or by another module is a known limit. No
+    a non-printable character does not promote. The owner
+    must also run nothing else that can raise. Its body is followed from the
+    first statement, taking one arm of an `if` when the call's literal
+    arguments decide it, and any other call, subscript, attribute read,
+    arithmetic, unpacking, loop, `with` or decorator refuses. The body of the
+    `try` whose handler holds the changed raise is exempt when that handler
+    takes every class the test expects; otherwise it may only call methods
+    without arguments on values built from literals. A single-member
+    container needs none of this and follows `==`. No
     statement in between may assign `N`, or an attribute or subscript
     reached through it (`N.value.args = ('blank',)`), alone or in a tuple,
     list or starred target or by a walrus, or call a method on `N` or on

@@ -10,11 +10,12 @@
 //! - no other `raise` or `assert` in the owner's module can give one of the
 //!   members. One whose text is not read counts as one that can.
 //!
-//! Not read: an error the owner's body raises without a `raise` statement
-//! (`int(text)`, `table[key]`), or one a function in another module raises.
+//! - the owner runs nothing else that can raise: no other call, subscript,
+//!   arithmetic, unpacking or `with` (`owner_run.rs`).
 
 use super::{
-    changed_message, changed_raise_line, owner_scope_leaves_unbound, test_side_may_translate,
+    changed_message, changed_raise_line, expected_classes, owner_run::OwnerRun,
+    owner_scope_leaves_unbound, test_side_may_translate,
 };
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
 use crate::analysis::language::python::exception_variant::builtin_exception_parent;
@@ -128,6 +129,8 @@ pub(super) struct MembershipChange<'a> {
     /// What every other raise of the owner's module gives, or `None` when one
     /// of them is not read.
     other_texts: Option<Vec<String>>,
+    /// The owner's body, or `None` when it is not one plain function.
+    run: Option<OwnerRun>,
 }
 
 impl<'a> MembershipChange<'a> {
@@ -144,12 +147,14 @@ impl<'a> MembershipChange<'a> {
         if !raises_builtin(owner, owner_source, &exception) {
             return None;
         }
+        let raise_line = changed_raise_line(line_text, old_line_text, owner, owner_source, line);
         Some(Self {
             owner,
             old: exception_str_display(&exception, &old)?,
             new: exception_str_display(&exception, &new)?,
-            other_texts: changed_raise_line(line_text, old_line_text, owner, owner_source, line)
+            other_texts: raise_line
                 .and_then(|raise_line| other_raise_texts(owner_source?, raise_line)),
+            run: raise_line.and_then(|raise_line| owner_run(owner, owner_source?, raise_line)),
         })
     }
 
@@ -182,7 +187,14 @@ impl<'a> MembershipChange<'a> {
             .as_ref()
             .is_some_and(|texts| !members.iter().any(|member| texts.contains(member)))
             && !test_side_may_translate(candidate, assertion)
-            && body_only_calls_owner(self.owner, candidate.test, assertion)
+            // `x < 0` on a string raises this text from no statement.
+            && !members.iter().any(|member| member.contains("not supported between"))
+            && owner_call_in_body(self.owner, candidate.test, assertion).is_some_and(|call| {
+                let expected = expected_classes(&assertion.text).unwrap_or_default();
+                self.run
+                    .as_ref()
+                    .is_some_and(|run| run.raises_only_by_statement(&call, &expected))
+            })
     }
 }
 
@@ -289,35 +301,42 @@ fn string_literal(expr: &Expr) -> Option<String> {
     }
 }
 
-/// Whether the assertion's `with` body is one call of `owner` and nothing in
-/// it can raise before the owner runs.
-fn body_only_calls_owner(
+fn owner_run(owner: &PythonOwner, source: &str, raise_line: usize) -> Option<OwnerRun> {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
+        return None;
+    };
+    let bindings = ModuleBindingFacts::of(source, &module.body);
+    OwnerRun::read(owner, source, &module.body, &bindings, raise_line)
+}
+
+/// The one call of `owner` the assertion's `with` body is, when nothing in it
+/// can raise before the owner runs.
+fn owner_call_in_body(
     owner: &PythonOwner,
     test: &PythonTest,
     assertion: &PythonAssertion,
-) -> bool {
-    let Some(body) = exception_body(
+) -> Option<ast::ExprCall> {
+    let body = exception_body(
         &assertion.gate_text,
         &assertion.text,
         assertion.exception_body_end,
-    ) else {
-        return false;
-    };
+    )?;
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<with-body>"), body) else {
-        return false;
+        return None;
     };
     let [Stmt::Expr(statement)] = module.body.as_slice() else {
-        return false;
+        return None;
     };
     let Expr::Call(call) = statement.value.as_ref() else {
-        return false;
+        return None;
     };
-    names_owner(owner, test, &call.func)
+    let direct = names_owner(owner, test, &call.func)
         && call.args.iter().all(|arg| cannot_raise(test, arg))
         && call
             .keywords
             .iter()
-            .all(|keyword| keyword.arg.is_some() && cannot_raise(test, &keyword.value))
+            .all(|keyword| keyword.arg.is_some() && cannot_raise(test, &keyword.value));
+    direct.then(|| call.clone())
 }
 
 /// Whether `callee` names the owner: its import, a name of the owner's module
