@@ -429,6 +429,20 @@ fn controls() -> Vec<Row> {
             "assert_eq!(normalized(\"\", \"\"), 1.0);",
         ),
     ];
+    // #20058 item 1: a literal below `f32` range is `-0.0` there, equal to
+    // `0.0`, so under the alias the pin passes on both versions.
+    rows.push(Row {
+        name: "f64_alias_to_f32_rounds_a_tiny_negative_to_zero",
+        before: before(
+            BOTH,
+            "-0.00000000000000000000000000000000000000000000000001",
+        ),
+        after: before(BOTH, "0.0"),
+        extra: format!("{DIST}#[allow(non_camel_case_types)]\npub type f64 = f32;\n"),
+        asserts: "assert_eq!(normalized(\"\", \"\"), 0.0);",
+        test_attrs: "",
+        expression: "return",
+    });
     // #20058 item 1 with the alias spelled out: the pin passes on both
     // versions at `f32` width, so it must not read `exposed`.
     rows.push(Row {
