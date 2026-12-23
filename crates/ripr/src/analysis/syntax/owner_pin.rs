@@ -6917,18 +6917,18 @@ fn method_call_on_exiting_type(
 
 /// The one type name a method call's receiver is read as, when the test
 /// spells or binds it plainly enough for the token-level reading to trust.
-fn receiver_type_name(call: &ast::MethodCallExpr, function: &ast::Fn) -> Option<String> {
-    let mut receiver = call.receiver()?;
+fn peeled(mut expression: ast::Expr) -> Option<ast::Expr> {
     loop {
-        match receiver {
-            ast::Expr::ParenExpr(paren) => receiver = paren.expr()?,
-            ast::Expr::RefExpr(reference) => receiver = reference.expr()?,
-            other => {
-                receiver = other;
-                break;
-            }
+        match expression {
+            ast::Expr::ParenExpr(paren) => expression = paren.expr()?,
+            ast::Expr::RefExpr(reference) => expression = reference.expr()?,
+            other => return Some(other),
         }
     }
+}
+
+fn receiver_type_name(call: &ast::MethodCallExpr, function: &ast::Fn) -> Option<String> {
+    let receiver = peeled(call.receiver()?)?;
     let ast::Expr::PathExpr(path) = &receiver else {
         return None;
     };
@@ -6963,6 +6963,18 @@ fn bound_receiver_types(
             continue;
         };
         let Some(ast::Pat::IdentPat(pat)) = binding.pat() else {
+            // A destructuring or refutable pattern can still shadow an
+            // earlier typed name, so every name it binds reads as untyped.
+            for ident in binding
+                .pat()
+                .into_iter()
+                .flat_map(|pattern| pattern.syntax().descendants())
+                .filter_map(ast::IdentPat::cast)
+            {
+                if let Some(bound) = ident.name() {
+                    types.insert(bound.text().to_string(), None);
+                }
+            }
             continue;
         };
         let Some(name) = pat.name().map(|bound| bound.text().to_string()) else {
@@ -6980,17 +6992,7 @@ fn bound_receiver_types(
             _ => None,
         });
         let resolved = annotated.or_else(|| {
-            let mut value = binding.initializer()?;
-            loop {
-                match value {
-                    ast::Expr::ParenExpr(paren) => value = paren.expr()?,
-                    ast::Expr::RefExpr(reference) => value = reference.expr()?,
-                    other => {
-                        value = other;
-                        break;
-                    }
-                }
-            }
+            let value = peeled(binding.initializer()?)?;
             match &value {
                 ast::Expr::PathExpr(path) => {
                     let path = path.path()?;

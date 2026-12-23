@@ -1047,6 +1047,11 @@ fn residual_controls() -> Vec<Case> {
             OTHER_UNIT_METHOD,
             "let s = S;\n        let s = T;\n        s.finish();",
         ),
+        after_halt(
+            "let-bound unit struct value destructured to a quiet type",
+            OTHER_UNIT_METHOD,
+            "let s = S;\n        let (s, _) = (T, 0);\n        s.finish();",
+        ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
         after_halt(
             "nested module helper that calls a quiet sibling",
