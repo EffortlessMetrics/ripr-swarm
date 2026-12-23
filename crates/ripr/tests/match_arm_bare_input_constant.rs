@@ -855,6 +855,148 @@ fn a_duplicate_layout_with_differing_ancestor_scopes_does_not_credit() -> Result
     assert_not_exposed("duplicate layout, differing ancestor scopes", &classes)
 }
 
+/// #20074: an inline parent whose mounted declaration is spelled in a way
+/// the old text scan missed. `decl` replaces the `mod tests;` line inside
+/// `pub mod outer`, and the test file is written at `test_path`.
+fn inline_mounted_classes(
+    decl: &[&str],
+    test_path: &str,
+    import: &str,
+    expected: u32,
+) -> Result<Vec<String>, String> {
+    let mut lines: Vec<String> = vec![
+        "pub mod consts;".into(),
+        "pub mod outer {".into(),
+        format!("    {import}"),
+        "    pub enum Kind {".into(),
+        "        Alpha,".into(),
+        "        Beta,".into(),
+        "    }".into(),
+        "    pub fn pick(k: Kind) -> u32 {".into(),
+        "        match k {".into(),
+        "            Kind::Alpha => 1,".into(),
+        "            Kind::Beta => 7,".into(),
+        "        }".into(),
+        "    }".into(),
+        "    #[cfg(test)]".into(),
+    ];
+    lines.extend(decl.iter().map(|line| format!("    {line}")));
+    lines.push("}".into());
+    let lib = lines.join("\n") + "\n";
+    let at = lines
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lines.len();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lines.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[("src/consts.rs", consts), (test_path, &tests)],
+    )
+}
+
+#[test]
+fn a_doc_comment_mentioning_path_does_not_hide_an_inline_parent() -> Result<(), String> {
+    assert_not_exposed(
+        "doc-comment path mention",
+        &inline_mounted_classes(
+            &["/// Mounted via #[path = \"zz.rs\"] in docs.", "mod tests;"],
+            "src/outer/tests.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn a_path_remapped_inline_parent_is_found_by_its_declaration_name() -> Result<(), String> {
+    assert_not_exposed(
+        "path-remapped tests file",
+        &inline_mounted_classes(
+            &["#[path = \"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )?;
+    // Control: the same remap with a variant import keeps `exposed`.
+    assert_exposed(
+        "path-remapped variant control",
+        &inline_mounted_classes(
+            &["#[path = \"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use self::Kind::*;",
+            7,
+        )?,
+    )
+}
+
+#[test]
+fn a_raw_named_inline_parent_declaration_is_found() -> Result<(), String> {
+    assert_not_exposed(
+        "raw-named tests declaration",
+        &inline_mounted_classes(
+            &["mod r#tests;"],
+            "src/outer/tests.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn a_raw_string_path_inline_parent_is_found() -> Result<(), String> {
+    assert_not_exposed(
+        "raw-string path remap",
+        &inline_mounted_classes(
+            &["#[path = r\"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn an_other_name_path_decoy_does_not_hide_the_own_parent() -> Result<(), String> {
+    // The real mount is `mod tests;` inside `outer`; an unrelated
+    // `#[path]` declaration of another name whose literal would name the
+    // same file from the declaring file's parent must not make it
+    // ambiguous.
+    let lib = "pub mod consts;\npub mod outer {\n    use crate::consts::Beta;\n    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n    pub fn pick(k: Kind) -> u32 {\n        match k {\n            Kind::Alpha => 1,\n            Kind::Beta => 7,\n        }\n    }\n    #[cfg(test)]\n    mod tests;\n}\nmod other {\n    #[path = \"outer/tests.rs\"]\n    mod helper;\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n         match k {\n            Kind::Alpha => 1,\n-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n        }\n    }\n";
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[
+            ("src/consts.rs", consts),
+            ("src/outer/tests.rs", tests),
+            ("src/other/outer/tests.rs", "pub fn h() {}\n"),
+        ],
+    )?;
+    assert_not_exposed("other-name path decoy", &classes)
+}
+
 /// #19659 review: importing the library root itself (`use ::core;`) does not
 /// rebind it, so a glob rooted there stays exempt.
 #[test]
