@@ -78,12 +78,30 @@ fn assertion_shape_for(test: &crate::domain::RelatedTest) -> String {
 }
 
 fn exact_assertion_text_for(test: &crate::domain::RelatedTest) -> Option<String> {
+    if !carries_verbatim_assertion_text(&test.oracle_kind) {
+        return None;
+    }
     let text = test.oracle.as_deref()?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
     }
     Some(trimmed.to_string())
+}
+
+/// Producer oracle kinds that may carry a source-excerpt assertion string.
+///
+/// Synthetic shapes such as guarded `Result` matches are built by the analyzer
+/// and must not populate `exact_assertion_text`.
+fn carries_verbatim_assertion_text(kind: &crate::domain::OracleKind) -> bool {
+    matches!(
+        kind,
+        crate::domain::OracleKind::ExactValue
+            | crate::domain::OracleKind::ExactErrorVariant
+            | crate::domain::OracleKind::WholeObjectEquality
+            | crate::domain::OracleKind::Snapshot
+            | crate::domain::OracleKind::RelationalCheck
+    )
 }
 
 fn finding_anchor(finding: &Finding) -> TestEvidenceSummaryAnchor {
@@ -106,14 +124,7 @@ fn finding_anchor(finding: &Finding) -> TestEvidenceSummaryAnchor {
         .first()
         .cloned()
         .unwrap_or_default();
-    let mut limitations: Vec<String> = finding
-        .stop_reasons
-        .iter()
-        .map(|reason| reason.as_str().to_string())
-        .collect();
-    if owner.is_empty() {
-        limitations.push("unresolved_owner".to_string());
-    }
+    let limitations = collect_finding_limitations(finding, owner.is_empty());
 
     TestEvidenceSummaryAnchor {
         behavior_family,
@@ -122,7 +133,26 @@ fn finding_anchor(finding: &Finding) -> TestEvidenceSummaryAnchor {
         limitations,
         input_subject_set: match finding.analysis_scope {
             AnalysisScope::Diff => "diff_only".to_string(),
-            AnalysisScope::Repo => "workspace_complete".to_string(),
+            // Repo-mode findings do not carry discovery completeness; do not
+            // infer `workspace_complete` from the analysis mode alone.
+            AnalysisScope::Repo => String::new(),
         },
     }
+}
+
+fn collect_finding_limitations(finding: &Finding, unresolved_owner: bool) -> Vec<String> {
+    let mut limitations: Vec<String> = finding
+        .stop_reasons
+        .iter()
+        .map(|reason| reason.as_str().to_string())
+        .collect();
+    if let Some(kind) = finding.static_limit_kind {
+        limitations.push(kind.as_str().to_string());
+    }
+    if unresolved_owner {
+        limitations.push("unresolved_owner".to_string());
+    }
+    limitations.sort();
+    limitations.dedup();
+    limitations
 }

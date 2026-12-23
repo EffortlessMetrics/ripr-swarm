@@ -1,8 +1,8 @@
 use crate::domain::{
-    ActivationEvidence, Confidence, DeltaKind, ExposureClass, Finding, FindingCanonicalGap,
-    MissingDiscriminatorFact, OracleKind, OracleStrength, Probe, ProbeFamily, ProbeId, RelatedTest,
-    RelationReason, RevealEvidence, RiprEvidence, SourceCurrentness, SourceLocation, StageEvidence,
-    StageState, SymbolId,
+    ActivationEvidence, AnalysisScope, Confidence, DeltaKind, ExposureClass, Finding,
+    FindingCanonicalGap, MissingDiscriminatorFact, OracleKind, OracleStrength, Probe, ProbeFamily,
+    ProbeId, RelatedTest, RelationReason, RevealEvidence, RiprEvidence, SourceCurrentness,
+    SourceLocation, StageEvidence, StageState, StaticLimitKind, StopReason, SymbolId,
 };
 use std::path::PathBuf;
 
@@ -30,11 +30,31 @@ fn related_test(
     oracle_strength: OracleStrength,
     relation_reason: Option<RelationReason>,
 ) -> RelatedTest {
+    related_test_with_oracle(
+        name,
+        file,
+        line,
+        oracle_kind,
+        oracle_strength,
+        relation_reason,
+        None,
+    )
+}
+
+fn related_test_with_oracle(
+    name: &str,
+    file: &str,
+    line: usize,
+    oracle_kind: OracleKind,
+    oracle_strength: OracleStrength,
+    relation_reason: Option<RelationReason>,
+    oracle: Option<&str>,
+) -> RelatedTest {
     RelatedTest {
         name: name.to_string(),
         file: PathBuf::from(file),
         line,
-        oracle: None,
+        oracle: oracle.map(str::to_string),
         oracle_kind,
         oracle_strength,
         relation_confidence: relation_reason.map(RelationReason::confidence),
@@ -248,6 +268,78 @@ fn finding_projection_fingerprint_ignores_names_paths_lines_and_input_order() {
     .test_evidence_summary();
 
     assert_eq!(first.fingerprint, second.fingerprint);
+}
+
+#[test]
+fn exact_assertion_text_omits_synthetic_guarded_match_oracle() {
+    let finding = finding(
+        None,
+        vec![
+            related_test_with_oracle(
+                "guarded",
+                "tests/mod.rs",
+                10,
+                OracleKind::GuardedResultMatch,
+                OracleStrength::Strong,
+                None,
+                Some("match callee(..) { Ok(..) => .., Err(e) => .. }"),
+            ),
+            related_test_with_oracle(
+                "verbatim",
+                "tests/mod.rs",
+                12,
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                None,
+                Some("assert_eq!(result, 42)"),
+            ),
+        ],
+        &[],
+    );
+    let summary = finding.test_evidence_summary();
+    let guarded = summary
+        .related_tests
+        .iter()
+        .find(|entry| entry.test_name == "guarded")
+        .expect("guarded test entry");
+    let verbatim = summary
+        .related_tests
+        .iter()
+        .find(|entry| entry.test_name == "verbatim")
+        .expect("verbatim test entry");
+    assert_eq!(guarded.exact_assertion_text, None);
+    assert_eq!(
+        verbatim.exact_assertion_text.as_deref(),
+        Some("assert_eq!(result, 42)")
+    );
+}
+
+#[test]
+fn finding_projection_retains_static_limit_kind_with_stop_reasons() {
+    let mut finding = finding(None, Vec::new(), &[]);
+    finding.probe.owner = Some(SymbolId("pricing::discounted_total".to_string()));
+    finding.static_limit_kind = Some(StaticLimitKind::RustAssertionContextUnresolved);
+    finding.stop_reasons = vec![StopReason::GapEvidenceUnresolved];
+
+    let summary = finding.test_evidence_summary();
+
+    assert_eq!(
+        summary.limitations,
+        [
+            "gap_evidence_unresolved",
+            "rust_assertion_context_unresolved"
+        ]
+    );
+}
+
+#[test]
+fn repo_scoped_finding_does_not_claim_workspace_complete_input() {
+    let mut finding = finding(None, Vec::new(), &[]);
+    finding.analysis_scope = AnalysisScope::Repo;
+
+    let summary = finding.test_evidence_summary();
+
+    assert_eq!(summary.input_subject_set, "");
 }
 
 #[test]
