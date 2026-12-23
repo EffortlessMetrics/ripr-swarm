@@ -437,7 +437,10 @@ fn test_pairs_boundary_input_with_oracle(
             activation,
             scope,
             &calls_resolve,
-            (assertion.line, None),
+            (
+                assertion.line,
+                super::owner_value_sink::initial_boolean_read_column(test, assertion, &owner.name),
+            ),
         );
         if !assertion_admitted(test, assertion)
             || !(assertion_is_discriminating(assertion) || owner_pinned(test, assertion))
@@ -774,6 +777,32 @@ fn entry_loan_pairs_boundary_call(
                 })
         })
     })
+}
+
+/// #17961: a `return_value` probe whose expression is the whole admitted
+/// adaptor tail is re-read as its closure body's `predicate` probe for
+/// same-test boundary pairing, when that body is one comparison of the
+/// closure binding against a literal boundary. An exact pin on the owner's
+/// return runs the closure, but it cannot tell `>` from `>=` unless a
+/// pinned call feeds an element on the boundary, so the tail probe must
+/// pair exactly as its predicate twin does. Any other tail (an arithmetic
+/// closure body, a non-literal boundary, a tail that is not the probe's
+/// whole expression) keeps the return-value reading and answers `None`.
+pub(in crate::analysis) fn adaptor_tail_return_pairing_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+) -> Option<Probe> {
+    if probe.family != ProbeFamily::ReturnValue {
+        return None;
+    }
+    let tail = owner_adaptor_tail(owner)?;
+    if !tail.tail_is(&probe.expression) {
+        return None;
+    }
+    let mut view = probe.clone();
+    view.family = ProbeFamily::Predicate;
+    view.expression = tail.closure_body.clone();
+    adaptor_element_boundary(&view, tail).map(|_| view)
 }
 
 /// RIPR-SPEC-0265 rule 1 pairing: the admitted adaptor tail whose closure

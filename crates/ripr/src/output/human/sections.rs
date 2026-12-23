@@ -180,6 +180,15 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
     }
 }
 
+/// Whether the digest prints this finding's missing entry under the
+/// "Missing check" label (not as an observed check or an analyzer limit).
+/// #19532: the no-repair-card reason must not deny a check this line names.
+/// The label may carry a "(1 of N)" window suffix when the full form lists
+/// several weakness entries; that line still names a missing check.
+pub(super) fn digest_prints_missing_check(finding: &Finding) -> bool {
+    digest_missing_entry(finding).is_some_and(|(label, _)| label.starts_with("Missing check"))
+}
+
 /// The digest's one missing-evidence line as `(label, value)`.
 fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     // #9033: the digest names the first entry the full form's Weakness list

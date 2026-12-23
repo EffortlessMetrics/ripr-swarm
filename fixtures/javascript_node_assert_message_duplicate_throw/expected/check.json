@@ -4,7 +4,7 @@
   "mode": "fast",
   "root": "fixtures/javascript_node_assert_message_duplicate_throw/input",
   "config_path": "<cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"javascript","files":1}]},
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":1,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"javascript","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:48d84ea994c8821b","base_revision":null,"input_identity":"sha256:e68deae7f65529bbf3ddd499b731a74c66cc73e4164e23e9de514e80ba6dc4f4","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -13,7 +13,7 @@
     {
       "id": "probe:index.js:typescript_preview:53cdf43e",
       "canonical_gap_id": "gap:typescript:typescript_preview:53cdf43e",
-      "classification": "weakly_exposed",
+      "classification": "reachable_unrevealed",
       "severity": "warning",
       "confidence": 0.40,
       "confidence_basis": [
@@ -33,45 +33,35 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `parse`"},
-        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "infect": {"state":"no","confidence":"low","summary":"No related test call gets past the early exit to the changed line, which needs `!(header.length === 0) && !header.includes('/')`: observed `parse` calls: `('')`."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `broad_error` (rank 3)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`."}
+        "discriminate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
-        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"infect","state":"no","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"weak","confidence":"low"},
-        {"stage":"discriminate","state":"weak","confidence":"low"}
+        {"stage":"discriminate","state":"unknown","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `parse`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`.", "local flow reaches error variant: throw new TypeError('invalid media-type') (line 8)", "related test test/index.test.js:6 parse rejects an empty header uses strong exact error variant oracle: assert.throws(..., { message: 'invalid media type' })", "missing discriminator throws TypeError matching 'invalid media-type': changed TypeScript thrown or rejected error at line 8 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `parse`", "infection no: No related test call gets past the early exit to the changed line, which needs `!(header.length === 0) && !header.includes('/')`: observed `parse` calls: `('')`.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)", "discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704).", "local flow reaches error variant: throw new TypeError('invalid media-type') (line 8)", "related test test/index.test.js:6 parse rejects an empty header uses strong exact error variant oracle: assert.throws(..., { message: 'invalid media type' })"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new TypeError('invalid media-type')","line":8}
       ],
-      "evidence": ["owner: parse", "missing_discriminator: throws TypeError matching 'invalid media-type'", "typescript_oracle_observed: () => parse('')", "typescript_oracle_confidence: medium", "typescript_oracle_evidence_ref: test/index.test.js:7", "typescript_repair_owner_identity: unresolved", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=index.js;line=8;kind=typescript_preview_probe;source_id=probe:index.js:typescript_preview:53cdf43e;owner=parse", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test test/index.test.js"],
-      "missing": ["Related test reaches `parse` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "evidence": ["owner: parse", "typescript_infection: no (branch_not_entered)", "typescript_oracle_observed: () => parse('')", "typescript_oracle_confidence: medium", "typescript_oracle_evidence_ref: test/index.test.js:7", "typescript_repair_owner_identity: unresolved", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=index.js;line=8;kind=typescript_preview_probe;source_id=probe:index.js:typescript_preview:53cdf43e;owner=parse", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test test/index.test.js"],
+      "missing": ["The change to `parse` runs only when `!(header.length === 0) && !header.includes('/')` holds, and every related test call takes an early `return` or `throw` before it: observed `parse` calls: `('')`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
-          {
-            "value": "throws TypeError matching 'invalid media-type'",
-            "reason": "changed TypeScript thrown or rejected error at line 8 lacks a concrete preview discriminator",
-            "flow_sink": {"kind":"error_variant","text":"throw new TypeError('invalid media-type')","line":8}
-          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
-        {
-          "value": "throws TypeError matching 'invalid media-type'",
-          "reason": "changed TypeScript thrown or rejected error at line 8 lacks a concrete preview discriminator",
-          "flow_sink": {"kind":"error_variant","text":"throw new TypeError('invalid media-type')","line":8}
-        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -98,7 +88,7 @@
           "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
-        "missing_discriminator": "throws TypeError matching 'invalid media-type'",
+        "missing_discriminator": null,
         "oracle_kind": "exact_error_variant",
         "oracle_strength": "strong",
         "owner": "parse",
@@ -110,25 +100,23 @@
           "name": "parse rejects an empty header"
         },
         "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "source": "check_typescript_preview",
         "static_limits": [],
-        "suggested_assertion_shape": "Exact error payload evidence is present; no repair packet is emitted without strict fields.",
+        "suggested_assertion_shape": "No related test call gets past the early exit to the changed line, which needs `!(header.length === 0) && !header.includes('/')`: observed `parse` calls: `('')`. Add a test input that exercises the changed behavior.",
         "verify": {
           "command": "node --test test/index.test.js"
         },
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "preview_actionability": {
-        "actionability_category": "incomplete_repair_packet",
+        "actionability_category": "missing_target_shape",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "evidence_needed_to_promote": "safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries",
         "gap_state": "unknown",
         "missing_actionability_fields": [
-          "canonical_gap_id",
           "repair_kind",
           "target_test_shape",
-          "related_test_or_observer",
           "receipt_command",
           "must_not_change",
           "allowed_edit_surface",
@@ -148,15 +136,15 @@
           }
         ],
         "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "unlock_condition": null,
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching 'invalid media-type'`; pass the exact expected error as the second argument of `assert.throws` / `assert.rejects` (an object such as `{ name, message }` with literal values, or a built-in error such as `new TypeError('<message>')`) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
-      "suggested_next_action": "TypeScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching 'invalid media-type'`; pass the exact expected error as the second argument of `assert.throws` / `assert.rejects` (an object such as `{ name, message }` with literal values, or a built-in error such as `new TypeError('<message>')`) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "recommended_next_step": "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.",
+      "suggested_next_action": "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.",
       "language": "javascript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -173,6 +161,5 @@
       "category": "preview_language_advisory",
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
-  ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"index.js","digest":"sha256:ac02f404e6149879f882a533002aeb118372cd4821453db4243eba42afb570ee"}]}
+  ]
 }
