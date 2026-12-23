@@ -838,7 +838,7 @@ pub(super) fn evidence_context_packet(
     let evidence = &entry.evidence;
     let seam_id = seam.id().as_str();
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
-    let related_test = evidence.related_tests.first();
+    let related_test = crate::analysis::test_grip_evidence::related_test_to_follow(evidence);
     let missing_discriminator = evidence
         .missing_discriminators
         .first()

@@ -296,6 +296,23 @@ method call, and an unanchored or unreadable path. Only an impl in the owner's
 own package and crate is a rival, so a same-named module in another workspace
 package does not count. A package with any `#[path]` remap keeps the relation,
 because a remapped file may not sit at the module path its layout spells.
+A call through a module that re-exports the owner's type also supplies the
+owner's boundary input, as the owner's own path does (#19763): the module's
+top-level `pub use` must bind the type unrenamed and resolve to the module
+that holds the owner's `impl`. A module that re-exports the rival's type, and
+any package with a `#[path]` remap, keep the boundary input withheld.
+A rival's method that only forwards to the owner is read as the owner's own
+path is (#19948): `super::a::C::check(qty)` as the whole body of
+`b::C::check(qty)` takes the same input and gives the same answer. The body
+must be that one tail call, on the method's own parameters, unchanged and in
+order. Its path must name the owner, or one free `fn` of the same form, by
+`crate`, `self`, `super` or a name the module binds exactly once. Every item
+on the way must be ungated, not generic and unique, and the rival's method
+plainly `pub`. Any other body keeps the credit withheld, also when it spells a
+call of the owner: the call may name another item, sit in a branch or closure
+that never runs, take another input, or have its result dropped. A forward
+through a closure, a function pointer, a trait, a branch or a `cfg`
+alternative is a real one that this form does not read.
 
 ## Non-Goals
 

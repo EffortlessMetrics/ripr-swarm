@@ -485,6 +485,7 @@ fn module_edge(
         declaration: format!("mod {name};"),
         line,
         requires_test,
+        block_level: false,
     }
 }
 
@@ -6150,6 +6151,7 @@ fn a_crate_local_site_another_crate_can_compile_stays_workspace_wide() {
         declaration: String::new(),
         line: 1,
         requires_test: false,
+        block_level: false,
     };
     let refused = |helper: &str,
                    edges: Vec<SourceRoleProvenanceEdge>,

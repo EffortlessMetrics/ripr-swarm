@@ -155,7 +155,12 @@ fn record_assignment_chain(
 ) {
     let mut targets = vec![assign];
     let mut value = &assign.right;
-    while let Expression::AssignmentExpression(inner) = value.get_inner_expression() {
+    // A compound inner assignment (`exports.cost ||= price`, `+=`) yields the
+    // slot's combined value, not its right side, so the chain stops there and
+    // the outer targets hold that expression (#19408).
+    while let Expression::AssignmentExpression(inner) = value.get_inner_expression()
+        && inner.operator == AssignmentOperator::Assign
+    {
         targets.push(inner);
         value = &inner.right;
     }

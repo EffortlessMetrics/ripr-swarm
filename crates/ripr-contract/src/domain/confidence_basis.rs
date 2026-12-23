@@ -27,8 +27,7 @@ pub enum ConfidenceCap {
     HeuristicRelatedTestOnly,
     /// Related tests exist but none holds a strong (exact-value) oracle.
     OracleBelowStrong,
-    /// A strong oracle exists, but no observed call supplies the changed
-    /// boundary input.
+    /// Related calls exist, but none supplies the changed boundary input.
     BoundaryInputNotMatched,
     /// The test calls the owner but the operand cannot be bound to its input.
     BoundaryInputNotEstablished,
