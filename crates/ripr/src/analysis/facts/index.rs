@@ -197,6 +197,12 @@ pub struct RustIndex {
     /// `cfg_kani_module_files`; the same-run extension reads it to refuse a
     /// merge that revives those tests (#12947).
     pub(crate) cargo_test_skipped_files: BTreeSet<PathBuf>,
+    /// Text of each literal `include!` fragment that is not an indexed Rust
+    /// file (#20044), keyed by its workspace-relative path. The fragment is
+    /// part of its includer's compilation unit, so name scans that read the
+    /// indexed sources (unseen-reach) must read this text too. Transient:
+    /// rebuilt by role composition, never serialized.
+    pub(crate) unindexed_fragment_sources: BTreeMap<PathBuf, String>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,

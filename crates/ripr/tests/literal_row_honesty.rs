@@ -528,6 +528,31 @@ fn residual_refusals() -> Vec<Case> {
             ZERO_CONST,
             &format!("{ROWS}            assert_eq!(over(q) as u32 * ZERO, e);\n        }}"),
         ),
+        folded(
+            "b: tainted name subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a - a, e);",
+        ),
+        folded(
+            "b: two tainted names of one owner call subtracted",
+            "let a = over(q) as u32;\n            let b = over(q) as u32;",
+            "assert_eq!(a - b, e);",
+        ),
+        folded(
+            "b: tainted name subtracted from itself in parentheses",
+            "let a = over(q) as u32;",
+            "assert_eq!((a) - (a), e);",
+        ),
+        folded(
+            "b: tainted name wrapping-subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a.wrapping_sub(a), e);",
+        ),
+        folded(
+            "b: tainted name saturating-subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a.saturating_sub(a), e);",
+        ),
         case_with_top(
             "b: zero named by a constant of the parent module",
             &OVER,
@@ -924,6 +949,20 @@ fn residual_controls() -> Vec<Case> {
             UNDER_CREDITED,
             "    const ONE: u32 = 1;\n",
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * ONE, e);\n        }",
+        ),
+        control(
+            "tainted names of different owner calls subtracted",
+            &OVER,
+            UNDER_CREDITED,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32;\n            let b = over(9) as u32;\n            assert_eq!(a - b, e);\n        }",
+        ),
+        control(
+            "tainted name minus zero",
+            &OVER,
+            UNDER_CREDITED,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32;\n            assert_eq!(a - 0, e);\n        }",
         ),
         control(
             "negative float that is not zero",

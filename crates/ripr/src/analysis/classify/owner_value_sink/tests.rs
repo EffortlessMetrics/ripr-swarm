@@ -477,6 +477,61 @@ fn a_single_let_binding_is_followed_to_its_initializer() {
     );
 }
 
+/// #19988: subtracting the same owner-derived value from itself agrees on
+/// both versions; a different call, a changed input, a different string
+/// argument or a merely similar name still reaches.
+#[test]
+fn a_subtraction_of_the_same_owner_value_reads_masked() {
+    for (body, assertion) in [
+        (
+            "let a = over(10) as u32; assert_eq!(a - a, 0);",
+            "assert_eq!(a - a, 0);",
+        ),
+        (
+            "let a = over(10) as u32; let b = over(10) as u32; assert_eq!(a - b, 0);",
+            "assert_eq!(a - b, 0);",
+        ),
+        (
+            "let a = over(10) as u32; assert_eq!(a.wrapping_sub(a), 0);",
+            "assert_eq!(a.wrapping_sub(a), 0);",
+        ),
+        (
+            "let a = over(10) as u32; assert_eq!(a.saturating_sub(a), 0);",
+            "assert_eq!(a.saturating_sub(a), 0);",
+        ),
+    ] {
+        assert_eq!(flow(body, assertion), OwnerValueFlow::Masked, "{body}");
+    }
+    for (body, assertion) in [
+        (
+            "let a = over(10) as u32; let b = over(9) as u32; assert_eq!(a - b, 1);",
+            "assert_eq!(a - b, 1);",
+        ),
+        (
+            "let a = over(10) as u32; assert_eq!(a - 0, 1);",
+            "assert_eq!(a - 0, 1);",
+        ),
+        (
+            "let mut q = 10; let a = over(q) as u32; q = 9; assert_eq!(a - over(q) as u32, 1);",
+            "assert_eq!(a - over(q) as u32, 1);",
+        ),
+        (
+            "let a = over(\"1234567890\") as u32; let b = over(\"123456789\") as u32; assert_eq!(a - b, 1);",
+            "assert_eq!(a - b, 1);",
+        ),
+        (
+            "let a = over(\"a  b\") as u32; let b = over(\"a b\") as u32; assert_eq!(a - b, 1);",
+            "assert_eq!(a - b, 1);",
+        ),
+        (
+            "let a = 1; let aasu32 = 2; let v = over(a as u32) as u32; let w = over(aasu32) as u32; assert_eq!(v - w, 1);",
+            "assert_eq!(v - w, 1);",
+        ),
+    ] {
+        assert_eq!(flow(body, assertion), OwnerValueFlow::Reaches, "{body}");
+    }
+}
+
 #[test]
 fn a_name_bound_more_than_once_or_by_a_pattern_is_not_followed() {
     assert_eq!(

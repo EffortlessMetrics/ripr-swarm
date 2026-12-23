@@ -3236,6 +3236,54 @@
       ]
     },
     {
+      "id": "rust_literal_row_subtraction_agreement_predicate",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_subtraction_agreement",
+      "vector": "an_asserted_value_that_subtracts_the_owner_value_from_itself_observes_no_boundary",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_subtraction_agreement_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_subtraction_agreement",
+      "vector": "an_asserted_value_that_subtracts_the_owner_value_from_itself_observes_no_boundary",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_literal_row_early_exit_predicate",
       "language": "rust",
       "tier": "pure",
