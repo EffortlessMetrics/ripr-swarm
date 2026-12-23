@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_method_result_local_other_receiver_weak (2)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_method_result_local_other_receiver_weak --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_method_result_local_other_receiver_weak (1)
 
 Reason:

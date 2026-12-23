@@ -3422,6 +3422,17 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let unimported_dataclass = format!(
         "@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
     );
+    // #19745: a statement that also binds the decorator's name to another
+    // module or name (`import dataclasses, local_wrappers as dataclasses`,
+    // `from dataclasses import dataclass, field as dataclass`) binds it last
+    // to that other value. The name form is also stopped by the renamed
+    // `dataclasses` import check; the module form only by this one.
+    let mixed_module_alias = format!(
+        "import dataclasses, local_wrappers as dataclasses\n\n\n@dataclasses.dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let mixed_name_alias = format!(
+        "from dataclasses import dataclass, field as dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
     let conditional_redefinition = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        def __init__(self, retries=3):\n            self.retries = 0\n";
     for (owner, line) in [
         (with_new, 7),
@@ -3463,6 +3474,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (class_walrus.as_str(), 9),
         (wildcard_dataclass.as_str(), 10),
         (unimported_dataclass.as_str(), 6),
+        (mixed_module_alias.as_str(), 9),
+        (mixed_name_alias.as_str(), 9),
     ] {
         let finding = classify_finding_with_source(
             owner,
