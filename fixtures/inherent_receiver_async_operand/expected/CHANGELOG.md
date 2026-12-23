@@ -255,3 +255,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — inherent_receiver_async_operand (23)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_async_operand --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -15,7 +15,9 @@ use crate::config::language_detection::{detect_languages, is_skipped_walk_dir, i
 use crate::config::{CONFIG_FILE_NAME, DEFAULT_LSP_SEAM_DIAGNOSTICS, RiprConfig};
 use crate::domain::{LanguageId, LanguageStatus};
 use crate::output;
-use std::ffi::OsStr;
+use crate::process_owner::program_path::{
+    judged_exporter_path, path_command, path_lies_under_root, program_name_is_explicit_path,
+};
 use std::path::{Path, PathBuf};
 
 pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
@@ -152,12 +154,13 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         &root,
         &detected,
         &core_evaluation.config,
+        core_evaluation.nested_cargo_manifest,
         language_detection_elapsed,
     );
     report.segments = environment.facts.segments.clone();
     let binary = output::doctor_binary::probe_binary_identity(&root);
     record_mcp_checks(&root, &binary, &mut report);
-    ok &= add_language_runtime_probes(
+    add_language_runtime_probes(
         &root,
         &detected,
         &enabled_languages,
@@ -177,7 +180,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     }
     let passed = ok && report.status == output::doctor::DoctorStatus::Pass;
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
-    for line in render_doctor_human_screen(DoctorHumanScreen {
+    let screen = render_doctor_human_screen(DoctorHumanScreen {
         root: &root,
         profile,
         report: &report,
@@ -186,9 +189,22 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         binary: &binary,
         verbose: crate::is_verbose(),
         passed,
-    }) {
-        println!("{line}");
-    }
+    })
+    .join("\n");
+    // The shared styling policy (ADR 0029), env-driven on this surface:
+    // doctor's status glyphs are ripr-owned line starts.
+    let screen = {
+        use std::io::IsTerminal as _;
+        let choice = std::env::var("RIPR_COLOR")
+            .map(|value| crate::output::style::ColorChoice::parse(&value))
+            .unwrap_or_default();
+        let enabled = choice.enabled(
+            std::io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").is_some(),
+        );
+        crate::output::style::style_human_report(&screen, enabled)
+    };
+    println!("{screen}");
 
     if passed {
         Ok(())
@@ -218,7 +234,7 @@ fn doctor_json(
     record_mcp_checks(root, &binary, &mut report);
     report.binary = Some(binary);
     let enabled_languages = enabled_languages(&evaluation.config);
-    let _ = add_language_runtime_probes(
+    add_language_runtime_probes(
         root,
         detected,
         &enabled_languages,
@@ -233,6 +249,7 @@ fn doctor_json(
         root,
         detected,
         &evaluation.config,
+        evaluation.nested_cargo_manifest,
         language_detection_elapsed,
     );
     report.apply_environment(environment.facts);
@@ -276,6 +293,7 @@ impl DoctorEnvironment {
         root: &Path,
         detected: &[LanguageId],
         config: &Result<RiprConfig, String>,
+        nested_cargo_manifest: bool,
         language_detection_elapsed: std::time::Duration,
     ) -> Self {
         let loaded = config.as_ref().ok();
@@ -315,7 +333,7 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    detected,
+                    &listed_languages(detected, nested_cargo_manifest),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -330,6 +348,23 @@ impl DoctorEnvironment {
             preview_enablement,
         }
     }
+}
+
+/// The languages the detected-languages line and JSON list: the shallow
+/// marker scan, plus Rust when the `cargo_toml` check credited a crate below
+/// the root and the scan named another language (#17341). `ripr check`
+/// analyzes that nested Rust under the default enablement, so a line naming
+/// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
+/// contradicts itself. An empty scan keeps its own line (#15195), which names
+/// the configured languages instead. Only the listing changes: scope, probes
+/// and tips keep reading the shallow scan.
+fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
+    let mut listed = detected.to_vec();
+    if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {
+        // Rust first, matching `detect_languages` order.
+        listed.insert(0, LanguageId::Rust);
+    }
+    listed
 }
 
 /// `auto_defaulted` is true when no `ripr.toml` was loaded, so the enabled list
@@ -463,6 +498,30 @@ fn enabled_languages(config: &Result<RiprConfig, String>) -> Vec<LanguageId> {
         .as_ref()
         .map(|config| config.languages().enabled().to_vec())
         .unwrap_or_default()
+}
+
+/// Names a project file whose ripr settings ripr never reads, so the user is
+/// told why their config is ignored. ripr reads `ripr.toml` only.
+///
+/// A project manifest is a file the checkout controls, so it is read only
+/// when it is a regular file: a FIFO named `pyproject.toml` or
+/// `package.json` would block the doctor on `open` forever (#19217). An
+/// unreadable manifest reads as absent, exactly as an empty one does.
+fn ignored_config_source(root: &Path) -> Option<&'static str> {
+    let pyproject =
+        crate::bounded_input::read_metadata_toml(root.join("pyproject.toml")).unwrap_or_default();
+    if pyproject.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("[tool.ripr]") || line.starts_with("[tool.ripr.")
+    }) {
+        return Some("pyproject.toml [tool.ripr]");
+    }
+    let package = crate::bounded_input::read_repository_artifact(root.join("package.json"))
+        .unwrap_or_default();
+    let has_key = serde_json::from_str::<serde_json::Value>(&package)
+        .ok()
+        .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
+    has_key.then_some("package.json \"ripr\" key")
 }
 
 fn check_named<'a>(
@@ -688,7 +747,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
     }
     if let Ok(loaded) = config {
-        for warning in &loaded.deprecation_warnings {
+        for warning in &loaded.load_warnings {
             lines.push(compact_tilde_line(warning));
         }
     }
@@ -806,7 +865,17 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                         defaults.lsp_seam_diagnostics
                     ));
                 }
-                None => workspace.push("Config: not found; using built-in defaults".to_string()),
+                None => {
+                    workspace.push("Config: not found; using built-in defaults".to_string());
+                    if let Some(source) = ignored_config_source(root) {
+                        lines.push(format!(
+                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+                        ));
+                        lines.push(format!(
+                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+                        ));
+                    }
+                }
             }
         } else {
             lines.push(format!("! Config: invalid {CONFIG_FILE_NAME}"));
@@ -880,10 +949,10 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
     // Perl preview dump is verbose-only, but this line is a safety
     // contract (`repo_config_perl_executable_runs_only_with_user_opt_in`).
     if !verbose
-        && let Some(line) =
-            ignored_perl_executable_compact_line(environment.facts.perl_preview.as_ref())
+        && let Some(disclosure) =
+            ignored_perl_executable_compact_lines(environment.facts.perl_preview.as_ref())
     {
-        lines.push(line);
+        lines.extend(disclosure);
     }
     // Same rule for a refused PATH exporter: a security refusal stays
     // visible on the default screen (#5349 finding 1).
@@ -1031,10 +1100,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
     if passed {
         lines.push(format!("✓ doctor checks passed{timing}"));
     } else {
-        lines.push(format!(
-            "{}{timing}",
-            output::doctor::DOCTOR_FAILED_LINE.trim_end_matches('\n')
-        ));
+        lines.push(output::doctor::doctor_failed_line(&timing));
     }
 
     if verbose {
@@ -1393,9 +1459,10 @@ fn language_status(id: LanguageId) -> LanguageStatus {
 }
 
 /// Probe the runtimes the verify/proof route needs for each detected
-/// language (#2071). A primary runtime is required only when its language is
-/// enabled in the effective config. Detected-but-disabled preview runtimes
-/// and optional test/package runners remain advisory.
+/// language (#2071). Every probe is advisory (#17341, #17615): `ripr check`
+/// parses Python and TypeScript itself and never spawns python or node, so a
+/// missing runtime limits only the verify commands ripr prints, not analysis.
+/// An enabled language's primary runtime still stays on the compact screen.
 fn add_language_runtime_probes<F>(
     root: &Path,
     detected: &[LanguageId],
@@ -1403,11 +1470,9 @@ fn add_language_runtime_probes<F>(
     report: &mut output::doctor::DoctorReport,
     print: bool,
     mut probe: F,
-) -> bool
-where
+) where
     F: FnMut(&str) -> (output::doctor::DoctorStatus, String),
 {
-    let mut ok = true;
     for (language, tool, hint) in language_runtime_probes_for(root, detected, enabled) {
         let probe_started = std::time::Instant::now();
         let (status, evidence) = if language == "python" && tool == "pytest" {
@@ -1420,31 +1485,26 @@ where
         let probe_elapsed = probe_started.elapsed();
         // Evidence that already names the exact install command for the verify
         // interpreter replaces the generic static hint (one message, not two).
-        let hint =
-            if (language == "python" && tool == "pytest" && evidence.contains("install it with `"))
-                || tool == NODE_MODULES_PROBE
-            {
-                ""
-            } else {
-                hint
-            };
-        // A language runtime is an analysis capability, not a prerequisite
-        // for building RIPR from source: the source-build profile keeps the
-        // probe visible but never lets it decide that profile's status.
-        let required = report.profile == output::doctor::DoctorProfile::Analysis
-            && runtime_probe_is_required(language, tool, enabled);
-        report.add_runtime_probe(language, tool, status, &evidence, required, hint);
+        let hint = if (language == "python"
+            && tool == "pytest"
+            && (evidence.contains("install it with `")
+                || evidence.starts_with(NO_PATH_PYTHON_LEAD)))
+            || tool == NODE_MODULES_PROBE
+        {
+            ""
+        } else {
+            hint
+        };
+        // Neither profile requires a language runtime: analysis never runs
+        // one, and building RIPR from source does not need one either.
+        report.add_runtime_probe(language, tool, status, &evidence, false, hint);
         if let Some(probe) = report.runtime_probes.last_mut() {
             probe.elapsed_ms = Some(probe_elapsed.as_millis() as u64);
-        }
-        if required && status == output::doctor::DoctorStatus::Fail {
-            ok = false;
         }
         if print && let Some(probe) = report.runtime_probes.last() {
             println!("{}", language_runtime_probe_display_line(probe));
         }
     }
-    ok
 }
 
 /// The pytest probe describes the interpreter the printed verify command
@@ -1465,6 +1525,23 @@ where
         let (status, evidence) = probe(PYTHON_PYTEST_PROBE);
         if status == output::doctor::DoctorStatus::Pass {
             return (status, format!("{evidence} (PATH `python -m pytest`)"));
+        }
+        // #17729: the probe never launched, so PATH has no `python` at all
+        // (Debian, Ubuntu and macOS ship only `python3`). "Install pytest
+        // with `python -m pip`" would fail the same way; name the command
+        // that is missing and the two routes that work. Windows installers
+        // put `python` on PATH and the venv route below is POSIX only.
+        if !cfg!(windows) && evidence == format!("{PYTHON_PYTEST_PROBE} not available") {
+            return (
+                status,
+                format!(
+                    "{NO_PATH_PYTHON_LEAD}, which the printed verify command runs \
+                     (`python -m pytest`); create a project virtualenv so the command names \
+                     its own interpreter (`python3 -m venv .venv`, then `.venv/bin/python -m \
+                     pip install pytest`), or run the printed command with `python3` in place \
+                     of `python`"
+                ),
+            );
         }
         return (status, evidence);
     };
@@ -1504,6 +1581,11 @@ where
         ),
     }
 }
+
+/// Lead of the pytest probe evidence when PATH has no `python` command
+/// (#17729). The evidence names its own routes, so the generic install hint
+/// is left off.
+const NO_PATH_PYTHON_LEAD: &str = "no `python` command on PATH";
 
 /// The static dependency probe for a JavaScript/TypeScript package root. The
 /// printed verify command launches the locally installed test runner
@@ -1597,14 +1679,6 @@ fn probe_runtime(tool: &str) -> (output::doctor::DoctorStatus, String) {
     output::doctor::doctor_tool_check_isolated(tool)
 }
 
-fn runtime_probe_is_required(language: &str, tool: &str, enabled: &[LanguageId]) -> bool {
-    // The language's primary runtime is the configured capability doctor can
-    // require. A detected package manager or test runner is still useful
-    // evidence, but remains advisory because a project may use another route.
-    primary_runtime(language).is_some_and(|(primary, _)| primary == tool)
-        && enabled.iter().any(|id| id.as_str() == language)
-}
-
 /// The primary runtime probe per language. Python's command name and install
 /// hint depend on the host ([`python_runtime_for_os`]).
 fn primary_runtime_probes() -> [(&'static str, &'static str, &'static str); 3] {
@@ -1671,7 +1745,18 @@ fn append_missing_primary_runtime_probes(
 fn language_runtime_probe_display_line(probe: &output::doctor::DoctorRuntimeProbe) -> String {
     let evidence = display_text(&probe.evidence);
     let hint = display_text(&probe.hint);
-    if probe.status == output::doctor::DoctorStatus::Fail && !probe.required {
+    if probe.status == output::doctor::DoctorStatus::Fail
+        && !probe.required
+        && primary_runtime_probe(probe)
+    {
+        // The interpreter is missing, not just an optional runner: say what
+        // still works so a sandbox without it is not sent to install one
+        // before its first check (#17341).
+        format!(
+            "~ {} verify-route runtime: {} — optional for `ripr check`; {} to run the verify commands ripr prints",
+            probe.language, evidence, hint
+        )
+    } else if probe.status == output::doctor::DoctorStatus::Fail && !probe.required {
         if hint.is_empty() {
             format!(
                 "- {} verify-route runtime: {} — optional for `ripr check`",
@@ -2232,7 +2317,7 @@ fn detect_perl_framework(root: &Path) -> &'static str {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|e| e == "t"))
-        .filter_map(|path| std::fs::read_to_string(path).ok());
+        .filter_map(|path| crate::bounded_input::read_repository_artifact(path).ok());
     perl_framework_in(sources).unwrap_or("not detected")
 }
 
@@ -2291,108 +2376,6 @@ fn doctor_program(candidate: &str) -> Option<PathBuf> {
     }
 }
 
-fn program_name_is_explicit_path(name: &str) -> bool {
-    !name.is_empty() && (name.contains('/') || name.contains('\\'))
-}
-
-/// True when `name` is a file on PATH. Does not search the process cwd.
-fn path_command(name: &str) -> Option<PathBuf> {
-    let pathext = std::env::var("PATHEXT").ok();
-    path_command_in(
-        name,
-        std::env::var_os("PATH").unwrap_or_default(),
-        pathext.as_deref(),
-        cfg!(windows),
-        &path_command_exists,
-    )
-}
-
-fn path_command_exists(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
-}
-
-/// PATH-only lookup. Empty and `.` PATH entries are cwd aliases (`where` and
-/// Windows empty PATH components); they are skipped so a checkout `prove.cmd`
-/// cannot read as "available on PATH". Pure over its inputs so the Windows
-/// cwd-first branch is testable on any host (#5103).
-fn path_command_in(
-    name: &str,
-    path: impl AsRef<OsStr>,
-    pathext: Option<&str>,
-    windows: bool,
-    is_present: &dyn Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    if name.is_empty() || program_name_is_explicit_path(name) {
-        return None;
-    }
-    std::env::split_paths(path.as_ref()).find_map(|dir| {
-        if is_cwd_path_entry(&dir) {
-            return None;
-        }
-        path_command_candidates(&dir, name, pathext, windows)
-            .into_iter()
-            .find(|candidate| is_present(candidate))
-    })
-}
-
-fn is_cwd_path_entry(dir: &Path) -> bool {
-    // Empty and `.` are cwd aliases (`where` / Windows empty PATH components).
-    // `./` equals `.` via Path components on every host. `.\\` equals `.` on
-    // Windows, but Unix Path treats `.\\` as a Normal filename, so keep the
-    // token for host-independent Windows PATH strings (#5103).
-    dir.as_os_str().is_empty() || dir == Path::new(".") || dir == Path::new(".\\")
-}
-
-fn path_command_candidates(
-    dir: &Path,
-    name: &str,
-    pathext: Option<&str>,
-    windows: bool,
-) -> Vec<PathBuf> {
-    if !windows {
-        return vec![dir.join(name)];
-    }
-    // PATHEXT suffixes first, then the extensionless name as a fallback. An
-    // extensionless `perllsp` must not hide `perllsp.bat` from exporter spawn.
-    let mut candidates = Vec::new();
-    let exts = pathext.unwrap_or(".COM;.EXE;.BAT;.CMD");
-    for ext in exts.split(';') {
-        let ext = ext.trim();
-        if ext.is_empty() || ext == "." {
-            continue;
-        }
-        let ext = if ext.starts_with('.') {
-            ext.to_ascii_lowercase()
-        } else {
-            format!(".{}", ext.to_ascii_lowercase())
-        };
-        // `CreateProcessW` (what process spawning uses) launches only these
-        // suffixes directly; interpreter-only entries such as `.PS1`, `.VBS`
-        // or `.JS` would be chosen first and then fail to start (#5351).
-        if !matches!(ext.as_str(), ".com" | ".exe" | ".bat" | ".cmd") {
-            continue;
-        }
-        let candidate = dir.join(format!("{name}{ext}"));
-        if !candidates.contains(&candidate) {
-            candidates.push(candidate);
-        }
-    }
-    let bare = dir.join(name);
-    if !candidates.contains(&bare) {
-        candidates.push(bare);
-    }
-    candidates
-}
-
 /// Rich Perl preview for the doctor (Campaign 31 item 5). Reports everything a
 /// maintainer needs to know whether Perl analysis is available and how to
 /// invoke it: project markers, lang-perl compiled, [perl] producer configured,
@@ -2440,12 +2423,20 @@ fn perl_not_enabled_line(
     ))
 }
 
-fn ignored_perl_executable_compact_line(
+fn ignored_perl_executable_compact_lines(
     preview: Option<&output::doctor::DoctorPerlPreview>,
-) -> Option<String> {
+) -> Option<Vec<String>> {
     preview
         .and_then(|preview| preview.ignored_configured_executable.as_deref())
-        .map(|refused| format!("- {}", ignored_perl_executable_disclosure(refused)))
+        .map(|refused| {
+            vec![
+                format!("- {}", ignored_perl_executable_disclosure(refused)),
+                format!(
+                    "  set {}=1 to trust it",
+                    crate::config::PERL_EXECUTABLE_OPT_IN_ENV
+                ),
+            ]
+        })
 }
 
 /// Compact-screen line for a refused PATH exporter (#5349 finding 1).
@@ -2682,6 +2673,15 @@ impl PerlExporterProbe {
 /// text is small; an unknown binary must not flood the doctor.
 const PERL_EXPORTER_PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
 
+/// Whether doctor must refuse to execute this PATH hit: its canonical path
+/// lies under the analyzed root and the user did not opt in (#5349). The
+/// analyzed checkout is hostile input to a read-only diagnosis. Relative
+/// PATH entries keep working for exporters outside the root because only
+/// the canonical destination is judged, not the PATH spelling.
+fn perl_path_exporter_refused(candidate: &Path, root: &Path, opt_in: bool) -> bool {
+    !opt_in && path_lies_under_root(candidate, root)
+}
+
 /// Probe for a compatible Perl fact exporter. Honors `[perl].executable`
 /// when set; otherwise probes PATH for `perl-ripr-facts` (canonical, post
 /// perl-lsp-swarm #3294), then `perllsp` (the compatibility name managed
@@ -2695,90 +2695,6 @@ const PERL_EXPORTER_PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
 /// run under the configured `[perl].timeout_ms` deadline with bounded
 /// capture and a null stdin, so an LSP server that waits on stdin cannot
 /// hang the doctor. Packet validity is still only checked by `ripr check`.
-/// Lexically normalize an absolute path: drop `.` and resolve `..`
-/// against preceding normal components without touching the filesystem.
-fn lexical_normalize(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
-                out.push(component.as_os_str());
-            }
-        }
-    }
-    out
-}
-
-/// The path doctor judges and, when approved, executes for `candidate`
-/// (#5349, findings 2/5/6). A successful `canonicalize` is used verbatim,
-/// so the judged path and the executed path are the same object and a
-/// later symlink swap of the PATH spelling cannot redirect execution.
-/// When `canonicalize(candidate)` fails, the longest existing ancestor
-/// is canonicalized and the remaining suffix is appended lexically:
-/// this resolves an intermediate symlink (for example `outside/link ->
-/// <root>/bin` with a missing final component) to its real location
-/// instead of trusting the textual spelling. When no ancestor
-/// canonicalizes, the lexical absolute form is returned.
-fn judged_exporter_path(candidate: &Path) -> PathBuf {
-    if let Ok(canonical) = std::fs::canonicalize(candidate) {
-        return canonical;
-    }
-    let absolute = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(candidate))
-            .unwrap_or_else(|_| candidate.to_path_buf())
-    };
-    for ancestor in absolute.ancestors() {
-        if let Ok(canonical_ancestor) = std::fs::canonicalize(ancestor) {
-            let suffix = absolute.strip_prefix(ancestor).unwrap_or(Path::new(""));
-            let mut resolved = canonical_ancestor;
-            for component in suffix.components() {
-                match component {
-                    std::path::Component::Normal(part) => resolved.push(part),
-                    std::path::Component::CurDir => {}
-                    std::path::Component::ParentDir => {
-                        resolved.pop();
-                    }
-                    std::path::Component::RootDir | std::path::Component::Prefix(_) => {}
-                }
-            }
-            return resolved;
-        }
-    }
-    lexical_normalize(&absolute)
-}
-
-/// Whether `candidate` lies under `root` (#5349). Both sides are judged
-/// through [`judged_exporter_path`], so a symlink or relative PATH entry
-/// pointing into the checkout counts. Fail-closed (finding 5): when
-/// `candidate` cannot be canonicalized, it is still judged by its
-/// ancestor-resolved / lexical location, so a candidate whose resolved
-/// location is inside the root is refused instead of executed. Only a
-/// candidate whose ancestor-resolved location is provably outside the
-/// (similarly resolved) root is allowed; resolvable outside-root
-/// exporters therefore keep working exactly as before.
-fn path_lies_under_root(candidate: &Path, root: &Path) -> bool {
-    let resolved_candidate = judged_exporter_path(candidate);
-    let resolved_root = judged_exporter_path(root);
-    resolved_candidate.starts_with(&resolved_root)
-}
-
-/// Whether doctor must refuse to execute this PATH hit: its canonical path
-/// lies under the analyzed root and the user did not opt in (#5349). The
-/// analyzed checkout is hostile input to a read-only diagnosis. Relative
-/// PATH entries keep working for exporters outside the root because only
-/// the canonical destination is judged, not the PATH spelling.
-fn perl_path_exporter_refused(candidate: &Path, root: &Path, opt_in: bool) -> bool {
-    !opt_in && path_lies_under_root(candidate, root)
-}
-
 fn probe_perl_exporter(root: &Path, config: Option<&RiprConfig>) -> PerlExporterProbe {
     let timeout =
         std::time::Duration::from_millis(config.map_or(30_000, |c| c.perl().timeout_ms()));
@@ -2952,7 +2868,7 @@ fn detect_perl_frameworks(root: &Path) -> Vec<&'static str> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "t")
-                && let Ok(content) = std::fs::read_to_string(&path)
+                && let Ok(content) = crate::bounded_input::read_repository_artifact(&path)
             {
                 contents.push(content);
             }
@@ -3114,8 +3030,8 @@ fn ripr_artifact_ignore(
             warning: format!(
                 "~ ripr's own reports under target/ripr are ignored, but Rust repair \
                  requires Cargo's whole build directory `target/` to be Git-ignored. \
-                 Add this line to .gitignore: {}",
-                artifact_gitignore_entries(&uncovered),
+                 {}",
+                artifact_gitignore_advice(&uncovered),
             ),
         };
     }
@@ -3123,21 +3039,26 @@ fn ripr_artifact_ignore(
         warning: format!(
             "~ ripr artifacts under {} are not covered by git ignore rules; \
              `git add -A` would commit ripr's own reports into your history. \
-             Add this line to .gitignore: {}",
+             {}",
             artifact_roots_display(&uncovered),
-            artifact_gitignore_entries(&uncovered),
+            artifact_gitignore_advice(&uncovered),
         ),
     }
 }
 
-/// The exact `.gitignore` entries for the uncovered roots, one wording on
-/// every surface that names the repair.
-fn artifact_gitignore_entries(uncovered: &[String]) -> String {
-    uncovered
+/// Pasteable `.gitignore` advice for uncovered roots. One entry keeps the
+/// historical single-line wording; multiple entries are newline-separated
+/// because Git applies one pattern per line.
+fn artifact_gitignore_advice(uncovered: &[String]) -> String {
+    let entries: Vec<String> = uncovered
         .iter()
         .map(|root| analysis::artifact_root_gitignore_entry(Path::new(root)))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect();
+    match entries.len() {
+        0 => String::new(),
+        1 => format!("Add this line to .gitignore: {}", entries[0]),
+        _ => format!("Add these lines to .gitignore:\n{}", entries.join("\n")),
+    }
 }
 
 /// The repository-relative artifact roots git positively reports as not
@@ -3238,18 +3159,17 @@ fn self_ignored_contents(root: &Path, pathspec: &str) -> Option<bool> {
 /// guidance, then `ripr pilot` leaves a `target/` tree their VCS flags, one
 /// `git add .` from being committed. Python/TypeScript templates never ignore
 /// Cargo-conventional `target/`, so probe the would-be root anyway and warn
-/// before the first write. Cargo projects keep the historical first-run
-/// silence: Rust behavior is identical. A probe that cannot establish
-/// coverage (not a git repository, git unavailable, deadline) stays
-/// `NotChecked`-quiet like the existing verdict.
+/// before the first write. A Cargo project keeps first-run silence for the
+/// default `target/ripr` tree only — the whole-`target/` convention and
+/// self-ignore cover that path — while relocated in-repository bases stay
+/// warned the same as in non-Cargo projects (#12100). A probe that cannot
+/// establish coverage (not a git repository, git unavailable, deadline)
+/// stays `NotChecked`-quiet like the existing verdict.
 fn preemptive_artifact_ignore(
     root: &Path,
     artifact_roots: &[PathBuf],
 ) -> output::doctor::DoctorArtifactIgnore {
     use output::doctor::DoctorArtifactIgnore;
-    if root.join("Cargo.toml").is_file() {
-        return DoctorArtifactIgnore::NoArtifacts;
-    }
     // The default `target/ripr` tree ignores itself the moment a command
     // first writes there (`atomic_file::write_self_ignore_file`), so
     // only a relocated in-repository writer base still needs a user rule.
@@ -3273,9 +3193,9 @@ fn preemptive_artifact_ignore(
         warning: format!(
             "~ ripr will write artifacts under {} in this project (not covered by \
              git ignore rules); `git add -A` would commit ripr's own reports \
-             into your history. Add this line to .gitignore: {}",
+             into your history. {}",
             artifact_roots_display(&uncovered),
-            artifact_gitignore_entries(&uncovered),
+            artifact_gitignore_advice(&uncovered),
         ),
     }
 }
@@ -3348,7 +3268,7 @@ pub(crate) fn first_check_artifact_ignore_note(root: &Path) -> Option<String> {
 fn note_with_tracking_probe(warning: String, probe: ArtifactTrackingProbe, root: &Path) -> String {
     match probe {
         ArtifactTrackingProbe::Tracked(tracked_roots) => format!(
-            "{warning} These files are already tracked by git, so adding the line alone \
+            "{warning}\n\nThese files are already tracked by git, so adding the line alone \
              will not remove them; untrack them with: {}",
             analysis::untrack_artifacts_command(root, &tracked_roots),
         ),

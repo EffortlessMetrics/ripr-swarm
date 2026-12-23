@@ -1,0 +1,39 @@
+{
+  "id": "python_doctest_distinct_prompts",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_doctest_glob_text_file_reach",
+  "vector": "pytest_doctest_distinct_prompts",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "test_doctest_line_5",
+      "file": "docs/usage.rst",
+      "line": 5,
+      "kind": "unknown",
+      "strength": "unknown"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "test_doctest_line_5",
+      "file": "docs/guides/usage.rst",
+      "line": 5,
+      "kind": "unknown",
+      "strength": "unknown"
+    }
+  ]
+}
