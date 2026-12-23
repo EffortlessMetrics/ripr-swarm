@@ -4,7 +4,7 @@ Spec: RIPR-SPEC-0238
 
 ## Given
 
-`parse` raises `ParseError("Empty document")` for an empty string and, under a second guard, `ParseError("Expected newline at end of document")`, whose message changes to start with a lower-case `e`. `ParseError` is `class ParseError(ValueError): pass` in the same file. The only test pins `pytest.raises(ParseError, match="Empty document")` on `parse("")`. It passes on the old and the new code.
+`parse` raises `ParseError("Empty document")` for an empty string and, under a second guard, `ParseError("Expected newline at end of document")`, whose message changes to start with a lower-case `e`. `ParseError` is `class ParseError(ValueError): pass` in the same file. The only test pins `pytest.raises(ParseError, match="Empty document")` on `parse(" ".strip())`, an input the guard reader does not evaluate, so only the message rule can decide the finding. It passes on the old and the new code.
 
 ## When
 
