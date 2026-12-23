@@ -368,7 +368,7 @@ fn enclosed_by_try_or_with(source: &str, owner: &PythonOwner, line: usize, depth
         .collect();
     for text in before.iter().rev() {
         let code = text.trim_start();
-        if code.is_empty() || code.starts_with('#') || indentation(text) >= current {
+        if code.is_empty() || code.starts_with('#') || indentation(text) > current {
             continue;
         }
         current = indentation(text);
@@ -672,6 +672,14 @@ fn wrapped_value_text(first: &str, mut depth: usize, following: &[(&str, Nesting
     text
 }
 
+/// Whether `line` mentions `word`, counting identifiers inside f-string
+/// interpolations on that line (#20142-class / #18735 review).
+fn mentions_identifier_in_line(line: &str, word: &str) -> bool {
+    let (code, blank) = code_and_blank(line);
+    let loaded = load_text(code, &blank);
+    super::module_constants::mentions_identifier(&loaded, word)
+}
+
 /// `blank` with the text of each f-string that interpolates restored from
 /// `code`: an interpolation (`f"{mode}"`) reads names inside quotes, any
 /// other string literal reads nothing. Byte offsets agree with both inputs.
@@ -861,9 +869,7 @@ fn returned_list_index_selectors(
             .skip(owner.start_line.saturating_sub(1))
             .take_while(|(number, _)| *number <= owner.end_line)
     };
-    let names = |text: &str, word: &str| {
-        super::module_constants::mentions_identifier(&code_and_blank(text).1, word)
-    };
+    let names = |text: &str, word: &str| mentions_identifier_in_line(text, word);
     // Nor does a function nested in the owner return to that caller.
     let owner_depth = body().next().map_or(0, |(_, text)| indentation(text));
     let nested =
@@ -879,7 +885,7 @@ fn returned_list_index_selectors(
         }
         let mut returned = false;
         for (_, text) in body().filter(|(number, _)| *number > line) {
-            let (code, blank) = code_and_blank(text);
+            let (code, _) = code_and_blank(text);
             let code = code.trim();
             if code.is_empty() {
                 continue;
@@ -897,7 +903,7 @@ fn returned_list_index_selectors(
             }
             if ["return", "raise", "break", "continue", name]
                 .iter()
-                .any(|word| super::module_constants::mentions_identifier(&blank, word))
+                .any(|word| mentions_identifier_in_line(text, word))
             {
                 return None;
             }

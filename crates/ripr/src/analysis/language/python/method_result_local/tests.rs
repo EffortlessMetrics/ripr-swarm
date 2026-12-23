@@ -1489,6 +1489,11 @@ fn list_literal_local_is_indexed_only_when_returned_as_written() -> Result<(), S
         "        try:\n            return out\n        finally:\n            out.reverse()\n",
         "        if xs: out[0] = 5\n        return out\n",
         "        if xs:\n            out[0] = 5\n        return out\n",
+        "        note = f\"{out.reverse()}\"\n        return out\n",
+        "        note = f\"{out.__setitem__(0, 1)}\"\n        return out\n",
+        "        def cb(): f\"{out.reverse()}\"\n        cb()\n        return out\n",
+        "        cb = lambda: f\"{out.reverse()}\"\n        cb()\n        return out\n",
+        "        note = f\"{len(out)}\"\n        return out\n",
     ] {
         let selectors = list_local_selectors(after)?;
         assert!(
@@ -1524,6 +1529,22 @@ fn list_comprehension_and_overridden_return_name_no_index() -> Result<(), String
             Some(SOURCE),
             owner,
             4,
+            "            return [10, 7]",
+            Some("            return [20, 7]")
+        ),
+        None
+    );
+    const ELSE_FINALLY: &str = "class View:\n    def pairs(self, xs):\n        try:\n            pass\n        except ValueError:\n            pass\n        else:\n            return [10, 7]\n        finally:\n            return [1, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), ELSE_FINALLY);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(ELSE_FINALLY),
+            owner,
+            8,
             "            return [10, 7]",
             Some("            return [20, 7]")
         ),

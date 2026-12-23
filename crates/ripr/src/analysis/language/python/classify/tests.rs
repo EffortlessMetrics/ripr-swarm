@@ -226,6 +226,26 @@ fn method_result_local_moved_list_index_is_not_the_changed_element() -> Result<(
             "r[0] == 5",
         ),
         ("        out[-2] = 5\n        return out\n", "r[0] == 5"),
+        (
+            "        note = f\"{out.reverse()}\"\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        note = f\"{out.__setitem__(0, 1)}\"\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        def cb(): f\"{out.reverse()}\"\n        cb()\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        cb = lambda: f\"{out.reverse()}\"\n        cb()\n        return out\n",
+            "r[0] == 7",
+        ),
+        (
+            "        note = f\"{len(out)}\"\n        return out\n",
+            "r[0] == 7",
+        ),
     ] {
         let source =
             format!("class View:\n    def pairs(self, xs):\n        out = [10, 7]\n{after}");
@@ -249,6 +269,22 @@ fn method_result_local_moved_list_index_is_not_the_changed_element() -> Result<(
         "        out = [10, 7]",
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// #18735 review: try/else return with a `finally` return must not index-credit.
+#[test]
+fn method_result_local_list_index_try_else_finally_withholds() -> Result<(), String> {
+    let source = "class View:\n    def pairs(self, xs):\n        try:\n            pass\n        except ValueError:\n            pass\n        else:\n            return [10, 7]\n        finally:\n            return [1, 7]\n";
+    let test = "from src.subject import View\n\n\ndef test_pairs():\n    r = View().pairs([1, 2, 3])\n    assert r[0] == 1\n";
+    let finding = classify_case_with_source(
+        source,
+        test,
+        8,
+        "            return [20, 7]",
+        "            return [10, 7]",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 
