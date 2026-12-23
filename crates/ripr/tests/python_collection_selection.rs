@@ -102,6 +102,11 @@ impl Drop for ScratchDir {
 }
 
 fn classes_for(case: &Case) -> Result<Vec<String>, String> {
+    classes_in_package(case, None)
+}
+
+/// [`classes_for`], with `package` as the text of `tests/__init__.py`.
+fn classes_in_package(case: &Case, package: Option<&str>) -> Result<Vec<String>, String> {
     let root: PathBuf = std::env::temp_dir().join(format!(
         "ripr-py-selection-{}-{}-{}",
         case.label,
@@ -125,6 +130,9 @@ fn classes_for(case: &Case) -> Result<Vec<String>, String> {
     ];
     if let Some(conftest) = case.conftest {
         files.push(("conftest.py", conftest));
+    }
+    if let Some(package) = package {
+        files.push(("tests/__init__.py", package));
     }
     for (path, text) in files {
         fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
@@ -423,6 +431,29 @@ fn an_expression_past_the_bound_is_unevaluated() -> Result<(), String> {
         return Err(format!(
             "expected one static_unknown finding, got {classes:?}"
         ));
+    }
+    Ok(())
+}
+
+/// A test inherited from a sibling module (#17852) is collected by the module
+/// that subclasses it and written in another. Two files state its marks, so
+/// its selection is unevaluated; without an expression it keeps its credit.
+#[test]
+fn an_inherited_tests_selection_is_unevaluated() -> Result<(), String> {
+    let mixin = "from m import price\n\n\nclass Checks:\n    def test_p(self):\n        self.assertEqual(price(2), 6)\n";
+    let consumer = "import unittest\n\nfrom . import Checks\n\n\nclass TestPrice(Checks, unittest.TestCase):\n    pass\n";
+    for (label, addopts, expected) in [
+        ("inherited-plain", None, "exposed"),
+        (
+            "inherited-deselected",
+            Some("-k 'not test_p'"),
+            "static_unknown",
+        ),
+    ] {
+        let classes = classes_in_package(&case(label, addopts, consumer, None), Some(mixin))?;
+        if classes != [expected] {
+            return Err(format!("{label}: expected {expected}, got {classes:?}"));
+        }
     }
     Ok(())
 }
