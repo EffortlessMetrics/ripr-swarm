@@ -7198,6 +7198,26 @@
       ]
     },
     {
+      "id": "rust_float_neither_version_pin_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_float_neither_version_pin_not_credited",
+      "vector": "exact_pin_of_a_float_neither_version_of_a_returned_literal_returns",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_match_arm_proximity_confirmation_not_credited",
       "language": "rust",
       "tier": "pure",
