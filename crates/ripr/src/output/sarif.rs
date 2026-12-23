@@ -17,7 +17,7 @@ use crate::domain::{
 use crate::output::next_step::reconcile_next_step;
 use crate::output::observed_values::{bounded_observed_values, elided_observed_values_total};
 use crate::output::path::{CheckoutAnchor, display_path_text, path_display_lossy};
-use crate::output::perl_preview_card::perl_preview_card_json;
+use crate::output::perl_gap_record_projection::perl_preview_projection_json;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
 };
@@ -591,9 +591,7 @@ fn sarif_document_repo_seam(
         "results": results,
         "properties": props
     });
-    if evidence_failed {
-        insert_evidence_failed_notification(&mut run, evidence_limitations);
-    }
+    insert_repo_seam_notifications(&mut run, limit_info, evidence_limitations);
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
@@ -601,12 +599,70 @@ fn sarif_document_repo_seam(
     }))
 }
 
-/// Declare the notification and attach a warning-level
+const SARIF_SEAM_LIMIT_NOTIFICATION_ID: &str = "repo_seam_limit_applied";
+
+/// #17411: a seam cut (`RIPR_REPO_EXPOSURE_SEAM_LIMIT`) was disclosed only
+/// in ripr's own run properties, so a SARIF consumer that reads standard
+/// fields saw a normal run with fewer results. Like the diff-scoped
+/// incomplete-analysis notification (#17337), the cut gets a declared
+/// notification and a warning-level `toolExecutionNotifications` entry: the
+/// run executed and its results are valid, so `executionSuccessful` stays
+/// true and no result or rule is added. A failed evidence warm adds its own
+/// entries beside it. A run with neither emits no `invocations`.
+fn insert_repo_seam_notifications(
+    run: &mut Value,
+    limit_info: Option<&SeamLimitInfo>,
+    evidence_limitations: &[AnalysisLimitation],
+) {
+    let mut descriptors = Vec::new();
+    let mut notifications = Vec::new();
+    if let Some(info) = limit_info {
+        descriptors.push(json!({
+            "id": SARIF_SEAM_LIMIT_NOTIFICATION_ID,
+            "shortDescription": {
+                "text": "ripr analyzed only part of the seam inventory, so a short result list is not a complete result."
+            }
+        }));
+        notifications.push(json!({
+            "level": "warning",
+            "descriptor": { "id": SARIF_SEAM_LIMIT_NOTIFICATION_ID },
+            "message": { "text": format!(
+                "ripr analyzed {} of {} seams because of the seam limit, so seams past the limit have no result here. {}",
+                info.analyzed,
+                info.total,
+                crate::output::repo_exposure::repo_exposure_inventory_repair_route(&info.source)
+            ) },
+            "properties": {
+                "seams_analyzed": info.analyzed,
+                "seams_total": info.total,
+                "limit_source": info.source.as_str(),
+                "control": "RIPR_REPO_EXPOSURE_SEAM_LIMIT"
+            }
+        }));
+    }
+    if !evidence_limitations.is_empty() {
+        let (descriptor, entries) = evidence_failed_notifications(evidence_limitations);
+        descriptors.push(descriptor);
+        notifications.extend(entries);
+    }
+    if notifications.is_empty() {
+        return;
+    }
+    run["tool"]["driver"]["notifications"] = Value::Array(descriptors);
+    run["invocations"] = json!([
+        {
+            "executionSuccessful": true,
+            "toolExecutionNotifications": notifications
+        }
+    ]);
+}
+
+/// The declared notification and one warning-level
 /// `toolExecutionNotifications` entry per failed-warm limitation, so a SARIF
 /// consumer that reads invocations (not ripr properties) still sees that the
 /// inventory is degraded. The run executed to completion, so
 /// `executionSuccessful` stays true; no result or rule is added.
-fn insert_evidence_failed_notification(run: &mut Value, limitations: &[AnalysisLimitation]) {
+fn evidence_failed_notifications(limitations: &[AnalysisLimitation]) -> (Value, Vec<Value>) {
     let notifications: Vec<Value> = limitations
         .iter()
         .map(|limitation| {
@@ -627,20 +683,13 @@ fn insert_evidence_failed_notification(run: &mut Value, limitations: &[AnalysisL
             })
         })
         .collect();
-    run["tool"]["driver"]["notifications"] = json!([
-        {
-            "id": SARIF_EVIDENCE_FAILED_NOTIFICATION_ID,
-            "shortDescription": {
-                "text": "The seam-evidence pass failed or a Rust path was unreadable; the inventory is limited, not complete."
-            }
+    let descriptor = json!({
+        "id": SARIF_EVIDENCE_FAILED_NOTIFICATION_ID,
+        "shortDescription": {
+            "text": "The seam-evidence pass failed or a Rust path was unreadable; the inventory is limited, not complete."
         }
-    ]);
-    run["invocations"] = json!([
-        {
-            "executionSuccessful": true,
-            "toolExecutionNotifications": notifications
-        }
-    ]);
+    });
+    (descriptor, notifications)
 }
 
 fn sarif_document(
@@ -1141,7 +1190,7 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
             typescript_preview_card_json_value(&card),
         );
     }
-    if let Some(card) = perl_preview_card_json(finding) {
+    if let Some(card) = perl_preview_projection_json(finding) {
         properties.insert("perl_preview_card".to_string(), card);
     }
     properties.insert(
@@ -1915,7 +1964,9 @@ fn seam_rules() -> Vec<Value> {
 
 /// Author-facing alert titles (#11219): what the Security tab lists. They say
 /// what the static evidence suggests and avoid runtime verdicts.
-fn finding_class_title(class: &ExposureClass) -> &'static str {
+/// The author-facing title of a finding class, shared with the GitHub
+/// annotation titles (#11219, #17913).
+pub(crate) fn finding_class_title(class: &ExposureClass) -> &'static str {
     match class {
         ExposureClass::Exposed => "Changed behavior appears covered by a strong test oracle",
         ExposureClass::WeaklyExposed => "Changed behavior may not be caught by the current tests",

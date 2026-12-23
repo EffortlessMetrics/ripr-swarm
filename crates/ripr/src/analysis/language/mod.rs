@@ -53,7 +53,8 @@ pub(crate) use perl::{
 pub(crate) use perl::{PERL_PRODUCER_FAILURE_REASON_PREFIX, PerlAdapter};
 #[cfg(feature = "lang-python")]
 pub(crate) use python::{
-    PythonAdapter, PythonFileFactStore, detect_python_test_framework, detect_python_test_frameworks,
+    PythonAdapter, PythonDoctestInputs, PythonFileFactStore, detect_python_test_framework,
+    detect_python_test_frameworks,
 };
 #[cfg(all(test, feature = "lang-python"))]
 pub(crate) use python::{
@@ -84,8 +85,8 @@ pub use rust::{
 pub(crate) use typescript::TypeScriptAdapter;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    TsPackageConfidence, detect_framework_for_root, is_test_file, resolve_package_discovery,
-    verify_command_for_discovery,
+    TsPackageConfidence, detect_framework_for_root, file_has_node_test_registration, is_test_file,
+    resolve_package_discovery, verify_command_for_test_file,
 };
 
 #[cfg(test)]
