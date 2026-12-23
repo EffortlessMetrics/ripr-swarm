@@ -568,10 +568,17 @@ wrong credits.
    bound to a name that is never driven (a later `drop(name)` drops it without
    iterating), or held by a helper whose body only builds it keeps the following
    pins' credit. An eager `Option` / `Result` combinator is not lazy: `Some(..)`
-   / `Ok(..)` run the closure or fn item at once and `None` / `Err` never do.
-   The lazy reading needs a method-chain or call receiver; a bare name may be an
-   `Option` and keeps the exit live, as does any adaptor whose consumption ripr
-   cannot see (#19988). An asserted operand that discards the owner's value (`*
+   / `Ok(..)` run the closure or fn item of `map` and `and_then` at once and
+   `None` / `Err` never do.
+   `map`, `filter` and `inspect` are also eager methods of `Option`, `Result`,
+   arrays and user types, so the lazy reading needs a receiver that visibly is
+   an iterator: a chain of lazy adaptors over a range or over an argument-free
+   `iter`, `iter_mut`, `into_iter`, `chars`, `bytes` or `lines`, none of them a
+   method the test's file declares itself. Every other receiver
+   (`opt().map(..)`, `v.first().map(..)`, a bare name) keeps the exit live, as
+   does a combinator that calls its argument on `None` / `Err` (`or_else`,
+   `unwrap_or_else`, `map_err`) and any adaptor whose consumption ripr cannot
+   see (#19988). An asserted operand that discards the owner's value (`*
    0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
    on the call or a name bound to it) is no boundary observation. A
    subtraction whose two operands hold the same owner-derived value

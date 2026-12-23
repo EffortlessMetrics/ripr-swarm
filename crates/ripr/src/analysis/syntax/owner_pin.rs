@@ -5558,32 +5558,6 @@ const LAZY_ADAPTORS: &[&str] = &[
     "take_while",
 ];
 
-/// #19988: calls that drive an iterator, running its adaptors' closures.
-const ITERATOR_CONSUMERS: &[&str] = &[
-    "all",
-    "any",
-    "collect",
-    "count",
-    "find",
-    "find_map",
-    "fold",
-    "for_each",
-    "last",
-    "max",
-    "max_by",
-    "min",
-    "min_by",
-    "next",
-    "nth",
-    "partition",
-    "position",
-    "product",
-    "reduce",
-    "sum",
-    "try_fold",
-    "unzip",
-];
-
 /// #19988: whether the iterator the lazy `adaptor` builds is provably
 /// never driven before the test ends: the chain is discarded as a
 /// statement, bound to `_`, or bound to a name that is never driven (a
@@ -5604,7 +5578,9 @@ fn adaptor_result_never_runs(adaptor: &ast::MethodCallExpr) -> bool {
             let Some(name) = outer.name_ref() else {
                 return false;
             };
-            if ITERATOR_CONSUMERS.contains(&name.text()) || !LAZY_ADAPTORS.contains(&name.text()) {
+            if !LAZY_ADAPTORS.contains(&name.text())
+                || file_declares_method(outer.syntax(), name.text())
+            {
                 return false;
             }
             head = parent;
@@ -5664,7 +5640,11 @@ fn binding_name_never_driven(name: &str, binding: &ast::LetStmt) -> bool {
                             .to_string()
                             .split_whitespace()
                             .collect();
-                        path == "drop" || path.ends_with("::drop")
+                        (path == "drop" && !file_declares_method(call.syntax(), "drop"))
+                            || matches!(
+                                path.trim_start_matches("::"),
+                                "mem::drop" | "std::mem::drop" | "core::mem::drop"
+                            )
                     });
                     let sole_name = call.arg_list().is_some_and(|list| {
                         let mut args = list.args();
@@ -5726,29 +5706,70 @@ fn receiver_constructor(receiver: &ast::Expr) -> Option<String> {
         .filter(|name| matches!(name.as_str(), "Some" | "Ok" | "None" | "Err"))
 }
 
+/// `Option` / `Result` combinators that never call their argument on a
+/// `None` / `Err` receiver. `or_else`, `unwrap_or_else`, `map_err` and their
+/// kin do call it there, so any other name keeps the exit live.
+const SKIPPED_ON_EMPTY: &[&str] = &["and_then", "filter", "inspect", "map"];
+
+/// Zero-argument calls whose result is an iterator over the receiver.
+const ITERATOR_STARTS: &[&str] = &["bytes", "chars", "into_iter", "iter", "iter_mut", "lines"];
+
 /// #19988: whether a closure or fn item handed to `method` provably
 /// never runs: an eager `Option` / `Result` combinator on a `None` /
 /// `Err` receiver never calls it (a `Some` / `Ok` receiver calls it at
 /// once), and a lazy iterator adaptor calls it only once the iterator
-/// it builds is driven. The lazy reading needs an iterator-shaped
-/// receiver (a method chain or a call); a bare name may be an `Option`
-/// and keeps the exit live.
+/// it builds is driven. `map`, `filter` and `inspect` are also eager
+/// methods of `Option`, `Result`, arrays and user types, so the lazy
+/// reading needs a receiver that visibly is an iterator.
 fn adaptor_handed_exit_never_runs(method: &ast::MethodCallExpr, name: &str) -> bool {
-    if let Some(constructor) = method
-        .receiver()
-        .and_then(|receiver| receiver_constructor(&receiver))
-    {
-        return matches!(constructor.as_str(), "None" | "Err");
-    }
-    if !LAZY_ADAPTORS.contains(&name) {
+    let Some(receiver) = method.receiver() else {
         return false;
+    };
+    if let Some(constructor) = receiver_constructor(&receiver) {
+        return SKIPPED_ON_EMPTY.contains(&name) && matches!(constructor.as_str(), "None" | "Err");
     }
-    match method.receiver() {
-        Some(ast::Expr::MethodCallExpr(_) | ast::Expr::CallExpr(_) | ast::Expr::ParenExpr(_)) => {
-            adaptor_result_never_runs(method)
+    LAZY_ADAPTORS.contains(&name)
+        && !file_declares_method(method.syntax(), name)
+        && starts_iterator(&receiver)
+        && adaptor_result_never_runs(method)
+}
+
+/// Whether `receiver` is a chain of lazy adaptors over a range or over one
+/// of [`ITERATOR_STARTS`]. A method the file itself declares under one of
+/// those names may return anything, so such a chain is not read.
+fn starts_iterator(receiver: &ast::Expr) -> bool {
+    match receiver {
+        ast::Expr::RangeExpr(_) => true,
+        ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| starts_iterator(&inner)),
+        ast::Expr::MethodCallExpr(call) => {
+            let Some(name) = call.name_ref() else {
+                return false;
+            };
+            if file_declares_method(call.syntax(), name.text()) {
+                return false;
+            }
+            if ITERATOR_STARTS.contains(&name.text()) {
+                return call
+                    .arg_list()
+                    .is_some_and(|arguments| arguments.args().next().is_none());
+            }
+            LAZY_ADAPTORS.contains(&name.text())
+                && call
+                    .receiver()
+                    .is_some_and(|receiver| starts_iterator(&receiver))
         }
         _ => false,
     }
+}
+
+/// Whether the file holding `node` declares a function named `name`.
+fn file_declares_method(node: &SyntaxNode, name: &str) -> bool {
+    node.ancestors().last().is_some_and(|file| {
+        file.descendants()
+            .filter_map(ast::Fn::cast)
+            .filter_map(|function| function.name())
+            .any(|declared| unraw(declared.text()) == name)
+    })
 }
 
 /// #19988: whether `statement` holds an exiting-helper site that ends
@@ -5838,7 +5859,21 @@ fn statement_ends_run_via_helper(
         }
     }
     if found_site {
-        return false;
+        // A helper call spelled in a macro's token tree has no call node. It
+        // is live unless the macro itself sits in the undriven closure.
+        return statement
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .any(|mac| {
+                let tokens: Vec<_> = mac
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| !token.kind().is_trivia())
+                    .collect();
+                calls_exiting_helper(&tokens, exiting)
+                    && !closure_held_exit_never_runs(mac.syntax())
+            });
     }
     let tokens: Vec<_> = statement
         .descendants_with_tokens()
@@ -6122,12 +6157,30 @@ fn unconditional_exit_start(function: &ast::Fn, process: &StdProcessNames) -> Op
                 .syntax()
                 .children()
                 .filter(|statement| {
-                    statement_ends_run_via_helper(statement, statements.syntax(), &exiting, process)
+                    statement
+                        .descendants()
+                        .filter_map(ast::CallExpr::cast)
+                        .filter(|call| {
+                            call.syntax()
+                                .descendants()
+                                .all(|node| !ast::ClosureExpr::can_cast(node.kind()))
+                        })
+                        .any(|call| {
+                            let tokens: Vec<_> = call
+                                .syntax()
+                                .descendants_with_tokens()
+                                .filter_map(|element| element.into_token())
+                                .filter(|token| !token.kind().is_trivia())
+                                .collect();
+                            (calls_exiting_helper(&tokens, &exiting)
+                                || hands_exit_through_pointer(&call, function, &exiting))
+                                && runs_whenever_entered(call.syntax(), statements.syntax())
+                        })
                         || statement
                             .descendants()
-                            .filter_map(ast::CallExpr::cast)
+                            .filter_map(ast::MethodCallExpr::cast)
                             .any(|call| {
-                                hands_exit_through_pointer(&call, function, &exiting)
+                                process.hands_exit_to_option(&call, &exiting)
                                     && runs_whenever_entered(call.syntax(), statements.syntax())
                             })
                 })
