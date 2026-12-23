@@ -53,8 +53,9 @@ fn edge_line_for_text(
         rust_path: Path::new(profile.rust_file),
         rust_line_text: boundary_line,
         external_path: Path::new(profile.ts_test_file),
+        external_source_text: text,
         project: &configured_preview_project(),
-        currentness: EdgeCurrentnessV1::Current,
+        currentness: EdgeCurrentnessV1::PartialFacts,
     })
     .map_err(|error| format!("{error:?}"))?;
     registered_edge_evidence_line(&edge).map_err(|error| format!("{error:?}"))
@@ -148,8 +149,9 @@ fn markdown_mention_bridge_unknown_and_missing_oracle_controls() -> Result<(), S
         rust_path: Path::new(BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE.rust_file),
         rust_line_text: "if array_buffer.shared || array_buffer.resizable {",
         external_path: Path::new(BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE.ts_test_file),
+        external_source_text: BLOB,
         project: &configured_preview_project(),
-        currentness: EdgeCurrentnessV1::Current,
+        currentness: EdgeCurrentnessV1::PartialFacts,
     })
     .map_err(|error| format!("{error:?}"))?;
     assert_eq!(edge.limitations[0].category, "bridge_unknown");

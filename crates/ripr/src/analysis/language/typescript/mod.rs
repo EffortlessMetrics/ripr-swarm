@@ -1534,6 +1534,8 @@ impl TypeScriptAdapter {
                     added.line,
                     &added.text,
                     &all_tests,
+                    &options.root,
+                    None,
                 ) {
                     test_index_consumed = true;
                     cross_language_consumed = true;

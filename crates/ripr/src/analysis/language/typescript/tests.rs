@@ -550,6 +550,8 @@ fn bun_cross_language_finding_for_source_with_profile_and_confidence(
         line_text,
         &tests,
         profile,
+        Path::new("."),
+        Some(source),
     )
     .ok_or_else(|| "expected Bun cross-language finding".to_string())?;
     assert_bun_preview_row(&finding, &tests);
@@ -574,6 +576,8 @@ fn bun_markdown_cross_language_finding_for_source(source: &str) -> Result<Findin
         "    if self.0.resizable && !self.0.shared {",
         &tests,
         BUN_MARKDOWN_RESIZABLE_BRIDGE_PROFILE,
+        Path::new("."),
+        Some(source),
     )
     .ok_or_else(|| "expected Bun markdown cross-language finding".to_string())?;
     assert_bun_preview_row(&finding, &tests);
@@ -620,10 +624,53 @@ fn assert_evidence_lacks(finding: &Finding, unexpected_text: &str) {
     );
 }
 
-fn assert_legacy_bun_bridge_dto_absent(finding: &Finding) {
-    assert_evidence_lacks(finding, "typescript_bun_ub_bridge_hint:");
-    assert_evidence_lacks(finding, "typescript_bun_ub_bridge_verdict:");
-    assert_evidence_lacks(finding, "typescript_bun_ub_cross_language_grip:");
+fn assert_legacy_bun_bridge_dto_present(finding: &Finding) {
+    assert_evidence_contains(finding, "typescript_bun_ub_bridge_hint:");
+    assert_evidence_contains(finding, "typescript_bun_ub_bridge_verdict:");
+    assert_evidence_contains(finding, "typescript_bun_ub_cross_language_grip:");
+}
+
+#[test]
+fn registered_edge_target_digest_tracks_external_test_body() -> Result<(), String> {
+    let source_a = r#"
+test("blob copies shared buffers", async () => {
+  const shared = new SharedArrayBuffer(4);
+  const blob = new Blob([new Uint8Array(shared)]);
+  const copied = new Uint8Array(await blob.arrayBuffer());
+  expect([...copied]).toEqual([0, 0, 0, 0]);
+});
+"#;
+    let source_b = source_a.replace("SharedArrayBuffer(4)", "SharedArrayBuffer(8)");
+    let finding_a = bun_cross_language_finding_for_source_with_confidence(
+        source_a,
+        TypeScriptBunBridgeConfidence::ConfiguredHint,
+    )?;
+    let finding_b = bun_cross_language_finding_for_source_with_confidence(
+        source_b,
+        TypeScriptBunBridgeConfidence::ConfiguredHint,
+    )?;
+    assert_legacy_bun_bridge_dto_present(&finding_a);
+    assert_legacy_bun_bridge_dto_present(&finding_b);
+    let edge_a = registered_edge_evidence_values(&finding_a)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "missing registered edge on finding_a".to_string())?;
+    let edge_b = registered_edge_evidence_values(&finding_b)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "missing registered edge on finding_b".to_string())?;
+    if edge_a.target.subject_body_digest == edge_b.target.subject_body_digest {
+        return Err("expected target digest to change when external test body changes".to_string());
+    }
+    if edge_a.target.subject_body_digest
+        == "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    {
+        return Err("target digest must not be the empty-string hash".to_string());
+    }
+    if edge_a.currentness != crate::provider_contract::EdgeCurrentnessV1::PartialFacts {
+        return Err(format!("unexpected currentness: {:?}", edge_a.currentness));
+    }
+    Ok(())
 }
 
 fn assert_registered_edge_limitation_category(finding: &Finding, expected: &str) {
@@ -870,7 +917,7 @@ test("blob copies resizable buffers", async () => {
     let finding = bun_cross_language_finding_for_source(source)?;
     assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_registered_edge_limitation_category(&finding, "ts_missing_shared");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_eq!(
         missing_discriminator_values(&finding),
         ["shared_array_buffer"]
@@ -916,7 +963,7 @@ test("blob copies scalar view buffers", async () => {
     let finding = bun_cross_language_finding_for_source(source)?;
     assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_registered_edge_limitation_category(&finding, "ts_missing_shared_and_resizable");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_eq!(
         missing_discriminator_values(&finding),
         ["shared_array_buffer", "resizable_array_buffer"],
@@ -1084,7 +1131,7 @@ test("Blob copies ArrayBuffer-backed bytes", async () => {
     assert_evidence_contains(&finding, "rust_owner=Blob::from_js_without_defer_gc");
     assert_evidence_contains(&finding, "rust_owner=copy_to_unshared");
     assert_registered_edge_limitation_category(&finding, "ts_missing_resizable");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "typescript_bun_ub_bridge_boundary: preview_advisory_only",
@@ -1141,7 +1188,7 @@ test("blob copies shared and resizable buffers", async () => {
     );
     assert!(finding.activation.missing_discriminators.is_empty());
     assert_registered_edge_limitation_category(&finding, "ts_discriminated");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=rust_seam;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=binding_edge;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=boundary_discriminator;");
@@ -1209,7 +1256,7 @@ test("markdown accepts a resizable ArrayBuffer", () => {
         "typescript_bun_ub_advisory_fact: markdown_strong_oracle",
     );
     assert_registered_edge_limitation_category(&finding, "ts_discriminated");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "gap_state: already_observed");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=rust_seam;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=binding_edge;");
@@ -1265,7 +1312,7 @@ test("markdown smoke covers a resizable ArrayBuffer", () => {
         "unlock_condition: Connect the partial Bun markdown evidence to a strong markdown output oracle",
     );
     assert_registered_edge_limitation_category(&finding, "ts_missing_external_oracle");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert!(
         finding
             .recommended_next_step
@@ -1297,7 +1344,7 @@ test("markdown string input has a strong oracle", () => {
         "missing_graph_legs: boundary_discriminator:resizable_array_buffer",
     );
     assert_registered_edge_limitation_category(&finding, "ts_missing_resizable");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert!(
         finding
             .evidence
@@ -1351,7 +1398,7 @@ test("blob copies shared buffers", async () => {
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=external_callsite;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=external_oracle;");
     assert_registered_edge_limitation_category(&finding, "ts_missing_resizable");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "typescript_bun_ub_test_placement: rank=1 suggested_test_file=test/js/web/fetch/blob.test.ts reason=\"existing Blob + ArrayBuffer integration tests live there; missing discriminator is resizable ArrayBuffer\"",
@@ -1392,9 +1439,9 @@ test("blob copies shared and resizable buffers", async () => {
         "actionability_category: cross_language_oracle_visibility_unresolved",
     );
     assert_evidence_contains(&finding, "cross_language_registered_edge_v1:");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_registered_edge_limitation_category(&finding, "bridge_unknown");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "missing_graph_legs: binding_or_ffi_edge");
     assert_evidence_contains(
         &finding,
@@ -1444,7 +1491,7 @@ test("blob copies shared and resizable buffers through copy path", async () => {
         "rust_file=src/jsc/array_buffer.rs rust_owner=copy_to_unshared",
     );
     assert_registered_edge_limitation_category(&finding, "ts_discriminated");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "raw_evidence_ref: leg=binding_edge;file=src/jsc/array_buffer.rs;line=341;kind=configured_bridge;",
@@ -1515,7 +1562,7 @@ test("blob copies shared and resizable buffers through copy path", async () => {
 
     assert!(matches!(finding.class, ExposureClass::StaticUnknown));
     assert_evidence_contains(&finding, "cross_language_registered_edge_v1:");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "missing_graph_legs: binding_or_ffi_edge");
     assert_evidence_lacks(&finding, "raw_evidence_ref: leg=binding_edge;");
     assert_evidence_contains(&finding, "suggested_test_file=not_applicable");
@@ -1536,7 +1583,7 @@ test("mentions growable buffers without Blob observer", () => {
     assert_eq!(finding.stop_reasons, vec![StopReason::StaticProbeUnknown]);
     assert!(finding.activation.missing_discriminators.is_empty());
     assert_registered_edge_limitation_category(&finding, "ts_mention_not_observer");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "missing_graph_legs: external_callsite:view_backed_blob_input, external_oracle:stable_byte_copy",
@@ -1573,7 +1620,7 @@ test("blob records shared and growable inputs without byte oracle", () => {
         "repair_route: analysis/cross-language-oracle-visibility",
     );
     assert_registered_edge_limitation_category(&finding, "ts_missing_external_oracle");
-    assert_legacy_bun_bridge_dto_absent(&finding);
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "missing_graph_legs: external_oracle:stable_byte_copy",

@@ -22,14 +22,21 @@ const FAMILY: BoundaryFamilyV1 = BoundaryFamilyV1::ManualRegisteredBridge;
 /// Producer evidence prefix for a single checked [`CrossLanguageEdgeV1`].
 pub(crate) const REGISTERED_EDGE_EVIDENCE_PREFIX: &str = "cross_language_registered_edge_v1: ";
 
+/// Digest of the fixed preview binding descriptor (not a workspace config
+/// snapshot). Identifies the configured-bridge registration the producer owns.
+pub(crate) fn configured_preview_config_digest() -> String {
+    const DESCRIPTOR: &str =
+        "typescript.bun.configured_preview.v1|configured_bridge|preview_advisory_only";
+    format!("sha256:{:x}", Sha256::digest(DESCRIPTOR.as_bytes()))
+}
+
 /// Placeholder project identity for configured Bun preview seams until the
 /// workspace supplies explicit registration metadata on every snapshot.
 pub(crate) fn configured_preview_project() -> CrossLanguageProjectIdentityV1 {
     CrossLanguageProjectIdentityV1 {
         project_id: "typescript.bun.configured_preview.v1".into(),
         package_id: Some("configured_bridge".into()),
-        config_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
-            .into(),
+        config_digest: configured_preview_config_digest(),
     }
 }
 
@@ -327,6 +334,8 @@ pub(crate) struct ResolvedBunBridgeInput<'a> {
     pub rust_path: &'a Path,
     pub rust_line_text: &'a str,
     pub external_path: &'a Path,
+    /// Full external test file body used for `target.subject_body_digest`.
+    pub external_source_text: &'a str,
     pub project: &'a CrossLanguageProjectIdentityV1,
     pub currentness: EdgeCurrentnessV1,
 }
@@ -342,6 +351,7 @@ pub(crate) fn native_bridge_from_resolved_hint(
         rust_path,
         rust_line_text,
         external_path,
+        external_source_text,
         project,
         currentness,
     } = input;
@@ -371,7 +381,7 @@ pub(crate) fn native_bridge_from_resolved_hint(
         Source {
             project,
             path: external_path,
-            text: "",
+            text: external_source_text,
         },
         "typescript",
         external_id(&ts_file, &facts),
