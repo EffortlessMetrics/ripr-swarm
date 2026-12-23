@@ -486,6 +486,7 @@ pub(in crate::analysis) fn owner_tuple_component_read_masked_anywhere(
         credit: false,
         strict: true,
         test_index: None,
+        assertion: None,
         helper_ignores_argument: helper_masks_kept_tuple_component,
         owner_aliases: OnceCell::new(),
     };
