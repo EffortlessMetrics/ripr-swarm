@@ -31,7 +31,8 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_money
   Test node: tests/test_lib.py::test_money
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_round_digits_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_money) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_round_digits_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_money)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exact return-value
     assertion for the missing check `call `money` with `x` with a value that `round(x, 2)` and
     `round(x, 3)` round differently, such as `1.234``
