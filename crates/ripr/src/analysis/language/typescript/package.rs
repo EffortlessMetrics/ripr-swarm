@@ -652,23 +652,65 @@ fn registration_callee(line: &str) -> Option<String> {
     }
 }
 
+/// Keywords that open a statement which can bind a name. None of them can
+/// begin a line inside an import clause or a destructuring pattern, so a line
+/// that starts with one always ends the statement before it.
+const BINDING_STATEMENT_KEYWORDS: [&str; 7] = [
+    "import ",
+    "export ",
+    "const ",
+    "let ",
+    "var ",
+    "function ",
+    "async function ",
+];
+
 /// Statements of `text` joined across lines, so a clause that spans lines
 /// (`import {\n test,\n} from 'node:test';`) reads as one statement. A
-/// statement ends at its `;`; a trailing statement without one is kept.
+/// statement ends at its `;`, before a line that opens another binding
+/// statement, or, without a semicolon, where it reads complete: an import at
+/// its quoted module name, anything else once its brackets close. Adjacent
+/// semicolonless imports therefore stay apart.
 fn logical_statements(text: &str) -> Vec<String> {
     let mut statements = Vec::new();
     let mut current = String::new();
+    let mut depth = 0isize;
     for raw in text.lines() {
-        let line = raw.trim();
-        if current.is_empty() && line.starts_with("//") {
-            continue;
-        }
-        if !current.is_empty() {
-            current.push(' ');
-        }
-        current.push_str(line);
-        if raw.contains(';') {
-            statements.push(std::mem::take(&mut current));
+        for piece in without_line_comment(raw).split_inclusive(';') {
+            let piece = piece.trim();
+            if piece.is_empty() {
+                continue;
+            }
+            if BINDING_STATEMENT_KEYWORDS
+                .iter()
+                .any(|keyword| piece.starts_with(keyword))
+            {
+                if !current.is_empty() {
+                    statements.push(std::mem::take(&mut current));
+                }
+                depth = 0;
+            }
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(piece);
+            for ch in piece.chars() {
+                match ch {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            let complete = piece.ends_with(';')
+                || if current.starts_with("import ") {
+                    piece.ends_with(['\'', '"'])
+                } else {
+                    depth <= 0 && !piece.ends_with(['=', ','])
+                };
+            if complete {
+                statements.push(std::mem::take(&mut current));
+                depth = 0;
+            }
         }
     }
     if !current.is_empty() {
@@ -677,28 +719,73 @@ fn logical_statements(text: &str) -> Vec<String> {
     statements
 }
 
+/// `line` without a trailing `//` comment. Only a `//` that opens the line or
+/// follows whitespace counts, so a URL in a string is kept.
+fn without_line_comment(line: &str) -> &str {
+    line.match_indices("//")
+        .find(|(at, _)| {
+            line[..*at]
+                .chars()
+                .next_back()
+                .is_none_or(char::is_whitespace)
+        })
+        .map_or(line, |(at, _)| &line[..at])
+}
+
 fn contains_word(text: &str, word: &str) -> bool {
     text.split(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
         .any(|token| token == word)
 }
 
+/// Does the import clause or binding pattern `clause` bind the local `name`?
+/// `{ describe as group }` and `{ describe: group }` bind `group` only.
+fn clause_binds(clause: &str, name: &str) -> bool {
+    clause.split([',', '{', '}', '[', ']']).any(|part| {
+        let part = part.trim();
+        let local = part
+            .rsplit_once(" as ")
+            .or_else(|| part.rsplit_once(':'))
+            .map_or(part, |(_, local)| local.trim());
+        local == name
+    })
+}
+
 /// Is `name` bound by an import, `require`, or declaration outside
 /// `node:test` (for example `import { describe } from 'vitest'` or a local
-/// `function describe`)? Such a name is not a harness global.
+/// `function describe`)? Such a name is not a harness global. Only the
+/// binding side counts: `const suite = describe('x', ...)` binds no
+/// `describe`.
 fn registration_name_bound_elsewhere(text: &str, name: &str) -> bool {
     logical_statements(text).iter().any(|statement| {
-        let statement = statement.trim();
-        if statement.contains("'node:test'") || statement.contains("\"node:test\"") {
+        if names_node_test(statement) {
             return false;
         }
-        (statement.starts_with("import ")
-            || statement.contains("require(")
-            || statement.starts_with("const ")
-            || statement.starts_with("let ")
-            || statement.starts_with("var ")
-            || statement.starts_with("function "))
-            && contains_word(statement, name)
+        let statement = statement.strip_prefix("export ").unwrap_or(statement);
+        let statement = statement.strip_prefix("default ").unwrap_or(statement);
+        if let Some(rest) = statement.strip_prefix("import ") {
+            return rest
+                .find(" from ")
+                .is_some_and(|at| clause_binds(&rest[..at], name));
+        }
+        let function = statement.strip_prefix("async ").unwrap_or(statement);
+        if let Some(rest) = function.strip_prefix("function ") {
+            // The function's own name or one of its parameters.
+            return contains_word(rest.split(')').next().unwrap_or(rest), name);
+        }
+        let declared = ["const ", "let ", "var "]
+            .iter()
+            .find_map(|keyword| statement.strip_prefix(keyword));
+        if declared.is_none() && !statement.contains("require(") {
+            return false;
+        }
+        let binding = declared.unwrap_or(statement);
+        let binding = binding.trim_end_matches(';');
+        clause_binds(binding.split('=').next().unwrap_or(binding), name)
     })
+}
+
+fn names_node_test(text: &str) -> bool {
+    text.contains("'node:test'") || text.contains("\"node:test\"")
 }
 
 /// Does the file call a bare registration name (`test`, `it`, `describe`,
@@ -730,15 +817,20 @@ fn node_test_registration_bindings(text: &str) -> Vec<String> {
     let mut bindings = Vec::new();
     for statement in logical_statements(text) {
         let line = statement.trim();
-        if line.starts_with("//")
-            || !(line.contains("'node:test'") || line.contains("\"node:test\""))
-        {
+        if !names_node_test(line) {
             continue;
         }
         let clause = if let Some(rest) = line.strip_prefix("import ") {
-            match rest.find(" from ") {
-                Some(at) => rest[..at].trim(),
-                None => continue,
+            match rest.split_once(" from ") {
+                // The binding comes from the import that names `node:test`.
+                Some((clause, module))
+                    if ["'node:test'", "\"node:test\""]
+                        .iter()
+                        .any(|name| module.trim_start().starts_with(name)) =>
+                {
+                    clause.trim()
+                }
+                _ => continue,
             }
         } else if line.contains("require(") {
             let Some(eq) = line.find('=') else {
