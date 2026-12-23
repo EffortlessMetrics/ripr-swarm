@@ -202,8 +202,10 @@ fn under_tests_directory(path: &Path) -> bool {
 /// - no `.cargo/config.toml` or `.cargo/config` sits at the package
 ///   directory or above it inside the analysis root, and a `rust-toolchain`
 ///   file there only pins a channel ([`toolchain_file_only_pins_a_channel`]).
-///   Files above the analysis root are the caller's environment, like an
-///   exported `RUSTFLAGS`.
+///   Above the analysis root, up to the top of the git work tree that holds
+///   it, the same files are read too ([`above_root_allows`]). Files past the
+///   work-tree top are the caller's environment, like an exported
+///   `RUSTFLAGS`.
 ///
 /// Anything else answers the empty set, which leaves every file as written.
 fn names_off_by_default(
@@ -252,6 +254,9 @@ fn names_off_by_default(
             }
         }
     }
+    if !above_root_allows(root) {
+        return none;
+    }
     let read;
     let script = match loaded_build_script {
         Some(bytes) => bytes,
@@ -270,6 +275,135 @@ fn names_off_by_default(
         return none;
     };
     declared_and_never_set(script)
+}
+
+/// Top-level tables of a cargo configuration file that cannot change what
+/// rustc compiles in a plain `cargo test` on their own: aliases apply only to
+/// the command they name, and the rest configure the network, registries,
+/// sources, the terminal and `cargo new`. `build`, `target` and `env` are
+/// read key by key ([`config_above_root_is_inert`]).
+const INERT_CONFIG_TABLES: &[&str] = &[
+    "alias",
+    "net",
+    "http",
+    "registry",
+    "registries",
+    "source",
+    "term",
+    "cargo-new",
+    "credential-alias",
+];
+
+/// `[build]` keys that pick neither the compiler nor its flags.
+const INERT_BUILD_KEYS: &[&str] = &["jobs", "target-dir", "incremental", "dep-info-basedir"];
+
+/// `[target.<triple or cfg>]` keys that do not change what rustc compiles:
+/// the linker and archiver run after it, the runner runs the built test.
+/// Any other key (`rustflags`, or a `<links>` table that overrides a build
+/// script's output with `rustc-cfg`) refuses.
+const INERT_TARGET_KEYS: &[&str] = &["linker", "runner", "ar"];
+
+/// Whether the Cargo authority files above the analysis root leave the
+/// default build alone (#19993). Cargo reads `.cargo/config.toml` in every
+/// directory above the one it runs in, and a workspace manifest wherever it
+/// is, so a narrowed `--root` below them would otherwise read a build the
+/// real one does not compile. The walk covers each directory strictly above
+/// `root` up to and including the top of the git work tree that holds it
+/// (the nearest ancestor with a `.git` entry), never past it, so the answer
+/// stays a function of the checkout; with no work tree above the root,
+/// nothing is walked. Files there are read from the working tree:
+///
+/// - a `.cargo/config.toml` or `.cargo/config` passes
+///   [`config_above_root_is_inert`];
+/// - a `Cargo.toml` spells no `rustflags` key;
+/// - a toolchain file only pins a channel.
+///
+/// Anything unreadable refuses, as below the root.
+fn above_root_allows(root: &Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(root) else {
+        return false;
+    };
+    let Some(top) = root
+        .ancestors()
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok())
+    else {
+        return true;
+    };
+    for dir in root.ancestors().skip(1) {
+        if !dir.starts_with(top) {
+            break;
+        }
+        for config in [".cargo/config.toml", ".cargo/config"] {
+            match working_tree_text(&dir.join(config)) {
+                None => return false,
+                Some(Some(text)) if !config_above_root_is_inert(&text) => return false,
+                Some(_) => {}
+            }
+        }
+        match working_tree_text(&dir.join("Cargo.toml")) {
+            None => return false,
+            Some(Some(text)) if !manifest_has_no_rustflags(&text) => return false,
+            Some(_) => {}
+        }
+        for (toolchain, legacy) in [("rust-toolchain.toml", false), ("rust-toolchain", true)] {
+            match working_tree_text(&dir.join(toolchain)) {
+                None => return false,
+                Some(Some(text)) if !toolchain_file_only_pins_a_channel(&text, legacy) => {
+                    return false;
+                }
+                Some(_) => {}
+            }
+        }
+        if dir == top {
+            break;
+        }
+    }
+    true
+}
+
+/// The working-tree text of the file at `path`: `Some(None)` when it is
+/// absent, `None` when it cannot be read as a regular UTF-8 file.
+fn working_tree_text(path: &Path) -> Option<Option<String>> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => crate::bounded_input::read_metadata_toml(path)
+            .ok()
+            .map(Some),
+        Ok(_) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
+/// The condition [`above_root_allows`] puts on a cargo configuration file:
+/// it parses, spells no `rustflags` key, and every top-level table is one of
+/// [`INERT_CONFIG_TABLES`] or a `build`, `target` or `env` table that holds
+/// only keys that leave the compiler and its flags alone. An `[env]` entry
+/// may not name a `RUST*` or `CARGO*` variable.
+fn config_above_root_is_inert(text: &str) -> bool {
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return false;
+    };
+    let only_keys = |value: &toml::Value, allowed: &[&str]| {
+        value
+            .as_table()
+            .is_some_and(|table| table.keys().all(|key| allowed.contains(&key.as_str())))
+    };
+    !table_has_key(&table, "rustflags")
+        && table.iter().all(|(key, value)| match key.as_str() {
+            "build" => only_keys(value, INERT_BUILD_KEYS),
+            "target" => value.as_table().is_some_and(|targets| {
+                targets
+                    .values()
+                    .all(|target| only_keys(target, INERT_TARGET_KEYS))
+            }),
+            "env" => value.as_table().is_some_and(|variables| {
+                variables.keys().all(|name| {
+                    let upper = name.to_ascii_uppercase();
+                    !upper.starts_with("RUST") && !upper.starts_with("CARGO")
+                })
+            }),
+            other => INERT_CONFIG_TABLES.contains(&other),
+        })
 }
 
 /// The texts of one Cargo authority file: its content at the analysed

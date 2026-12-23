@@ -52,14 +52,6 @@ pub(in crate::analysis) fn inherent_spelled_path_admits_owner(
     if head.contains("::") {
         return false;
     }
-    let strict = spelled_path_strict_external_caller(index, owner, test);
-    if strict {
-        if !owner_impl_is_admissible(index, owner) {
-            return false;
-        }
-    } else if !owner_impl_is_admissible_for_same_crate_caller(index, owner, test) {
-        return false;
-    }
     let Some(facts) = index.files().get(&test.file) else {
         return false;
     };
@@ -77,13 +69,30 @@ pub(in crate::analysis) fn inherent_spelled_path_admits_owner(
     let Some(rest) = anchored_rest(index, owner, test, module) else {
         return false;
     };
+    if path_root_may_name_foreign_crate(index, owner, test, test_source, module) {
+        return false;
+    }
+    // #19948: a call of another module's method that only forwards to the
+    // owner. That reading proves the visibility, `cfg`s and module chain of
+    // both methods itself.
+    if rest != owner_module
+        && path_type == self_type
+        && super::sibling_forward::sibling_method_forwards_to_owner(index, owner, rest, self_type)
+    {
+        return true;
+    }
+    let strict = spelled_path_strict_external_caller(index, owner, test);
+    if strict {
+        if !owner_impl_is_admissible(index, owner) {
+            return false;
+        }
+    } else if !owner_impl_is_admissible_for_same_crate_caller(index, owner, test) {
+        return false;
+    }
     if rest != owner_module
         && !type_alias_in_module_targets_owner(index, test_source, owner, path_type, rest)
         && !super::module_reexports_self_type(index, owner, &owner_module, rest, path_type)
     {
-        return false;
-    }
-    if path_root_may_name_foreign_crate(index, owner, test, test_source, module) {
         return false;
     }
     if path_type != head && spelled_type_alias_misleads_owner(index, test_source, owner, path_type)

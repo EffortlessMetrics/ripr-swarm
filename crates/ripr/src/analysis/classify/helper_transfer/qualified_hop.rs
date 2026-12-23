@@ -10,9 +10,10 @@
 //! Fail-closed admit, all of:
 //!
 //! - the callee is the one function of its name, a module-level `fn` with a
-//!   body, and caller and callee are items of the root package's library
-//!   (both compose under `src/lib.rs`, no `#[path]` remap, every module
-//!   segment declared exactly once);
+//!   body, and caller and callee are items of the same package's library
+//!   (both compose under that package's `src/lib.rs` — the root package's or
+//!   a workspace member's, #20001 — no `#[path]` remap, every module
+//!   segment declared exactly once in that package);
 //! - the caller mentions the callee name exactly once in one call fact, as
 //!   `<qualifier>::<callee>(..)` with a plain-identifier qualifier;
 //! - the qualifier is `crate::..`, `self::..`, `super::..` or a child module
@@ -29,7 +30,6 @@ use super::HelperHop;
 use crate::analysis::classify::{call_identity, related_tests};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex};
 use std::collections::BTreeSet;
-use std::path::Path;
 
 pub(super) fn qualified_free_hop(
     caller: &FunctionSummary,
@@ -47,7 +47,11 @@ pub(super) fn qualified_free_hop(
     {
         return None;
     }
-    if !in_root_library(index, caller) || !in_root_library(index, callee) {
+    if !in_own_library(index, caller)
+        || !in_own_library(index, callee)
+        || related_tests::package_prefix(&caller.file)
+            != related_tests::package_prefix(&callee.file)
+    {
         return None;
     }
     let caller_module = call_identity::root_library_member_module_path(index, caller)?;
@@ -92,9 +96,9 @@ pub(super) fn qualified_free_hop(
 /// on the hop, so no other `HelperHop` literal has to carry it (#5330).
 ///
 /// Two routes build a module-qualified hop with no crate qualifier: this one,
-/// whose caller is a root-library item, and the #8387 integration-test helper
-/// hop, whose caller lives under `tests/` and stays reach only. The caller's
-/// file tells them apart.
+/// whose caller is an item of its package's library, and the #8387
+/// integration-test helper hop, whose caller lives under `tests/` and stays
+/// reach only. The caller's file tells them apart.
 pub(super) fn own_module_qualifier(hop: &HelperHop, callee: &str) -> Option<String> {
     if !hop.module_qualified
         || hop.crate_qualifier.is_some()
@@ -109,21 +113,25 @@ pub(super) fn own_module_qualifier(hop: &HelperHop, callee: &str) -> Option<Stri
     Some(qualifier.join("::"))
 }
 
-/// Whether `function` is an item of the root package's library: a `src/`
-/// file of the root package composing under `src/lib.rs`.
-fn in_root_library(index: &RustIndex, function: &FunctionSummary) -> bool {
+/// Whether `function` is an item of its own package's library: a `src/`
+/// file of that package composing under its `src/lib.rs` (`src/lib.rs` for
+/// the root package, `<member>/src/lib.rs` for a workspace member, #20001).
+fn in_own_library(index: &RustIndex, function: &FunctionSummary) -> bool {
     !related_tests::path_is_absolute_form(&function.file)
         && !call_identity::under_tests_dir(&function.file)
-        && related_tests::package_prefix(&function.file).is_none()
         && super::super::owner_pin::target_root(&function.file, index, &BTreeSet::new())
-            .is_some_and(|root| root == Path::new("src/lib.rs"))
+            .is_some_and(|root| {
+                root == call_identity::library_root_path(
+                    related_tests::package_prefix(&function.file).as_deref(),
+                )
+            })
 }
 
 /// The qualifier segments and the byte index of the argument-list paren of
 /// the only mention of `callee` in `masked`, when that mention is a path
 /// qualified call (`a::b::callee(`). `None` for a bare, method, generic or
 /// repeated mention.
-fn sole_qualified_call(masked: &str, callee: &str) -> Option<(Vec<String>, usize)> {
+pub(super) fn sole_qualified_call(masked: &str, callee: &str) -> Option<(Vec<String>, usize)> {
     let is_word = |ch: char| ch.is_alphanumeric() || ch == '_' || !ch.is_ascii();
     let mut found = None;
     for (at, _) in masked.match_indices(callee) {

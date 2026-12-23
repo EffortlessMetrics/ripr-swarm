@@ -34,6 +34,7 @@ pub use ripr_contract::domain::CanonicalItemParseError;
 pub use ripr_contract::domain::CommandAuthorityBoundary;
 pub use ripr_contract::domain::CommandCostClass;
 pub use ripr_contract::domain::CommandExecutionMode;
+pub use ripr_contract::domain::CommandId;
 pub use ripr_contract::domain::CommandPlatform;
 pub use ripr_contract::domain::CommandRole;
 pub use ripr_contract::domain::CommandSpec;
@@ -87,6 +88,8 @@ pub(crate) use ripr_contract::domain::InterventionStudyError;
 pub(crate) use ripr_contract::domain::LIMITATION_ANALYZER_ROUTE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_HELPER_BOUNDARY_PREFIX;
+pub use ripr_contract::domain::OperationalIdentityParseError;
+pub use ripr_contract::domain::ReceiptId;
 /// Evidence line of a transitive helper-path limit whose reaching test lives
 /// in the changed owner's own file (#18998): a test there can call the owner
 /// directly. Names a route only; it clears no limit and claims no gap.
@@ -102,6 +105,12 @@ pub use ripr_contract::domain::MissingDiscriminatorFact;
 pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
 /// Diff guidance when the complete Rust workspace index contains no tests.
 pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
+/// The inspection a TypeScript `no_static_path` Next step asks for before any
+/// new test. The producer writes it only for an ordinary owner; a method,
+/// module value or replaced member gets another step. The repair-start line
+/// looks for it in the finding's own Next step (#18347).
+pub(crate) const TYPESCRIPT_INSPECT_CALLS_STEP: &str =
+    "inspect existing test calls and their import/export paths";
 pub use ripr_contract::domain::NetworkPolicy;
 pub use ripr_contract::domain::ORACLE_ALIGNMENT_VALUES;
 pub(crate) use ripr_contract::domain::ObligationSatisfaction;
@@ -304,6 +313,27 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
     "Python evaluates the pytest.param case ID while importing the test module.",
     "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
 );
+/// A pydantic validator runs when the model is built (#18099).
+pub(crate) const PYTHON_MODEL_VALIDATOR_LIMIT: (&str, &str) = (
+    "The changed method is a model validator: it runs when the model is built, and ripr does not model its effect on the built value.",
+    "Build the model (`Model(...)` or `Model.model_validate(...)`) with an input that reaches the validator, and assert the exact validated field value or the `ValidationError` it raises.",
+);
+/// A view or permission decorator acts on the request (#18099).
+pub(crate) const PYTHON_REQUEST_GUARD_LIMIT: (&str, &str) = (
+    "The changed owner is a view behind a request or permission decorator, whose behavior only a request through the framework observes.",
+    "Send requests through the framework's test client as a caller the decorator allows and as one it rejects (for example the wrong role or no login), and assert the exact status code or response for each.",
+);
+
+/// A view decorator that relaxes a request check (#18590 review).
+pub(crate) const PYTHON_REQUEST_EXEMPTION_LIMIT: (&str, &str) = (
+    "The changed owner is a view behind a decorator that relaxes a request check, whose behavior only a request through the framework observes.",
+    "Send a request through the framework's test client that the relaxed check would otherwise reject (for example a POST without a CSRF token, or no login), and assert the exact status code or response.",
+);
+
+pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
+    "Static analysis could not establish that pytest collects the related test.",
+    "Run `python -m pytest --collect-only -q` from the project root. If the test is missing, check the collection settings or add a test that pytest collects.",
+);
 
 /// Cause and next step for a nested Python function a test may reach only
 /// through a value its enclosing function hands out: the function it returns,
@@ -317,17 +347,29 @@ pub(crate) const PYTHON_ENCLOSING_FACTORY_LIMIT: (&str, &str) = (
 /// Route-specific Python static-limit `(cause, next step)` pairs the producer
 /// records on a finding's `missing` lines. Surfaces that show a limitation's
 /// reason and recovery read this before the limit kind's generic vocabulary
-/// (#19934).
+/// (#18099, #19934).
 pub(crate) fn python_static_limit_guidance(
     missing: &[String],
 ) -> Option<(&'static str, &'static str)> {
     [
         PYTHON_CALL_ARGUMENT_LIMIT,
         PYTHON_CASE_ID_LIMIT,
+        PYTHON_PYTEST_COLLECTION_LIMIT,
         PYTHON_ENCLOSING_FACTORY_LIMIT,
     ]
     .into_iter()
     .find(|(cause, _)| missing.iter().any(|line| line.starts_with(cause)))
+    .or_else(|| {
+        // A decorator's own cause follows the generic decorator sentence on
+        // the same line, so it is read anywhere in the line (#18099).
+        [
+            PYTHON_MODEL_VALIDATOR_LIMIT,
+            PYTHON_REQUEST_GUARD_LIMIT,
+            PYTHON_REQUEST_EXEMPTION_LIMIT,
+        ]
+        .into_iter()
+        .find(|(cause, _)| missing.iter().any(|line| line.contains(cause)))
+    })
 }
 
 /// Advice shared by the TypeScript classifier and its preview card.

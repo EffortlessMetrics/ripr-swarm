@@ -157,6 +157,9 @@ mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
 mod getter_query_guard;
+mod guard_decided_guard;
+#[cfg(test)]
+mod guard_decided_guard_tests;
 mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
@@ -229,6 +232,14 @@ mod owners;
 mod package;
 #[cfg(test)]
 mod predicate_activation_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6435-projection-slice: command and LSP consumers follow in #6367"
+    )
+)]
+mod project_facts;
 mod prototype_methods;
 #[cfg(test)]
 mod prototype_methods_tests;
@@ -304,6 +315,7 @@ mod boolean_projection_guard;
 #[cfg(test)]
 mod boolean_projection_guard_tests;
 mod close_to_guard;
+mod default_parameter_witness;
 mod implementation_tables;
 #[cfg(test)]
 mod issue16244_masker_tests;
@@ -1345,7 +1357,7 @@ impl TypeScriptAdapter {
         // (RIPR-SPEC-0095). The index enables crediting tests that reach the owner
         // through `export { N } from` / `export * from` barrel chains.
         // Sources come from the Phase-1 cache so each file is read once per run.
-        let reexport_index = ReExportIndex::build_with_known_facts(
+        let mut reexport_index = ReExportIndex::build_with_known_facts(
             &workspace_files,
             &source_cache,
             &options.root,
@@ -1363,6 +1375,7 @@ impl TypeScriptAdapter {
             &source_cache,
             &mut all_tests,
         );
+        reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
 
         // A prototype member a loaded module replaces on a class it imports
         // is replaced for every test of the loading file, exactly like a

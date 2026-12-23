@@ -26,6 +26,7 @@ use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::handler_entry;
 use super::imported_call_operator::imported_call_credits;
+use super::loop_entry;
 use super::message_pin;
 use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
 use super::no_behavior::{
@@ -42,9 +43,9 @@ use super::probe_shape::{
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
-    prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
-    related_tests_for_candidates, sort_related_candidates, unfollowed_method_caller,
-    verify_command_for_test,
+    prefer_candidates_passing_changed_parameters, python_method_owner_has_no_bound_test,
+    python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
+    sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
@@ -991,8 +992,12 @@ fn classify_change_for_owner_inner<'a>(
                 .then(|| names_changed_attribute(test))
         },
     );
-    // Match the same first runnable relation the repair-placement producer
-    // selects. Strong credit elsewhere already closes the finding.
+    // Match the first runnable relation by oracle and verify command, as the
+    // repair-placement producer does before its own filters. The method-owner
+    // receiver filter (`repair_placement_from`, #11058) is not applied here:
+    // this read only picks the module-constant sink a weak read names, and a
+    // test it picks may still get no repair target. Strong credit elsewhere
+    // already closes the finding.
     let module_read = module_value
         .is_empty()
         .then(|| {
@@ -1000,6 +1005,7 @@ fn classify_change_for_owner_inner<'a>(
                 .iter()
                 .filter(|candidate| candidate.relation.uses_oracle())
                 .find(|candidate| verify_command_for_test(candidate.test).is_some())
+                .filter(|candidate| candidate.test.collected_from.is_none())
                 .and_then(|candidate| {
                     module_constant
                         .weak_reads
@@ -2051,6 +2057,17 @@ fn classify_change_for_owner_inner<'a>(
                         &focus,
                     )
                 })
+                .or_else(|| {
+                    // #17965: the fall-through `return` of a search loop
+                    // that provably every observed input returns inside.
+                    loop_entry::python_unentered_loop_fallthrough_gap(
+                        owner,
+                        source,
+                        statement_line,
+                        related_candidates,
+                        &focus,
+                    )
+                })
             })
             })
             .flatten();
@@ -2154,7 +2171,7 @@ fn classify_change_for_owner_inner<'a>(
         && matches!(family, ProbeFamily::ErrorPath | ProbeFamily::Predicate)
         && !no_behavior.multi_line_def_header_line)
         .then(|| {
-            message_pin::python_message_pin_gap(
+            let message = message_pin::python_message_pin_gap(
                 line_text,
                 old_line_text,
                 owner,
@@ -2162,8 +2179,8 @@ fn classify_change_for_owner_inner<'a>(
                 line,
                 &related_candidates,
                 &focus,
-            )
-            .or_else(|| {
+            );
+            let argument_raise = || {
                 // #18850: the expected message is none the owner raises, and
                 // an argument call evaluated first can raise it instead. A
                 // changed raise line (#19721) also counts its old message.
@@ -2183,7 +2200,14 @@ fn classify_change_for_owner_inner<'a>(
                     &related_candidates,
                     &focus,
                 )
-            })
+            };
+            // Where every pattern matches neither message, advice to write a
+            // better pattern still could not reach a raise that the argument
+            // call pre-empts, so that cause is named instead (#19721).
+            match message {
+                Some(gap) if !gap.matches_neither_only => Some(gap),
+                message => argument_raise().or(message),
+            }
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.
                 // The credited exception-variant read (below) already granted
@@ -3644,6 +3668,8 @@ fn classify_change_for_owner_inner<'a>(
             owner,
             &repair_family,
             has_oracle_eligible_relation,
+            python_method_owner_has_no_bound_test(owner, &related_candidates)
+                .then_some(owner.qualified_name.as_str()),
             &missing_discriminators,
         )
     };
@@ -3676,8 +3702,9 @@ fn classify_change_for_owner_inner<'a>(
         // skips a test whose expected classes cannot catch it.
         let raised_chain = owner_source
             .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
-        python_repair_placement(
+        python_repair_placement_for_owner(
             &class,
+            Some(owner),
             &related_candidates,
             &repair_family,
             raised_chain.as_deref(),
@@ -3706,6 +3733,22 @@ fn classify_change_for_owner_inner<'a>(
             missing.value
         )),
         _ => recommended,
+    };
+    // #19942: with the method or its class replaced at import, neither the
+    // related test nor a new one on the class is known to run the change.
+    let recommended = if matches!(class, ExposureClass::WeaklyExposed)
+        && recommended.is_some()
+        && owner.class_facts.replaced_at_import
+        && matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        ) {
+        Some(format!(
+            "Python preview: ripr cannot rule out that `{}` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, holds the method's name as a string, hands the class to a call of something imported from the workspace, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion.",
+            owner.qualified_name
+        ))
+    } else {
+        recommended
     };
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6

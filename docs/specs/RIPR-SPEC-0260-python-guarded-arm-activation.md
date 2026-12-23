@@ -322,8 +322,33 @@ attribute or operator in the body, a nested block, a `try` under a loop,
 outcome the list above does not decide. "Entry not shown" is not a gap: on
 the schema package all 123 `exposed` real mutants inside a handler or
 `try ... else` were caught by the suite, so only a proof that no observed
-input enters withholds credit. `for ... else`, a `return` after a loop and
-unreadable `if` guards are not covered and still read `exposed`.
+input enters withholds credit. Unreadable `if` guards are not covered and
+still read `exposed`.
+
+## Unentered loop fall-through returns (#17965)
+
+The same all-rows-excluded rule covers the fall-through `return` of a
+search loop, in `loop_entry.rs`. When the loop's whole body is
+`if <element> == <key>: return ...` over an owner parameter, the `return`
+after the loop (or the one in its `else` clause) runs only for an input no
+element equals, so a row is excluded when the literal key it binds is
+among the literal elements it binds the sequence to.
+
+The loop is read only when it is a `for` over an owner parameter, bare or
+through `enumerate(<parameter>)`, whose body is exactly that one `if` and
+its `return`, with neither the sequence nor the key parameter rebound
+before the loop and the sequence not used through a method or subscript
+there, which could change it in place. The comparison may read `<element> == <key>` or
+`<key> == <element>`, and literal equality follows the same Python
+semantics as the guard rule.
+
+Everything else fails open and keeps the existing verdict: a `while` loop,
+an extra loop-body statement, a `break`, a sequence that is not an owner
+parameter, an element compared against a literal, a row without a literal
+binding, an element comparison the literal reader does not decide, and an
+`if` inside a loop body whose fall-through is not such a `return`. Only a
+proof that every observed input returns from inside the loop withholds
+credit; an input the loop does not return for keeps `exposed`.
 
 ## Callers outside the row set (#19203)
 

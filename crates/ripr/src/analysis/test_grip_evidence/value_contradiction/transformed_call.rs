@@ -66,12 +66,57 @@ pub(super) fn transformed_owner_call(
     }
     let return_type = declared_integer_return(owner_text)?;
     let arguments = super::super::split_top_level_commas(operand.get(open + 1..close)?);
+    // #18183: a trailing integer sign test returns `bool`, not the owner's
+    // integer type; declaring it as the integer type would leave the rebuilt
+    // operand unfolded for `(owner(..) - 2).is_negative()`.
+    let operand_return = if operand_is_integer_sign_test(operand) {
+        "bool"
+    } else {
+        return_type.as_str()
+    };
     let function = format!(
-        "fn ripr_asserted_operand({OWNER_VALUE}: {return_type}) -> {return_type} {{ {}{OWNER_VALUE}{} }}",
+        "fn ripr_asserted_operand({OWNER_VALUE}: {return_type}) -> {operand_return} {{ {}{OWNER_VALUE}{} }}",
         &operand[..name_start],
         &operand[close + 1..],
     );
     Some((arguments, function))
+}
+
+/// Whether `operand`, ignoring outer parentheses, ends in an integer
+/// `is_positive()` / `is_negative()` sign test (#18183).
+pub(super) fn operand_is_integer_sign_test(operand: &str) -> bool {
+    let mut text = operand.trim().trim_end_matches(';').trim();
+    loop {
+        if text.ends_with(".is_positive()") || text.ends_with(".is_negative()") {
+            return true;
+        }
+        let Some(inner) = text
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+        else {
+            return false;
+        };
+        // Only strip when the first `(` closes at the final `)`.
+        let mut depth = 0usize;
+        let mut wraps = true;
+        for (index, ch) in text.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && index + 1 != text.len() {
+                        wraps = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !wraps || depth != 0 {
+            return false;
+        }
+        text = inner.trim();
+    }
 }
 
 /// The owner's declared return type when it is one of the primitive integer

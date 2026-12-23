@@ -24,11 +24,12 @@ use super::related_tests::{
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
+use super::template_registration::is_template_registration_decorator;
 use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
 };
-use crate::domain::{OracleStrength, OwnerKind, StaticLimitKind};
+use crate::domain::{OracleStrength, OwnerKind, PYTHON_PYTEST_COLLECTION_LIMIT, StaticLimitKind};
 use rustpython_parser::ast::{self, Expr};
 
 pub(super) const IMPORTED_NAME_LIMIT_EVIDENCE: &str =
@@ -39,6 +40,19 @@ pub(super) struct PythonStaticLimit {
     pub(super) kind: StaticLimitKind,
     pub(super) evidence: String,
     pub(super) missing: String,
+}
+
+/// Collection controls share the activation limit kind with decorators. Keep
+/// their own diagnosis so the detailed report can recommend checking discovery.
+/// The conftest ignore controls (`COLLECT_IGNORE`, `UNEVALUATED_CONFTEST`) keep
+/// their own wording at the call site and never reach this function.
+fn collection_control_missing(test: &str, control: &str) -> Option<String> {
+    control
+        .strip_prefix("pytest.collection(")?
+        .strip_suffix(')')?;
+    let (cause, next) = PYTHON_PYTEST_COLLECTION_LIMIT;
+    let detail = format!("The collection control `{control}` applies to `{test}`. {next}");
+    Some(format!("{cause} {detail}"))
 }
 
 /// The static limit for a changed line without its old text. Callers that
@@ -209,16 +223,26 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
+            && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")
     }) {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::DecoratorIndirection,
             evidence: format!("static_limit decorator_indirection: `{decorator}`"),
-            missing: format!(
-                "Static limit `decorator_indirection`: owner `{}` is decorated with `{decorator}`; syntax-first preview evidence does not resolve decorator-modified call behavior.",
-                owner.qualified_name
-            ),
+            missing: {
+                let limit = format!(
+                    "Static limit `decorator_indirection`: owner `{}` is decorated with `{decorator}`; syntax-first preview evidence does not resolve decorator-modified call behavior.",
+                    owner.qualified_name
+                );
+                // A validator or request guard is not tested by calling the
+                // undecorated function; the cause selects its own next step
+                // on every surface (#18099).
+                match super::decorator_guidance::decorator_guidance(decorator, owner) {
+                    Some((cause, _)) => format!("{limit} {cause}"),
+                    None => limit,
+                }
+            },
         });
     }
     // A route decorator edit changes where the handler is registered, which
@@ -314,10 +338,12 @@ pub(super) fn static_limit_for_focused_change(
                     test.qualified_name
                 )
             } else {
-                format!(
-                    "Static limit `test_activation_unresolved`: related test `{}` uses `{decorator}`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition.",
-                    test.qualified_name
-                )
+                collection_control_missing(&test.qualified_name, decorator).unwrap_or_else(|| {
+                    format!(
+                        "Static limit `test_activation_unresolved`: related test `{}` uses `{decorator}`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition.",
+                        test.qualified_name
+                    )
+                })
             },
         });
     }

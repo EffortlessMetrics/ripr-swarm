@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_changed_local_rebound_before_read (3)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_changed_local_rebound_before_read --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_changed_local_rebound_before_read (1)
 
 Reason:

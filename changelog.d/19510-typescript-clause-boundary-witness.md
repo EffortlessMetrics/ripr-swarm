@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- TypeScript and JavaScript no longer read `exposed` for a changed comparison that is one clause of a larger condition when a test call keeps another clause from deciding it, such as `pick(5, false)` for `x >= 5 && enabled`. A call credits the clause only when every other `&&` clause is known to hold, or every other `||` clause is known to fail, from literal arguments (#19510).

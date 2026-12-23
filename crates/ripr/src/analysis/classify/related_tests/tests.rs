@@ -50,6 +50,7 @@ fn declared_value_names_are_walked_once_per_source_in_a_scope() {
     assert_eq!(walks(), 4, "outside a scope every ask walks");
 }
 use super::*;
+use crate::analysis::extract::test_body_let_shadow_line;
 use crate::analysis::facts::{
     FileFacts, FunctionContainer, FunctionSourceRole, SourceRoleProvenance,
     SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind,
@@ -3349,6 +3350,7 @@ fn given_out_of_line_test_when_parent_chain_is_unresolvable_then_name_only_relat
                     declaration: "include!(\"window_tests.rs\")".to_string(),
                     line: 1,
                     requires_test: false,
+                    block_level: false,
                 }],
                 earliest_unresolved_reason: None,
                 ..Default::default()
@@ -5999,6 +6001,7 @@ fn composed_module_edge(
         declaration: format!("mod {name};"),
         line,
         requires_test,
+        block_level: false,
     }
 }
 

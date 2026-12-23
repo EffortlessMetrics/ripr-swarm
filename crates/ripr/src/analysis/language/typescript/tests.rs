@@ -8057,7 +8057,11 @@ fn owner_line_context_enumerates_relation_index_once_for_named_limitations() -> 
         &context.related_candidates,
     );
     let all: Vec<&TypeScriptTest> = tests.iter().collect();
-    let reference_spy = named_limitations_for_spy_fabrication_from_candidates(&owner, &all);
+    let reference_spy = named_limitations_for_spy_fabrication_from_candidates(
+        &owner,
+        &all,
+        &ReExportIndex::empty(),
+    );
     assert_eq!(context.named_limitations_from_ownership.len(), 1);
     assert_eq!(context.named_limitations_from_spy.len(), 1);
     assert_eq!(
@@ -9833,7 +9837,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
 #[test]
 fn oracle_confidence_high_when_strong_oracle_and_literal_expected() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Strong, &Some("42".to_string()), "toBe"),
+        derive_oracle_confidence(&OracleStrength::Strong, &Some("42".to_string()), None),
         OracleConfidence::High
     );
 }
@@ -9842,7 +9846,7 @@ fn oracle_confidence_high_when_strong_oracle_and_literal_expected() {
 #[test]
 fn oracle_confidence_medium_when_strong_oracle_and_no_literal() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Strong, &None, "toBe"),
+        derive_oracle_confidence(&OracleStrength::Strong, &None, None),
         OracleConfidence::Medium
     );
 }
@@ -9851,7 +9855,7 @@ fn oracle_confidence_medium_when_strong_oracle_and_no_literal() {
 #[test]
 fn oracle_confidence_medium_for_medium_strength() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Medium, &None, "toMatchSnapshot"),
+        derive_oracle_confidence(&OracleStrength::Medium, &None, None),
         OracleConfidence::Medium
     );
 }
@@ -9860,11 +9864,11 @@ fn oracle_confidence_medium_for_medium_strength() {
 #[test]
 fn oracle_confidence_low_for_weak_and_smoke() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Weak, &None, "toContain"),
+        derive_oracle_confidence(&OracleStrength::Weak, &None, None),
         OracleConfidence::Low
     );
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Smoke, &None, "toBeTruthy"),
+        derive_oracle_confidence(&OracleStrength::Smoke, &None, None),
         OracleConfidence::Low
     );
 }
@@ -22358,6 +22362,7 @@ mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
 mod default_object_member_tests;
+mod default_parameter_witness_tests;
 mod derived_operand_tests;
 mod direct_comparison_tests;
 mod directory_specifier_tests;
@@ -22393,6 +22398,7 @@ mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
+mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
@@ -22415,6 +22421,7 @@ mod nullish_chain_tests;
 mod object_key_change_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
+mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
