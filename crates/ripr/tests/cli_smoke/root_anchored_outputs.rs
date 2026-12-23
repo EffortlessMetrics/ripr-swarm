@@ -132,8 +132,14 @@ fn evidence_health_anchors_reports_to_the_resolved_root() -> Result<(), String> 
         &fixture.foreign,
         "evidence-health --root from a foreign cwd",
     )?;
+    // Printed paths use stable `/` separators on Windows (#19665).
+    let printed_root = if cfg!(windows) {
+        root.replace('\\', "/")
+    } else {
+        root.to_string()
+    };
     assert!(
-        stdout.contains(root),
+        stdout.contains(&printed_root),
         "printed paths name the root, got: {stdout}"
     );
 

@@ -60,6 +60,7 @@ use crate::analysis::test_grip_evidence::{RelatedTestGrip, TestGripEvidence, Tes
 use crate::analysis_outcome::{AnalysisOutcome, AnalysisOutcomeCounts, AnalysisOutcomeKind};
 use crate::domain::{Confidence, ExposureClass, FindingCanonicalGap, OracleKind, OracleStrength};
 use crate::mcp::workspace::CODE_ITEM_NOT_FOUND;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -116,6 +117,7 @@ fn weakly_gripped_entry() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     }
@@ -1218,6 +1220,7 @@ fn live_shaped_entry_at(byte_offset: usize) -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     }

@@ -11,7 +11,9 @@
 //! - a nested `fn` whose name is never mentioned outside its own body;
 //! - a `let name = |..| ..;` closure whose binding is never mentioned again
 //!   (or is `_`), so it is never called;
-//! - statements after a top-level `return ..;`.
+//! - statements after a top-level `return ..;`;
+//! - the argument of a plain or `std::`/`core::`-rooted `stringify!(..)`,
+//!   which only spells its tokens as a string (#20090).
 //!
 //! The same view also judges the `fmt` body itself (#8999): a changed line, or
 //! the only call to a changed helper, that sits in a region above is code the
@@ -43,6 +45,7 @@ pub(super) fn live_body(body: &str) -> String {
     dead_nested_fns(bytes, body.as_bytes(), &scope, &mut dead);
     dead_closures(bytes, &mut dead);
     dead_after_return(bytes, scope.statements, &mut dead);
+    dead_stringify_args(bytes, &mut dead);
     if dead.is_empty() {
         return body.to_string();
     }
@@ -185,6 +188,64 @@ fn dead_conditions(bytes: &[u8], dead: &mut Vec<(usize, usize)>) {
             dead.push((open, end));
         }
     }
+}
+
+/// #20090: `stringify!` turns its argument tokens into a string literal and
+/// evaluates none of them, so a `format!` or `to_string()` there never runs.
+/// A path-qualified `stringify!` counts only through `std::` or `core::`.
+fn dead_stringify_args(bytes: &[u8], dead: &mut Vec<(usize, usize)>) {
+    const NAME: &str = "stringify";
+    for at in 0..bytes.len() {
+        if !whole_word_at(bytes, at, NAME) || !std_or_unqualified(bytes, at) {
+            continue;
+        }
+        let bang = skip_ws(bytes, at + NAME.len());
+        if bytes.get(bang) != Some(&b'!') {
+            continue;
+        }
+        let open = skip_ws(bytes, bang + 1);
+        if matches!(bytes.get(open), Some(b'(' | b'[' | b'{'))
+            && let Some(end) = close_of(bytes, open)
+        {
+            dead.push((open, end));
+        }
+    }
+}
+
+/// The macro name at `at` is unqualified, or qualified exactly by `std::` or
+/// `core::` (optionally `::std::`), not by another path.
+fn std_or_unqualified(bytes: &[u8], at: usize) -> bool {
+    let mut before = at;
+    while before > 0 && bytes[before - 1].is_ascii_whitespace() {
+        before -= 1;
+    }
+    if before < 2 || &bytes[before - 2..before] != b"::" {
+        return true;
+    }
+    let mut start = before - 2;
+    while start > 0 && bytes[start - 1].is_ascii_whitespace() {
+        start -= 1;
+    }
+    let segment_end = start;
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let segment = &bytes[start..segment_end];
+    if segment != b"std" && segment != b"core" {
+        return false;
+    }
+    let mut lead = start;
+    while lead > 0 && bytes[lead - 1].is_ascii_whitespace() {
+        lead -= 1;
+    }
+    if lead >= 2 && &bytes[lead - 2..lead] == b"::" {
+        let mut root = lead - 2;
+        while root > 0 && bytes[root - 1].is_ascii_whitespace() {
+            root -= 1;
+        }
+        return root == 0 || !is_ident_byte(bytes[root - 1]);
+    }
+    true
 }
 
 /// Byte ranges of statements and blocks that `#[cfg(any())]` or

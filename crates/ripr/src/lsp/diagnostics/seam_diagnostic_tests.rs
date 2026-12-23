@@ -8,6 +8,7 @@ use crate::analysis::test_grip_evidence::{
 };
 use crate::domain::{Confidence, OracleKind, OracleStrength, StageEvidence, StageState};
 use crate::output::gap_decision_ledger::{GapAnchor, GapRepairRoute, ProjectionEligibility};
+use std::collections::BTreeMap;
 use std::fs;
 
 fn stage(state: StageState) -> StageEvidence {
@@ -40,6 +41,7 @@ fn classified(class: SeamGripClass) -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
