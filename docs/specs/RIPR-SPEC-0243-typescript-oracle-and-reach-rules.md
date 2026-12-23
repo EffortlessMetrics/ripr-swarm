@@ -1143,11 +1143,18 @@ plain local is also read behind trailing `.then(onFulfilled)` calls
 (exactly one argument, not a spread), which settle with the local's
 rejection (`pending.then(v => v)`, amended 2026-12-18, #19528);
 `.catch(..)`, a two-argument or spread `.then` and `.finally(..)` (whose
-callback can throw or reject in its place) are not read. An unread
-argument, a multi-line binding and a rebound local read `broad_error` /
+callback can throw or reject in its place) are not read. A binding that
+continues below its declaration line names the owner when that line already
+does (`const bad = () => parse('', {`). An unread
+argument, a binding whose declaration line does not name the owner, and a
+local the test writes again read `broad_error` /
 weak. A test that never names the
 owner (reach through a caller or an import alias) keeps its reading: this
-guard does not follow calls.
+guard does not follow calls. The next step says that the callback does not
+call the owner only when the callback was read in full and every name it
+uses is an import or a built-in global: a helper declared in the test or its
+file (`const run = () => parse('')`) may still run the owner (amended
+2026-12-22, #19535).
 
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
