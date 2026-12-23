@@ -8017,6 +8017,14 @@ impl OwnerReturnPin {
             let tuple_pin = [(0usize, 1usize), (1, 0)]
                 .into_iter()
                 .find_map(|(at, other)| {
+                    // The bare-call readings below own a complete call
+                    // operand; this reading is only for a tuple-held one.
+                    if self
+                        .awaited_call_shape(poll_context, operands[at], &self.name)
+                        .is_some()
+                    {
+                        return None;
+                    }
                     let fields = tuple_fields(operands[at])?;
                     let mut owner_fields =
                         fields.iter().enumerate().filter_map(|(position, field)| {
