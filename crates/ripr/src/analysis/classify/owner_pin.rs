@@ -6319,6 +6319,20 @@ impl OwnerReturnPin {
     /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
     /// one-line tail `if` when its condition changed beside the arm. Every
     /// other gate passes through unchanged.
+    /// #20124 review: the one-exit float tail holds only for the diff's
+    /// strict sole change of the owner (see
+    /// [`float_tail::FloatTailChange::holds_for_sole_change`]).
+    pub(in crate::analysis) fn with_float_tail_sole_change(
+        mut self,
+        sole_change: Option<&str>,
+    ) -> Self {
+        self.float_tail = self
+            .float_tail
+            .take()
+            .filter(|tail| tail.holds_for_sole_change(sole_change));
+        self
+    }
+
     pub(in crate::analysis) fn with_closed_guard_old_owner(
         mut self,
         sole_change: Option<&str>,

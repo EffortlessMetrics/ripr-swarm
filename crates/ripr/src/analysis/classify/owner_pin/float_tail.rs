@@ -57,6 +57,16 @@ impl FloatTailChange {
         })
     }
 
+    /// #20124 review: the owner file's changed lines collapse a removed
+    /// line onto the new line beside it, so they cannot show that the old
+    /// tail was the old owner's only exit (a removed `return 7.25;` before
+    /// it). Keep the reading only when the diff's strict sole change of the
+    /// owner, `sole_change`, is this line and its old text spells `before`.
+    pub(super) fn holds_for_sole_change(&self, sole_change: Option<&str>) -> bool {
+        sole_change
+            .is_some_and(|old| float_literal_value(exit_text(old), self.width) == Some(self.before))
+    }
+
     /// Whether an exact pin of `expected` cannot tell the versions apart:
     /// `expected` is one float literal whose value is neither returned
     /// float. Any other spelling keeps the reading (no evidence).
@@ -84,7 +94,12 @@ impl ArmFloatChange {
     /// text); the owner is declared `-> f64` or `-> f32`, writes no `return`
     /// and no `?`, and its body's tail is a `match` with exactly one arm on
     /// the changed line; that arm keeps its pattern and guard text and its
-    /// result is one float literal on that line in both versions.
+    /// result is one float literal on that line in both versions. The body
+    /// holds no statement, and the match (scrutinee, patterns, guards and
+    /// every arm's result) only literals, paths and negated literals: no
+    /// call, method, macro or operator that could reach the owner again and
+    /// carry the changed arm's value out through another arm (#20124
+    /// review: `T::Next => rate(T::Base) + 1.0`).
     #[cfg(feature = "lang-rust")]
     pub(in crate::analysis) fn read(
         probe: &Probe,
@@ -131,9 +146,30 @@ impl ArmFloatChange {
         if masked.contains('?') || super::super::reveal::contains_as_whole_word(&masked, "return") {
             return None;
         }
+        if body.stmt_list()?.statements().next().is_some() {
+            return None;
+        }
         let ast::Expr::MatchExpr(matched) = body.tail_expr()? else {
             return None;
         };
+        let closed = matched
+            .syntax()
+            .descendants()
+            .filter_map(ast::Expr::cast)
+            .all(|expr| match expr {
+                ast::Expr::MatchExpr(_)
+                | ast::Expr::Literal(_)
+                | ast::Expr::PathExpr(_)
+                | ast::Expr::ParenExpr(_) => true,
+                ast::Expr::PrefixExpr(prefix) => {
+                    prefix.op_kind() == Some(ast::UnaryOp::Neg)
+                        && matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+                }
+                _ => false,
+            });
+        if !closed {
+            return None;
+        }
         let line_at = |offset: ra_ap_syntax::TextSize| {
             owner.start_line
                 + owner.body[..usize::from(offset)]

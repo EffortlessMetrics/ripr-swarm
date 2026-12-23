@@ -744,11 +744,14 @@ equals, by value, a number the changed or removed expression spells
 changed to `100.5` is not confirmed by a pin of `100.25` (#20083). A
 spelling with no readable value is matched as text. When the changed float
 literal is every version's returned value, a pin of any other float is
-blind: the changed line is the owner's only change, the owner is declared
-`-> f64` or `-> f32`, and the literal is either its only exit (the whole
-tail, with no other return and no `?`) or the result of an arm of the
-`match` that is the owner's tail (no `return` or `?` anywhere, the same
-pattern and guard in both versions). Then an `assert_eq!` of the bare owner
+blind: the changed line is the diff's one replaced line in the owner (no
+other line added or removed there, so no earlier exit was removed), the
+owner is declared `-> f64` or `-> f32`, and the literal is either its only
+exit (the whole tail, with no other return and no `?`) or the result of an
+arm of the `match` that is the owner's whole body (the same pattern and
+guard in both versions, and only literals, paths and negated literals in
+the match, so no call or operator can reach the owner again through
+another arm). Then an `assert_eq!` of the bare owner
 call against a float literal equal, at the owner's width, to neither the old
 nor the new literal fails on both versions, or passes on both when the call
 takes another arm. Neither the owner-return pin nor the arm selection

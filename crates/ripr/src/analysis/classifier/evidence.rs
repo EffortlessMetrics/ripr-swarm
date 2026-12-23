@@ -1330,7 +1330,8 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
-                )?;
+                )?
+                .with_float_tail_sole_change(context.owner_sole_change.as_deref());
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(

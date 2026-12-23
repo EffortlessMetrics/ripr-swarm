@@ -91,6 +91,29 @@ fn lines(shape: Shape, width: &str, value: &str, pin: &str) -> Vec<String> {
     lines
 }
 
+/// The class of the one `family` finding on new-side `line` of `lib`, with
+/// `patch` as the diff.
+fn class_on(
+    lib: &str,
+    patch: &str,
+    family: ProbeFamily,
+    line: usize,
+) -> Result<ExposureClass, String> {
+    let repo = TempRepo::create(lib, patch)?;
+    let findings = repo.findings()?;
+    let mut on = findings
+        .iter()
+        // A removed line's finding sits on the new-side line beside it.
+        .filter(|f| f.base_line.is_none())
+        .filter(|f| f.probe.family == family && f.probe.location.line == line);
+    match (on.next(), on.next()) {
+        (Some(finding), None) => Ok(finding.class.clone()),
+        other => Err(format!(
+            "premise: one {family:?} finding on line {line}: {other:?} in {findings:?}"
+        )),
+    }
+}
+
 /// The class of the one finding on the changed line 3.
 fn class_of(
     shape: Shape,
@@ -113,21 +136,12 @@ fn class_of(
     let patch = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{count} +1,{count} @@\n{hunk}"
     );
-    let repo = TempRepo::create(&(after.join("\n") + "\n"), &patch)?;
-    let findings = repo.findings()?;
     let family = match shape {
         Shape::Tail => ProbeFamily::ReturnValue,
         Shape::Arm => ProbeFamily::MatchArm,
     };
-    let mut on = findings
-        .iter()
-        .filter(|f| f.probe.family == family && f.probe.location.line == 3);
-    match (on.next(), on.next()) {
-        (Some(finding), None) => Ok(finding.class.clone()),
-        other => Err(format!(
-            "{shape:?} {old} to {new}, `{pin}`: premise: one {family:?} finding on line 3: {other:?} in {findings:?}"
-        )),
-    }
+    class_on(&(after.join("\n") + "\n"), &patch, family, 3)
+        .map_err(|error| format!("{shape:?} {old} to {new}, `{pin}`: {error}"))
 }
 
 /// Each pin equals neither returned literal, so the test fails on both
@@ -193,6 +207,43 @@ fn a_pin_of_the_new_returned_float_stays_exposed() -> Result<(), String> {
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+const TESTS: &str = "#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn it_works() {\n        PIN\n    }\n}\n";
+
+/// #20124 review: the diff also removes an earlier exit that returned the
+/// pinned value, so the test passes before the change and fails after it.
+/// The changed tail was not the old owner's only exit.
+#[test]
+fn a_removed_earlier_exit_keeps_the_tail_pin() -> Result<(), String> {
+    let tests = TESTS.replace("PIN", "assert_eq!(rate(1), 7.25);");
+    let lib =
+        format!("pub fn rate(level: u32) -> f64 {{\n    let _ = level;\n    100.5\n}}\n{tests}");
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,6 +1,4 @@\n pub fn rate(level: u32) -> f64 {\n     let _ = level;\n-    if level > 0 {\n-        return 7.25;\n-    }\n-    100.0\n+    100.5\n }\n";
+    let class = class_on(&lib, patch, ProbeFamily::ReturnValue, 3)?;
+    if class != ExposureClass::Exposed {
+        return Err(format!("removed early exit: reads {class:?}"));
+    }
+    Ok(())
+}
+
+/// #20124 review: another arm calls the owner again and reaches the changed
+/// arm, so a pin of neither literal (`101.0`) still tells the versions apart.
+#[test]
+fn a_recursive_arm_keeps_its_pin() -> Result<(), String> {
+    let tests = TESTS.replace("PIN", "assert_eq!(rate(T::Next, T::Base), 101.0);");
+    let body = |value: &str| {
+        format!(
+            "#[derive(Clone, Copy)]\npub enum T {{\n    Base,\n    Next,\n}}\npub fn rate(t: T, _o: T) -> f64 {{\n    match t {{\n        T::Base => {value},\n        T::Next => rate(T::Base, t) + 1.0,\n    }}\n}}\n"
+        )
+    };
+    let lib = format!("{}{tests}", body("100.5"));
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5,7 +5,7 @@\n }\n pub fn rate(t: T, _o: T) -> f64 {\n     match t {\n-        T::Base => 100.0,\n+        T::Base => 100.5,\n         T::Next => rate(T::Base, t) + 1.0,\n     }\n }\n";
+    let class = class_on(&lib, patch, ProbeFamily::MatchArm, 8)?;
+    if class != ExposureClass::Exposed {
+        return Err(format!("recursive arm: reads {class:?}"));
     }
     Ok(())
 }
