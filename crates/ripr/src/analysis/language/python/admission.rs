@@ -2176,6 +2176,20 @@ fn test_may_use_local_name(
     text.split(|c: char| !is_word(c))
         .filter(|word| !word.is_empty() && *word != test.name)
         .any(|word| {
+            if test
+                .constant_rebinding
+                .module_approx_bands
+                .iter()
+                .any(|constant| constant.name == word)
+                || test.value_helpers.iter().any(|helper| {
+                    helper.name == word
+                        && super::approx_behind_name::value_helper_returns_explicit_approx_band(
+                            helper, test,
+                        )
+                })
+            {
+                return false;
+            }
             local.contains(word) || DYNAMIC_LOOKUPS.contains(&word) || mangled_local(word, local)
         })
 }

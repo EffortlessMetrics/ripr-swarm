@@ -1395,6 +1395,7 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
 
@@ -2102,6 +2103,7 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let dotted = PythonImport {
@@ -2187,6 +2189,7 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let sources = [
@@ -2294,6 +2297,7 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let sources = [
@@ -2371,6 +2375,7 @@ fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let import = PythonImport {
@@ -2452,6 +2457,7 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let mut test = align_importing_test("core", "");
@@ -2524,6 +2530,7 @@ fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let import = |module: &str| PythonImport {
@@ -2656,6 +2663,7 @@ fn same_stem_related_handles_missing_stems() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let test = PythonTest {
@@ -5316,6 +5324,7 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let line = "return retry_state.attempt_number > self.max_attempt_number";
@@ -5418,6 +5427,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let line = "return amount + 2";
@@ -5530,6 +5540,7 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     }
 }
@@ -6373,6 +6384,7 @@ fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     let identifies = |files: &[&str], module: &str, test: &str| {
@@ -6494,6 +6506,7 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     };
     // All forms of `core` imported by `test`; true when the owner at

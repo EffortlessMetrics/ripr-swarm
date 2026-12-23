@@ -391,6 +391,20 @@ pub(in crate::analysis) struct ArmSelector {
     /// nothing: its `assert_eq!` may be a parent module's macro. Empty until
     /// `in_workspace` runs, so an unread workspace credits no tuple call.
     tuple_namespace_verified: std::collections::BTreeSet<std::path::PathBuf>,
+    /// #19663: for a tuple scrutinee, the declared type name of each
+    /// component's parameter (`Kind` for `k: Kind`), or `None` for a
+    /// projected, deref/borrow, or qualified-type component. Empty for a
+    /// non-tuple scrutinee.
+    tuple_types: Vec<Option<String>>,
+    /// The variants of each tuple component's type, once `in_workspace`
+    /// finds its enum declaration, parallel to `tuple_types`.
+    tuple_variants: Vec<Option<std::collections::BTreeSet<String>>>,
+    /// Whether a qualified or uncased input at each tuple position may be
+    /// read against the component's type, parallel to `tuple_types`.
+    /// `in_workspace` clears a position when a related test file may bind
+    /// that type name itself (a test-side `struct Kind` with a constant),
+    /// the rebinding distrust a plain scrutinee applies (#7620).
+    tuple_inputs_trusted: Vec<bool>,
     /// Each related test file (and the owner's file) that declares a
     /// `const`/`static` item, keyed by file: a bare input of such a name
     /// is that constant, not the variant it is named like (#19656).
@@ -698,6 +712,7 @@ impl ArmSelector {
             return None;
         }
         let mut field_selector = None;
+        let mut tuple_types: Vec<Option<String>> = Vec::new();
         let (binding, scrutinee_type, bare_scrutinee_type) =
             if method && matches!(scrutinee.as_str(), "self" | "*self") {
                 if receiver_may_change(owner) {
@@ -734,6 +749,21 @@ impl ArmSelector {
                     {
                         return None;
                     }
+                    // #19663: only a plain component records its
+                    // parameter's declared type; a projected component, a
+                    // deref/borrow component (whose input #20070 judges
+                    // without a scrutinee type), and a type written
+                    // qualified (`remote::Kind`, whose variants a plain
+                    // scrutinee likewise does not resolve) keep the
+                    // untyped reading.
+                    tuple_types.push(
+                        if component.projection.is_some() || component.reference.is_some() {
+                            None
+                        } else {
+                            parameter_declaration(owner, name)
+                                .and_then(|decl| if decl.qualified { None } else { decl.type_name })
+                        },
+                    );
                     // #19663: a deref or borrow component reads its
                     // parameter under the same closed forms as a plain
                     // `match *p` / `match &p`: never `mut`, a shared
@@ -887,6 +917,9 @@ impl ArmSelector {
             test_scopes: std::collections::BTreeMap::new(),
             test_sources: std::collections::BTreeMap::new(),
             tuple_namespace_verified: std::collections::BTreeSet::new(),
+            tuple_variants: vec![None; tuple_types.len()],
+            tuple_inputs_trusted: vec![true; tuple_types.len()],
+            tuple_types,
             constant_sources: std::collections::BTreeMap::new(),
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
@@ -940,6 +973,23 @@ impl ArmSelector {
                 .and_then(|source| declared_enum_variants(source, type_name, &self.owner))
                 .or_else(|| imported_enum_variants(index, &self.owner_file, type_name, &self.owner))
         });
+        // #19663: resolve each tuple component's enum the same way, so a
+        // qualified component input (`Kind::Beta`) can be read against the
+        // type of the parameter at that position.
+        self.tuple_variants = self
+            .tuple_types
+            .iter()
+            .map(|type_name| {
+                type_name.as_deref().and_then(|type_name| {
+                    owner_source
+                        .as_deref()
+                        .and_then(|source| declared_enum_variants(source, type_name, &self.owner))
+                        .or_else(|| {
+                            imported_enum_variants(index, &self.owner_file, type_name, &self.owner)
+                        })
+                })
+            })
+            .collect();
         self.resolve_uncased_variants(declared);
         let mut imports = std::collections::BTreeMap::new();
         let mut parent_cache = ParentCache::default();
@@ -956,6 +1006,19 @@ impl ArmSelector {
                     && test_file_may_rebind(&facts.source, type_name, &self.local_roots)
                 {
                     self.uncased_inputs_trusted = false;
+                }
+                // #19663: the same rebinding distrust per tuple component
+                // type: a test file that may bind `Kind` itself (a struct
+                // with an associated constant) leaves a qualified or
+                // uncased input at that position unreadable.
+                if file != self.owner_file {
+                    for (index, type_name) in self.tuple_types.iter().enumerate() {
+                        if let Some(type_name) = type_name
+                            && test_file_may_rebind(&facts.source, type_name, &self.local_roots)
+                        {
+                            self.tuple_inputs_trusted[index] = false;
+                        }
+                    }
                 }
                 imports
                     .entry(file.to_path_buf())
@@ -1051,9 +1114,16 @@ impl ArmSelector {
         self.declared_variants = declared;
         let resolve = |heads: &mut Vec<PatternHead>, selector: &Self| {
             for head in heads.iter_mut() {
-                tuple_scrutinee::for_each_head(head, &mut |head| {
-                    *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
-                });
+                if let PatternHead::Tuple(components) = head {
+                    for (index, component) in components.iter_mut().enumerate() {
+                        let taken = std::mem::replace(component, PatternHead::Opaque);
+                        *component = selector.resolve_tuple_component(taken, index);
+                    }
+                } else {
+                    tuple_scrutinee::for_each_head(head, &mut |head| {
+                        *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
+                    });
+                }
             }
         };
         let mut alternatives = std::mem::take(&mut self.alternatives);
@@ -1115,6 +1185,152 @@ impl ArmSelector {
         }
     }
 
+    /// #19663: an uncased tuple component (`Kind::A` at a `Kind` position)
+    /// resolves like a plain scrutinee of that component's type.
+    fn resolve_tuple_component(&self, head: PatternHead, index: usize) -> PatternHead {
+        if let PatternHead::Tuple(components) = head {
+            return PatternHead::Tuple(
+                components
+                    .into_iter()
+                    .map(|component| self.resolve_head(component))
+                    .collect(),
+            );
+        }
+        let PatternHead::UncasedVariant {
+            qualifier,
+            name,
+            irrefutable,
+        } = head
+        else {
+            return head;
+        };
+        let type_matches =
+            self.tuple_types.get(index).and_then(|ty| ty.as_deref()) == Some(qualifier.as_str());
+        if type_matches
+            && self
+                .tuple_variants
+                .get(index)
+                .and_then(|variants| variants.as_ref())
+                .is_some_and(|variants| variants.contains(&name))
+        {
+            PatternHead::Variant {
+                name,
+                irrefutable,
+                bare: false,
+                literals: None,
+            }
+        } else {
+            PatternHead::Opaque
+        }
+    }
+
+    /// Whether a bare name is a variant of a type given its declared
+    /// variants, or of a prelude `Option`/`Result` type.
+    fn bare_is_variant_for(
+        type_name: Option<&str>,
+        declared: Option<&std::collections::BTreeSet<String>>,
+        name: &str,
+    ) -> Option<bool> {
+        if let Some(variants) = declared {
+            return Some(variants.contains(name));
+        }
+        match type_name {
+            Some("Option") => Some(matches!(name, "Some" | "None")),
+            Some("Result") => Some(matches!(name, "Ok" | "Err")),
+            _ => None,
+        }
+    }
+
+    /// #19663: a tuple input judged component by component against each
+    /// component parameter's declared type. A qualified variant
+    /// (`Kind::Beta`, `demo::Kind::Beta` from a workspace root) or a bare
+    /// variant of that type reads as a variant; a qualified name of any
+    /// other type, or a bare name that is no variant of the type, stays
+    /// unreadable, as do non-prelude components without a known type.
+    fn tuple_input_typed(&self, input: &str) -> PatternHead {
+        let Some(entries) = tuple_scrutinee::components_of(input) else {
+            return PatternHead::Opaque;
+        };
+        // Prelude and literal components keep the untyped tuple reading;
+        // only a component it leaves unreadable is tried against the
+        // component parameter's declared type.
+        let PatternHead::Tuple(base) = tuple_scrutinee::tuple_input(input) else {
+            return PatternHead::Opaque;
+        };
+        PatternHead::Tuple(
+            entries
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    if base
+                        .get(index)
+                        .is_some_and(|head| *head != PatternHead::Opaque)
+                    {
+                        return base[index].clone();
+                    }
+                    let head = input_head(entry);
+                    let type_name = self.tuple_types.get(index).and_then(|ty| ty.as_deref());
+                    let declared = self
+                        .tuple_variants
+                        .get(index)
+                        .and_then(|variants| variants.as_ref());
+                    // A test file that may bind the component's type name
+                    // itself leaves a qualified or uncased input at this
+                    // position unreadable (#7620 distrust, as for a plain
+                    // scrutinee).
+                    let trusted = self
+                        .tuple_inputs_trusted
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false);
+                    let readable = match &head {
+                        PatternHead::Literal(_) => true,
+                        PatternHead::Variant { name, bare, .. } if *bare => {
+                            tuple_scrutinee::is_prelude_variant(name)
+                                || Self::bare_is_variant_for(type_name, declared, name)
+                                    == Some(true)
+                        }
+                        PatternHead::Variant { name, .. } => {
+                            trusted
+                                && type_name.is_some()
+                                && input_qualifier(entry) == type_name
+                                && declared.is_some_and(|variants| variants.contains(name))
+                                && input_path_root(entry).is_none_or(|root| {
+                                    self.local_roots.iter().any(|local| local == root)
+                                })
+                        }
+                        PatternHead::UncasedVariant {
+                            qualifier, name, ..
+                        } => {
+                            trusted
+                                && type_name == Some(qualifier.as_str())
+                                && declared.is_some_and(|variants| variants.contains(name.as_str()))
+                                && input_path_root(entry).is_none_or(|root| {
+                                    self.local_roots.iter().any(|local| local == root)
+                                })
+                        }
+                        _ => false,
+                    };
+                    if readable {
+                        match head {
+                            PatternHead::UncasedVariant {
+                                name, irrefutable, ..
+                            } => PatternHead::Variant {
+                                name,
+                                irrefutable,
+                                bare: false,
+                                literals: None,
+                            },
+                            head => head,
+                        }
+                    } else {
+                        PatternHead::Opaque
+                    }
+                })
+                .collect(),
+        )
+    }
+
     /// Whether an input's leading name may resolve outside the scrutinee's
     /// type in this test's file. For a bare variant (`LowerCase`) or a
     /// type-qualified one (`RenameRule::LowerCase`), an import that binds
@@ -1129,15 +1345,20 @@ impl ArmSelector {
         }
         if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
             return tuple_scrutinee::components_of(input).is_none_or(|components| {
-                components
-                    .iter()
-                    .any(|component| self.input_import_ambiguous_one(test, component))
+                components.iter().enumerate().any(|(index, component)| {
+                    self.input_import_ambiguous_one(test, component, Some(index))
+                })
             });
         }
-        self.input_import_ambiguous_one(test, input)
+        self.input_import_ambiguous_one(test, input, None)
     }
 
-    fn input_import_ambiguous_one(&self, test: &TestSummary, input: &str) -> bool {
+    fn input_import_ambiguous_one(
+        &self,
+        test: &TestSummary,
+        input: &str,
+        tuple_index: Option<usize>,
+    ) -> bool {
         let Some(test_imports) = &self.test_imports else {
             return false;
         };
@@ -1164,7 +1385,9 @@ impl ArmSelector {
             // The file imports the name as a variant of the scrutinee's type
             // (`use demo::Kind::*`, `use demo::Kind::Beta`): a module glob
             // bringing a same-named constant too would not compile.
-            let scrutinee_type = self.bare_scrutinee_type.as_deref();
+            let scrutinee_type = tuple_index.map_or(self.bare_scrutinee_type.as_deref(), |index| {
+                self.tuple_types.get(index).and_then(|ty| ty.as_deref())
+            });
             let imports_as_variant = |import: &UsePath| {
                 let mut segments = import.path.rsplit("::");
                 let last = segments.next().unwrap_or("");
@@ -1190,7 +1413,24 @@ impl ArmSelector {
                         && !segments.next().is_some_and(is_variant_name)
                 })
             };
-            let refused = match self.bare_input_is_variant(&name) {
+            let bare_is_variant = tuple_index.map_or_else(
+                || self.bare_input_is_variant(&name),
+                |index| {
+                    Self::bare_is_variant_for(
+                        self.tuple_types.get(index).and_then(|ty| ty.as_deref()),
+                        self.tuple_variants
+                            .get(index)
+                            .and_then(|variants| variants.as_ref()),
+                        &name,
+                    )
+                },
+            );
+            let declared_is_some = tuple_index.map_or(self.declared_variants.is_some(), |index| {
+                self.tuple_variants
+                    .get(index)
+                    .is_some_and(|variants| variants.is_some())
+            });
+            let refused = match bare_is_variant {
                 // Unknown variants (an alias such as `type Opt =
                 // Option<u32>`): a module glob may bring a constant of the
                 // input's name from any file (#19656 review). A tuple
@@ -1207,7 +1447,7 @@ impl ArmSelector {
                 // `pub const Beta: Kind = Kind::Alpha`). The owner's own
                 // module (`use super::*`) is read above.
                 Some(true) => {
-                    (self.declared_variants.is_some() && module_glob(false))
+                    (declared_is_some && module_glob(false))
                         || scopes.is_some_and(|scopes| {
                             scopes.parent_binds_outside_enum(
                                 test.start_line,
@@ -1215,8 +1455,7 @@ impl ArmSelector {
                                 &ParentQuery {
                                     name: &name,
                                     scrutinee_type,
-                                    module_glob_counts: self.declared_variants.is_some()
-                                        && PARENT_MODULE_GLOB,
+                                    module_glob_counts: declared_is_some && PARENT_MODULE_GLOB,
                                 },
                             )
                         })
@@ -1235,7 +1474,9 @@ impl ArmSelector {
         let Some(paths) = test_imports.get(&test.file) else {
             return true;
         };
-        let scrutinee_type = self.scrutinee_type.as_deref();
+        let scrutinee_type = tuple_index.map_or(self.scrutinee_type.as_deref(), |index| {
+            self.tuple_types.get(index).and_then(|ty| ty.as_deref())
+        });
         let local_root = |path: &str| {
             let root = path.split("::").next().unwrap_or("");
             Some(root) == scrutinee_type || self.local_roots.iter().any(|local| local == root)
@@ -1729,7 +1970,7 @@ impl ArmSelector {
     /// change), and everything else is `Unknown`.
     fn judge(&self, input: &str) -> ArmSelection {
         if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
-            return self.judge_head(tuple_scrutinee::tuple_input(input));
+            return self.judge_head(self.tuple_input_typed(input));
         }
         // `Priority::Low` is not `Level::Low`: a qualifier other than the
         // scrutinee's type (or `Self`) names another enum's variant.
@@ -3180,17 +3421,26 @@ fn mounted_parent_by_search(
             ancestors: scopes,
         });
     }
-    let stem = file.file_stem()?.to_str()?;
-    let name = if stem == "mod" {
-        file.parent()?.file_name()?.to_str()?
-    } else {
-        stem
-    };
     let target = normalize_path(file);
-    let item = format!("mod {name}");
-    let mut matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let own_name = {
+        let stem = file.file_stem().and_then(|stem| stem.to_str());
+        match stem {
+            Some("mod") => file
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str())
+                .map(str::to_string),
+            Some(stem) => Some(stem.to_string()),
+            None => None,
+        }
+    };
+    let mut own_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let mut other_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     for (candidate_path, facts) in index.files().iter() {
-        if candidate_path == file || !facts.source.contains(&item) {
+        // Cheap prefilter only: the declaration name comes from the parsed
+        // declaration below, not the test file's stem, so a
+        // `#[path = "tz.rs"] mod tests;` or `mod r#tests;` is not missed.
+        if candidate_path == file || !facts.source.contains("mod ") {
             continue;
         }
         let declarations = cache.declarations(candidate_path, &facts.source);
@@ -3198,10 +3448,8 @@ fn mounted_parent_by_search(
             continue;
         };
         for declaration in declarations {
-            if declaration.name != name
-                || declaration.inline_names.is_empty()
-                || !declaration.in_module_scope()
-            {
+            let name = declaration.name.as_str();
+            if declaration.inline_names.is_empty() || !declaration.in_module_scope() {
                 continue;
             }
             let Some(mut directory) = candidate_path.parent().map(std::path::Path::to_path_buf)
@@ -3218,8 +3466,9 @@ fn mounted_parent_by_search(
             for inline in &declaration.inline_names {
                 directory.push(inline);
             }
+            let is_own = own_name.as_deref() == Some(name);
             let mut children = match &declaration.path_literal {
-                Some(literal) => vec![
+                Some(literal) if is_own => vec![
                     normalize_path(&directory.join(literal)),
                     normalize_path(
                         &candidate_path
@@ -3228,6 +3477,10 @@ fn mounted_parent_by_search(
                             .unwrap_or_default(),
                     ),
                 ],
+                // A declaration of another name is only a fallback, and
+                // rustc does not resolve its `#[path]` against the
+                // declaring file's parent, so that location is not read.
+                Some(literal) => vec![normalize_path(&directory.join(literal))],
                 None => vec![
                     normalize_path(&directory.join(format!("{name}.rs"))),
                     normalize_path(&directory.join(name).join("mod.rs")),
@@ -3236,10 +3489,22 @@ fn mounted_parent_by_search(
             children.sort();
             children.dedup();
             if children.contains(&target) {
-                matches.push((candidate_path.clone(), declaration.scopes()));
+                if is_own {
+                    own_matches.push((candidate_path.clone(), declaration.scopes()));
+                } else {
+                    other_matches.push((candidate_path.clone(), declaration.scopes()));
+                }
             }
         }
     }
+    // Own-name declarations win; another name is read only when no
+    // own-name declaration names this file, so an unrelated remap cannot
+    // make the real parent ambiguous.
+    let matches = if own_matches.is_empty() {
+        other_matches
+    } else {
+        own_matches
+    };
     // The same layout declared under more than one crate root (for
     // example an inline `mod outer { mod tests; }` in both `lib.rs` and
     // `main.rs`) names the same test file from each root. When every
