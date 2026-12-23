@@ -142,7 +142,13 @@ fn only_a_sole_pure_forwarding_wrapper_stands_in_for_the_owner() {
             functions,
             ..Default::default()
         });
-        super::sole_forwarding_wrapper(&index, &owner, &[]).map(|(found, _)| found.name.clone())
+        super::forwarding_wrappers(&index, &owner, &[]).map(|links| {
+            links
+                .iter()
+                .map(|link| link.wrapper.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" < ")
+        })
     };
     assert_eq!(
         read(vec![owner.clone(), wrapper(pure)]),
@@ -162,11 +168,26 @@ fn only_a_sole_pure_forwarding_wrapper_stands_in_for_the_owner() {
         "pub fn total(cents: u32) -> u32 {\n    round(LIMIT)\n}",
         "pub fn total(cents: u32) -> u32 {\n    round(cents as u32)\n}",
         "pub fn total(cents: u32) -> u32 {\n    round(cents + LIMIT)\n}",
-        "pub fn total(a: u32, b: u32) -> u32 {\n    round(b)\n}",
+        "pub fn total(a: u64, b: u32) -> u32 {\n    round(b)\n}",
         "pub fn total(cents: u32) -> u32 {\n    return round(cents);\n}",
         "pub fn total<T: Into<u32>>(cents: T) -> u32 {\n    round(cents.into())\n}",
     ] {
         assert_eq!(read(vec![owner.clone(), wrapper(body)]), None, "{body}");
+    }
+    // #20135: a dropped parameter of the owner's own type, and fixed
+    // arguments whatever the wrapper's parameters are, still say exactly what
+    // the owner receives.
+    for body in [
+        "pub fn total(a: u32, b: u32) -> u32 {\n    round(b)\n}",
+        "pub fn total(cents: u32) -> u32 {\n    round(0)\n}",
+        "pub fn total(label: &str) -> u32 {\n    round(2 - 2)\n}",
+        "pub fn total() -> u32 {\n    round(7)\n}",
+    ] {
+        assert_eq!(
+            read(vec![owner.clone(), wrapper(body)]),
+            Some("total".to_string()),
+            "{body}"
+        );
     }
     // The substitution parenthesizes each argument and refuses a range,
     // whose bound follows a `.` and would be left unsubstituted.
@@ -199,14 +220,38 @@ fn only_a_sole_pure_forwarding_wrapper_stands_in_for_the_owner() {
     let wrapper_holder = function(
         "helper",
         "tests/it.rs",
-        "fn helper() -> u32 {\n    total(103)\n}",
+        "fn helper() -> u32 {\n    total(103) + 1\n}",
     );
     let twin = function(
         "total",
         "src/other.rs",
         "pub fn total(cents: u32) -> u32 {\n    cents\n}",
     );
-    for extra in [second_owner_holder, wrapper_holder, twin] {
+    // #20135: a wrapper of the wrapper extends the chain when it forwards too.
+    // Behind fixed arguments the wrapper's own callers change nothing.
+    let outer = function(
+        "bill",
+        "src/lib.rs",
+        "pub fn bill(cents: u32) -> u32 {\n    total(cents)\n}",
+    );
+    assert_eq!(
+        read(vec![owner.clone(), wrapper(pure), outer]),
+        Some("total < bill".to_string())
+    );
+    assert_eq!(
+        read(vec![
+            owner.clone(),
+            wrapper("pub fn total(cents: u32) -> u32 {\n    round(0)\n}"),
+            wrapper_holder.clone(),
+        ]),
+        Some("total".to_string())
+    );
+    let calls_back = function(
+        "bill",
+        "src/lib.rs",
+        "pub fn bill(cents: u32) -> u32 {\n    total(cents) + 1\n}",
+    );
+    for extra in [second_owner_holder, wrapper_holder, twin, calls_back] {
         assert_eq!(
             read(vec![owner.clone(), wrapper(pure), extra.clone()]),
             None,

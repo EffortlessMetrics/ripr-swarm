@@ -24762,6 +24762,54 @@
       ]
     },
     {
+      "id": "rust_wrapper_fixed_argument",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_wrapper_fixed_argument",
+      "vector": "a_wrapper_that_always_hands_the_helper_an_agreeing_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_wrapper_fixed_argument_control",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_wrapper_fixed_argument_control",
+      "vector": "a_wrapper_that_always_hands_the_helper_a_separating_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_constant_tail_cfg_twin",
       "language": "rust",
       "tier": "pure",

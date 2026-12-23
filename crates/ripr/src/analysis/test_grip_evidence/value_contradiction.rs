@@ -717,6 +717,114 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     receiver: ReceiverReadings<'_>,
     integer_names_trusted: bool,
 ) -> Option<InvisibilityReason> {
+    change_is_invisible_given(
+        owner,
+        before,
+        after,
+        tests,
+        receiver,
+        integer_names_trusted,
+        false,
+    )
+}
+
+/// #20135: [`change_is_invisible_to_every_assertion`] for `stand_in`, the
+/// owner seen from a wrapper's signature. `owner_separates` says that the
+/// owner itself returns different values at some input
+/// ([`versions_differ_somewhere`]). A wrapper can hide that difference at
+/// every input of its own (`weight(count - count)`), which is a gap and not an
+/// equivalent rewrite.
+pub(in crate::analysis) fn change_is_invisible_through_wrapper(
+    stand_in: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    owner_separates: bool,
+) -> Option<InvisibilityReason> {
+    change_is_invisible_given(
+        stand_in,
+        before,
+        after,
+        tests,
+        ReceiverReadings::default(),
+        true,
+        owner_separates,
+    )
+}
+
+/// Both versions of the free function text `current`, read for the fold: the
+/// payloads of one shared constructor when both have it, else the texts.
+struct FoldedVersions {
+    current: OwnerFold,
+    baseline: OwnerFold,
+    /// The width a peeled boolean payload is held to (#16400).
+    bool_operand_range: Option<(i128, i128)>,
+    /// Whether one shared constructor was peeled off both versions (#15414).
+    peeled: bool,
+}
+
+/// The versions of `owner` with `after` in place and with `before` in place,
+/// or `None` when `after` is not found exactly once or a version is not read.
+fn owner_versions(owner: &FunctionSummary, before: &str, after: &str) -> Option<FoldedVersions> {
+    let current = owner.body.as_str();
+    if before == after || current.matches(after).count() != 1 {
+        return None;
+    }
+    folded_versions(current, &current.replacen(after, before, 1))
+}
+
+/// #20135: whether the changed owner and its baseline return different values
+/// at some input of a small grid, so the change is not an equivalent rewrite.
+pub(in crate::analysis) fn versions_differ_somewhere(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+) -> bool {
+    owner_versions(owner, before, after).is_some_and(|versions| {
+        versions_differ_on_small_inputs(&versions.current, &versions.baseline)
+    })
+}
+
+/// #20135: whether the changed owner and its baseline return one value at
+/// `arguments`, each a closed integer expression. `false` when either version
+/// or an argument is not read, or when the result is a bare boolean, which
+/// the fold holds to no operand width.
+pub(in crate::analysis) fn versions_agree_at_arguments(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    arguments: &[String],
+) -> bool {
+    let Some(versions) = owner_versions(owner, before, after) else {
+        return false;
+    };
+    let (Some(current_values), Some(baseline_values)) = (
+        versions.current.call_values(arguments),
+        versions.baseline.call_values(arguments),
+    ) else {
+        return false;
+    };
+    match (
+        versions.current.at(None, &current_values),
+        versions.baseline.at(None, &baseline_values),
+    ) {
+        (Some(Folded::Scalar(Value::Bool(_))), _) if versions.bool_operand_range.is_none() => false,
+        (Some(changed), Some(unchanged)) => changed == unchanged,
+        _ => false,
+    }
+}
+
+/// [`change_is_invisible_at_receiver`]; `separates_elsewhere` says the caller
+/// has already shown that the change is not an equivalent rewrite.
+fn change_is_invisible_given(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    receiver: ReceiverReadings<'_>,
+    integer_names_trusted: bool,
+    separates_elsewhere: bool,
+) -> Option<InvisibilityReason> {
     let ReceiverReadings {
         discriminants,
         constructors,
@@ -739,27 +847,6 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         }
         None => (None, current, baseline),
     };
-    // An owner whose whole body is one shared constructor around the changed
-    // payload (`Ok(x * 2)` to `Ok(x * 3)`) returns equal values exactly when
-    // the payloads are equal, so the equality reading folds the payloads
-    // (#15414). Relational assertions keep the unpeeled bodies.
-    let peeled = shared_constructor_payloads(current, &baseline);
-    // #16400: a peeled boolean payload (`Some(x >= 0)` to `Some(x > 0)`) is
-    // read like any other payload: equal payloads under the one shared
-    // constructor are equal values. An unwrapped bare boolean result stays
-    // unread below.
-    // The rebuilt `-> bool` names no integer width, so the peeled payload's
-    // intermediates are held to the parameters' one shared declared width;
-    // without one the peeled boolean stays unread like a bare one.
-    let bool_operand_range = peeled
-        .as_ref()
-        .and_then(|(current_payload, baseline_payload)| {
-            let range = bool_payload_operand_range(current_payload)?;
-            (bool_payload_operand_range(baseline_payload) == Some(range)).then_some(range)
-        });
-    let peeled_payload = peeled.is_some();
-    let (current_value, baseline_value) =
-        peeled.unwrap_or_else(|| (current.to_string(), baseline.clone()));
     // An equivalent rewrite (`x * 3` to `3 * x`) is invisible to every test
     // too, but "no input reaches a difference" would send the reader after a
     // test that cannot exist. The change must differ somewhere: a small input
@@ -770,14 +857,12 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     if !integer_names_trusted {
         return None;
     }
-    // #15272: a method called on a record literal of its self type is read
-    // through the receiver's fields, and a tuple tail per component.
-    let (current_fold, baseline_fold) =
-        OwnerFold::read(&current_value).zip(OwnerFold::read(&baseline_value))?;
-    let (current_fold, baseline_fold) = (
-        current_fold.with_operand_range(bool_operand_range),
-        baseline_fold.with_operand_range(bool_operand_range),
-    );
+    let FoldedVersions {
+        current: current_fold,
+        baseline: baseline_fold,
+        bool_operand_range,
+        peeled: peeled_payload,
+    } = folded_versions(current, &baseline)?;
     let versions_differ = match discriminants {
         // #17347: a receiver's inputs are its variants, so the change must
         // differ at a declared discriminant, not merely at some integer.
@@ -789,7 +874,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         }),
         None => versions_differ_on_small_inputs(&current_fold, &baseline_fold),
     };
-    if !versions_differ {
+    if !separates_elsewhere && !versions_differ {
         return None;
     }
     // A related test that never names the owner exercises it through no call
@@ -960,6 +1045,41 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         InvisibilityReason::RelationalTruthUnchanged
     } else {
         InvisibilityReason::SameValueAtEveryAssertedInput
+    })
+}
+
+/// `current` and `baseline` read for the fold; see [`FoldedVersions`].
+fn folded_versions(current: &str, baseline: &str) -> Option<FoldedVersions> {
+    // An owner whose whole body is one shared constructor around the changed
+    // payload (`Ok(x * 2)` to `Ok(x * 3)`) returns equal values exactly when
+    // the payloads are equal, so the equality reading folds the payloads
+    // (#15414). Relational assertions keep the unpeeled bodies.
+    let peeled = shared_constructor_payloads(current, baseline);
+    // #16400: a peeled boolean payload (`Some(x >= 0)` to `Some(x > 0)`) is
+    // read like any other payload: equal payloads under the one shared
+    // constructor are equal values. An unwrapped bare boolean result stays
+    // unread below.
+    // The rebuilt `-> bool` names no integer width, so the peeled payload's
+    // intermediates are held to the parameters' one shared declared width;
+    // without one the peeled boolean stays unread like a bare one.
+    let bool_operand_range = peeled
+        .as_ref()
+        .and_then(|(current_payload, baseline_payload)| {
+            let range = bool_payload_operand_range(current_payload)?;
+            (bool_payload_operand_range(baseline_payload) == Some(range)).then_some(range)
+        });
+    let peeled_payload = peeled.is_some();
+    let (current_value, baseline_value) =
+        peeled.unwrap_or_else(|| (current.to_string(), baseline.to_string()));
+    // #15272: a method called on a record literal of its self type is read
+    // through the receiver's fields, and a tuple tail per component.
+    let (current_fold, baseline_fold) =
+        OwnerFold::read(&current_value).zip(OwnerFold::read(&baseline_value))?;
+    Some(FoldedVersions {
+        current: current_fold.with_operand_range(bool_operand_range),
+        baseline: baseline_fold.with_operand_range(bool_operand_range),
+        bool_operand_range,
+        peeled: peeled_payload,
     })
 }
 
