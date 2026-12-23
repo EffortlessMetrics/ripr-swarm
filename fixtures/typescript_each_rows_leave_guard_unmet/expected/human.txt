@@ -24,13 +24,13 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test input that exercises the changed behavior, then rerun `ripr check`
   File: src/m.ts:3
   Language: typescript
   Language status: preview
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why unrevealed: a related test reaches this change, but no assertion tells the old and new behavior apart
+  Why unrevealed: No related test call enters `vip`: observed `tier` calls: `(5, false)`, `(6, false)`
   Changed behavior: return "VIP";
   Missing check: The change to `tier` sits inside `vip`, and no related test call enters it:
     observed `tier` calls: `(5, false)`, `(6, false)`. The changed line never runs under the tests,
@@ -47,7 +47,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_each_rows_leave_guard_unmet/input --diff <cwd>/fixtures/typescript_each_rows_leave_guard_unmet/diff.patch --mode fast probe:src_m.ts:typescript_preview:37de22e7
   ripr context --root <cwd>/fixtures/typescript_each_rows_leave_guard_unmet/input --diff <cwd>/fixtures/typescript_each_rows_leave_guard_unmet/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:37de22e7
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add the missing input described in the Next step above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/m.ts:3: `return "VIP";`
   related test: test/m.test.ts:4 %i
   oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: No related test call enters `vip`: observed `tier` calls: `(5, false)`, `(6, false)`. Add a test input that exercises the changed behavior.
   verify: npx --no-install vitest run test/m.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
