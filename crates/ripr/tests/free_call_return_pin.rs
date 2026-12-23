@@ -242,7 +242,9 @@ fn free_call_entry_whose_callee_name_is_bound_elsewhere_is_not_credited() -> Res
         &param(OWNER_CHANGED),
         "use free_pin::outer;\n\n#[test]\nfn outer_is_pinned() {\n    assert_eq!(outer(5, |v| v + 5), 11);\n}\n",
     )?;
-    assert_eq!(class_of(&finding), "propagation_unknown", "{finding}");
+    // The entry calls its own parameter, and the test passes a closure, so
+    // nothing here calls the owner (#14508).
+    assert_eq!(class_of(&finding), "no_static_path", "{finding}");
     let pure = |owner: &str| {
         format!(
             "pub fn outer(x: i64, inner: fn(i64) -> i64) -> i64 {{\n    inner(x)\n}}\n\n{owner}"
