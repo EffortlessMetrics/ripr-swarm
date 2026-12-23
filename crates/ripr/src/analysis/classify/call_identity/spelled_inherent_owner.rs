@@ -28,8 +28,9 @@ use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode,
     ast::{self, HasAttrs, HasName, HasVisibility},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// How many imports one path root is followed through.
 const MAX_ROOT_IMPORTS: usize = 3;
@@ -84,27 +85,27 @@ pub(in crate::analysis) fn inherent_spelled_path_admits_owner(
     {
         return true;
     }
-    let declaration =
-        crate::analysis::classify::transitive_reach::indexed_declaration(index, owner);
+    let reading = owner_reading(index, owner, self_type);
+    let declaration = reading.declaration.as_ref();
     let build = if external {
         Some(false)
     } else {
         caller.as_ref().map(|caller| caller.in_test_build)
     };
-    if let (Some(declaration), Some(build)) = (&declaration, build)
-        && gate_readings(declaration, build).contains(&Some(false))
+    if let (Some(declaration), Some(build)) = (declaration, build)
+        && declaration.gates(build).contains(&Some(false))
     {
         return false;
     }
-    let rivals = rivals_of(index, owner, self_type);
+    let rivals = reading.rivals;
     if !rivals.trait_method && !rivals.type_name {
         return true;
     }
     let admissible = declaration.is_some_and(|declaration| {
         if external {
-            external_caller_reaches(index, owner, &declaration)
+            external_caller_reaches(index, owner, declaration)
         } else {
-            same_crate_caller_reaches(index, owner, test, caller.as_ref(), &declaration)
+            same_crate_caller_reaches(index, owner, test, caller.as_ref(), declaration)
         }
     });
     if !admissible {
@@ -117,14 +118,14 @@ pub(in crate::analysis) fn inherent_spelled_path_admits_owner(
         return false;
     };
     !package_remaps_owner_module_paths(index, owner)
-        && !owner_impl_spells_a_path(index, owner)
+        && !declaration.is_none_or(|declaration| declaration.impl_spells_a_path)
         && (placed == owner_module
             || super::module_reexports_self_type(index, owner, &owner_module, &placed, self_type))
 }
 
 /// What else in the workspace could answer `Type::name(..)`.
 #[derive(Clone, Copy)]
-pub(super) struct Rivals {
+struct Rivals {
     /// A trait default, or a trait impl for the owner's type name or for a
     /// self type that is not a plain name, defines the method name.
     trait_method: bool,
@@ -132,40 +133,98 @@ pub(super) struct Rivals {
     type_name: bool,
 }
 
-/// Read once per owner. A trait, impl or type that a macro or an unindexed
-/// dependency supplies is not seen.
-fn rivals_of(index: &RustIndex, owner: &FunctionSummary, self_type: &str) -> Rivals {
-    *index
+/// What the guard reads of one owner, once per index however many calls ask.
+pub(super) struct OwnerReading {
+    rivals: Rivals,
+    /// `None` when the owner's declaration is not found.
+    declaration: Option<DeclarationReading>,
+}
+
+/// What the owner's declaration says, without its syntax tree.
+struct DeclarationReading {
+    /// The visibility as written, without whitespace.
+    visibility: Option<String>,
+    gates_in_test_build: Vec<Option<bool>>,
+    gates_outside_tests: Vec<Option<bool>>,
+    impl_spells_a_path: bool,
+}
+
+impl DeclarationReading {
+    fn of(declaration: &ast::Fn) -> Self {
+        Self {
+            visibility: declaration.visibility().map(|visibility| {
+                visibility
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .chars()
+                    .filter(|ch| !ch.is_whitespace())
+                    .collect()
+            }),
+            gates_in_test_build: gate_readings(declaration, true),
+            gates_outside_tests: gate_readings(declaration, false),
+            impl_spells_a_path: impl_spells_a_path(declaration),
+        }
+    }
+
+    /// How each attribute around the owner reads for the build.
+    fn gates(&self, in_test_build: bool) -> &[Option<bool>] {
+        if in_test_build {
+            &self.gates_in_test_build
+        } else {
+            &self.gates_outside_tests
+        }
+    }
+
+    /// Whether every `cfg` around the owner is established for the build.
+    fn gates_are_open(&self, in_test_build: bool) -> bool {
+        self.gates(in_test_build)
+            .iter()
+            .all(|reading| *reading == Some(true))
+    }
+}
+
+fn owner_reading(index: &RustIndex, owner: &FunctionSummary, self_type: &str) -> Arc<OwnerReading> {
+    index
         .call_identity_memos
-        .spelled_owner_rivals
-        .get_or_build(&owner.id.0, || {
-            let (mut trait_method, mut same_type_name) = (false, false);
-            for other in index.functions().iter() {
-                if other.name != owner.name || other.id == owner.id {
-                    continue;
-                }
-                let names_type = matches!(&other.impl_context,
-                    FunctionImplContext::Impl { self_type: own } if own == self_type);
-                same_type_name |= names_type;
-                trait_method |= match &other.item.container {
-                    FunctionContainer::Trait { .. } => other.item.has_body,
-                    FunctionContainer::TraitImpl { .. } => {
-                        names_type || other.impl_context == FunctionImplContext::Unknown
-                    }
-                    FunctionContainer::Unknown => true,
-                    FunctionContainer::Free
-                    | FunctionContainer::Local
-                    | FunctionContainer::Inherent { .. } => false,
-                };
-            }
-            let named = type_name_bindings(index, owner, self_type);
-            Rivals {
-                trait_method,
-                type_name: same_type_name
-                    || named.rebound
-                    || (trait_method && named.definitions > 1),
-            }
+        .spelled_owner_readings
+        .get_or_build(&owner.id.0, || OwnerReading {
+            rivals: rivals_of(index, owner, self_type),
+            declaration: crate::analysis::classify::transitive_reach::indexed_declaration(
+                index, owner,
+            )
+            .as_ref()
+            .map(DeclarationReading::of),
         })
+}
+
+/// A trait, impl or type that a macro or an unindexed dependency supplies is
+/// not seen.
+fn rivals_of(index: &RustIndex, owner: &FunctionSummary, self_type: &str) -> Rivals {
+    let (mut trait_method, mut same_type_name) = (false, false);
+    for other in index.functions().iter() {
+        if other.name != owner.name || other.id == owner.id {
+            continue;
+        }
+        let names_type = matches!(&other.impl_context,
+            FunctionImplContext::Impl { self_type: own } if own == self_type);
+        same_type_name |= names_type;
+        trait_method |= match &other.item.container {
+            FunctionContainer::Trait { .. } => other.item.has_body,
+            FunctionContainer::TraitImpl { .. } => {
+                names_type || other.impl_context == FunctionImplContext::Unknown
+            }
+            FunctionContainer::Unknown => true,
+            FunctionContainer::Free
+            | FunctionContainer::Local
+            | FunctionContainer::Inherent { .. } => false,
+        };
+    }
+    let named = type_name_bindings(index, owner, self_type);
+    Rivals {
+        trait_method,
+        type_name: same_type_name || named.rebound || (trait_method && named.definitions > 1),
+    }
 }
 
 #[derive(Default)]
@@ -210,12 +269,13 @@ fn type_name_bindings(index: &RustIndex, owner: &FunctionSummary, name: &str) ->
             }
         }
         let imports = imports_of(tree.syntax());
+        let modules = declared_modules(tree.syntax());
         found.rebound |= imports.unreadable
             || imports.binding(name).any(|leaf| {
                 leaf.path.last().map(String::as_str) != Some(name)
                     || leaf.path.len() > 1
                         && !under_tests_dir(file)
-                        && !root_is_in_file(tree.syntax(), &imports, &leaf.path[0])
+                        && !root_is_in_file(&modules, &imports, &leaf.path[0])
             });
     }
     found
@@ -223,9 +283,9 @@ fn type_name_bindings(index: &RustIndex, owner: &FunctionSummary, name: &str) ->
 
 /// Whether an import path's first segment stays in the crate: a path keyword,
 /// or a module or import of this file.
-fn root_is_in_file(tree: &SyntaxNode, imports: &Imports, first: &str) -> bool {
+fn root_is_in_file(modules: &BTreeSet<String>, imports: &Imports, first: &str) -> bool {
     matches!(first, "crate" | "self" | "super")
-        || declares_module(tree, first)
+        || modules.contains(first)
         || imports.binding(first).next().is_some()
 }
 
@@ -285,18 +345,21 @@ fn imports_of(tree: &SyntaxNode) -> Imports {
     Imports { leaves, unreadable }
 }
 
-fn declares_module(tree: &SyntaxNode, name: &str) -> bool {
+/// The name of every module the file declares, at any depth.
+fn declared_modules(tree: &SyntaxNode) -> BTreeSet<String> {
     tree.descendants()
         .filter_map(ast::Module::cast)
         .filter_map(|module| module.name())
-        .any(|ident| ident.text().trim_start_matches("r#") == name)
+        .map(|ident| ident.text().trim_start_matches("r#").to_string())
+        .collect()
 }
 
-/// Whether a macro in the file may bind `name`: `include!` splices unread
-/// items, and a macro handed or holding the bare name (`module!(demo)`) may
-/// declare it. The name before `::` only reads it.
-fn macro_may_bind(tree: &SyntaxNode, name: &str) -> bool {
-    tree.descendants().any(|node| {
+/// The names a macro in the file may bind, `None` when it may bind any:
+/// `include!` splices unread items, and a macro handed or holding a bare name
+/// (`module!(demo)`) may declare it. The name before `::` only reads it.
+fn macro_bound_names(tree: &SyntaxNode) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for node in tree.descendants() {
         let is_include = ast::MacroCall::cast(node.clone()).is_some_and(|call| {
             call.path()
                 .and_then(|path| path.segment())
@@ -304,27 +367,86 @@ fn macro_may_bind(tree: &SyntaxNode, name: &str) -> bool {
                 .is_none_or(|ident| ident.text().trim_start_matches("r#") == "include")
         });
         if is_include {
-            return true;
+            return None;
         }
         if !(ast::MacroCall::can_cast(node.kind())
             || ast::MacroRules::can_cast(node.kind())
             || ast::MacroDef::can_cast(node.kind()))
         {
-            return false;
+            continue;
         }
         let tokens: Vec<_> = node
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
             .filter(|token| !token.kind().is_trivia())
             .collect();
-        tokens.iter().enumerate().any(|(at, token)| {
-            token.kind() == SyntaxKind::IDENT
-                && token.text().trim_start_matches("r#") == name
+        for (at, token) in tokens.iter().enumerate() {
+            if token.kind() == SyntaxKind::IDENT
                 && !tokens.get(at + 1).is_some_and(|next| {
                     matches!(next.kind(), SyntaxKind::COLON | SyntaxKind::COLON2)
                 })
-        })
-    })
+            {
+                names.insert(token.text().trim_start_matches("r#").to_string());
+            }
+        }
+    }
+    Some(names)
+}
+
+/// What a source binds at the first segment of a path.
+struct RootFacts {
+    imports: Imports,
+    modules: BTreeSet<String>,
+    /// `None` when a macro may bind any name.
+    macro_names: Option<BTreeSet<String>>,
+}
+
+impl RootFacts {
+    fn of(tree: &SyntaxNode) -> Self {
+        Self {
+            imports: imports_of(tree),
+            modules: declared_modules(tree),
+            macro_names: macro_bound_names(tree),
+        }
+    }
+
+    fn macro_may_bind(&self, name: &str) -> bool {
+        self.macro_names
+            .as_ref()
+            .is_none_or(|names| names.contains(name))
+    }
+}
+
+/// One test file as this guard reads it, parsed once per index: a file with
+/// many tests asks the same questions for each of their calls.
+pub(super) struct TestFileReading {
+    /// `None` when the file does not parse.
+    roots: Option<RootFacts>,
+    /// Where each function sits, by name and `fn` line. `None` for one in a
+    /// function body, and for two that share a name and a line.
+    callers: BTreeMap<(String, usize), Option<CallerContext>>,
+}
+
+pub(super) fn test_file_reading(index: &RustIndex, file: &Path) -> Option<Arc<TestFileReading>> {
+    let facts = index.files().get(file)?;
+    Some(
+        index
+            .call_identity_memos
+            .spelled_caller_files
+            .get_or_build(&file.to_path_buf(), || {
+                let Some(parse) = parse_clean_source_file(&facts.source) else {
+                    return TestFileReading {
+                        roots: None,
+                        callers: BTreeMap::new(),
+                    };
+                };
+                let tree = parse.tree();
+                TestFileReading {
+                    roots: Some(RootFacts::of(tree.syntax())),
+                    callers: callers_of(file, &facts.source, tree.syntax()),
+                }
+            }),
+    )
 }
 
 /// What the first segment of a call's module path names.
@@ -345,24 +467,24 @@ fn path_root(
     module: &[String],
 ) -> PathRoot {
     let doctest = index.doctest_source(test);
-    let facts = index.files().get(&test.file);
-    let source: &str = match (&doctest, &facts) {
-        (Some(source), _) => source,
-        (None, Some(facts)) => &facts.source,
-        (None, None) => return PathRoot::Foreign,
+    let (example, file);
+    let roots = if let Some(source) = &doctest {
+        example = parse_clean_source_file(source).map(|parse| RootFacts::of(parse.tree().syntax()));
+        example.as_ref()
+    } else {
+        file = test_file_reading(index, &test.file);
+        file.as_ref().and_then(|file| file.roots.as_ref())
     };
-    let Some(parse) = parse_clean_source_file(source) else {
+    let Some(roots) = roots else {
         return PathRoot::Foreign;
     };
-    let tree = parse.tree();
     let reader = RootReader {
         index,
         owner,
         test,
         caller,
         is_doctest: doctest.is_some(),
-        imports: imports_of(tree.syntax()),
-        tree: tree.syntax().clone(),
+        roots,
     };
     reader.read(module, MAX_ROOT_IMPORTS)
 }
@@ -373,8 +495,7 @@ struct RootReader<'a> {
     test: &'a TestSummary,
     caller: Option<&'a CallerContext>,
     is_doctest: bool,
-    imports: Imports,
-    tree: SyntaxNode,
+    roots: &'a RootFacts,
 }
 
 impl RootReader<'_> {
@@ -388,9 +509,10 @@ impl RootReader<'_> {
             "crate" => self.anchored(module),
             "self" | "super" => self.relative(module, imports_left),
             _ if self.own_names().contains(first) => {
-                let rebound = declares_module(&self.tree, first)
-                    || macro_may_bind(&self.tree, first)
+                let rebound = self.roots.modules.contains(first)
+                    || self.roots.macro_may_bind(first)
                     || self
+                        .roots
                         .imports
                         .binding(first)
                         .any(|leaf| leaf.path[..] != [first.clone()]);
@@ -460,7 +582,7 @@ impl RootReader<'_> {
             return PathRoot::Unplaced;
         }
         let mut read: Option<PathRoot> = None;
-        for leaf in self.imports.binding(first) {
+        for leaf in self.roots.imports.binding(first) {
             if leaf.path[..] == [first.to_string()] {
                 return PathRoot::Foreign;
             }
@@ -477,14 +599,14 @@ impl RootReader<'_> {
         if let Some(read) = read {
             return read;
         }
-        let local_glob = self.imports.leaves.iter().any(|leaf| {
+        let local_glob = self.roots.imports.leaves.iter().any(|leaf| {
             leaf.glob
                 && leaf.path.first().is_some_and(|root| {
                     matches!(root.as_str(), "crate" | "self" | "super")
                         || self.own_names().contains(root)
                 })
         });
-        if local_glob || declares_module(&self.tree, first) {
+        if local_glob || self.roots.modules.contains(first) {
             PathRoot::Unplaced
         } else {
             PathRoot::Foreign
@@ -511,12 +633,10 @@ fn spelled_path_strict_external_caller(
 fn external_caller_reaches(
     index: &RustIndex,
     owner: &FunctionSummary,
-    declaration: &ast::Fn,
+    declaration: &DeclarationReading,
 ) -> bool {
-    declaration
-        .visibility()
-        .is_some_and(|visibility| visibility.syntax().text() == "pub")
-        && gates_are_open(declaration, false)
+    declaration.visibility.as_deref() == Some("pub")
+        && declaration.gates_are_open(false)
         && super::owner_module_chain_is_ungated(index, &owner.file)
 }
 
@@ -533,7 +653,7 @@ fn same_crate_caller_reaches(
     owner: &FunctionSummary,
     test: &TestSummary,
     caller: Option<&CallerContext>,
-    declaration: &ast::Fn,
+    declaration: &DeclarationReading,
 ) -> bool {
     let (Some(caller), Some(owner_module)) = (caller, module_path_of(owner, true)) else {
         return false;
@@ -546,16 +666,16 @@ fn same_crate_caller_reaches(
             && layout.class(index, &test.file) == layout.class(index, &owner.file)
     };
     visibility_admits(
-        declaration.visibility(),
+        declaration.visibility.as_deref(),
         &owner_module,
         &caller.module,
         same_crate,
-    ) && gates_are_open(declaration, caller.in_test_build)
+    ) && declaration.gates_are_open(caller.in_test_build)
         && owner_module_chain_is_available(index, &owner.file, caller.in_test_build)
 }
 
 fn visibility_admits(
-    visibility: Option<ast::Visibility>,
+    visibility: Option<&str>,
     owner_module: &[String],
     caller_module: &[String],
     same_crate: bool,
@@ -565,20 +685,13 @@ fn visibility_admits(
     let Some(visibility) = visibility else {
         return descendant_or_equal(owner_module);
     };
-    let text: String = visibility
-        .syntax()
-        .text()
-        .to_string()
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect();
-    match text.as_str() {
+    match visibility {
         "pub" => true,
         "pub(crate)" => same_crate,
         "pub(self)" => descendant_or_equal(owner_module),
         "pub(super)" => descendant_or_equal(&owner_module[..owner_module.len().saturating_sub(1)]),
         _ => {
-            let Some(path) = text
+            let Some(path) = visibility
                 .strip_prefix("pub(in")
                 .and_then(|rest| rest.strip_suffix(')'))
             else {
@@ -603,13 +716,6 @@ fn visibility_admits(
             descendant_or_equal(&resolved)
         }
     }
-}
-
-/// Whether every `cfg` around the owner is established for the build.
-fn gates_are_open(declaration: &ast::Fn, in_test_build: bool) -> bool {
-    gate_readings(declaration, in_test_build)
-        .iter()
-        .all(|reading| *reading == Some(true))
 }
 
 /// How each attribute of the owner, its `impl`, its inline modules and its
@@ -664,87 +770,92 @@ fn owner_impl(declaration: &ast::Fn) -> Option<ast::Impl> {
 
 /// Shape A: `impl crate::model::C` in a module that re-exports another `C`,
 /// so the module's `C` is not the owner's type.
-fn owner_impl_spells_a_path(index: &RustIndex, owner: &FunctionSummary) -> bool {
-    crate::analysis::classify::transitive_reach::indexed_declaration(index, owner)
-        .as_ref()
-        .and_then(owner_impl)
+fn impl_spells_a_path(declaration: &ast::Fn) -> bool {
+    owner_impl(declaration)
         .and_then(|item| item.self_ty())
         .is_none_or(|ty| ty.syntax().text().to_string().contains("::"))
 }
 
+#[derive(Clone)]
 struct CallerContext {
     module: Vec<String>,
     in_test_build: bool,
 }
 
 fn caller_context(index: &RustIndex, test: &TestSummary) -> Option<CallerContext> {
-    let facts = index.files().get(&test.file)?;
-    let parse = parse_clean_source_file(&facts.source)?;
-    let tree = parse.tree();
-    let line_of = |offset: ra_ap_syntax::TextSize| {
-        facts
-            .source
-            .get(..usize::from(offset))
-            .map(|before| 1 + before.bytes().filter(|byte| *byte == b'\n').count())
+    let name = test.name.trim_start_matches("r#").to_string();
+    let mut caller = test_file_reading(index, &test.file)?
+        .callers
+        .get(&(name, test.start_line))?
+        .clone()?;
+    caller.in_test_build |= test
+        .attrs
+        .iter()
+        .any(|attr| attr.trim().trim_start_matches('#').contains("test"));
+    Some(caller)
+}
+
+fn callers_of(
+    file: &Path,
+    source: &str,
+    tree: &SyntaxNode,
+) -> BTreeMap<(String, usize), Option<CallerContext>> {
+    let mut callers = BTreeMap::new();
+    let Some(file_module) = super::file_module_segments(file) else {
+        return callers;
     };
-    let test_name = test.name.trim_start_matches("r#");
-    let mut found = tree
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .filter(|function| {
-            function
-                .name()
-                .is_some_and(|name| name.text().trim_start_matches("r#") == test_name)
-                && function.fn_token().is_some_and(|token| {
-                    line_of(token.text_range().start()) == Some(test.start_line)
-                })
-        });
-    let (Some(caller_fn), None) = (found.next(), found.next()) else {
-        return None;
+    let newlines: Vec<usize> = source
+        .bytes()
+        .enumerate()
+        .filter_map(|(at, byte)| (byte == b'\n').then_some(at))
+        .collect();
+    for function in tree.descendants().filter_map(ast::Fn::cast) {
+        let (Some(name), Some(token)) = (function.name(), function.fn_token()) else {
+            continue;
+        };
+        let start = usize::from(token.text_range().start());
+        let line = 1 + newlines.partition_point(|newline| *newline < start);
+        let name = name.text().trim_start_matches("r#").to_string();
+        callers
+            .entry((name, line))
+            .and_modify(|twice| *twice = None)
+            .or_insert_with(|| placed_caller(&file_module, &function));
+    }
+    callers
+}
+
+/// The module that holds the function, and whether an attribute on it or
+/// around it builds it only for tests.
+fn placed_caller(file_module: &[String], function: &ast::Fn) -> Option<CallerContext> {
+    let is_test_gate = |attr: ast::Attr| {
+        crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
+            &attr.syntax().text().to_string(),
+        )
     };
     let mut inline: Vec<String> = Vec::new();
-    let mut in_test_build = caller_fn.attrs().any(|attr| {
+    let mut in_test_build = function.attrs().any(|attr| {
         attr.path()
             .and_then(|path| path.segment())
             .is_some_and(|segment| {
                 segment.syntax().text().to_string().trim_start_matches("r#") == "test"
             })
-            || crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
-                &attr.syntax().text().to_string(),
-            )
-    }) || test
-        .attrs
-        .iter()
-        .any(|attr| attr.trim().trim_start_matches('#').contains("test"));
-    for ancestor in caller_fn.syntax().ancestors().skip(1) {
+            || is_test_gate(attr)
+    });
+    for ancestor in function.syntax().ancestors().skip(1) {
         if ast::BlockExpr::can_cast(ancestor.kind()) || ast::Fn::can_cast(ancestor.kind()) {
             return None;
         }
-        if let Some(file) = ast::SourceFile::cast(ancestor.clone())
-            && file.attrs().any(|attr| {
-                crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
-                    &attr.syntax().text().to_string(),
-                )
-            })
-        {
-            in_test_build = true;
+        if let Some(file) = ast::SourceFile::cast(ancestor.clone()) {
+            in_test_build |= file.attrs().any(is_test_gate);
         }
         if let Some(module) = ast::Module::cast(ancestor) {
-            if module.attrs().any(|attr| {
-                crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
-                    &attr.syntax().text().to_string(),
-                )
-            }) {
-                in_test_build = true;
-            }
+            in_test_build |= module.attrs().any(is_test_gate);
             let name = module.name()?;
-            let text = name.text();
-            inline.push(text.strip_prefix("r#").unwrap_or(text).to_string());
+            inline.push(name.text().trim_start_matches("r#").to_string());
         }
     }
     inline.reverse();
-    let mut module = super::file_module_segments(&test.file)?;
+    let mut module = file_module.to_vec();
     module.extend(inline);
     Some(CallerContext {
         module,

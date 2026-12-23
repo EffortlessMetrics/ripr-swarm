@@ -364,9 +364,15 @@ pub(crate) struct CallIdentityMemos {
     /// #19619: which indexed files may compile another file's text (`mod`,
     /// `#[path]`, `include!`), read once per index.
     test_file_mounts: std::sync::OnceLock<test_file_type::Mounts>,
-    /// #19954: what else could answer a spelled call of an owner, by owner id.
-    spelled_owner_rivals: crate::analysis::sync_memo::SyncMemo<
-        BTreeMap<String, std::sync::Arc<spelled_inherent_owner::Rivals>>,
+    /// #19954: what a spelled call of an owner needs to know of that owner,
+    /// by owner id.
+    spelled_owner_readings: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<spelled_inherent_owner::OwnerReading>>,
+    >,
+    /// #19954: each test file's path roots and functions, parsed once however
+    /// many of its tests spell a call.
+    spelled_caller_files: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<PathBuf, std::sync::Arc<spelled_inherent_owner::TestFileReading>>,
     >,
     /// #19954 review: the same chain answer for a same-crate caller, keyed by
     /// the caller's build (`true` for a unit-test build) because a `cfg`
