@@ -429,12 +429,18 @@ one changed raise only (#12952); the general class-only table row stays weak.
    this one: a better pattern alone cannot make the test reach the raise.
    The class-build credit (`strong_oracle_observes_constructor_call`,
    RIPR-SPEC-0028) also requires the exception body to be that one
-   construction, bare or bound to a plain name. Any other statement or
+   construction, bare or bound to a plain name, whose arguments cannot
+   raise themselves: literals, signed numeric literals, local names and
+   displays of those (`Config(retries=[0][::0])` raises before the build). Any other statement or
    expression around it (`check_retries(-1); Config(retries=-1)`,
    `[int("x"), Config(retries=-1)]`) can raise the expected error before
    the class is built, or after a constructor that no longer raises, so the
    assertion passes with either version and the credit is withheld
-   (#19746).
+   (#19746). The body ends where the `with` block ends: a rule 14
+   comparison of the raised error after the block
+   (`assert str(err.value) == "..."`) is not a statement of the body, so it
+   does not withhold this credit or count as a call in the body (#19746
+   item 5).
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier

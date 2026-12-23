@@ -421,6 +421,12 @@ const RENAMED_MODULE_EXIT: &str = "    mod m {\n        pub fn f() {\n          
 const NESTED_MODULE_QUIET: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n            pub fn quiet() {}\n        }\n        pub fn outer() {\n            k::quiet();\n        }\n    }\n";
 const RENAMED_MODULE_QUIET: &str = "    mod m {\n        pub fn f() {}\n        pub fn g() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
 const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
+/// #19988: a quiet `n::finish` beside an exiting bare `finish` of the same
+/// scope, and a helper whose body calls only the quiet one.
+const QUIET_MODULE_NAMESAKE: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    mod n {\n        pub fn finish(_: u32) -> bool {\n            true\n        }\n    }\n";
+const QUIET_MODULE_NAMESAKE_CALLER: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    mod n {\n        pub fn finish(_: u32) -> bool {\n            true\n        }\n    }\n    fn run() {\n        n::finish(0);\n    }\n";
+/// The same pair at the top of the file, beside the owner.
+const QUIET_TOP_NAMESAKE: &str = "\nfn finish(_: u32) -> bool {\n    std::process::exit(0)\n}\nmod n {\n    pub fn finish(_: u32) -> bool {\n        true\n    }\n}\n";
 const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
 const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
 const WHILE_TRUE_EXIT: &str =
@@ -627,6 +633,13 @@ fn residual_refusals() -> Vec<Case> {
             "S.finish();",
         ),
         after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
+        // #19988: the bare namesake of the quiet module function still ends
+        // the run; only the qualified spelling is quiet.
+        after_halt(
+            "c: bare namesake of a quiet module function",
+            QUIET_MODULE_NAMESAKE,
+            "finish(0);",
+        ),
         after_halt(
             "c: helper reached through a module chain",
             MODULE_CHAIN_EXIT,
@@ -1047,6 +1060,28 @@ fn residual_controls() -> Vec<Case> {
             "S.finish(0);",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
+        // #19988: a quiet `n::finish(0)` beside an exiting top-level
+        // `fn finish` names the module's function, not its bare namesake.
+        after_halt(
+            "quiet module namesake beside an exiting bare helper",
+            QUIET_MODULE_NAMESAKE,
+            "n::finish(0);",
+        ),
+        after_halt(
+            "helper calling a quiet module namesake",
+            QUIET_MODULE_NAMESAKE_CALLER,
+            "run();",
+        ),
+        Case {
+            top: QUIET_TOP_NAMESAKE,
+            ..control(
+                "quiet file-module namesake beside an exiting top-level helper",
+                &OVER,
+                BOTH,
+                "",
+                "        n::finish(0);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
         after_halt(
             "nested module helper that calls a quiet sibling",
             NESTED_MODULE_QUIET,

@@ -20,6 +20,7 @@ use super::builder_override::{
     literals_equal, overridden_fields_read, setter_names, struct_literal_field_texts,
     struct_literal_fields,
 };
+use super::effect_carrier::EffectObservation;
 use super::owner_value_sink::{OwnerValueFlow, bool_field_assertion, owner_field_value_flow};
 use super::propagation_witness::{
     FieldCollectionRead, assertion_field_collection_reads, assertion_keyed_getter_reads,
@@ -168,8 +169,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
         &'a dyn Fn(&TestSummary, &str) -> Option<String>,
     /// RIPR-SPEC-0094 Part D: whether an effect observer can carry the state
     /// the changed effect writes (`EffectStateCarrier::admits`). Consulted
-    /// only for effect families after `effect_observer_confirms`.
-    pub(in crate::analysis) effect_state_carried: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// for whole-record equalities of effect probes.
+    pub(in crate::analysis) effect_state_carried:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> EffectObservation,
     /// RIPR-SPEC-0040 builder override (#6613): whether the owner type's
     /// method `(type, setter, field)` plainly stores its argument in the
     /// field (`builder_override::setter_plainly_writes`). Only a verified
@@ -303,7 +305,7 @@ fn reveal_evidence_closed_constant(
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
-            effect_state_carried: &|_, _| true,
+            effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -366,7 +368,7 @@ fn reveal_evidence_with_exit(
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
-            effect_state_carried: &|_, _| true,
+            effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -449,7 +451,7 @@ fn reveal_evidence_proximity_reach_pinning(
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
-            effect_state_carried: &|_, _| true,
+            effect_state_carried: &|_, _| EffectObservation::Possible,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             pushed_literal_observed: &|_, _| false,
@@ -4941,6 +4943,7 @@ fn analyze_related_assertions(
     let mut strongest_kind = OracleKind::Unknown;
     let mut strongest_proximity_only = false;
     let mut strongest_observation_confirmed = false;
+    let mut strongest_is_constant_receipt = false;
     let mut matched_any = false;
     let mut owner_pin_credited = false;
     let mut removed_variant_pin_credited = false;
@@ -5970,6 +5973,14 @@ fn analyze_related_assertions(
                         &test.body,
                         return_admission.callee_bodies,
                     );
+                let effect_observation = if is_effect_family(&probe.family)
+                    && assertion.kind == OracleKind::WholeObjectEquality
+                {
+                    (return_admission.effect_state_carried)(test, assertion)
+                } else {
+                    EffectObservation::Possible
+                };
+                let constant_receipt = effect_observation == EffectObservation::ConstantReceipt;
                 let direct_collection_read = collection_observer_confirms(
                     &probe.expression,
                     collection_binding_reaches,
@@ -5984,6 +5995,7 @@ fn analyze_related_assertions(
                     matches!(probe.family, ProbeFamily::SideEffect)
                         && (return_admission.self_copy_comparison_admitted)(test, assertion);
                 let observation_confirmed = !self_computed
+                    && !constant_receipt
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
                     && (implicit_observer != Some(false)
@@ -6018,9 +6030,7 @@ fn analyze_related_assertions(
                                             && effect_observer_confirms(assertion)
                                             && !effect_side_owner_dependent
                                             && !effect_operands_owner_independent
-                                            && (return_admission.effect_state_carried)(
-                                                test, assertion,
-                                            )))))))
+                                            && effect_observation == EffectObservation::Possible))))))
                     && (!return_admission.owner_return_pin_required
                         || owner_return_pin_holds(
                             &match_context,
@@ -6052,7 +6062,6 @@ fn analyze_related_assertions(
                         observation_unverified = false;
                     }
                 }
-                matched_any = true;
                 // #14701: `assert!(owner(..).field)` on the field this probe
                 // sets is `assert_eq!(owner(..).field, true)`: its kind stays
                 // `relational_check`, only its strength relative to this
@@ -6089,20 +6098,24 @@ fn analyze_related_assertions(
                 if owner_value_masked && relative_strength.rank() > OracleStrength::Weak.rank() {
                     relative_strength = OracleStrength::Weak;
                 }
-                // Keep strength, kind, and confirmation on one assertion.
-                // An equally strong confirmed oracle wins over an unrelated
-                // one regardless of encounter order; a weaker oracle cannot.
-                if relative_strength.rank() > strongest.rank()
-                    || (relative_strength.rank() == strongest.rank()
-                        && observation_confirmed
-                        && !strongest_observation_confirmed)
-                {
+                // An established constant receipt cannot displace an independently
+                // observing assertion. Among possible observers rank strength
+                // first, then confirmation, and retain both on that same row.
+                let prefer = if matched_any && constant_receipt != strongest_is_constant_receipt {
+                    strongest_is_constant_receipt
+                } else {
+                    (relative_strength.rank(), observation_confirmed)
+                        > (strongest.rank(), strongest_observation_confirmed)
+                };
+                if prefer {
+                    strongest_is_constant_receipt = constant_receipt;
                     strongest = relative_strength.clone();
                     strongest_kind = assertion.kind.clone();
                     strongest_proximity_only = is_proximity_only(*reason);
                     strongest_observation_confirmed = observation_confirmed;
                     strongest_owner_value_masked = owner_value_masked;
                 }
+                matched_any = true;
                 related.push(RelatedTest {
                     name: test.name.clone(),
                     file: test.file.clone(),
@@ -6112,7 +6125,8 @@ fn analyze_related_assertions(
                     oracle_strength: relative_strength,
                     relation_reason,
                     relation_confidence,
-                    miss: (owner_value_masked
+                    miss: (constant_receipt
+                        || owner_value_masked
                         || ((!effect_kind_confirms || return_admission.owner_return_pin_required)
                             && !observation_confirmed
                             && (return_admission.owner_return_pin_required
