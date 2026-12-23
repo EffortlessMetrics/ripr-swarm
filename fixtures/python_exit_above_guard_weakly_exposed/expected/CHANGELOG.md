@@ -1,9 +1,9 @@
 # Golden Output Changes
 
-## Pending — python_exit_above_guard_weakly_exposed (1)
+## Pending — python_exit_above_guard_weakly_exposed (3)
 
 Reason:
-RIPR-SPEC-0260: #17965 over-credit fixtures
+RIPR-SPEC-0260: the reason no longer says no input satisfies the guard, which the observed input 95 does (#17848)
 
 Command:
 `cargo xtask goldens bless python_exit_above_guard_weakly_exposed --reason "..."`
@@ -13,10 +13,10 @@ Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
 
-## Pending — python_exit_above_guard_weakly_exposed (2)
+## Pending — python_exit_above_guard_weakly_exposed (1)
 
 Reason:
-RIPR-SPEC-0260: the reason no longer says no input satisfies the guard, which the observed input 95 does (#17848)
+RIPR-SPEC-0260: #17965 over-credit fixtures
 
 Command:
 `cargo xtask goldens bless python_exit_above_guard_weakly_exposed --reason "..."`
