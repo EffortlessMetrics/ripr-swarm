@@ -122,6 +122,9 @@ pub(crate) struct LanguageDiffResult {
     /// Empty for preview adapters.
     pub(crate) rust_diagnostic_origins: crate::analysis::diagnostic_origin::RustDiagnosticOrigins,
     pub(crate) rust_consumed_sources: crate::analysis::consumed_source::ConsumedRustSources,
+    /// Declaration-only outside-gate bytes for omitted package files (#15037).
+    pub(crate) rust_outside_gate_consumed_sources:
+        crate::analysis::consumed_source::ConsumedRustSources,
     /// Findings whose changed owner opted out (#13819), in `findings` order.
     /// Empty for preview adapters and when no owner opted out.
     pub(crate) owner_opt_outs: Vec<crate::analysis::owner_opt_out::OwnerOptOut>,

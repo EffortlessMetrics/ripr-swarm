@@ -1551,9 +1551,34 @@ fn package_root(files: &[(&str, &str)]) -> Result<tempfile::TempDir, String> {
 
 const GATED_READY: &str = "#[cfg(test)]\npub use crate::fake::stub as ready;\n";
 
+/// An index-only omitted file without a gate shape is not recorded in
+/// [`OmittedGateSources::gate_custody`] (#15037 / LSP open-path contract).
+#[test]
+fn omitted_index_only_file_is_not_gate_custody() -> Result<(), String> {
+    const COMPANION: &str = "pub fn index_only_marker() -> u8 { 7 }\n";
+    let paths = [
+        PathBuf::from("src/lib.rs"),
+        PathBuf::from("src/open_companion.rs"),
+    ];
+    let root = package_root(&[
+        ("src/lib.rs", "mod real;\n"),
+        ("src/open_companion.rs", COMPANION),
+    ])?;
+    let omitted = OmittedGateSources::read(root.path(), &paths[..1], &paths)?;
+    assert!(omitted.sources.is_empty());
+    assert_eq!(
+        omitted
+            .gate_custody
+            .digest(Path::new("src/open_companion.rs")),
+        None
+    );
+    Ok(())
+}
+
 /// A file the index leaves out is read as the indexed files are: at the
 /// commit under a committed-history diff, whatever the worktree holds. Every
-/// file read is recorded for source custody, gate or no gate (#15037).
+/// omitted gate-shaped file is recorded in [`OmittedGateSources::gate_custody`]
+/// (#15037).
 #[test]
 fn omitted_files_are_read_at_the_analyzed_commit() -> Result<(), String> {
     use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
@@ -1568,9 +1593,10 @@ fn omitted_files_are_read_at_the_analyzed_commit() -> Result<(), String> {
     ] {
         let root = package_root(&[("src/lib.rs", "mod wiring;\n"), ("src/wiring.rs", worktree)])?;
         let read = || {
-            let mut consumed = ConsumedRustSources::default();
-            OmittedGateSources::read(root.path(), &paths[..1], &paths, &mut consumed)
-                .map(|omitted| (omitted, consumed))
+            OmittedGateSources::read(root.path(), &paths[..1], &paths).map(|omitted| {
+                let custody = omitted.gate_custody.clone();
+                (omitted, custody)
+            })
         };
         let digest_of = |text: &str| {
             let mut consumed = ConsumedRustSources::default();
@@ -1614,8 +1640,7 @@ fn omitted_files_past_the_budget_refuse_every_owner() -> Result<(), String> {
     let root = package_root(&gated)?;
     let index = [PathBuf::from("src/lib.rs"), PathBuf::from("src/real.rs")];
     let refused = |files: &[PathBuf]| -> Result<[bool; 2], String> {
-        let mut consumed = ConsumedRustSources::default();
-        let omitted = OmittedGateSources::read(root.path(), &index, files, &mut consumed)?;
+        let omitted = OmittedGateSources::read(root.path(), &index, files)?;
         let modules = ModuleDeclarations::read_with_omitted(
             [
                 (Path::new("src/lib.rs"), lib),

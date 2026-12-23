@@ -1230,6 +1230,10 @@ pub struct AnalysisResult {
     pub(crate) rust_diagnostic_origins: crate::analysis::diagnostic_origin::RustDiagnosticOrigins,
     /// Raw per-path Rust producer observations, separate from decoded geometry.
     pub(crate) rust_consumed_sources: crate::analysis::consumed_source::ConsumedRustSources,
+    /// Outside-gate declaration-only reads for omitted package files (#15037),
+    /// not mixed into [`Self::rust_consumed_sources`].
+    pub(crate) rust_outside_gate_consumed_sources:
+        crate::analysis::consumed_source::ConsumedRustSources,
     /// Findings whose changed owner opted out (#13819). The app layer
     /// withholds them from actionable output and discloses the withholding;
     /// empty when no owner opted out.

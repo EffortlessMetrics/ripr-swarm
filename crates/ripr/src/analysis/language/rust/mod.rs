@@ -3384,6 +3384,8 @@ impl RustAdapter {
         // workspace-complete admits stay on.
         let mut rust_consumed_sources =
             crate::analysis::consumed_source::ConsumedRustSources::default();
+        let mut rust_outside_gate_consumed_sources =
+            crate::analysis::consumed_source::ConsumedRustSources::default();
         let mut dependent_scope = None;
         // #8547: the admission probe's core index, reused as the main
         // index below instead of building the same files a second time.
@@ -3924,12 +3926,13 @@ impl RustAdapter {
         } else {
             // #15037: a scoped index leaves package files out, and a gated
             // re-export in one of them can swap the owner a test reaches.
-            let omitted_gates = crate::analysis::diff::OmittedGateSources::read(
+            let mut omitted_gates = crate::analysis::diff::OmittedGateSources::read(
                 &options.root,
                 &index_files,
                 &analyzable_rust_files,
-                &mut rust_consumed_sources,
             )?;
+            rust_outside_gate_consumed_sources
+                .absorb(std::mem::take(&mut omitted_gates.gate_custody));
             let related_test_candidate_index = classify::RelatedTestCandidateIndex::new(&index)
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
@@ -4536,6 +4539,7 @@ impl RustAdapter {
                 .collect(),
             rust_diagnostic_origins,
             rust_consumed_sources,
+            rust_outside_gate_consumed_sources,
             preview_fact_cache: Default::default(),
             owner_opt_outs,
         })

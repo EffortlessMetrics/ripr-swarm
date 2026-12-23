@@ -678,6 +678,7 @@ pub fn repo_seam_inventory_input(input: CheckInput) -> CheckOutput {
             ignored_source_paths: Vec::new(),
             rust_diagnostic_origins: Default::default(),
             rust_consumed_sources: Default::default(),
+            rust_outside_gate_consumed_sources: Default::default(),
             owner_opt_outs: Vec::new(),
             language_view: None,
             changed_lines: None,

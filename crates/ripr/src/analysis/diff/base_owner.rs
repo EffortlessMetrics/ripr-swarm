@@ -2461,6 +2461,9 @@ pub(crate) struct OmittedGateSources {
     /// A candidate could not be read, or more than
     /// [`OMITTED_GATE_SOURCE_BUDGET`] may hold a gate: every owner refuses.
     incomplete: bool,
+    /// Bytes read for declaration-only outside gates, separate from the
+    /// indexed-source carrier the editor treats as analyzed (#15037).
+    pub(crate) gate_custody: ConsumedRustSources,
 }
 
 impl OmittedGateSources {
@@ -2469,12 +2472,12 @@ impl OmittedGateSources {
     /// declaration. Each is read as the index loader reads its files: a dirty
     /// file at its committed content under a committed-history diff. Every
     /// omitted file whose text may hold an outside gate is recorded in
-    /// `consumed`; index-only companions without a gate shape are skipped.
+    /// [`Self::gate_custody`]; index-only companions without a gate shape are
+    /// skipped and do not appear there.
     pub(crate) fn read(
         root: &Path,
         index_files: &[PathBuf],
         rust_files: &[PathBuf],
-        consumed: &mut ConsumedRustSources,
     ) -> Result<Self, String> {
         let indexed: BTreeSet<&PathBuf> = index_files.iter().collect();
         let packages: BTreeSet<String> = index_files
@@ -2501,7 +2504,7 @@ impl OmittedGateSources {
             if !ModuleDeclarations::may_hold_outside_gate(&text) {
                 continue;
             }
-            consumed.record(path, Some(bytes.as_ref()));
+            omitted.gate_custody.record(path, Some(bytes.as_ref()));
             if omitted.sources.len() == OMITTED_GATE_SOURCE_BUDGET {
                 omitted.incomplete = true;
                 return Ok(omitted);
