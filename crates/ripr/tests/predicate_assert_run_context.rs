@@ -188,3 +188,44 @@ fn an_unguarded_bare_assert_keeps_its_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_bare_assert_in_a_branch_on_the_owner_result_keeps_its_reading() -> Result<(), String> {
+    // #19988 review: an `assert!` inside a branch the owner's own result
+    // chooses is the test's check of that result (`over(10)` flips with the
+    // edit, so `cargo test` sees it); the run-context gate must not take
+    // its credit away.
+    for body in [
+        "if over(10) { assert!(false, \"10 is not over\"); }",
+        "match over(10) { true => assert!(false), false => {} }",
+    ] {
+        let repo = TempRepo::create(&lib(&test_fn("branch", body)))?;
+        let finding = repo.predicate()?;
+        if finding.class == ExposureClass::ReachableUnrevealed {
+            return Err(format!(
+                "{body}: the branch-held `assert!` checks the owner's result; got {:?} ({})",
+                finding.class,
+                next_step(&finding)
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_branch_held_bare_assert_after_an_earlier_return_is_not_credited() -> Result<(), String> {
+    // Control: the branch admission does not reopen the guarded-return gap.
+    let repo = TempRepo::create(&lib(&test_fn(
+        "guarded_branch",
+        "if over(5) { return; }\n        if over(10) { assert!(false); }",
+    )))?;
+    let finding = repo.predicate()?;
+    if finding.class != ExposureClass::ReachableUnrevealed {
+        return Err(format!(
+            "an earlier `return` can skip the branch; got {:?} ({})",
+            finding.class,
+            next_step(&finding)
+        ));
+    }
+    Ok(())
+}

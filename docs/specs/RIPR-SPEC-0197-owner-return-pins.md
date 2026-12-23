@@ -5831,10 +5831,19 @@ advice made the reading worse.
 
 Now a guarded `assert!` is refused for the same reasons as `assert_eq!` (an
 earlier conditional `return`, a call to a macro ripr cannot expand, a
-closure that returns, a loop or branch body). The finding reads
+closure that returns, a loop body). The finding reads
 `reachable_unrevealed`, carries the "not credited" note, and names the
 guard: move the check before the conditional return. An unguarded `assert!`
 keeps its reading, and a guarded sibling test does not lower it.
+
+An `assert!` inside an `if` branch or a `match` arm keeps the reading it had
+before this gate, because the result that chose the branch is the test's own
+check (`if let Ok(_) = g(2) { assert!(false, "..") }` fails when `g(2)`
+starts to succeed). That holds only when the test body has no `return`, `?`,
+`break` or `continue` that could skip the branch first; after
+`if over(5) { return; }` a branch-held `assert!` is still refused. A test
+that also holds an unconditional `assert!(false);` fails on both versions,
+so it reads as an always-failing statement (#19186) and is not credited.
 
 This rule only withholds credit. Reading a guard ripr could decide on
 literals (`if over(5)`, where both versions answer `false`) is not part of
