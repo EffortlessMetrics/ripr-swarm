@@ -234,7 +234,8 @@ fn literal_raise(raise: &ast::StmtRaise) -> Option<(String, String)> {
 
 /// Whether the exception body of `assertion` holds a call one of whose
 /// arguments is, or contains, another call. `None` when the body cannot be
-/// read: no body, a comparison joined after it, or text that does not parse.
+/// read: no body, a comparison joined after a body with no recorded end, or
+/// text that does not parse.
 pub(in crate::analysis::language::python) fn body_passes_a_call_result(
     assertion: &PythonAssertion,
 ) -> Option<bool> {
@@ -257,22 +258,33 @@ pub(in crate::analysis::language::python) fn body_passes_a_call_result(
     Some(found)
 }
 
-/// The parsed statements of the exception body of `assertion`. `None` when
-/// the body cannot be read: no body, a comparison joined after it, or text
-/// that does not parse.
+/// The parsed statements of the exception body of `assertion`, up to its
+/// recorded end. `None` when the body cannot be read: no body, a comparison
+/// joined after a body with no recorded end, or text that does not parse.
 pub(in crate::analysis::language::python) fn exception_body_statements(
     assertion: &PythonAssertion,
 ) -> Option<Vec<Stmt>> {
-    let rest = assertion
-        .gate_text
+    let gate_text = assertion.gate_text.as_str();
+    let rest = gate_text
         .strip_prefix(assertion.text.as_str())?
         .strip_prefix('\n')?;
-    if rest
-        .lines()
-        .any(|line| line.trim_start().starts_with("assert "))
+    let start = gate_text.len() - rest.len();
+    // The recorded body end excludes the rule 14 comparison joined after the
+    // `with` block (#19746 item 5). A fact without it cannot tell that
+    // comparison from the body, so an `assert` line keeps it unreadable.
+    let rest = match assertion
+        .exception_body_end
+        .filter(|end| (start..=gate_text.len()).contains(end))
     {
-        return None;
-    }
+        Some(end) => gate_text.get(start..end)?,
+        None if rest
+            .lines()
+            .any(|line| line.trim_start().starts_with("assert ")) =>
+        {
+            return None;
+        }
+        None => rest,
+    };
     // The body keeps its own relative indentation; one more level under a
     // header makes it a parseable suite whatever its base indent.
     let suite: String = rest.lines().map(|line| format!(" {line}\n")).collect();
