@@ -16,8 +16,10 @@ pub(in crate::analysis) use collection_argument::{
 };
 mod collection_out_parameter;
 pub(in crate::analysis) use collection_out_parameter::{
-    assertion_pins_pushed_collection_count, sole_pushed_buffer_at,
-    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    VectorPushComparison, assertion_pins_pushed_collection_count,
+    pushed_payload_agrees_at_every_call, pushed_payload_lacks_separating_input,
+    sole_pushed_buffer_at, test_count_pins_pushed_collection,
+    test_counts_pushed_collection_argument,
 };
 
 const SCHEMA_VERSION: u16 = 1;
@@ -441,6 +443,7 @@ pub(in crate::analysis) fn constant_tail_change_witness(
 pub(in crate::analysis) fn early_return_literal_witness(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
     sinks: &[FlowSinkFact],
 ) -> Option<PropagationWitnessV1> {
     if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
@@ -469,10 +472,11 @@ pub(in crate::analysis) fn early_return_literal_witness(
         // reads the owner as only `if COND { return RET; }` guards and a
         // tail in both versions (no closure, loop or nested exit). Which
         // exit a test's call takes is the closed pin's per-call question.
-        None if super::boundary_pairing::is_whole_decimal_literal(&payload)
-            && super::owner_pin::closed_guard_return_reads(
-                &owner.body,
-                &owner.name,
+        None if (super::boundary_pairing::is_whole_decimal_literal(&payload)
+            || super::owner_pin::closed_guard_literal_payload(&payload))
+            && super::owner_pin::closed_guard_return_reads_for_owner(
+                owner,
+                index,
                 changed_line,
                 &probe.expression,
                 probe.before.as_deref(),
@@ -1678,9 +1682,75 @@ fn assertion_observes_direct_collection_with_start(
     let Some(subject) = assertion_primary_subject(assertion_text) else {
         return false;
     };
-    subject_names_collection(&subject, receiver)
-        && (count_reads || !reads_only_count(&subject))
-        && (starts_empty || !reads_only_first_element(&subject, receiver))
+    // #18369: `assert_eq!(vec![11], items)` writes the expected value first.
+    // The second operand is the observed subject only when the first is a
+    // literal that names no binding at all, so it cannot be the receiver's
+    // own value or a read of it.
+    let swapped = match compared_sides(assertion_text).as_slice() {
+        [first, second] if *first == subject && is_identifier_free_literal(first) => {
+            Some(second.clone())
+        }
+        _ => None,
+    };
+    std::iter::once(subject).chain(swapped).any(|subject| {
+        subject_names_collection(&subject, receiver)
+            && (count_reads || !reads_only_count(&subject))
+            && (starts_empty || !reads_only_first_element(&subject, receiver))
+    })
+}
+
+/// #18369: an operand that is a literal value and names no binding: numbers,
+/// strings, chars, `true`/`false`, and `vec!`/array/tuple literals of them
+/// (`vec![11]`, `[1, 2]`, `(3, "a")`, `-1`). Any other identifier (a binding,
+/// a const, a call, a path) refuses.
+fn is_identifier_free_literal(text: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let trimmed = masked.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut chars = trimmed.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        if ch.is_alphabetic() || ch == '_' {
+            let start = at;
+            let mut end = at + ch.len_utf8();
+            while let Some(&(next_at, next)) = chars.peek() {
+                if next.is_alphanumeric() || next == '_' {
+                    end = next_at + next.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let word = &trimmed[start..end];
+            let is_vec_macro = word == "vec" && trimmed[end..].starts_with('!');
+            if !(is_vec_macro || matches!(word, "true" | "false")) {
+                return false;
+            }
+        } else if ch.is_ascii_digit() {
+            // A number, with any type suffix or exponent (`11u8`, `1e3`).
+            // A `.` belongs to the number only before a digit (`1.5`); `11.len()`
+            // or `11.items` leaves the `.` for the outer loop to refuse.
+            while let Some(&(_, next)) = chars.peek() {
+                let decimal_point = next == '.'
+                    && chars
+                        .clone()
+                        .nth(1)
+                        .is_some_and(|(_, after)| after.is_ascii_digit());
+                if next.is_alphanumeric() || next == '_' || decimal_point {
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+        } else if !matches!(
+            ch,
+            '[' | ']' | '(' | ')' | ',' | '!' | '-' | '"' | '\'' | ' ' | '\n' | '\t' | '&'
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 /// True when `body` proves `receiver` started empty: every assignment to
@@ -2101,7 +2171,7 @@ pub(in crate::analysis) fn field_collection_insert_key(expression: &str) -> Opti
 
 /// Whether `subject` ends in a count of a collection (`.len()`,
 /// `.is_empty()`) rather than a read of its elements.
-fn reads_only_count(subject: &str) -> bool {
+pub(in crate::analysis) fn reads_only_count(subject: &str) -> bool {
     let compact: String = subject.chars().filter(|ch| !ch.is_whitespace()).collect();
     compact.ends_with(".len()") || compact.ends_with(".is_empty()")
 }
@@ -2120,7 +2190,10 @@ fn names_ident(text: &str, ident: &str) -> bool {
     })
 }
 
-fn subject_field_collection_read(subject: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(in crate::analysis) fn subject_field_collection_read(
+    subject: &str,
+    path: &str,
+) -> Option<FieldCollectionRead> {
     let mut bare = subject.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);
@@ -2950,7 +3023,7 @@ fn binding_is_hand_built(masked_body: &str, binding: &str) -> bool {
     declared
 }
 
-fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(super) fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
     let mut bare = side.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);
@@ -2997,6 +3070,9 @@ fn balanced_inner(after_open: &str) -> Option<&str> {
 
 fn first_call_argument(payload: &str) -> Option<String> {
     let mut depth = 0usize;
+    // #19097: open turbofish generic lists (`Ok::<_, ()>(..)`); their commas
+    // do not end the argument.
+    let mut angle = 0usize;
     let mut quote = None;
     let mut escaped = false;
     for (index, character) in payload.char_indices() {
@@ -3009,7 +3085,11 @@ fn first_call_argument(payload: &str) -> Option<String> {
         match character {
             '(' | '[' | '{' => depth = depth.saturating_add(1),
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return payload.get(..index).map(|text| text.trim().to_string()),
+            '<' if angle > 0 || payload[..index].trim_end().ends_with("::") => angle += 1,
+            '>' if angle > 0 && !payload[..index].ends_with('-') => angle -= 1,
+            ',' if depth == 0 && angle == 0 => {
+                return payload.get(..index).map(|text| text.trim().to_string());
+            }
             _ => {}
         }
     }

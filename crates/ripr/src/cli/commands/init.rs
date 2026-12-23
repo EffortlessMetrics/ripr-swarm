@@ -26,7 +26,14 @@ pub(in crate::cli) fn init(args: &[String]) -> Result<(), String> {
     // workspace walk, while `ripr check` from the same path resolves to the
     // enclosing workspace and never loads this file. Say so before the user
     // treats the write as the policy `check` will apply.
-    if let Some(warning) = check_ignores_init_config_warning(&options.root) {
+    let plans_config = plan.iter().any(|target| {
+        target
+            .path
+            .file_name()
+            .is_some_and(|name| name == CONFIG_FILE_NAME)
+    });
+    if let Some(warning) = check_ignores_init_config_warning(&options.root).filter(|_| plans_config)
+    {
         eprintln!("{warning}");
     }
     if let Some(warning) = unanalyzed_root_warning(&options.root) {
@@ -194,12 +201,9 @@ fn detected_preview_language_warning(root: &Path, plan: &[InitTarget]) -> Option
         return None;
     }
     let shown = output::path::human_path(root);
-    let enabled = std::iter::once("\"rust\"".to_string())
-        .chain(
-            crate::config::init_detected_preview_languages(root)
-                .iter()
-                .map(|language| format!("\"{}\"", language.as_str())),
-        )
+    let enabled = crate::config::init_enabled_languages(root)
+        .iter()
+        .map(|language| format!("\"{}\"", language.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
     Some(format!(
@@ -403,18 +407,27 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
     // `ripr init --force` without `--ci` still resets the config.
     let config_action = if path_is_occupied(&config_path)? {
         if options.force && config_only {
-            InitAction::Overwrite
+            Some(InitAction::Overwrite)
         } else {
-            InitAction::LeaveUnchanged
+            Some(InitAction::LeaveUnchanged)
         }
+    } else if agents_only(options) {
+        // #17342: `--agents` alone wires up agent instructions; it does not
+        // ask for repo policy, so a missing ripr.toml stays missing and
+        // `ripr check` keeps its built-in defaults and language detection
+        // (which the agent block below then describes).
+        None
     } else {
-        InitAction::Create
+        Some(InitAction::Create)
     };
-    let mut targets = vec![InitTarget {
-        path: config_path,
-        action: config_action,
-        body: generated_init_config_for_root(&options.root),
-    }];
+    let mut targets = Vec::new();
+    if let Some(action) = config_action {
+        targets.push(InitTarget {
+            path: config_path,
+            action,
+            body: generated_init_config_for_root(&options.root),
+        });
+    }
     if let (Some(path), Some(ci)) = (workflow_path, options.ci.as_ref()) {
         let action = if path_is_occupied(&path)? {
             InitAction::Overwrite
@@ -440,13 +453,21 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
         targets.push(super::init_codex_mcp::plan_codex_mcp_target(path)?);
     }
     // The instructions promise analysis only for languages `ripr check` will
-    // run: the config this run writes, else the one it keeps. A config that
-    // cannot be read enables nothing here (fail closed: no preview promise).
-    let enabled_languages = match targets[0].action {
-        InitAction::LeaveUnchanged => crate::config::load_for_root(&options.root)
+    // run: the config this run writes, else the one it keeps, else the
+    // no-config resolution. A config that cannot be read enables nothing
+    // here (fail closed: no preview promise).
+    let written_config = targets.iter().find(|target| {
+        target
+            .path
+            .file_name()
+            .is_some_and(|name| name == CONFIG_FILE_NAME)
+            && matches!(target.action, InitAction::Create | InitAction::Overwrite)
+    });
+    let enabled_languages = match written_config {
+        Some(config) => crate::config::parse_config_diagnostic(&config.body)
             .map(|config| config.languages().enabled().to_vec())
             .unwrap_or_default(),
-        _ => crate::config::parse_config_diagnostic(&targets[0].body)
+        None => crate::config::load_for_root(&options.root)
             .map(|config| config.languages().enabled().to_vec())
             .unwrap_or_default(),
     };
@@ -460,6 +481,12 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
         )?);
     }
     Ok(targets)
+}
+
+/// `--agents` with no `--ci` or `--mcp`: the run only adds agent
+/// instructions, so it does not create a missing `ripr.toml` (#17342).
+fn agents_only(options: &InitOptions) -> bool {
+    !options.agents.is_empty() && options.ci.is_none() && !options.mcp
 }
 
 /// Project-scoped MCP client config that Claude Code reads from the repository
@@ -652,6 +679,27 @@ pub(super) fn workflow_refresh_guidance(root: &Path, ci: InitCi) -> String {
         guidance.push_str(&format!(" (PowerShell) `{powershell}`"));
     }
     guidance
+}
+
+fn ci_next_guidance(
+    ci: InitCi,
+    path: &str,
+    generator_version: &str,
+    development_pin_fallback: bool,
+) -> String {
+    // A development GitHub workflow cannot run against its fallback release
+    // pin; match the stderr warning instead of telling the user to commit it.
+    match ci {
+        InitCi::Github if development_pin_fallback => format!(
+            "CI next: review `{path}` (advisory by default; blocking gates are opt-in via the RIPR_GATE_MODE repository variable), but hold off committing the generated files until ripr {generator_version} is published and the workflow is refreshed; then open or update a pull request and read the workflow's job summary."
+        ),
+        InitCi::Github => format!(
+            "CI next: review `{path}` (advisory by default; blocking gates are opt-in via the RIPR_GATE_MODE repository variable), commit the generated files, then open or update a pull request and read the workflow's job summary."
+        ),
+        InitCi::Gitlab => format!(
+            "CI next: review `{path}` (advisory: `allow_failure: true`), commit the generated files, then open or update a merge request and download the `target/ripr/**` job artifacts."
+        ),
+    }
 }
 
 /// Is anything at all sitting at `path`?
@@ -850,14 +898,12 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
         }) {
             println!();
             let path = output::path::human_path(&workflow.path);
-            match ci {
-                InitCi::Github => println!(
-                    "CI next: review `{path}` (advisory by default; blocking gates are opt-in via the RIPR_GATE_MODE repository variable), commit the generated files, then open or update a pull request and read the workflow's job summary."
-                ),
-                InitCi::Gitlab => println!(
-                    "CI next: review `{path}` (advisory: `allow_failure: true`), commit the generated files, then open or update a merge request and download the `target/ripr/**` job artifacts."
-                ),
-            }
+            let generator = env!("CARGO_PKG_VERSION");
+            let development_pin_fallback = workflow_install_version(generator) != generator;
+            println!(
+                "{}",
+                ci_next_guidance(ci, &path, generator, development_pin_fallback)
+            );
         }
         println!();
         let next = if inside_git {

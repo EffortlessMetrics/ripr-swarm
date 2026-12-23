@@ -198,6 +198,7 @@ impl RustAdapter {
                         scip_bindings.as_deref(),
                         &options.root,
                         None,
+                        None,
                     );
                 finding.language = Some(LanguageId::Rust);
                 finding.source_currentness = SourceCurrentness::CandidateCurrent;

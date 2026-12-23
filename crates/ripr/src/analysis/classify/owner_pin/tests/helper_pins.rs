@@ -461,6 +461,30 @@ fn indexed(source: &str) -> Result<RustIndex, String> {
     build_index(&root.0, &[PathBuf::from(LIB)]).map_err(|err| err.to_string())
 }
 
+/// `files` as the sources of one `demo` package with a manifest, indexed
+/// through the production path. The scratch root is returned because the
+/// manifest proof for a `std`-rooted macro is read at admission time.
+fn indexed_package(files: &[(&str, &str)]) -> Result<(TempRoot, RustIndex), String> {
+    let root = TempRoot(std::env::temp_dir().join(format!(
+        "ripr-owner-pin-helper-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    )));
+    fs::create_dir_all(root.0.join("src")).map_err(|err| err.to_string())?;
+    fs::write(
+        root.0.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nlang-python = []\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let mut paths = Vec::new();
+    for &(path, source) in files {
+        fs::write(root.0.join(path), source).map_err(|err| err.to_string())?;
+        paths.push(PathBuf::from(path));
+    }
+    let index = build_index(&root.0, &paths).map_err(|err| err.to_string())?;
+    Ok((root, index))
+}
+
 /// Removes the scratch workspace on every exit, including a failed write
 /// or a panicking index build.
 struct TempRoot(PathBuf);
@@ -859,6 +883,76 @@ fn a_predicate_assert_eq_is_admitted_like_the_bare_assert() -> Result<(), String
     Ok(())
 }
 
+/// #14613: the root-qualified spelling reaches targeted source provenance, which
+/// must apply the same #14537 gated-`mod` skip the bare `assert_eq!` uses.
+///
+/// A `std`-rooted call is admitted only with the manifest proof that no
+/// dependency takes the `std` name, so this premise needs a package on disk:
+/// the in-memory [`index`] has no manifest and refuses the root before the
+/// gated-`mod` skip is ever consulted.
+#[test]
+fn a_qualified_predicate_assert_eq_is_admitted_like_the_bare_assert() -> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n";
+    let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        std::assert_eq!(gate(10), true);\n    }\n}\n";
+    let (_root, index) = indexed_package(&[(LIB, lib), ("src/python.rs", python)])?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|assertion| assertion.text.starts_with("std::assert_eq!(gate("))
+        .ok_or("premise: the test's std::assert_eq! is indexed")?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index),
+        "a qualified predicate assert_eq! is admitted like the bare assert! when the owner is reached only through the gated mod"
+    );
+    Ok(())
+}
+
+/// #14613: the qualified path must stay fail-closed on provably-disabled modules.
+#[test]
+fn a_qualified_predicate_assert_eq_in_a_known_disabled_module_is_still_refused()
+-> Result<(), String> {
+    let lib =
+        "#[cfg(any())]\nmod python;\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        std::assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = owner(&index, "gate");
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|assertion| assertion.text.starts_with("std::assert_eq!(gate("))
+        .ok_or("premise: the test's std::assert_eq! is indexed")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, assertion, &index);
+    assert!(
+        matches!(refusal, Some(AssertionRefusal::ModuleDeclaration { .. })),
+        "a qualified predicate assert_eq! in a `#[cfg(any())]` module keeps the \
+         module-declaration refusal (refusal={refusal:?})"
+    );
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index),
+        "a qualified predicate assert_eq! in a module no build compiles is not admitted"
+    );
+    Ok(())
+}
+
 /// #14537 repair: the shared-gate rule is not a blanket skip of the Module
 /// edge. An owner the crate compiles without the gated declaration (an
 /// ungated `lib.rs` item) is not reached only through it, so the
@@ -1104,6 +1198,39 @@ fn a_predicate_assert_eq_in_an_ungated_child_module_of_a_gated_mod_is_admitted()
     Ok(())
 }
 
+/// #14614: a vacuously-true `cfg_attr` that introduces the same unevaluable
+/// feature `cfg` atom as a direct gate is admitted under the #14537 shared-gate
+/// rule, not refused as an unreadable provably-off gate.
+#[test]
+fn a_predicate_assert_eq_in_a_cfg_attr_feature_gated_module_is_admitted_like_direct_cfg()
+-> Result<(), String> {
+    let lib = "#[cfg_attr(all(), cfg(feature = \"lang-python\"))]\nmod python;\n";
+    let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "cfg_attr(all(), cfg(feature)) module gates admit predicate assert_eq! like direct cfg"
+    );
+    Ok(())
+}
+
 /// #14537 repair: only an unevaluable `cfg` atom is admitted. A `cfg_attr`
 /// that is always applied and always turns the module off
 /// (`#[cfg_attr(all(), cfg(any()))]`) is a provably-off gate, so the
@@ -1136,6 +1263,39 @@ fn a_predicate_assert_eq_in_a_cfg_attr_disabled_module_is_still_refused() -> Res
     assert!(
         !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
         "a predicate assert_eq! in a module no build compiles is not admitted"
+    );
+    Ok(())
+}
+
+/// #14614: an unestablished outer `cfg_attr` condition stays refused even when
+/// the introduced predicate looks like an admissible feature atom.
+#[test]
+fn a_predicate_assert_eq_in_a_cfg_attr_with_unestablished_outer_condition_is_refused()
+-> Result<(), String> {
+    let lib = "#[cfg_attr(unix, cfg(feature = \"lang-python\"))]\nmod python;\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use super::gate;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "unestablished cfg_attr conditions do not inherit the direct-cfg admission (refusal={refusal:?})"
     );
     Ok(())
 }

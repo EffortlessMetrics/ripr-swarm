@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::committed_source"))]
 use super::*;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
@@ -476,6 +477,54 @@ fn dirty_paths_read_head_bytes_and_staged_additions_read_absent() -> Result<(), 
 }
 
 #[test]
+fn committed_parent_runner_config_is_checked_for_a_nested_analysis_root() -> Result<(), String> {
+    let repo = fixture_root("parent-snapshot-config")?;
+    let nested = "apps/[shop]/package";
+    write(
+        &repo.0,
+        &format!("{nested}/src/lib.ts"),
+        "export const price = 1;",
+    )?;
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    commit_all(&repo.0, "base")?;
+    let root = repo.0.join(nested);
+    let check_parent = || -> Result<bool, String> {
+        let overlay = probe(&root, DEADLINE)?;
+        Ok(overlay.is_some_and(|o| o.snapshot_inputs_differ_in(&root, Path::new(""))))
+    };
+    assert!(!check_parent()?);
+    write(&repo.0, "apps/sibling/jest.config.js", "module.exports={};")?;
+    write(&repo.0, "apps/invited.config.js", "module.exports={};")?;
+    assert!(
+        !check_parent()?,
+        "sibling directories and unrelated config names do not reach the package"
+    );
+    write(&repo.0, "jest.config.cjs", "module.exports = {};")?;
+    assert!(
+        check_parent()?,
+        "an edited parent config must withhold HEAD credit"
+    );
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    assert!(check_parent()?, "a deleted config still exists at HEAD");
+    git(&repo.0, &["restore", "jest.config.cjs"])?;
+    assert!(!check_parent()?);
+    for name in [
+        "apps/[shop]/package.json",
+        "apps/unit-vitest.config.ts",
+        "apps/vitest.workspace.ts",
+    ] {
+        write(&repo.0, name, "{}")?;
+        assert!(check_parent()?, "new runner config {name}");
+        std::fs::remove_file(repo.0.join(name)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[test]
 fn nested_root_keys_are_relative_to_the_analyzed_root() -> Result<(), String> {
     let repo = fixture_root("nested")?;
     write(
@@ -628,6 +677,7 @@ fn missing_on_disk_disclosure_names_bounded_paths() {
         ignored: IgnoredPaths::default(),
         untracked: BTreeSet::new(),
         snapshot_inputs: BTreeSet::new(),
+        parent_snapshot_config_changed: false,
         entries: BTreeMap::from([
             ("gone.rs".to_string(), Some(b"x".to_vec())),
             ("never.rs".to_string(), None),
@@ -992,7 +1042,15 @@ fn probe_records_snapshot_inputs_without_routed_dirty_paths() -> Result<(), Stri
     )?;
     let config_overlay = probe(&repo.0, DEADLINE)?
         .ok_or("a dirty runner `package.json` alone must install an overlay")?;
-    assert!(config_overlay.dirty_paths().next().is_none());
+    assert_eq!(
+        config_overlay.dirty_paths().collect::<Vec<_>>(),
+        vec!["test/package.json"],
+        "committed config inputs load HEAD bytes into the overlay for #19515"
+    );
+    assert!(
+        config_overlay.dirty_source_paths().is_empty(),
+        "package.json is not adapter-routed"
+    );
     with_overlay(Some(Arc::new(config_overlay)), || {
         assert!(snapshot_inputs_differ_in(&repo.0, Path::new("test")));
     });
@@ -1148,4 +1206,22 @@ fn cargo_markers_without_cachedir_tag_mark_target_as_build_output() -> Result<()
         );
     }
     Ok(())
+}
+
+#[test]
+fn toolchain_files_are_cargo_authority_inputs() {
+    // #19134 row 6: a dirty toolchain file must be served from `HEAD`, like
+    // a dirty manifest, when committed history is analysed.
+    for path in [
+        "rust-toolchain.toml",
+        "rust-toolchain",
+        "member/rust-toolchain.toml",
+        "Cargo.toml",
+        ".cargo/config.toml",
+    ] {
+        assert!(cargo_authority_input(path.as_bytes()), "{path}");
+    }
+    for path in ["rust-toolchain.md", "docs/toolchain.toml", "README.md"] {
+        assert!(!cargo_authority_input(path.as_bytes()), "{path}");
+    }
 }

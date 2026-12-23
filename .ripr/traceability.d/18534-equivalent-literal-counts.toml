@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::only_prelude_attributes_in_the_count_owner_scope_can_defeat_its_agreement",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::only_identical_literal_count_ranges_with_a_wrapped_endpoint_agree",
+  "crates/ripr/tests/invisible_change.rs::a_written_endpoint_that_converts_to_the_old_count_endpoint_is_no_infection",
+  "crates/ripr/tests/invisible_change.rs::a_separating_count_and_an_independent_oracle_keep_their_credit",
+  "crates/ripr/tests/invisible_change.rs::a_custom_count_without_the_prelude_can_infer_a_wider_endpoint",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_baseline.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs",
+]
