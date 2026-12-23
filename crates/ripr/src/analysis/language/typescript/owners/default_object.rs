@@ -45,6 +45,7 @@ pub(super) fn exported_literal<'a>(body: &'a [Statement<'a>]) -> Option<&'a Obje
             1,
             1,
             matches!(expr, Expression::CallExpression(_)),
+            false,
         ) {
             return None;
         }
@@ -70,10 +71,21 @@ pub(super) fn exported_literal<'a>(body: &'a [Statement<'a>]) -> Option<&'a Obje
                 return None;
             };
             // A proxy, imported callable or a previously exposed function may have
-            // a setter for the property. Admit an ordinary, local declared function.
-            let function = body.iter().any(|stmt| {
-                matches!(stmt, Statement::FunctionDeclaration(f)
-                if f.body.is_some() && f.id.as_ref().is_some_and(|id| id.name == target.name))
+            // a setter for the property. Admit an ordinary, local declared function,
+            // including one declared as `export function` (#17493): the export
+            // exposes the function itself, and any other use of its name in
+            // this module still counts against the exclusive references below.
+            let function = body.iter().any(|stmt| match stmt {
+                Statement::FunctionDeclaration(f) => {
+                    f.body.is_some() && f.id.as_ref().is_some_and(|id| id.name == target.name)
+                }
+                Statement::ExportNamedDeclaration(export) => matches!(
+                    &export.declaration,
+                    Some(oxc_ast::ast::Declaration::FunctionDeclaration(f))
+                        if f.body.is_some()
+                            && f.id.as_ref().is_some_and(|id| id.name == target.name)
+                ),
+                _ => false,
             });
             // The object may also expose the target as one of its own members.
             // The test-file guard then permits that property only as a direct call.
@@ -89,8 +101,15 @@ pub(super) fn exported_literal<'a>(body: &'a [Statement<'a>]) -> Option<&'a Obje
                 .filter(|p| p.value.is_specific_id(target.name.as_str()))
                 .count();
             if !function
-                || !exclusive_reference(body, target.name.as_str(), 1, 1 + target_properties, true)
-                || !exclusive_reference(body, "Object", 0, 1, false)
+                || !exclusive_reference(
+                    body,
+                    target.name.as_str(),
+                    1,
+                    1 + target_properties,
+                    true,
+                    true,
+                )
+                || !exclusive_reference(body, "Object", 0, 1, false, false)
             {
                 return None;
             }
@@ -112,12 +131,17 @@ pub(super) fn exported_literal<'a>(body: &'a [Statement<'a>]) -> Option<&'a Obje
 /// Check the decoded AST identifiers. Property writes, aliases, spreads and
 /// arguments all introduce another reference. A named export or direct eval
 /// can expose the binding without a regular identifier use.
+/// `allow_declaration_export` admits a name exported by its own function
+/// declaration (`export function f`, #17493): that export exposes the
+/// function, not a second binding, while a specifier or variable export of
+/// the name still refuses.
 fn exclusive_reference(
     body: &[Statement<'_>],
     name: &str,
     bindings: usize,
     fixed_uses: usize,
     allow_direct_calls: bool,
+    allow_declaration_export: bool,
 ) -> bool {
     struct Uses<'a> {
         name: &'a str,
@@ -180,7 +204,49 @@ fn exclusive_reference(
     !uses.opaque
         && uses.bindings == bindings
         && uses.references == fixed_uses + uses.allowed_calls
-        && !named_exported_locals(body).contains(&name)
+        && (!named_exported_locals(body).contains(&name)
+            || (allow_declaration_export && exported_only_by_function_declaration(body, name)))
+}
+
+/// Whether every named export of `name` is its own function declaration
+/// (`export function name`), never a specifier or a variable export.
+fn exported_only_by_function_declaration(body: &[Statement<'_>], name: &str) -> bool {
+    let mut exported = false;
+    for stmt in body {
+        let Statement::ExportNamedDeclaration(export) = stmt else {
+            continue;
+        };
+        match &export.declaration {
+            Some(oxc_ast::ast::Declaration::FunctionDeclaration(f))
+                if f.id.as_ref().is_some_and(|id| id.name == name) =>
+            {
+                exported = true;
+            }
+            Some(oxc_ast::ast::Declaration::VariableDeclaration(decl))
+                if decl.declarations.iter().any(|declarator| {
+                    declarator
+                        .id
+                        .get_binding_identifiers()
+                        .iter()
+                        .any(|id| id.name == name)
+                }) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        if export.source.is_none()
+            && export.specifiers.iter().any(|specifier| {
+                specifier
+                    .local
+                    .identifier_name()
+                    .is_some_and(|id| id.as_str() == name)
+            })
+        {
+            return false;
+        }
+    }
+    exported
 }
 
 /// Calls on the intrinsic that inspect an object without replacing its methods.

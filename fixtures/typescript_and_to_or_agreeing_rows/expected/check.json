@@ -143,7 +143,7 @@
           "Do not treat preview-language evidence as gate authority."
         ],
         "owner": "ok",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:4b954309 --verify-command 'npx --no-install vitest run test/m.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-4b954309.json",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:4b954309 --verify-command 'npx --no-install vitest run test/m.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A4b954309.json'",
         "repair_kind": "AddValueAssertion",
         "schema_version": "0.5",
         "source": "typescript_preview_projection",
