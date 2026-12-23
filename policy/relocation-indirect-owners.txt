@@ -32,6 +32,7 @@ crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
 crates/ripr/src/analysis/language/typescript/local_registration.rs
 crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs
 crates/ripr/src/analysis/language/typescript/parse/injected_worker_panic_tests.rs
+crates/ripr/src/analysis/language/typescript/parse/parse_job_sink_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7483_masker_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7813_alias_member_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7815_typeof_mixed_tests.rs
@@ -215,6 +216,7 @@ crates/ripr/src/output/agent_seam_packets_live/render.rs
 crates/ripr/src/output/agent_seam_packets_live/render_tests.rs
 crates/ripr/src/output/agent_seam_packets_tests.rs
 crates/ripr/src/output/gap_source_subject/shared.rs
+crates/ripr/src/output/human/agent_suppression_policy_tests.rs
 crates/ripr/src/output/pr_inline_comment_publish_plan/context_transition_regression_tests.rs
 crates/ripr/src/output/review_comments_receipt/completion.rs
 crates/ripr/src/output/suppressions.rs

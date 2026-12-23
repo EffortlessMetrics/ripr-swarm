@@ -339,6 +339,7 @@ mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
+mod loop_entry;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -3068,6 +3069,8 @@ mod enclosing_exit_tests;
 mod handler_entry_tests;
 #[cfg(test)]
 mod integer_expression_tests;
+#[cfg(test)]
+mod loop_entry_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;
