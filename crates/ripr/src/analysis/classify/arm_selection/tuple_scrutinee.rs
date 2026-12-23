@@ -147,6 +147,10 @@ pub(super) fn tuple_pattern(
 /// function whose value is not its name (#18789 review).
 const PRELUDE_VARIANTS: [&str; 4] = ["Some", "None", "Ok", "Err"];
 
+pub(super) fn is_prelude_variant(name: &str) -> bool {
+    PRELUDE_VARIANTS.contains(&name)
+}
+
 /// A tuple input as one owner call passes it (`(None, Some(0))`, built from
 /// the call's arguments), each component read as a literal or a prelude
 /// variant (`PRELUDE_VARIANTS`) of literals. Anything else in a component

@@ -51,6 +51,37 @@ fn literal_values_and_fresh_literal_locals_are_owner_independent() {
     }
 }
 
+/// #20024: the helper assertion, with the helper held in a closure that
+/// stands in for the same-file callee resolver.
+fn via_helper(helper: &str, test_body: &str, assertion: &str) -> bool {
+    compares_only_owner_independent_values_via_helper(assertion, test_body, &|name| {
+        if name == "check" {
+            vec![helper.to_string()]
+        } else {
+            Vec::new()
+        }
+    })
+}
+
+#[test]
+fn a_helper_parameter_bound_to_a_fresh_local_is_owner_independent() {
+    let assertion = r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![20]));"#;
+    let helper = format!("fn check(b: &Bag) {{\n    {assertion}\n}}");
+    let test = "{\n    let mut c = Bag::new();\n    c.add(20);\n    let other = Bag { items: vec![20] };\n    check(&other);\n}";
+    assert!(via_helper(&helper, test, assertion));
+    // The receiver itself at the call keeps the plain verdict.
+    let owner_at_call = "{\n    let mut c = Bag::new();\n    c.add(20);\n    check(&c);\n}";
+    assert!(!via_helper(&helper, owner_at_call, assertion));
+}
+
+#[test]
+fn a_helper_parameter_named_outside_its_assertion_keeps_the_plain_verdict() {
+    let assertion = "assert_eq!(b.items, vec![20]);";
+    let helper = "fn check(b: &Bag) {\n    let shown = b.clone();\n    assert_eq!(b.items, vec![20]);\n    let _ = shown;\n}";
+    let test = "{\n    let other = Bag { items: vec![20] };\n    check(&other);\n}";
+    assert!(!via_helper(helper, test, assertion));
+}
+
 #[test]
 fn any_value_that_may_hold_the_owner_state_keeps_the_plain_verdict() {
     let fresh = "let other = Bag { items: vec![20] };";

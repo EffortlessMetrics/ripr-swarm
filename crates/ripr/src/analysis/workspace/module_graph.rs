@@ -2422,14 +2422,12 @@ impl PackageWalk {
                 RustModuleTreeEdge::BlockPath { inline, path } => {
                     self.seen_load_edge = true;
                     // A block inside an inline module of an `include!`d
-                    // fragment reaches nothing here. The fragment need not
-                    // be an indexed Rust file, and then no declaration fact
-                    // marks the load as block-level; reaching the target
-                    // would read its tests as an ordinary module's, which
-                    // libtest never runs (#19984).
-                    if anchor == ChildAnchor::Included && !inline.is_empty() {
-                        continue;
-                    }
+                    // fragment reaches its target below the including
+                    // module's directory, which this walk does not know, so
+                    // both bases are followed. Role composition marks the
+                    // load as block-level for an unindexed fragment too, so
+                    // reaching the target no longer credits its tests
+                    // (#19984, #20044).
                     for target in block_path_targets(&file, &directory, anchor, &inline, &path) {
                         pending.push((target, ChildAnchor::Directory));
                     }
