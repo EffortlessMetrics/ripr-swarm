@@ -523,3 +523,4 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+- `expected/library-human-lines.json` (hand-edited: not covered by goldens bless; the limited `Ok(_)` arm now prints the limit, its detail and its next step, and no gap id)
