@@ -1,3 +1,6 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
+// These tests make a FIFO with `mkfifo`, so they run on Unix only.
+#![cfg(unix)]
 use super::diagnostic_policy_tests::policy_finding;
 use super::saved_line_for_finding;
 use std::fs;

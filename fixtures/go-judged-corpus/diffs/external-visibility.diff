@@ -1,0 +1,5 @@
+--- a/subject.go
++++ b/subject.go
+@@ -3,1 +3,1 @@
+-func hidden() int { return 1 }
++func hidden() int { return 2 }

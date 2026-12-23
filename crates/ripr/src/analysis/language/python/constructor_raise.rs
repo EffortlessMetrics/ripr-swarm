@@ -1,0 +1,189 @@
+//! Exception assertions that build the owner's class (#17856).
+//!
+//! A test reaches `__init__` or a dataclass `__post_init__` by building the
+//! class (`Config(retries=-1)`), never by naming the dunder. A free function's
+//! `pytest.raises` body that calls the function credits through the owner
+//! name; the same body that builds the owner class did not, so a changed raise
+//! in a constructor read orthogonal and the repair asked for the very
+//! exception assertion the test already makes. Only the assertion the row
+//! shows can credit, its body must build the class through a name bound to
+//! the owner's own class, and the class must run the owner on construction
+//! (see [`construction_runs_owner`]).
+
+use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
+use super::boundary::construction_runs_owner;
+use super::related_tests::{PythonRelatedCandidate, exception_body_calls, owner_class_locals};
+use super::{PythonAssertion, PythonOwner, PythonTest};
+use crate::analysis::language::python::expr_full_name;
+use crate::domain::{OracleKind, OracleStrength, ProbeFamily};
+use rustpython_parser::ast::{self, Expr, Stmt};
+
+pub(super) struct ConstructorRaiseCredit<'a> {
+    pub(super) test: &'a PythonTest,
+    pub(super) assertion: &'a PythonAssertion,
+}
+
+/// The first related test whose selected exception assertion builds the
+/// owner's class inside its body, for a changed raise or guard in a
+/// constructor the class runs.
+pub(super) fn constructor_raise_credit<'a>(
+    owner: &PythonOwner,
+    owner_source: &str,
+    line: usize,
+    focus: &PythonAssertionFocus,
+    candidates: &[PythonRelatedCandidate<'a>],
+) -> Option<ConstructorRaiseCredit<'a>> {
+    if !matches!(
+        focus.family(),
+        ProbeFamily::ErrorPath | ProbeFamily::Predicate
+    ) || !construction_runs_owner(owner, owner_source)
+    {
+        return None;
+    }
+    // `Config(int("x"))` under `raises(ValueError, match="invalid literal")`
+    // passes before the constructor runs: when every strong error assertion
+    // expects a message the owner never raises and passes a call result as
+    // an argument, building the class is not shown to reach the changed
+    // raise (#18850's gate; the classifier applies it to a changed guard,
+    // this applies it to a changed raise too). A pattern that matches only
+    // the old message of a changed raise also withholds here: missed credit,
+    // never over-credit (#18220 review).
+    if matches!(focus.family(), ProbeFamily::ErrorPath)
+        && super::message_pin::argument_raise::python_argument_raise_gap(
+            owner,
+            Some(owner_source),
+            line,
+            // No old line text reaches this reader, so it keeps the guard
+            // reading: the changed raise's old message is not counted, which
+            // withholds more, never less (#19721).
+            super::message_pin::argument_raise::ChangedLine::Guard,
+            candidates,
+            focus,
+        )
+        .is_some()
+    {
+        return None;
+    }
+    let class = owner.class_path.as_str();
+    candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .find_map(|candidate| {
+            let test = candidate.test;
+            if super::test_activation::activation_control(test).is_some() {
+                return None;
+            }
+            let selected = select_relevant_assertion(&test.assertions, Some(focus)).assertion()?;
+            // The gate above reads every related assertion together, so one
+            // sibling assertion without an argument call turns it off. The
+            // credited assertion itself must pass no call result as an
+            // argument: `Config(retries=int("x"))` can raise the expected
+            // error before the constructor runs. Literal arguments stay
+            // eligible; an unreadable body withholds (#18220 review).
+            if selected.oracle_kind != OracleKind::ExactErrorVariant
+                || selected.oracle_strength != OracleStrength::Strong
+                || selected.helper_origin.is_helper()
+                || super::message_pin::argument_raise::body_passes_a_call_result(selected)
+                    != Some(false)
+            {
+                return None;
+            }
+            let body = super::message_pin::argument_raise::exception_body_statements(selected)?;
+            owner_class_locals(test, owner, class)
+                .iter()
+                .any(|local| {
+                    exception_body_calls(
+                        &selected.gate_text,
+                        &selected.text,
+                        selected.exception_body_end,
+                        local,
+                    ) && body_only_builds_the_class(&body, local)
+                })
+                .then_some(ConstructorRaiseCredit {
+                    test,
+                    assertion: selected,
+                })
+        })
+}
+
+/// Whether the exception body is one statement that builds the class
+/// through `local`: the bare call, or its result bound to a plain name
+/// (annotated or not). Any other statement may raise the expected error
+/// before the constructor runs (`check_retries(-1); Config(retries=-1)`) or
+/// after a constructor that no longer raises, so the assertion passes with
+/// or without the changed raise and is not shown to observe it (#19746 item
+/// 3). Missed credit for a longer body is the fail-closed side.
+fn body_only_builds_the_class(body: &[Stmt], local: &str) -> bool {
+    let [statement] = body else {
+        return false;
+    };
+    let value = match statement {
+        Stmt::Expr(expression) => expression.value.as_ref(),
+        Stmt::Assign(assign)
+            if assign
+                .targets
+                .iter()
+                .all(|target| matches!(target, Expr::Name(_))) =>
+        {
+            assign.value.as_ref()
+        }
+        // A local annotation is not evaluated (PEP 526), so
+        // `config: Config = Config(...)` runs only the build.
+        Stmt::AnnAssign(assign) if matches!(assign.target.as_ref(), Expr::Name(_)) => {
+            let Some(value) = assign.value.as_deref() else {
+                return false;
+            };
+            value
+        }
+        _ => return false,
+    };
+    // `Config(...)()` calls the built object: only a plain name or dotted
+    // attribute callee is the class build itself. Every argument is evaluated
+    // before the constructor runs, so each one must be unable to raise
+    // (`Config(retries=[0][::0])` raises before the build).
+    matches!(value, Expr::Call(call) if plain_callee(&call.func)
+        && expr_full_name(&call.func).as_deref() == Some(local)
+        && call.args.iter().all(inert_argument)
+        && call.keywords.iter().all(|keyword| keyword.arg.is_some() && inert_argument(&keyword.value)))
+}
+
+/// Whether evaluating `argument` cannot raise: a literal, a signed numeric
+/// literal, a local name, or a tuple, list or dict display of those (dict
+/// keys literal only, since a key must hash). A
+/// subscript, attribute, operator or call can raise the expected error
+/// before the constructor runs; `*args` and `**kwargs` unpacking can too.
+fn inert_argument(argument: &Expr) -> bool {
+    match argument {
+        Expr::Constant(_) | Expr::Name(_) => true,
+        Expr::UnaryOp(unary) => {
+            matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd)
+                && matches!(
+                    unary.operand.as_ref(),
+                    Expr::Constant(constant) if matches!(
+                        constant.value,
+                        ast::Constant::Int(_) | ast::Constant::Float(_) | ast::Constant::Complex { .. }
+                    )
+                )
+        }
+        Expr::Tuple(tuple) => tuple.elts.iter().all(inert_argument),
+        Expr::List(list) => list.elts.iter().all(inert_argument),
+        Expr::Dict(dict) => {
+            // A key must hash: only a literal key is known to.
+            dict.keys
+                .iter()
+                .all(|key| matches!(key, Some(Expr::Constant(_))))
+                && dict.values.iter().all(inert_argument)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `callee` is a name or a chain of attributes on a name, with no
+/// call anywhere in it.
+fn plain_callee(callee: &Expr) -> bool {
+    match callee {
+        Expr::Name(_) => true,
+        Expr::Attribute(attribute) => plain_callee(&attribute.value),
+        _ => false,
+    }
+}

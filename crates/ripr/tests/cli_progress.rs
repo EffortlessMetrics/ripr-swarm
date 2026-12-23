@@ -489,7 +489,7 @@ fn machine_format_stdout_is_unchanged(format: &str) -> Result<(), String> {
                 || line.starts_with("::error ")
                 || line.starts_with("::notice "))
                 && line.contains("file=src/lib.rs,")
-                && line.contains("title=ripr ")
+                && line.contains(" (ripr ")
         }),
         "GitHub must emit a finding annotation, not an empty-result notice: {stdout}"
     );
@@ -1815,6 +1815,7 @@ const NO_NARRATION: &[&str] = &[
     "capabilities",
     "completions",
     "config",
+    "config show",
     "config validate",
     "coverage-grip",
     "coverage-grip frontier",

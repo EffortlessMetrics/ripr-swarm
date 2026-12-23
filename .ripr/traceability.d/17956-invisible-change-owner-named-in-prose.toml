@@ -1,0 +1,24 @@
+# Registers the #17956 prose-mention fixtures, their control and the
+# public-API test under RIPR-SPEC-0197 and the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change_prose_mentions.rs::an_owner_named_in_prose_does_not_switch_the_equal_value_reading_off",
+  "crates/ripr/tests/invisible_change_prose_mentions.rs::an_input_that_separates_the_versions_stays_exposed_beside_prose",
+  "crates/ripr/tests/invisible_change_prose_mentions.rs::a_second_real_call_outside_the_assertion_keeps_its_verdict",
+]
+fixtures = [
+  "fixtures/invisible_change_owner_named_in_prose",
+  "fixtures/invisible_change_owner_named_in_prose_control",
+]
+outputs = [
+  "fixtures/invisible_change_owner_named_in_prose/expected/check.json",
+  "fixtures/invisible_change_owner_named_in_prose_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/invisible_change_owner_named_in_prose",
+  "fixtures/invisible_change_owner_named_in_prose_control",
+]
