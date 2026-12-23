@@ -300,7 +300,8 @@ cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
 cargo xtask check-doc-roles
 cargo xtask check-droid-review-config
-cargo xtask check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>
+cargo xtask check-evidence-promotion-honesty [--producer-schemas | --pinned-external [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>]
+cargo xtask honesty-report-recapture <case-id>
 cargo xtask check-executable-files
 cargo xtask check-file-policy
 cargo xtask check-covered-by
@@ -312,6 +313,7 @@ cargo xtask check-local-context
 cargo xtask check-network-policy
 cargo xtask check-no-panic-family [--propose]
 cargo xtask check-output-contracts
+cargo xtask check-parallel-build-dir
 cargo xtask check-identity-registry
 cargo xtask check-positioning-language
 cargo xtask check-pr
@@ -488,6 +490,12 @@ stand in for formatting proof. Formatting runs once in the hosted early step,
 instead of again inside `ci-policy` (#8198). The later dependency, process and
 network steps are retained. No measured duration saving or complete 20-minute
 route is claimed. Ordinary local `precommit` keeps formatting and selected Clippy.
+When that selection lints `ripr` (or widens to the workspace), local
+`precommit` also runs the merge queue's Rust-only library Clippy,
+`cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings`.
+The default-feature `--all-targets` pass cannot see items that are dead only in
+the Rust-only build, and until #19956 the queue's test shard was the first
+place that lint ran.
 
 `precommit` is the cheap non-mutating guardrail. It checks formatting, spec
 format and numbering, and the policy surfaces that should fail quickly before
@@ -532,8 +540,11 @@ every host. The hosted workflow keeps its explicit `cargo fmt --check` step.
 Local `precommit` also runs `goldens check` when the diff against
 `origin/main` touches output-surface code (`crates/ripr/src/output/`,
 `crates/ripr-contract/src/domain/`, `lsp.rs`, `docs/OUTPUT_SCHEMA.md`,
-`policy/output_contracts.txt`) or a fixture `expected/` file, because renderer
-wording changes make stale goldens the usual way main goes red (#8421). Other
+`policy/output_contracts.txt`), production analysis source under
+`crates/ripr/src/analysis/` (test modules excluded) or a fixture `expected/`
+file. Renderer wording changes make stale goldens the usual way main goes red
+(#8421), and analysis-only diffs that flip a fixture already on main were the
+most common golden failure in the merge queue on 2026-12-20 (#19956). Other
 diffs print a skip line and do not pay for the fixture run. Real drift fails
 `precommit`. If fixtures only fail because their locked dependencies cannot be
 prepared in the environment, `precommit` prints `goldens check: INCOMPLETE
@@ -541,9 +552,13 @@ prepared in the environment, `precommit` prints `goldens check: INCOMPLETE
 to close the gap, and hosted CI still owns those fixtures. The step is not part
 of the hosted collect-all policy run, which has its own goldens job.
 
-Start `cargo xtask check-fast`, `ci-fast`, `precommit` and `shape` at the
-RIPR workspace root. A call from a member or documentation directory reports
-the resolved root and exits before formatting or writing gate reports.
+Run `cargo xtask shape`, `fix-pr`, `check-fast`, `ci-fast`, `precommit`,
+`check-pr` and `ci-full` from the RIPR workspace root. From a member or
+documentation directory, the command prints the current directory and the
+required root. Change to that root and rerun the command. The check also
+rejects a different Cargo workspace missing the expected RIPR members.
+These refusals precede formatting, allowlist edits, gate reports and
+`check-pr` scratch files.
 
 The strict `check-fast` receipt consumer requires all six unconditional `Ran`
 receipts (`fmt --check`, static-language, command-catalog, generated,
@@ -1027,8 +1042,8 @@ state files. It writes `target/ripr/reports/local-context.md` and
 
 `check-supply-chain` runs `cargo deny check advisories licenses bans sources`
 using `deny.toml` and writes `target/ripr/reports/supply-chain.md`. It is a
-local and CI security preflight; duplicate dependency findings are warnings
-until the dependency graph baseline is stable.
+local and CI security preflight; a crate built at two versions fails unless
+it is in the reasoned `[bans] skip` baseline in `deny.toml` (#17933).
 
 `ci-fast` is the current non-mutating local and CI check lane. It runs the Rust
 checks plus the existing policy checks for static language, panic-family usage,

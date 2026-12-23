@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::scip"))]
 use super::PINNED_PROTO_SHA256;
 use sha2::{Digest, Sha256};
 
