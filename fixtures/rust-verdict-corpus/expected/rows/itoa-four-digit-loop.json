@@ -14,7 +14,9 @@
   "observed_classifications": [
     "propagation_unknown"
   ],
-  "stop_reasons": [],
+  "stop_reasons": [
+    "propagation_evidence_unknown"
+  ],
   "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 1,
