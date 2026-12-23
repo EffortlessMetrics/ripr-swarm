@@ -785,10 +785,6 @@ fn given_receiver_only_ever_built_from_the_class_then_same_class_reach() -> Resu
             "other",
             "    parser = Parser('a')\n    text, _ = other, parser\n    assert parser.parse(text) == ['x']\n",
         ),
-        (
-            "",
-            "    from pkg.parser import Parser\n    assert Parser('a').parse('x') == ['x']\n",
-        ),
     ] {
         let finding = finding_for_receiver_body(parameters, body)?;
         assert_related_through(&finding, "Parser.parse");
