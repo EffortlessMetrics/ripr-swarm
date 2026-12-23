@@ -1902,6 +1902,19 @@ owner-module mock (fail closed). `spyOn(x, "owner")` with
 `resolveTo`, `rejectWith`) removes the trusted relation and adds
 `typescript_spy_fabricated_observer`; a bare `spyOn` still relates.
 
+For a fabricated `spyOn(receiver, "default")`, an isolated relative ES import can
+identify a different workspace module (#7814). A namespace receiver must
+point to that module's own default function. A default-import receiver must
+point to a fresh object with a callable `default` property. The test keeps
+the changed owner's assertion when source resolution establishes this
+separation. The proof requires a literal replacement result, a readable test
+registration, an unconfigured runner and two direct project imports: the
+changed owner and the unrelated receiver. Each module has an inert body
+and exactly one imported binding. The guard-entry reader can then disregard this isolated spy
+when checking whether the asserted input entered the changed branch. A mock, shadow, escaped receiver, forwarded
+value, hidden module remapping, path outside the workspace or bare package
+spelling keeps the fabrication guard.
+
 Setup-file mocks (#15949): a mock registered by a runner setup file counts
 for every test file under the config's directory, exactly like a mock
 written in the test file. Configs read: `vitest.config.*`, `vite.config.*`,
@@ -5409,6 +5422,14 @@ keys); do not take the next number.
   positives and negatives, and the honesty-corpus fixture
   `typescript_guard_skipped_beside_test_constants` refuses promotion
   independently.
+- #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
+  first nonblank line of the test file leaves the set of observed inputs
+  unchanged. Without a semicolon, the next line of code must start with
+  `const ` or `import ` so it cannot continue the string expression.
+  Check the original file before removing imports or test bodies. Other
+  expressions and calls outside the tests keep the existing restrictions.
+  The CommonJS JSON.parse fixtures pair a valid input that skips the
+  changed catch arm with an invalid input that exercises it.
 - #17977: the #8569 reader, the rounding-mode reader and the boundary-input
   miss read CommonJS spellings like their ES-module twins. In the test file, an
   unindented one-line `const name = require('<literal>')` or

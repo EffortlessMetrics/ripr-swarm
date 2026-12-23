@@ -4,6 +4,7 @@ use super::call_lexer::has_unclosed_quote_or_template;
 use super::tsconfig::{TsAliasMap, TsOutDirMap, config_file_owns_paths, load_out_dir_map};
 use super::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
+mod default_spy_modules;
 
 // ── Re-export index ───────────────────────────────────────────────────────────
 
@@ -51,6 +52,8 @@ pub(crate) struct CrossModuleEntries {
 /// `ReExportIndex::empty()` behave identically to the pre-fix behaviour.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ReExportIndex {
+    /// Direct, source-verified receivers of literal default-export spies (#7814).
+    default_spy_modules: HashMap<PathBuf, HashMap<String, default_spy_modules::DefaultSpy>>,
     /// key: (intermediate_module_norm, exported_name)
     /// value: (original_name, source_module_norm)
     entries: HashMap<(String, String), (String, String)>,
@@ -435,6 +438,7 @@ impl ReExportIndex {
             star_sources_by_module: std::sync::OnceLock::new(),
             entry_names_by_module: std::sync::OnceLock::new(),
             class_barrel_locals: std::sync::OnceLock::new(),
+            default_spy_modules: HashMap::new(),
             outbound_calls,
             outbound_by_imported: HashMap::new(),
             rename_aliases: HashMap::new(),
@@ -3650,13 +3654,13 @@ pub(crate) fn owner_call_relation(
     // observed value is the fabrication, not the changed sink, so no trusted
     // owner-call relation may be credited. A bare spyOn (call-through) is
     // unaffected and still relates.
-    if test_spies_owner_with_fabrication_for_owner(test, &owner.name, owner.exported_as_default) {
+    if test_fabricates_owner_spy(test, owner, reexport_index) {
         return None;
     }
     // #15939: the test file swaps the owner function on its
     // module object (`sinon.stub(ns, 'owner')`, `ns.owner = fake`, a spy
     // fabricated in a hook), so the calls below run the substitute.
-    if super::function_replacement::owner_function_replaced_in_file(test, owner) {
+    if super::function_replacement::owner_function_replaced_in_file(test, owner, reexport_index) {
         return None;
     }
     let observes_generic_call = || {
@@ -6339,6 +6343,27 @@ pub(crate) fn test_spies_owner_with_fabrication_for_owner(
     owner_name: &str,
     exported_as_default: bool,
 ) -> bool {
+    fabricated_spy(test, owner_name, |_| exported_as_default)
+}
+
+pub(crate) fn test_fabricates_owner_spy(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    graph: &ReExportIndex,
+) -> bool {
+    fabricated_spy(test, &owner.name, |args| {
+        owner.exported_as_default
+            && !args.split_once(',').is_some_and(|(receiver, _)| {
+                graph.is_other_default_spy(test, owner, receiver.trim())
+            })
+    })
+}
+
+fn fabricated_spy(
+    test: &TypeScriptTest,
+    owner_name: &str,
+    default_applies: impl Fn(&str) -> bool,
+) -> bool {
     let body = &test.body_text;
     if !body.contains("spyOn(") {
         return false;
@@ -6347,7 +6372,7 @@ pub(crate) fn test_spies_owner_with_fabrication_for_owner(
         body.match_indices(needle).any(|(idx, _)| {
             let after_open = &body[idx + needle.len()..];
             (spy_call_targets_name(after_open, owner_name)
-                || (exported_as_default && spy_call_targets_name(after_open, "default")))
+                || (spy_call_targets_name(after_open, "default") && default_applies(after_open)))
                 && owner_spy_call_fabricated(body, idx, after_open)
         })
     })
@@ -7787,7 +7812,7 @@ pub(crate) fn owner_path_disposition(
     if test_mocks_owner_module(test, owner, alias_map, workspace_root) {
         return TypeScriptOwnerPathDisposition::RejectedOwnerModuleMock;
     }
-    if test_spies_owner_with_fabrication_for_owner(test, &owner.name, owner.exported_as_default) {
+    if test_fabricates_owner_spy(test, owner, reexport_index) {
         return TypeScriptOwnerPathDisposition::RejectedSpyFabrication;
     }
     if import_binding.is_some() || destructure_binding.is_some() {
