@@ -479,10 +479,9 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
             && !production.contains("add or strengthen the test"),
         "production-side limit must not ask for a test: {production}"
     );
-    // #18347: a `no_static_path` TypeScript finding's Next step asks for
-    // inspection of existing test calls first and a new test only when none
-    // observes the change, so the tail must not summarise it as "add or
-    // strengthen the test".
+    // #18347: when the finding's Next step asks for inspection of existing
+    // test calls first and a new test only when none observes the change, the
+    // tail must not summarise it as "add or strengthen the test".
     let inspect_first = RepairRouteRefusal::PreviewPacketNotComplete {
         missed_input: false,
         language: "TypeScript".to_string(),

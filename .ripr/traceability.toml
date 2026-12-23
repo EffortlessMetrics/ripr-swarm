@@ -12021,6 +12021,8 @@ id = "RIPR-SPEC-0122"
 name = "bounded human check output"
 spec = "docs/specs/RIPR-SPEC-0122-bounded-human-check-output.md"
 tests = [
+  "crates/ripr/src/app/tests/typescript_no_path_repair_start.rs::function_owner_line_repeats_the_inspection_step",
+  "crates/ripr/src/app/tests/typescript_no_path_repair_start.rs::owners_with_another_next_step_keep_the_general_line",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording",

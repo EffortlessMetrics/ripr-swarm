@@ -8,10 +8,10 @@ change_class = "wording_only"
 
 claim_boundary = """
 The `no repair start offered` advisory under a TypeScript or JavaScript
-`no_static_path` preview finding names the manual step its Next step names:
-inspect existing test calls first, and add a test only when none observes
-the change. The refusal gains one producer-set flag read from the finding's
-class; the rendered line is the only changed bytes.
+`no_static_path` preview finding whose own Next step asks for inspection
+names that step: inspect existing test calls first, and add a test only when
+none observes the change. The refusal gains one flag read from the finding's
+class and printed Next step; the rendered line is the only changed bytes.
 """
 
 non_goals = [

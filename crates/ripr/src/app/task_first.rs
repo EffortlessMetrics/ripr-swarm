@@ -3980,10 +3980,12 @@ fn repair_route_lookup(
                     && finding
                         .static_limit_kind
                         .is_some_and(|kind| kind.is_production_side_in_typescript()),
-                // #18347: only `no_static_path` gets the inspect-first
-                // Next step (`no_static_path_recommendation`); every other
-                // class keeps the existing tail.
-                inspect_first: finding.class == crate::domain::ExposureClass::NoStaticPath,
+                // #18347: `no_static_path_recommendation` asks for inspection
+                // only for some owners, so read the step this finding prints;
+                // every other finding keeps the existing tail.
+                inspect_first: finding.class == crate::domain::ExposureClass::NoStaticPath
+                    && crate::output::next_step::reconcile_next_step(finding)
+                        .contains(crate::domain::TYPESCRIPT_INSPECT_CALLS_STEP),
             });
         }
         if finding.language == Some(crate::domain::LanguageId::Python)

@@ -420,9 +420,9 @@ pub(crate) enum RepairRouteRefusal {
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
-        /// No statically linked test call was established (`no_static_path`),
-        /// so the Next step above asks for inspection of existing test calls
-        /// first and a new test only when none observes the change (#18347).
+        /// The finding is `no_static_path` and its own Next step asks for
+        /// inspection of existing test calls first and a new test only when
+        /// none observes the change (#18347).
         inspect_first: bool,
     },
     /// The finding's file belongs to a language adapter whose findings the
