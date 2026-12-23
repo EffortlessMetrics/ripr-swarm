@@ -1,0 +1,26 @@
+{
+  "id": "javascript_module_exports_body_return_exposed",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_module_exports_body_return_exposed",
+  "vector": "assigned_function_body_return_keeps_exact_oracle_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
+    }
+  ]
+}

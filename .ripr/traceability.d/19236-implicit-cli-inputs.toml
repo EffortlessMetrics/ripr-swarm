@@ -1,0 +1,24 @@
+[[extend]]
+id = "RIPR-SPEC-0011"
+tests = [
+  "crates/ripr/tests/cli_smoke/implicit_inputs.rs::agent_receipt_fingerprints_only_readable_regular_config",
+]
+code = [
+  "crates/ripr/src/cli/commands_agent_support.rs::agent_receipt_config_fingerprint",
+  "crates/ripr/src/bounded_input.rs::read_metadata_toml",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0038"
+tests = [
+  "crates/ripr/tests/cli_smoke/implicit_inputs.rs::ci_packet_refuses_unsafe_events_before_starting_a_step",
+  "crates/ripr/tests/cli_smoke/implicit_inputs.rs::ci_packet_keeps_regular_event_labels_and_advisory_diagnostics",
+  "crates/ripr/src/bounded_input/tests.rs::repository_byte_read_avoids_doubling_for_an_eof_probe",
+  "crates/ripr/src/bounded_input/tests.rs::file_size_hint_never_decides_eof_or_the_byte_limit",
+  "crates/ripr/src/bounded_input/tests.rs::file_size_hint_preserves_read_errors",
+]
+code = [
+  "crates/ripr/src/cli/commands/ci_packet.rs::CiSettings::from_env",
+  "crates/ripr/src/bounded_input.rs::read_repository_file_bytes",
+  "crates/ripr/src/bounded_input.rs::read_reader_with_size_hint",
+]

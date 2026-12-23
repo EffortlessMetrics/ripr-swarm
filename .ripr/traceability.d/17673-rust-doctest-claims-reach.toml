@@ -1,0 +1,16 @@
+[[extend]]
+id = "RIPR-SPEC-0279"
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/facts/drop_in.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+]
+tests = [
+  "crates/ripr/tests/doctest_owner_pins.rs::a_claims_payload_doc_example_needs_its_own_import",
+  "crates/ripr/tests/doctest_owner_pins.rs::a_claims_payload_doc_example_cannot_borrow_the_holding_files_import",
+  "crates/ripr/tests/doctest_owner_pins.rs::a_claims_payload_doc_example_without_an_import_stays_unpinned",
+  "crates/ripr/tests/doctest_owner_pins.rs::claims_doc_example_admission_preserves_binding_and_manifest_refusals",
+  "crates/ripr/tests/doctest_owner_pins.rs::only_an_evaluated_claims_operand_reaches_the_imported_owner",
+  "crates/ripr/tests/doctest_owner_pins.rs::doc_claims_dependency_follows_cargo_edition_and_table_precedence",
+  "crates/ripr/tests/doctest_owner_pins.rs::a_claims_some_payload_in_a_doc_example_reaches_and_pins_the_return",
+]
