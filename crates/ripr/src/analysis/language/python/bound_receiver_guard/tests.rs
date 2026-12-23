@@ -1037,3 +1037,32 @@ fn helper_index_offers_only_the_functions_a_text_names_as_calls() {
         assert_eq!(index.candidates(text), expected, "{text}");
     }
 }
+
+/// #17318: attaching helpers compares a test only with the functions it calls,
+/// so four times the tests make four times the comparisons, not sixteen.
+#[test]
+fn helper_comparisons_grow_with_the_calls_not_with_tests_times_functions() -> Result<(), String> {
+    let comparisons = |count: usize| -> Result<usize, String> {
+        let mut source = "def prepare(c):\n    c.bump = 1\n\n\n".to_string();
+        for n in 0..count {
+            source.push_str(&format!(
+                "def test_{n}():\n    c = object()\n    prepare(c)\n    assert {n} == {n}\n\n\n"
+            ));
+        }
+        let path = Path::new("tests/test_many.py");
+        let Ok(rustpython_parser::ast::Mod::Module(module)) =
+            super::super::source_facts::parse_module_result(path, &source)
+        else {
+            return Err("the generated module must parse".to_string());
+        };
+        let mut tests = extract_tests(path, &source);
+        assert_eq!(tests.len(), count);
+        super::HELPER_COMPARISONS.with(|seen| seen.set(0));
+        super::attach_replacing_helpers(&source, &module.body, &mut tests);
+        assert!(tests.iter().all(|test| test.replacing_helpers.len() == 1));
+        Ok(super::HELPER_COMPARISONS.with(std::cell::Cell::get))
+    };
+    assert_eq!(comparisons(50)?, 50);
+    assert_eq!(comparisons(200)?, 200);
+    Ok(())
+}

@@ -1208,6 +1208,13 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     replaced
 }
 
+// Test-with-function comparisons made while attaching helpers, so a test can
+// pin that they do not grow with the square of the test count (#17318).
+#[cfg(test)]
+thread_local! {
+    static HELPER_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The most helpers followed from one test (#19495). Past it the test is
 /// still read, with the helpers found so far.
 const MAX_REPLACING_HELPERS: usize = 16;
@@ -1279,6 +1286,8 @@ pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mu
                 if qualified == test.qualified_name {
                     continue;
                 }
+                #[cfg(test)]
+                HELPER_COMPARISONS.with(|count| count.set(count.get() + 1));
                 let called = if class.is_empty() {
                     super::related_tests::contains_call_name(&text, name)
                 } else {
