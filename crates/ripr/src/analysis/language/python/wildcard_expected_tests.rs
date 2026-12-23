@@ -190,6 +190,70 @@ fn a_wildcard_name_that_may_be_rebound_stays_exact() {
     }
 }
 
+/// A hand-written matcher whose `__eq__` accepts everything, or only
+/// checks the compared value's type, pins no exact value (#17967).
+#[test]
+fn a_permissive_hand_written_matcher_is_a_weak_relational_check() {
+    for (header, body) in [
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        assert f(2) == Anything()\n",
+        ),
+        (
+            "class IsInt:\n    def __eq__(self, other):\n        return isinstance(other, int)\nIS_INT = IsInt()\n",
+            "        assert f(2) == IS_INT\n",
+        ),
+        (
+            "class IsInt:\n    def __eq__(self, other):\n        return isinstance(other, int)\n",
+            "        assert f(2) == IsInt()\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        self.assertEqual(f(2), Anything())\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        assert f(2) == [Anything()]\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![WEAK], "{header}{body}");
+    }
+}
+
+/// A matcher class that compares a value, has no `__eq__`, is rebound, or
+/// whose instance name may be rebound keeps the exact reading.
+#[test]
+fn a_value_comparing_or_unstable_matcher_stays_exact() {
+    for (header, body) in [
+        (
+            "class Six:\n    def __eq__(self, other):\n        return other == 6\n",
+            "        assert f(2) == Six()\n",
+        ),
+        (
+            "class Plain:\n    pass\n",
+            "        assert f(2) == Plain()\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return isinstance(self, int)\n",
+            "        assert f(2) == Anything()\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        if other:\n            return True\n        return False\n",
+            "        assert f(2) == Anything()\n",
+        ),
+        (
+            "class IsInt:\n    def __eq__(self, other):\n        return isinstance(other, int)\nIS_INT = IsInt()\nIS_INT = 6\n",
+            "        assert f(2) == IS_INT\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\nclass Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        assert f(2) == Anything()\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![EXACT], "{header}{body}");
+    }
+}
+
 #[test]
 fn a_parameter_named_like_the_wildcard_stays_exact() {
     let source = "from unittest.mock import ANY\nfrom m import f\n\n\ndef test_x(ANY):\n    assert f(2) == ANY\n";
