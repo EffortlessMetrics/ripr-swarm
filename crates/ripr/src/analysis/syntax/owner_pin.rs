@@ -347,7 +347,11 @@ impl OwnerPinAssertions {
             && let Some(verdict) = tolerance.assertions.get(&tolerance_key)
         {
             if let Some(refusal) = &tolerance.refusal {
-                return Some(refusal.clone());
+                return Some(unsettled_binding(
+                    refusal,
+                    &tolerance.macros,
+                    ambiguous_macros,
+                ));
             }
             if facts.body != BodyFingerprint::of(body) {
                 return Some(AssertionContextRefusal::StaleSource);
@@ -362,7 +366,7 @@ impl OwnerPinAssertions {
                 && facts.comparison_clean
                 && matches!(refusal, AssertionContextRefusal::MacroOperandExit(_)))
         {
-            return Some(refusal.clone());
+            return Some(unsettled_binding(refusal, &facts.macros, ambiguous_macros));
         }
         let fingerprint = BodyFingerprint::of(body);
         let aliased = facts
@@ -2653,6 +2657,26 @@ fn item_macro_names_root(node: &SyntaxNode, roots: &[&str]) -> bool {
 /// `serde_json` and whose expansion is not read (#16388).
 fn json_root_may_be_rebound(node: &SyntaxNode) -> bool {
     json_namespace_rebound(node) || item_macro_names_root(node, &["serde_json"])
+}
+
+/// #20115: an always-failing statement is read from the macro names as
+/// spelled, so it stands only while every assertion macro the function uses
+/// is bound as written. When one of them may be rebound, the binding is the
+/// refusal: the statement may not fail at all under the other macro.
+fn unsettled_binding(
+    refusal: &AssertionContextRefusal,
+    used: &BTreeSet<String>,
+    ambiguous: &BTreeSet<String>,
+) -> AssertionContextRefusal {
+    match refusal {
+        AssertionContextRefusal::AlwaysFailingStatement(_) => {
+            used.intersection(ambiguous).next().map_or_else(
+                || refusal.clone(),
+                |name| AssertionContextRefusal::MacroBinding(name.clone()),
+            )
+        }
+        _ => refusal.clone(),
+    }
 }
 
 /// The crates whose export under `name` is a drop-in for the trusted macro.
@@ -5231,6 +5255,16 @@ fn owner_pin_assertions_with_matches(
                                 ))
                             }),
                         refusal: Some(refusal.clone()),
+                        // #20115: the always-failing reading yields to a
+                        // macro that may be rebound, so it keeps the names.
+                        macros: if matches!(
+                            refusal,
+                            AssertionContextRefusal::AlwaysFailingStatement(_)
+                        ) {
+                            invoked_macro_names(function.syntax())
+                        } else {
+                            BTreeSet::new()
+                        },
                         tolerance,
                         ..FunctionAssertions::default()
                     },
