@@ -14859,12 +14859,14 @@ fn ts_const_literal_binding(callback: &str, masked: &str, name: &str) -> Option<
         }
         closes_at_end
     };
+    let quoted = ['"', '\''].iter().any(|quote| {
+        initializer
+            .strip_prefix(*quote)
+            .and_then(|inner| inner.strip_suffix(*quote))
+            .is_some_and(|inner| !inner.contains(*quote))
+    });
     let primitive = matches!(initializer, "true" | "false" | "null" | "undefined")
-        || (initializer.len() >= 2
-            && !initializer.contains('\n')
-            && ((initializer.starts_with('"') && initializer.ends_with('"'))
-                || (initializer.starts_with('\'') && initializer.ends_with('\'')))
-            && !initializer[1..initializer.len() - 1].contains(initializer.chars().next()?))
+        || (initializer.len() >= 2 && !initializer.contains('\n') && quoted)
         || {
             let digits = initializer.strip_prefix('-').unwrap_or(initializer);
             !digits.is_empty()
