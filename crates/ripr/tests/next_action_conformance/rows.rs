@@ -1739,10 +1739,7 @@ impl LspSession {
                     Ok(0) | Err(_) => break,
                     Ok(read) => buffer.extend_from_slice(&chunk[..read]),
                 }
-                loop {
-                    let Some(header_end) = find_subslice(&buffer, b"\r\n\r\n") else {
-                        break;
-                    };
+                while let Some(header_end) = find_subslice(&buffer, b"\r\n\r\n") {
                     let header = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
                     let Some(length) = header.lines().find_map(|line| {
                         line.to_ascii_lowercase()
