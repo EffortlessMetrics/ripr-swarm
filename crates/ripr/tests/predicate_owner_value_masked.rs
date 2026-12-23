@@ -43,11 +43,15 @@ impl Drop for Scratch {
 
 /// A small subject shared by the diff and repo-scope readings.
 fn subject(body: &str) -> Result<Scratch, String> {
+    subject_with_setup(body, "let _ = first(true, true);")
+}
+
+fn subject_with_setup(body: &str, setup: &str) -> Result<Scratch, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     let lib = format!(
-        "pub fn over(qty: u32) -> bool {{\n    qty >= 10\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn first(a: bool, _b: bool) -> bool {{\n        a\n    }}\n\n    #[test]\n    fn t() {{\n        let _ = first(true, true);\n        {body}\n    }}\n}}\n"
+        "pub fn over(qty: u32) -> bool {{\n    qty >= 10\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn first(a: bool, _b: bool) -> bool {{\n        a\n    }}\n\n    #[test]\n    fn t() {{\n        {setup}\n        {body}\n    }}\n}}\n"
     );
 
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
@@ -78,6 +82,69 @@ fn predicate_finding(body: &str) -> Result<Value, String> {
         .find(|finding| finding["probe"]["family"] == "predicate")
         .cloned()
         .ok_or_else(|| format!("no predicate finding: {json}"))
+}
+
+fn method_predicate_finding(assertion: &str) -> Result<Value, String> {
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+    let lib = format!(
+        "pub struct Meta;\n\nimpl Meta {{\n    pub fn new() -> Self {{\n        Meta\n    }}\n\n    pub fn discount(&self, price: u32) -> u32 {{\n        if price >= 100 {{\n            price - 9\n        }} else {{\n            price\n        }}\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn zero_scaled_comparison() {{\n        let m = Meta::new();\n        {assertion}\n    }}\n}}\n"
+    );
+    std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,1 +9,1 @@\n-        if price > 100 {\n+        if price >= 100 {\n";
+    let diff_file = scratch.0.join("change.diff");
+    std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(diff_file),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .find(|finding| finding["probe"]["family"] == "predicate")
+        .cloned()
+        .ok_or_else(|| format!("no predicate finding: {json}"))
+}
+
+/// #17872: a zero-scaled comparison of an owner's method call observes
+/// nothing about the call's value, while a nonzero scale still does.
+#[test]
+fn a_zero_scaled_method_call_does_not_observe_the_owner_value() -> Result<(), String> {
+    let finding = method_predicate_finding("assert_eq!(m.discount(100) * 0, 0);")?;
+    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+    let summary = finding["ripr"]["discriminate"]["summary"]
+        .as_str()
+        .ok_or("missing discriminate summary")?;
+    assert!(
+        summary.contains("discards or masks the call's value")
+            && summary.contains("(observation_unverified)"),
+        "{summary}"
+    );
+    assert_eq!(
+        finding["ripr"]["discriminate"]["state"], "weak",
+        "{finding}"
+    );
+    for assertion in [
+        "assert_eq!(m.discount(100), 91);",
+        "assert_eq!(m.discount(100) * 1, 91);",
+        "assert_eq!(m.discount(100) * 3, 273);",
+    ] {
+        let finding = method_predicate_finding(assertion)?;
+        assert_eq!(
+            finding["classification"], "exposed",
+            "{assertion}: {finding}"
+        );
+    }
+    Ok(())
 }
 
 /// Bodies whose assertion passes for either version of `over`.
@@ -233,6 +300,15 @@ fn assert_repo_outcomes(
     summary_fragment: Option<&str>,
 ) -> Result<(), String> {
     let scratch = subject(body)?;
+    assert_subject_repo_outcomes(&scratch, body, expected, summary_fragment)
+}
+
+fn assert_subject_repo_outcomes(
+    scratch: &Scratch,
+    body: &str,
+    expected: [(&str, &str, &str); 2],
+    summary_fragment: Option<&str>,
+) -> Result<(), String> {
     let output = ripr::app::repo_seam_inventory_input(CheckInput {
         root: scratch.0.clone(),
         mode: Mode::Fast,
@@ -369,6 +445,74 @@ fn repo_mem_replace_binding_keeps_credit_until_a_possible_write() -> Result<(), 
         "let mut got = std::mem::replace(&mut over(10), false); let alias = &mut got; *alias = true; assert_eq!(got, true);",
     ] {
         assert_repo_grips_with_summary(body, "weakly_gripped", Some("masks the owner"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn repo_exact_boolean_read_before_a_later_write_keeps_the_owner_value() -> Result<(), String> {
+    for body in [
+        "let mut got = over(10);\nassert_eq!(got, true);\ngot = false; let _ = got;",
+        "let mut got = over(10);\nassert_eq!(got, true); got = false; let _ = got;",
+        "let mut got = over(10); /* état */ assert_eq!(got, true); got = false; let _ = got;",
+        "let mut got = over(10); let other = true; assert_eq!(true, got); got = false; let _ = (other, got);",
+    ] {
+        let scratch = subject_with_setup(body, "")?;
+        assert_subject_repo_outcomes(
+            &scratch,
+            body,
+            [("strongly_gripped", "strong", "yes"); 2],
+            None,
+        )?;
+    }
+    for body in [
+        "let mut got = over(10); got = true; assert_eq!(got, true);",
+        "let mut got = over(10); let alias = &mut got; *alias = true; assert_eq!(got, true);",
+        "let mut got = over(10); got.clone_from(&true); assert_eq!(got, true);",
+        "let mut got = over(10); for _ in 0..2 { got = true; assert_eq!(got, true); }",
+        "let mut got = over(10); let mut set = || { got = true; assert_eq!(got, true); }; set();",
+        "let mut got = over(10); assert_eq!({ got = true; got }, true);",
+        "let mut got = over(10); #[cfg(any())] assert_eq!(got, true); got = false; let _ = got;",
+        // A statement macro may define a function that shadows the owner.
+        "let mut got = over(10); assert_eq!(got, true); got = false; let _ = got; mk!(over);",
+        // A nested function may never be called, so its read proves nothing.
+        "fn unused() { let mut got = over(10); assert_eq!(got, true); got = false; let _ = got; }",
+        "let mut got = over(10); #[cfg_attr(test, cfg(any()))] ::std::assert_eq!(got, true); got = false; let _ = got;",
+    ] {
+        let scratch = subject_with_setup(body, "")?;
+        assert_subject_repo_outcomes(
+            &scratch,
+            body,
+            [("weakly_gripped", "weak", "weak"); 2],
+            Some("masks the owner"),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn repo_mutable_read_with_an_expected_panic_or_hoisted_import_keeps_its_grade() -> Result<(), String>
+{
+    let body = "let mut got = over(10); assert_eq!(got, true); got = false; let _ = got;";
+    // An expected-panic test now earns no oracle at all on this reading,
+    // with or without the later write; the early read must not raise it.
+    for (attr, sibling, tail, grade) in [
+        ("#[should_panic]", "", r#"panic!("finished");"#, "none"),
+        (
+            "",
+            "mod other { pub fn over(_: u32) -> bool { true } }",
+            "use other::over;",
+            "weak",
+        ),
+    ] {
+        let scratch = subject_with_setup(body, "")?;
+        let path = scratch.0.join("src/lib.rs");
+        let source = std::fs::read_to_string(&path)
+            .map_err(|err| err.to_string())?
+            .replace("#[test]", &format!("{sibling}\n#[test]\n{attr}"))
+            .replace(body, &format!("{body} {tail}"));
+        std::fs::write(path, source).map_err(|err| err.to_string())?;
+        assert_replace_grades(&scratch.0, &[("t", grade)])?;
     }
     Ok(())
 }

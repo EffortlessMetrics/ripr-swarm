@@ -1,0 +1,16 @@
+# Registers the decimal dict-literal key read (#19558 item 1) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = [
+  "fixtures/python_method_result_local_decimal_key_exposed",
+  "fixtures/python_method_result_local_decimal_key_sibling_weak",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/method_result_local/tests.rs::a_decimal_dict_key_is_an_integer_selector",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_method_result_local_decimal_key_sibling_weak",
+]
