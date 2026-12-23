@@ -16,7 +16,9 @@ pub(super) struct Expansion {
     pub(super) reach_only: bool,
     /// A top-level helper other wrappers name too, with how often the file
     /// names it: the wrapper using it is written out in full, and the helper
-    /// is covered once that holds for every wrapper.
+    /// is covered once that holds for every wrapper. A plain forwarder only: an
+    /// adapter's own code (a snapshot call, another registration) is not in
+    /// the expansion, so it stays in the file (#20184 review).
     pub(super) shared_helper: Option<(Span, usize)>,
     /// The helper's title guard was decided for this call.
     guarded: bool,
@@ -462,6 +464,9 @@ fn expand_call<'a>(
     }
     if suite.is_some() {
         text.push_str("});\n");
+    }
+    if reach_only {
+        shared_helper = None;
     }
     Some(Expansion {
         text,

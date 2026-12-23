@@ -766,6 +766,19 @@ fn a_wrapper_that_drops_no_test_is_not_disclosed() -> Result<(), String> {
         assert_eq!(got.tests.len(), tests, "{label}");
         assert_eq!(got.gap, None, "{label}");
     }
+    // A shared adapter keeps its own code in the file: its snapshot call still
+    // counts against the file's entries, and it stays disclosed.
+    let adapter = SHARED.replace(
+        "=> vIt(name, body);",
+        "=> vIt(name, () => body({ check: value => expect(value).toMatchSnapshot() }));",
+    );
+    let source = format!(
+        "{CALLBACK_HEADER}{adapter}vIt('plain', () => {{ expect(sumAll([9])).toMatchSnapshot(); }});\n"
+    );
+    let got = pipeline("shared-adapter", &source, &[("plain 1", "9")])?;
+    assert_eq!(got.tests.len(), 3);
+    assert_eq!(got.gap.as_ref().map(|gap| gap.sample_line), Some(3));
+    assert_eq!(snapshot_strengths(&got), [OracleStrength::Medium]);
     // One of the shared helper's two wrappers is refused: the helper stands
     // for a registration nothing else reads, so it is disclosed.
     let partial = SHARED.replace("'two'", "`two`");

@@ -364,8 +364,8 @@ forms raise `typescript_test_extraction_partial` with their line, and neither
 earns reach or credit. First, an unindexed call of a test runner the file binds
 (an import, a `require`, an alias or a member of the runner module) with a body
 that is written inline, forwarded by name (`vIt(label, body)`), wrapped
-(`body.bind(null)`) or spread (`vIt(...args)`), as a statement or as a value
-(`return vIt(label, body)`). Second, the runner handed to an enclosing
+(`body.bind(null)`) or spread (`vIt(...args)`), as a statement, an initializer
+or a returned value (`return vIt(label, body)`). Second, the runner handed to an enclosing
 function's parameter: by name, as one side of a choice, or in an object or
 array literal (`fn(vIt)`, `fn({ it: vIt })`). Its shape reads `test runner
 passed to a callback`. Reading the runner's name here needs its scope only:
@@ -373,13 +373,16 @@ passed to a callback`. Reading the runner's name here needs its scope only:
 the disclosure, and a call on `describe.skip` keeps what it holds dormant.
 
 A wrapper whose every call was written out stays silent, and so does a
-top-level helper once every wrapper that names it was. `RUNNER.skip`, a title
+top-level helper that only forwards the body once every wrapper that names it
+was; a helper with code of its own (the adapter above) stays disclosed. `RUNNER.skip`, a title
 without a body and a literal in the body's place raise nothing. The disclosure
 does not decide whether a helper or wrapper is ever called, so an unused one is
-disclosed. Still silent: a runner held in a mutable variable or a named
-object, one reached through `call`, `apply` or `Reflect`, a callback invoked
-other than by its parameter's name, and a registration whose `skip` option is
-not a literal.
+disclosed. Any other spelling stays silent, among them: a runner held in a
+mutable variable, a default parameter or a named object; a runner called
+through `?.`, `call`, `apply`, `bind`, `Reflect` or a computed member; a
+registration inside a literal or with a chained `.then`; a callback invoked
+other than by its parameter's name; a wrapper written as an object method; a
+registration with no title; and one whose `skip` option is not a literal.
 
 A local Vitest table helper can supply a related-test location without expanding
 its rows (#18542). The file must call the helper directly with an imported
