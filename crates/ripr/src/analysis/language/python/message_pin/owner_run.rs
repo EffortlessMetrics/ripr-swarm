@@ -11,29 +11,41 @@
 //!
 //! - anything in the body of the `try` whose handler holds the changed raise,
 //!   when that handler takes every class the test expects;
-//! - a method called with no arguments on a value built from literals (`None`,
-//!   `io.StringIO("x")`), in that body or as a read of a literal stream.
+//! - a method called with no arguments on `None`, or a plain read or text
+//!   method on another value built from literals, when that handler exists and
+//!   the test expects no class an `AttributeError` is. A read of a literal
+//!   stream needs neither.
+//!
+//! A name counts as one that can raise unless every path so far bound it, one
+//! top-level statement of the module binds it, or it is a builtin.
 //!
 //! Not read: an operator (`==`, `<`, truth) that an argument's own class
 //! defines and that raises.
 
 use crate::analysis::language::python::PythonOwner;
+use crate::analysis::language::python::call_failure;
 use crate::analysis::language::python::exception_variant::builtin_exception_parent;
-use crate::analysis::language::python::module_constants::{ModuleBindingFacts, visit_statements};
+use crate::analysis::language::python::module_constants::{
+    ModuleBindingFacts, function_bound_names, visit_statements,
+};
 use crate::analysis::language::python::source_utils::{
     SourceText, line_for_range_end, line_for_range_start,
 };
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 /// The owner's definition and where its changed raise is.
 pub(super) struct OwnerRun {
     function: ast::StmtFunctionDef,
     raise_range: (usize, usize),
     is_method: bool,
-    isinstance_is_builtin: bool,
-    /// Exception names its handlers use that the module binds itself.
-    rebound_classes: Vec<String>,
+    bindings: ModuleBindingFacts,
+    /// Every name the owner's own scope binds, parameters included.
+    local_names: Vec<String>,
+    /// Names one top-level statement of the module binds.
+    module_names: BTreeSet<String>,
+    /// Those of them an import or a `class` binds.
+    module_classes: BTreeSet<String>,
 }
 
 /// What is known of a value the owner's body reads.
@@ -46,6 +58,8 @@ enum Value {
     Stream,
     /// Built from literals, with a value not followed.
     Builtin,
+    /// The exception an `except ... as` clause binds.
+    Caught,
     Unknown,
 }
 
@@ -65,7 +79,7 @@ impl OwnerRun {
         owner: &PythonOwner,
         source: &str,
         body: &[Stmt],
-        bindings: &ModuleBindingFacts,
+        bindings: ModuleBindingFacts,
         raise_line: usize,
     ) -> Option<Self> {
         let text = SourceText::new(source);
@@ -73,46 +87,82 @@ impl OwnerRun {
             function.name.as_str() == owner.name
                 && line_for_range_start(&text, function.range) == owner.start_line
         };
-        let function = body
-            .iter()
-            .flat_map(|stmt| match stmt {
-                Stmt::ClassDef(class) => class.body.as_slice(),
+        let (function, scope) = body.iter().find_map(|stmt| {
+            let scope = match stmt {
+                // A second definition of the class may be the one called.
+                Stmt::ClassDef(class) if bindings.bound_once(class.name.as_str()) => {
+                    class.body.as_slice()
+                }
                 _ => std::slice::from_ref(stmt),
-            })
-            .filter_map(|stmt| match stmt {
-                Stmt::FunctionDef(function) => Some(function),
+            };
+            let function = scope.iter().find_map(|stmt| match stmt {
+                Stmt::FunctionDef(function) if is_owner(&function) => Some(function),
                 _ => None,
-            })
-            .find(is_owner)?;
-        // A decorator may run anything around the call.
-        if !function.decorator_list.is_empty() {
+            })?;
+            Some((function, scope))
+        })?;
+        // A decorator may run anything around the call, and so may what a
+        // later binding of the name holds.
+        let is_method = !owner.class_path.is_empty();
+        let defined_once = if is_method {
+            scope
+                .iter()
+                .filter(|stmt| matches!(stmt, Stmt::FunctionDef(function) if function.name.as_str() == owner.name))
+                .count()
+                == 1
+        } else {
+            bindings.bound_once(&owner.name)
+        };
+        if !function.decorator_list.is_empty() || !defined_once || bindings.assigns_dunder() {
             return None;
         }
         let mut raise_range = None;
-        let mut rebound_classes = Vec::new();
-        visit_statements(&function.body, &mut |stmt| match stmt {
-            Stmt::Raise(raise)
-                if line_for_range_start(&text, raise.range) <= raise_line
-                    && raise_line <= line_for_range_end(&text, raise.range) =>
+        visit_statements(&function.body, &mut |stmt| {
+            if let Stmt::Raise(raise) = stmt
+                && line_for_range_start(&text, raise.range) <= raise_line
+                && raise_line <= line_for_range_end(&text, raise.range)
             {
                 raise_range = Some(offsets(raise.range()));
             }
-            Stmt::Try(statement) => {
-                for name in statement.handlers.iter().flat_map(handler_classes) {
-                    if !bindings.unbound(&name) {
-                        rebound_classes.push(name);
-                    }
-                }
-            }
-            _ => {}
         });
+        let (start, end) = offsets(function.range);
+        let written = source.get(start..end)?;
+        // A walrus may rebind a name inside any expression.
+        if written.contains(":=") {
+            return None;
+        }
+        let local_names = function_bound_names(&function.args, &function.body, written)?;
+        let (module_names, module_classes) = top_level_names(body);
         Some(Self {
             function: function.clone(),
             raise_range: raise_range?,
-            is_method: !owner.class_path.is_empty(),
-            isinstance_is_builtin: bindings.unbound("isinstance"),
-            rebound_classes,
+            is_method,
+            bindings,
+            local_names,
+            module_names,
+            module_classes,
         })
+    }
+
+    /// Whether `name` in the owner's body is the builtin.
+    fn is_builtin(&self, name: &str) -> bool {
+        !self.local_names.iter().any(|local| local == name) && self.bindings.unbound(name)
+    }
+
+    /// Whether reading `name`, which no path so far bound, finds a value.
+    fn is_bound_outside(&self, name: &str) -> bool {
+        // Not on every platform or in every process.
+        let always_there = name == "__name__" || !name.starts_with('_') && name != "WindowsError";
+        if self.is_builtin(name) {
+            return always_there && call_failure::builtin(name);
+        }
+        self.is_module_name(name, &self.module_names)
+    }
+
+    fn is_module_name(&self, name: &str, names: &BTreeSet<String>) -> bool {
+        !self.local_names.iter().any(|local| local == name)
+            && self.bindings.bound_once(name)
+            && names.contains(name)
     }
 
     /// Whether `call`, under a test that expects one of `expected`, raises
@@ -144,6 +194,10 @@ impl OwnerRun {
         }
         for keyword in &call.keywords {
             let name = keyword.arg.as_ref()?.to_string();
+            let positional_only = |parameter: &ast::ArgWithDefault| parameter.def.arg == *name;
+            if args.posonlyargs.iter().any(positional_only) {
+                return None;
+            }
             if locals.insert(name, literal(&keyword.value)).is_some() {
                 return None;
             }
@@ -177,7 +231,8 @@ impl OwnerRun {
         Flow::Continues
     }
 
-    /// `caught` holds in the body of the `try` whose handler holds the raise.
+    /// `caught` holds in the body of the `try` whose handler holds the raise,
+    /// under a test an `AttributeError` does not pass.
     fn statement(
         &self,
         stmt: &Stmt,
@@ -193,9 +248,13 @@ impl OwnerRun {
         match stmt {
             Stmt::Pass(_) | Stmt::Global(_) | Stmt::Nonlocal(_) => Flow::Continues,
             // Its text is read with the module's other raises.
-            Stmt::Raise(raise) => match &raise.cause {
-                Some(cause) => quiet(cause, locals, Flow::Ends),
+            Stmt::Raise(raise) => match raise.cause.as_deref() {
                 None => Flow::Ends,
+                // Any other cause may not be an exception.
+                Some(cause) => match self.value(cause, locals, caught) {
+                    Some(Value::Nothing | Value::Caught) => Flow::Ends,
+                    _ => Flow::MayRaise,
+                },
             },
             Stmt::Assert(assert) => quiet(&assert.test, locals, Flow::Continues),
             Stmt::Expr(statement) => quiet(&statement.value, locals, Flow::Continues),
@@ -230,7 +289,8 @@ impl OwnerRun {
         }
     }
 
-    /// Runs each arm from the same values; one that differs after is unknown.
+    /// Runs each arm from the same values and keeps what every arm that goes
+    /// on agrees on.
     fn arms(
         &self,
         arms: &[&[Stmt]],
@@ -238,22 +298,16 @@ impl OwnerRun {
         expected: &[String],
         caught: bool,
     ) -> Flow {
-        let before = locals.clone();
-        let mut flow = Flow::Ends;
+        let mut after = Vec::new();
         for arm in arms {
-            let mut after = before.clone();
-            match self.block(arm, &mut after, expected, caught) {
+            let mut values = locals.clone();
+            match self.block(arm, &mut values, expected, caught) {
                 Flow::MayRaise => return Flow::MayRaise,
-                Flow::Continues => flow = Flow::Continues,
+                Flow::Continues => after.push(values),
                 Flow::Ends => {}
             }
-            for (name, value) in after {
-                if before.get(&name) != Some(&value) {
-                    locals.insert(name, Value::Unknown);
-                }
-            }
         }
-        flow
+        join(after, locals)
     }
 
     fn try_statement(
@@ -266,53 +320,121 @@ impl OwnerRun {
             let (start, end) = offsets(handler.range());
             start <= self.raise_range.0 && self.raise_range.1 <= end
         };
+        if !statement
+            .handlers
+            .iter()
+            .all(|handler| self.names_classes(handler))
+        {
+            return Flow::MayRaise;
+        }
         let handler = statement
             .handlers
             .iter()
             .find(|handler| holds_raise(handler));
         let covered = handler.is_some_and(|handler| self.takes_every(handler, expected));
+        // The body may stop at any of its statements.
+        let interrupted = |body: &[Stmt], locals: &Locals| {
+            let mut locals = locals.clone();
+            for name in assigned_names(body) {
+                if let Some(value) = locals.get_mut(&name) {
+                    *value = Value::Unknown;
+                }
+            }
+            locals
+        };
+        let mut stopped = interrupted(&statement.body, locals);
+        let mut done = locals.clone();
         let mut flow = Flow::Continues;
         if covered {
-            // Whatever the body raises for this test reaches the handler.
-            visit_statements(&statement.body, &mut |stmt| {
-                if let Stmt::Assign(assign) = stmt {
-                    for target in &assign.targets {
-                        if let Expr::Name(name) = target {
-                            locals.insert(name.id.to_string(), Value::Unknown);
-                        }
-                    }
+            // Whatever the body raises for this test reaches the handler. It
+            // may close a stream.
+            for value in stopped.values_mut().chain(done.values_mut()) {
+                if *value == Value::Stream {
+                    *value = Value::Unknown;
                 }
-            });
-            // A statement form that binds otherwise is not followed.
-            if statement.body.iter().any(|stmt| {
-                !matches!(
-                    stmt,
-                    Stmt::Assign(_) | Stmt::Expr(_) | Stmt::Return(_) | Stmt::Pass(_)
-                )
-            }) {
-                return Flow::MayRaise;
+            }
+            for name in assigned_names(&statement.body) {
+                done.insert(name, Value::Unknown);
+            }
+            for stmt in &statement.body {
+                match stmt {
+                    Stmt::Assign(_) | Stmt::Expr(_) | Stmt::Pass(_) => {}
+                    Stmt::Return(_) => flow = Flow::Ends,
+                    // A form that binds otherwise is not followed.
+                    _ => return Flow::MayRaise,
+                }
             }
         } else {
-            flow = self.arms(&[&statement.body], locals, expected, handler.is_some());
+            let caught = handler.is_some()
+                && !expected.is_empty()
+                && !expected
+                    .iter()
+                    .any(|class| takes_attribute_error(class.as_str()));
+            flow = self.block(&statement.body, &mut done, expected, caught);
         }
-        if flow == Flow::MayRaise {
-            return flow;
+        if flow == Flow::Continues {
+            flow = self.block(&statement.orelse, &mut done, expected, false);
         }
-        let handlers: Vec<&[Stmt]> = statement
-            .handlers
-            .iter()
-            .map(|ast::ExceptHandler::ExceptHandler(handler)| handler.body.as_slice())
-            .collect();
-        if self.arms(&handlers, locals, expected, false) == Flow::MayRaise {
-            return Flow::MayRaise;
+        let mut after = Vec::new();
+        match flow {
+            Flow::MayRaise => return Flow::MayRaise,
+            Flow::Continues => after.push(done),
+            Flow::Ends => {}
         }
-        for body in [&statement.orelse, &statement.finalbody] {
-            if self.arms(&[body], locals, expected, false) == Flow::MayRaise {
-                return Flow::MayRaise;
+        let mut last = interrupted(&statement.orelse, &stopped);
+        for ast::ExceptHandler::ExceptHandler(handler) in &statement.handlers {
+            let mut values = stopped.clone();
+            if let Some(name) = &handler.name {
+                values.insert(name.to_string(), Value::Caught);
+            }
+            let flow = self.block(&handler.body, &mut values, expected, false);
+            last = interrupted(&handler.body, &last);
+            // Leaving the handler unbinds its name.
+            if let Some(name) = &handler.name {
+                values.remove(name.as_str());
+                last.remove(name.as_str());
+            }
+            match flow {
+                Flow::MayRaise => return Flow::MayRaise,
+                Flow::Continues => after.push(values),
+                Flow::Ends => {}
             }
         }
-        // Another path through the statement may still run what follows.
-        Flow::Continues
+        let finally = self.block(&statement.finalbody, &mut last, expected, false);
+        if finally != Flow::Continues {
+            return finally;
+        }
+        let flow = join(after, locals);
+        for name in assigned_names(&statement.finalbody) {
+            // `last` holds the name when every path through `finally` binds it.
+            if last.contains_key(&name) || locals.contains_key(&name) {
+                locals.insert(name, Value::Unknown);
+            }
+        }
+        flow
+    }
+
+    /// Whether matching an exception against the clause cannot itself raise.
+    fn names_classes(&self, handler: &ast::ExceptHandler) -> bool {
+        let ast::ExceptHandler::ExceptHandler(clause) = handler;
+        let is_class = |expr: &Expr| match expr {
+            Expr::Name(name) => {
+                let name = name.id.as_str();
+                self.is_module_name(name, &self.module_classes)
+                    || self.is_builtin(name)
+                        && (name == "BaseException" || builtin_exception_parent(name).is_some())
+            }
+            Expr::Attribute(attribute) => {
+                matches!(attribute.value.as_ref(), Expr::Name(module)
+                    if self.is_module_name(module.id.as_str(), &self.module_classes))
+            }
+            _ => false,
+        };
+        match clause.type_.as_deref() {
+            None => true,
+            Some(Expr::Tuple(tuple)) => tuple.elts.iter().all(is_class),
+            Some(class) => is_class(class),
+        }
     }
 
     fn takes_every(&self, handler: &ast::ExceptHandler, expected: &[String]) -> bool {
@@ -320,9 +442,9 @@ impl OwnerRun {
         if clause.type_.is_none() {
             return true;
         }
-        let taken = handler_classes(handler);
+        let mut taken = handler_classes(handler);
+        taken.retain(|name| self.is_builtin(name));
         !expected.is_empty()
-            && !taken.iter().any(|name| self.rebound_classes.contains(name))
             && expected.iter().all(|class| {
                 let mut class = Some(class.as_str());
                 while let Some(name) = class {
@@ -342,14 +464,14 @@ impl OwnerRun {
             Expr::Constant(_) => Some(literal(expr)),
             Expr::UnaryOp(unary) => match unary.op {
                 ast::UnaryOp::Not => quiet(&unary.operand).then_some(Value::Builtin),
-                _ => matches!(unary.operand.as_ref(), Expr::Constant(_)).then(|| literal(expr)),
+                _ => is_signed_number(unary).then(|| literal(expr)),
             },
-            Expr::Name(name) => Some(
-                locals
-                    .get(name.id.as_str())
-                    .cloned()
-                    .unwrap_or(Value::Unknown),
-            ),
+            Expr::Name(name) => match locals.get(name.id.as_str()) {
+                Some(value) => Some(value.clone()),
+                None => self
+                    .is_bound_outside(name.id.as_str())
+                    .then_some(Value::Unknown),
+            },
             Expr::BoolOp(operation) => operation.values.iter().all(quiet).then_some(Value::Unknown),
             Expr::Compare(compare) => {
                 let membership = |op: &ast::CmpOp| matches!(op, ast::CmpOp::In | ast::CmpOp::NotIn);
@@ -385,18 +507,25 @@ impl OwnerRun {
                     let Expr::Name(receiver) = attribute.value.as_ref() else {
                         return None;
                     };
-                    let reads = matches!(
-                        attribute.attr.as_str(),
-                        "read" | "readline" | "readlines" | "getvalue"
-                    );
+                    let method = attribute.attr.as_str();
+                    let reads = matches!(method, "read" | "readline" | "readlines" | "getvalue");
+                    // Each raises nothing but an `AttributeError`.
+                    let quiet = reads
+                        || matches!(
+                            method,
+                            "strip" | "lstrip" | "rstrip" | "lower" | "upper" | "split"
+                        );
                     match locals.get(receiver.id.as_str())? {
-                        Value::Unknown => None,
+                        Value::Unknown | Value::Caught => None,
                         Value::Stream if reads => Some(Value::Builtin),
-                        _ => caught.then_some(Value::Builtin),
+                        Value::Nothing if !method.starts_with("__") => {
+                            caught.then_some(Value::Builtin)
+                        }
+                        _ => (caught && quiet).then_some(Value::Builtin),
                     }
                 }
                 Expr::Name(function)
-                    if function.id.as_str() == "isinstance" && self.isinstance_is_builtin =>
+                    if function.id.as_str() == "isinstance" && self.is_builtin("isinstance") =>
                 {
                     let [subject, class] = call.args.as_slice() else {
                         return None;
@@ -409,7 +538,7 @@ impl OwnerRun {
                         matches!(class, Expr::Name(name) if matches!(
                             name.id.as_str(),
                             "bool" | "bytes" | "dict" | "float" | "int" | "list" | "set" | "str" | "tuple"
-                        ))
+                        ) && self.is_builtin(name.id.as_str()))
                     });
                     (known && quiet(subject)).then_some(Value::Unknown)
                 }
@@ -450,8 +579,126 @@ impl OwnerRun {
                 Value::Int(number) => Some(number != 0),
                 Value::Text(text) => Some(!text.is_empty()),
                 Value::Nothing => Some(false),
-                Value::Stream | Value::Builtin | Value::Unknown => None,
+                Value::Stream | Value::Builtin | Value::Caught | Value::Unknown => None,
             },
+        }
+    }
+}
+
+/// The values `after` agrees on, with a name one of them leaves unbound left
+/// out. `Ends` when no path goes on.
+fn join(after: Vec<Locals>, locals: &mut Locals) -> Flow {
+    let mut paths = after.into_iter();
+    let Some(mut joined) = paths.next() else {
+        return Flow::Ends;
+    };
+    for path in paths {
+        joined.retain(|name, _| path.contains_key(name));
+        for (name, value) in &mut joined {
+            if path.get(name) != Some(value) {
+                *value = Value::Unknown;
+            }
+        }
+    }
+    *locals = joined;
+    Flow::Continues
+}
+
+/// Every name an assignment in `body` binds, unpacked ones included.
+fn assigned_names(body: &[Stmt]) -> BTreeSet<String> {
+    fn collect(target: &Expr, names: &mut BTreeSet<String>) {
+        match target {
+            Expr::Name(name) => {
+                names.insert(name.id.to_string());
+            }
+            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|inner| collect(inner, names)),
+            Expr::List(list) => list.elts.iter().for_each(|inner| collect(inner, names)),
+            Expr::Starred(starred) => collect(&starred.value, names),
+            _ => {}
+        }
+    }
+    let mut names = BTreeSet::new();
+    visit_statements(body, &mut |stmt| {
+        if let Stmt::Assign(assign) = stmt {
+            assign
+                .targets
+                .iter()
+                .for_each(|target| collect(target, &mut names));
+        }
+    });
+    names
+}
+
+/// The names direct top-level statements bind, and those of them an import or
+/// a `class` binds. One inside an `if` or `try` may be missing.
+fn top_level_names(body: &[Stmt]) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut names = BTreeSet::new();
+    let mut classes = BTreeSet::new();
+    for stmt in body {
+        match stmt {
+            Stmt::FunctionDef(function) => {
+                names.insert(function.name.to_string());
+            }
+            Stmt::ClassDef(class) => {
+                classes.insert(class.name.to_string());
+            }
+            Stmt::Assign(assign) => names.extend(assign.targets.iter().filter_map(name_of)),
+            Stmt::AnnAssign(assign) if assign.value.is_some() => {
+                names.extend(name_of(&assign.target));
+            }
+            Stmt::Import(import) => classes.extend(import.names.iter().map(|alias| {
+                let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+                name.split('.').next().unwrap_or(name).to_string()
+            })),
+            Stmt::ImportFrom(import) => classes.extend(
+                import
+                    .names
+                    .iter()
+                    .map(|alias| alias.asname.as_ref().unwrap_or(&alias.name).to_string()),
+            ),
+            _ => {}
+        }
+    }
+    names.extend(classes.iter().cloned());
+    (names, classes)
+}
+
+fn name_of(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Name(name) => Some(name.id.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether a test that expects `class` may pass on an `AttributeError`. A
+/// class that is no builtin exception counts as one it may.
+fn takes_attribute_error(class: &str) -> bool {
+    if class != "BaseException" && builtin_exception_parent(class).is_none() {
+        return true;
+    }
+    let mut raised = Some("AttributeError");
+    while let Some(name) = raised {
+        if name == class {
+            return true;
+        }
+        raised = builtin_exception_parent(name);
+    }
+    false
+}
+
+/// `-1`, `+1.5` or `~1`: a sign on anything else raises.
+pub(super) fn is_signed_number(unary: &ast::ExprUnaryOp) -> bool {
+    let Expr::Constant(constant) = unary.operand.as_ref() else {
+        return false;
+    };
+    match unary.op {
+        ast::UnaryOp::Not => true,
+        ast::UnaryOp::Invert => matches!(constant.value, ast::Constant::Int(_)),
+        ast::UnaryOp::UAdd | ast::UnaryOp::USub => {
+            matches!(
+                constant.value,
+                ast::Constant::Int(_) | ast::Constant::Float(_)
+            )
         }
     }
 }

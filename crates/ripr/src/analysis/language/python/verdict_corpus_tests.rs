@@ -1566,6 +1566,179 @@ fn a_membership_check_an_error_from_a_call_may_pass_is_no_pin() -> Result<(), St
 }
 
 #[test]
+fn a_membership_check_python_itself_may_pass_is_no_pin() -> Result<(), String> {
+    // #17436 third review: Python words these errors, not a `raise`.
+    let class = |owner: &str, exception: &str, call: &str| {
+        let line = owner
+            .lines()
+            .position(|line| line.contains("(\"new\")"))
+            .ok_or_else(|| format!("no changed line in {owner}"))?;
+        let old = owner
+            .lines()
+            .nth(line)
+            .unwrap_or_default()
+            .replace("new", "old");
+        let check = raises_test(call, "assert str(err.value) in (\"old\", \"other\")");
+        let expected = "raises((ValueError, KeyError))";
+        assert!(check.contains(expected), "{check}");
+        classify_with_owner_source(
+            owner,
+            line + 1,
+            &old,
+            &test_module(
+                "import pytest\nfrom io import StringIO\n\nfrom src.shop import f",
+                &check.replace(expected, &format!("raises({exception})")),
+            ),
+        )
+    };
+    let guarded = |signature: &str, before: &str, rest: &str| {
+        format!(
+            "def f({signature}):\n{before}    if x == 0:\n        raise ValueError(\"new\")\n{rest}"
+        )
+    };
+    let handler = |call: &str, caught: &str, raised: &str| {
+        format!(
+            "def f(x):\n    try:\n        n = {call}\n    except {caught}:\n        raise {raised}(\"new\")\n    return n\n"
+        )
+    };
+    let limit = guarded("x", "", "    return LIMIT\n");
+    let one_arm = "    if x == 3:\n        y = 1\n";
+    let both_arms = "    if x == 3:\n        y = 1\n    else:\n        y = 2\n";
+    let returns = "    return x\n";
+    let type_guard = "    if isinstance(x, str):\n        return x\n";
+    let value = "ValueError";
+    let kept = [
+        (
+            "method of None",
+            handler("x.read()", "AttributeError", value),
+            value,
+            "f(None)",
+        ),
+        (
+            "module name",
+            format!("LIMIT = 3\n\n\n{limit}"),
+            value,
+            "f(0)",
+        ),
+        (
+            "both arms bind",
+            guarded("x", both_arms, "    return y\n"),
+            value,
+            "f(0)",
+        ),
+        (
+            "keyword argument",
+            guarded("x, y=1", "", returns),
+            value,
+            "f(x=0)",
+        ),
+        (
+            "builtin type guard",
+            guarded("x", type_guard, returns),
+            value,
+            "f(0)",
+        ),
+    ];
+    for (label, owner, exception, call) in &kept {
+        assert_eq!(
+            class(owner, exception, call)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let refused = [
+        (
+            "method of None the handler lets through",
+            handler("x.read()", value, "AttributeError"),
+            "AttributeError",
+            "f(None)",
+        ),
+        (
+            "test expects a parent of AttributeError",
+            handler("x.read()", value, "AttributeError"),
+            "Exception",
+            "f(None)",
+        ),
+        (
+            "method that takes an argument",
+            handler("x.index()", "AttributeError", value),
+            value,
+            "f(\"z\")",
+        ),
+        ("name nothing binds", limit.clone(), value, "f(\"z\")"),
+        (
+            "name one arm of the module binds",
+            format!("if FLAG:\n    LIMIT = 3\n\n\n{limit}"),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "name one arm binds",
+            guarded("x", one_arm, "    return y\n"),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "name a stopped try body binds",
+            "def f(x):\n    try:\n        x.read()\n        y = 1\n    except AttributeError:\n        pass\n    except KeyError:\n        raise ValueError(\"new\")\n    return y\n".to_string(),
+            value,
+            "f(None)",
+        ),
+        (
+            "stream a try body closes",
+            "def f(x):\n    try:\n        x.close()\n    except ValueError:\n        raise ValueError(\"new\")\n    return x.read()\n".to_string(),
+            value,
+            "f(StringIO(\"z\"))",
+        ),
+        (
+            "positional-only parameter by keyword",
+            guarded("x, /, y=1", "", returns),
+            value,
+            "f(x=\"z\")",
+        ),
+        (
+            "class name a parameter binds",
+            guarded("x, str=3", type_guard, returns),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "class name the module binds",
+            format!("str = 3\n\n\n{}", guarded("x", type_guard, returns)),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "isinstance a parameter binds",
+            guarded("x, isinstance=3", type_guard, returns),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "owner wrapped after its definition",
+            format!("{}\n\nf = wrap(f)\n", guarded("x", "", returns)),
+            value,
+            "f(\"z\")",
+        ),
+        ("sign on a text", guarded("x", "", returns), value, "f(-\"z\")"),
+        (
+            "handler that names no class",
+            "def f(x, kind=3):\n    try:\n        x.read()\n    except kind:\n        pass\n    except AttributeError:\n        raise ValueError(\"new\")\n    return x\n".to_string(),
+            value,
+            "f(None)",
+        ),
+    ];
+    for (label, owner, exception, call) in &refused {
+        assert_eq!(
+            class(owner, exception, call)?,
+            ExposureClass::WeaklyExposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_key_error_membership_reads_only_a_plain_repr() -> Result<(), String> {
     // `str(KeyError("it's"))` is `"it's"` in double quotes.
     let rest = "    return x\n\n\ndef g(x):\n    return x\n";

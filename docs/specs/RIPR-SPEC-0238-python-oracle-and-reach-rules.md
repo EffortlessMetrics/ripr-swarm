@@ -1809,9 +1809,14 @@ the rule; ripr still reports only what the static shape shows.
     arguments decide it, and any other call, subscript, attribute read,
     arithmetic, unpacking, loop, `with` or decorator refuses. The body of the
     `try` whose handler holds the changed raise is exempt when that handler
-    takes every class the test expects; otherwise it may only call methods
-    without arguments on values built from literals. A single-member
-    container needs none of this and follows `==`. No
+    takes every class the test expects; otherwise, when the test expects no
+    class an `AttributeError` is, it may call a method without arguments on
+    `None`, or a plain read or text method on another value built from
+    literals. A name also refuses unless every path so far binds it, one
+    top-level statement of the module binds it, or it is a builtin; so do a
+    call that does not fit the signature, an `isinstance` whose class name
+    the module or the owner binds, and an owner its module binds twice. A
+    single-member container needs none of this and follows `==`. No
     statement in between may assign `N`, or an attribute or subscript
     reached through it (`N.value.args = ('blank',)`), alone or in a tuple,
     list or starred target or by a walrus, or call a method on `N` or on

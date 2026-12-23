@@ -14,14 +14,15 @@
 //!   arithmetic, unpacking or `with` (`owner_run.rs`).
 
 use super::{
-    changed_message, changed_raise_line, expected_classes, owner_run::OwnerRun,
+    changed_message, changed_raise_line, expected_classes,
+    owner_run::{OwnerRun, is_signed_number},
     owner_scope_leaves_unbound, test_side_may_translate,
 };
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
 use crate::analysis::language::python::exception_variant::builtin_exception_parent;
 use crate::analysis::language::python::module_constants::{ModuleBindingFacts, visit_statements};
 use crate::analysis::language::python::related_tests::{
-    PythonRelatedCandidate, exception_body, import_source_module_matches_owner,
+    PythonRelatedCandidate, builtin_is_shadowed, exception_body, import_source_module_matches_owner,
 };
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{
@@ -187,10 +188,22 @@ impl<'a> MembershipChange<'a> {
             .as_ref()
             .is_some_and(|texts| !members.iter().any(|member| texts.contains(member)))
             && !test_side_may_translate(candidate, assertion)
-            // `x < 0` on a string raises this text from no statement.
-            && !members.iter().any(|member| member.contains("not supported between"))
+            // No statement raises these: `x < 0` on a string, or a name the
+            // test passes and never binds.
+            && !members.iter().any(|member| {
+                ["not supported between", "is not defined", "not associated with a value"]
+                    .iter()
+                    .any(|text| member.contains(text))
+            })
             && owner_call_in_body(self.owner, candidate.test, assertion).is_some_and(|call| {
-                let expected = expected_classes(&assertion.text).unwrap_or_default();
+                // A class the test module binds itself is read as none.
+                let expected = expected_classes(&assertion.text)
+                    .filter(|classes| {
+                        !classes
+                            .iter()
+                            .any(|class| builtin_is_shadowed(candidate.test, class))
+                    })
+                    .unwrap_or_default();
                 self.run
                     .as_ref()
                     .is_some_and(|run| run.raises_only_by_statement(&call, &expected))
@@ -306,7 +319,7 @@ fn owner_run(owner: &PythonOwner, source: &str, raise_line: usize) -> Option<Own
         return None;
     };
     let bindings = ModuleBindingFacts::of(source, &module.body);
-    OwnerRun::read(owner, source, &module.body, &bindings, raise_line)
+    OwnerRun::read(owner, source, &module.body, bindings, raise_line)
 }
 
 /// The one call of `owner` the assertion's `with` body is, when nothing in it
@@ -401,7 +414,7 @@ fn cannot_raise(test: &PythonTest, argument: &Expr) -> bool {
     let all = |elements: &[Expr]| elements.iter().all(|element| cannot_raise(test, element));
     match argument {
         Expr::Constant(_) => true,
-        Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
+        Expr::UnaryOp(unary) => is_signed_number(unary),
         Expr::Name(name) => !test
             .constant_rebinding
             .helper_names
