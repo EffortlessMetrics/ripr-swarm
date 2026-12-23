@@ -168,6 +168,11 @@ fn render_report(
     );
     out.push_str(&incomplete_lines);
     out.push_str(&requested_scope_note_line(output));
+    // #19556: changed files outside a nested --root, on stdout too.
+    if let Some(changes) = output.outside_root_changes.as_ref() {
+        out.push_str(&super::terminal_safe(changes.agent_line()));
+        out.push('\n');
+    }
     let unanalyzed = render_unanalyzed_changes(&mut out, output);
     // The first printed row, which is the first gap unless that gap is a
     // predicate folded into its field row (#14713).
@@ -257,6 +262,9 @@ fn render_report(
 
     let mut tests: Vec<TestRef> = Vec::new();
     let budget = gap_line_budget(rows.len());
+    // #19717: a gap row names its owner, once per run of rows on one owner,
+    // so an agent reading only this output knows which function to test.
+    let mut last_owner: Option<String> = None;
     for finding in rows.iter().take(budget) {
         let test_ref = finding
             .headline_related_test()
@@ -264,6 +272,7 @@ fn render_report(
         out.push_str(&gap_line(&output.root, finding, test_ref, true));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_once(&mut out, finding, &mut last_owner);
         // #17795: the producer's suggested test and verify command, the
         // manual route human output prints for the same finding.
         if let Some(line) = place_line(finding, &output.root) {
@@ -778,6 +787,23 @@ fn owner_line(finding: &Finding) -> Option<String> {
     (!name.is_empty()).then(|| format!("owner={}", field(name)))
 }
 
+/// Print `owner=` for `finding` unless the row directly before it had the same
+/// owner: consecutive findings on one owner print one `owner=` line, not one
+/// per row. The comparison uses the producer's full owner id (`path::name`),
+/// so a same-named function in another file, or a row with no owner in
+/// between, still gets its own line.
+fn push_owner_once(out: &mut String, finding: &Finding, last_owner: &mut Option<String>) {
+    let owner = finding.probe.owner.as_ref().map(|owner| owner.0.clone());
+    if owner.is_some()
+        && owner != *last_owner
+        && let Some(line) = owner_line(finding)
+    {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    *last_owner = owner;
+}
+
 /// `before=TEXT`: the changed expression as it read on the base side, when the
 /// producer recorded one that differs from the head expression in the record.
 fn before_line(finding: &Finding) -> Option<String> {
@@ -868,12 +894,14 @@ fn render_open_limited(
         "open=a static limit leaves reach unconfirmed, but a related test asserts too weakly to notice the change; not a confirmed gap, and tests may still help\n",
     );
     let mut tests: Vec<TestRef> = Vec::new();
+    let mut last_owner: Option<String> = None;
     for finding in open.iter().take(MIN_GAP_LINES) {
         let test_ref = triage::weak_assertion_row(finding)
             .map(|test| intern_test(&mut tests, &output.root, test));
         out.push_str(&gap_line(&output.root, finding, test_ref, false));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_once(&mut out, finding, &mut last_owner);
     }
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
@@ -947,23 +975,30 @@ fn render_limited_records(
     terminal: &str,
     repair_command: Option<&str>,
 ) -> String {
-    // #13594: a record with `missing=-` names nothing to fix, so only a
-    // finding carrying a concrete producer discriminator earns one. The rest
-    // stay counted in `limits=` and reachable through the `next=` explain
-    // drill-in, which still names the first limited finding.
-    let records: Vec<&Finding> = limited
-        .iter()
-        .copied()
-        .filter(|finding| limited_record_projects_missing(finding))
-        .collect();
+    // #13594: `missing=` stays limited to a concrete producer discriminator.
+    // A limited finding without one still gets a row (so an agent learns it
+    // exists, not just a `limits=` count), but its `missing=` field is
+    // replaced by `limit=` (`gap_line`), and discriminator-bearing rows print
+    // first so the cap never drops the more actionable ones.
+    let mut records: Vec<&Finding> = limited.to_vec();
+    records.sort_by_key(|finding| !limited_record_projects_missing(finding));
     let mut tests: Vec<TestRef> = Vec::new();
+    // Findings on one owner print one `owner=` line, not one per row.
+    let mut last_owner: Option<String> = None;
     for finding in records.iter().take(MIN_GAP_LINES) {
         let test_ref = finding
             .headline_related_test()
             .map(|test| intern_test(&mut tests, &output.root, test));
-        out.push_str(&gap_line(&output.root, finding, test_ref, true));
+        let with_missing = limited_record_projects_missing(finding);
+        let row = if with_missing {
+            gap_line(&output.root, finding, test_ref, true)
+        } else {
+            limit_row(&output.root, finding, test_ref)
+        };
+        out.push_str(&row);
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_once(&mut out, finding, &mut last_owner);
         // #17795: the producer's suggested test and verify command, the
         // manual route human output prints for the same finding.
         if let Some(line) = place_line(finding, &output.root) {
@@ -1555,6 +1590,27 @@ fn test_and_stages_key(root: &Path, finding: &Finding) -> (Option<String>, Strin
 }
 
 fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missing: bool) -> String {
+    gap_row(root, finding, test_ref, with_missing, None, true)
+}
+
+/// The `stop=` record for a limited finding that has no concrete
+/// discriminator: `limit=KIND` takes the place of `missing=`.
+fn limit_row(root: &Path, finding: &Finding, test_ref: Option<usize>) -> String {
+    let kind = finding
+        .static_limit_kind
+        .and_then(|kind| serde_json::to_value(kind).ok())
+        .and_then(|value| value.as_str().map(str::to_string));
+    gap_row(root, finding, test_ref, false, kind, false)
+}
+
+fn gap_row(
+    root: &Path,
+    finding: &Finding,
+    test_ref: Option<usize>,
+    with_missing: bool,
+    limit: Option<String>,
+    show_missing: bool,
+) -> String {
     // In-root gap rows join to the JSON finding even when the producer
     // joined a relative --root to its file. Folding still uses the original key.
     let file = &finding.probe.location.file;
@@ -1594,15 +1650,23 @@ fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missin
         clip(missing)
     };
     let test = test_ref.map_or_else(|| "-".to_string(), |index| format!("t{index}"));
+    // A limited row with no concrete discriminator names the producer's limit kind (its serde spelling) instead of
+    // `missing=-`; with no kind named the row carries neither field, as
+    // `explain` prints `limit=` only for a named kind.
+    let gap = match (limit, show_missing) {
+        (Some(kind), _) => format!("limit={}|", field(&kind)),
+        (None, true) => format!("missing={}|", field(&missing)),
+        (None, false) => String::new(),
+    };
     format!(
-        "{}|{}|{}|missing={}|test={}|id={}",
+        "{}|{}|{}|{}test={}|id={}",
         finding.class.as_str(),
         field(&location),
         field(&clip(&crate::output::flow_sink_line::with_arm_result(
             finding,
             &finding.probe.expression
         ))),
-        field(&missing),
+        gap,
         test,
         finding.id
     )

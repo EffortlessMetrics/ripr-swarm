@@ -1,5 +1,5 @@
 mod bounded;
-pub(crate) use bounded::BoundedAgentBrief;
+pub(crate) use bounded::{BoundedAgentBrief, RETENTION_OVERFLOW_WARNING};
 
 use crate::analysis::seams::{SeamGripClass, SeamKind};
 use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};

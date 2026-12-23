@@ -175,6 +175,36 @@ pub(crate) fn attribute_test_build_availability(attr_text: &str) -> Option<bool>
     attribute_build_availability(attr_text, true)
 }
 
+/// Whether a `mod` declaration gate is an unevaluable plain `cfg` atom: a
+/// direct `#[cfg(..)]` whose test-build availability is [`None`], or a
+/// `#[cfg_attr(<P>, ..)]` whose `<P>` is known true in a test build and the
+/// attributes it introduces carry only an unevaluable effective `cfg` gate
+/// (for example `#[cfg_attr(all(), cfg(feature = ".."))]`).
+///
+/// `Some(true)` matches the `module_declaration_unestablished_gate` reader;
+/// `Some(false)` means no unevaluable `cfg` gate; [`None`] means provably
+/// off, malformed, an unestablished `cfg_attr` condition, or a nested or
+/// non-`cfg` introduction ripr cannot treat as that atom.
+pub(crate) fn attribute_carries_unestablished_cfg_gate(attr_text: &str) -> Option<bool> {
+    let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
+    let gated_shape = compact.starts_with("#[cfg(")
+        || compact.starts_with("#![cfg(")
+        || compact.starts_with("#[cfg_attr(")
+        || compact.starts_with("#![cfg_attr(");
+    match attribute_test_build_availability(attr_text) {
+        Some(true) => return gated_shape.then_some(false),
+        Some(false) => return None,
+        None => {}
+    }
+    if compact.starts_with("#[cfg(") || compact.starts_with("#![cfg(") {
+        return Some(true);
+    }
+    if gated_shape {
+        return cfg_attr_evaluable_unestablished_cfg_gate(attr_text);
+    }
+    None
+}
+
 /// Availability with the test atom fixed and target, feature and custom atoms unknown.
 pub(crate) fn attribute_build_availability(attr_text: &str, test: bool) -> Option<bool> {
     let tokens: Vec<_> = positioned_tokens(attr_text)?
@@ -566,6 +596,80 @@ fn inactive_prelude_lint_sibling(meta: &ra_ap_syntax::ast::Meta) -> bool {
 /// configuration-inert while replacing a module and its bindings entirely.
 /// Only known built-ins and recursively inert cfg_attr introductions qualify.
 pub(crate) fn attribute_preserves_source_items(attr_text: &str) -> bool {
+    attribute_preserves_items_with(attr_text, false)
+}
+
+/// [`attribute_preserves_source_items`] widened for the inherent-entry
+/// identity guards only (#19134): it also accepts, by spelling, the std
+/// builtin derives (`Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`,
+/// `PartialOrd`, `Ord`, `Hash`, bare or `core::`/`std::` qualified) and the
+/// built-in attributes `non_exhaustive`, `track_caller`, `repr(..)`,
+/// `inline`, `cold`, `must_use` and `automatically_derived`. Custom derives
+/// and any unknown (proc-macro) attribute still refuse.
+///
+/// This reads text, not name resolution. A built-in attribute cannot be
+/// rebound (rustc rejects the use, E0659), but `derive` and the derive names
+/// are prelude macros an import can rebind, so the caller must separately
+/// establish that they are std's
+/// (`call_identity::entry_prelude_macros_are_std`). Other consumers keep the
+/// narrower list because they answer different questions.
+pub(crate) fn attribute_preserves_entry_items(attr_text: &str) -> bool {
+    attribute_preserves_items_with(attr_text, true)
+}
+
+/// Whether a `cfg_attr` cannot gate the item it sits on away or rewrite it:
+/// every introduced attribute is item-preserving under
+/// [`attribute_preserves_entry_items`] (which includes `no_std`,
+/// `feature(..)`, `doc(..)` and lint attributes), and none is `path` or
+/// `macro_use`. A plain `cfg` or any other attribute is `false`.
+pub(crate) fn cfg_attr_cannot_gate_item(attr_text: &str) -> bool {
+    let Some(positioned) = positioned_tokens(attr_text) else {
+        return false;
+    };
+    let tokens: Vec<_> = positioned.into_iter().map(|token| token.token).collect();
+    let body = match tokens.as_slice() {
+        [
+            Token::Punct('#'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ]
+        | [
+            Token::Punct('#'),
+            Token::Punct('!'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ] => body,
+        _ => return false,
+    };
+    matches!(body, [Token::Word(name), Token::Punct('('), .., Token::Punct(')')] if name == "cfg_attr")
+        && !introduces_remapping(body, 0)
+        && attribute_preserves_entry_items(attr_text)
+}
+
+fn introduces_remapping(tokens: &[Token], depth: usize) -> bool {
+    if depth > MAX_PREDICATE_NESTING {
+        return true;
+    }
+    match tokens {
+        [Token::Word(name), ..] if matches!(name.as_str(), "path" | "macro_use") => true,
+        [
+            Token::Word(name),
+            Token::Punct('('),
+            inner @ ..,
+            Token::Punct(')'),
+        ] if name == "cfg_attr" => availability_arguments(inner).map_or(true, |parts| {
+            parts
+                .iter()
+                .skip(1)
+                .any(|part| introduces_remapping(part, depth + 1))
+        }),
+        _ => false,
+    }
+}
+
+fn attribute_preserves_items_with(attr_text: &str, entry: bool) -> bool {
     let Some(positioned) = positioned_tokens(attr_text) else {
         return false;
     };
@@ -594,7 +698,7 @@ pub(crate) fn attribute_preserves_source_items(attr_text: &str) -> bool {
         ] => (body, &strings[3..strings.len() - 1], true),
         _ => return false,
     };
-    preserving_attribute(body, strings, inner_attribute, 0)
+    preserving_attribute(body, strings, inner_attribute, 0, entry)
 }
 
 fn preserving_attribute(
@@ -602,11 +706,47 @@ fn preserving_attribute(
     strings: &[Option<&str>],
     inner_attribute: bool,
     depth: usize,
+    entry: bool,
 ) -> bool {
     if depth > MAX_PREDICATE_NESTING || !body_is_balanced(tokens) {
         return false;
     }
     match tokens {
+        // #19134: item-preserving builtins, for the inherent-entry guards.
+        [
+            Token::Word(name),
+            Token::Punct('('),
+            inner @ ..,
+            Token::Punct(')'),
+        ] if entry && name == "derive" => builtin_derive_arguments(inner),
+        [Token::Word(name)] | [Token::Word(name), Token::Punct('='), Token::Literal]
+            if entry
+                && matches!(
+                    name.as_str(),
+                    "non_exhaustive"
+                        | "track_caller"
+                        | "inline"
+                        | "cold"
+                        | "must_use"
+                        | "automatically_derived"
+                ) =>
+        {
+            true
+        }
+        [
+            Token::Word(name),
+            Token::Punct('('),
+            inner @ ..,
+            Token::Punct(')'),
+        ] if entry
+            && matches!(name.as_str(), "repr" | "inline")
+            && inner.iter().all(|token| {
+                matches!(token, Token::Word(_) | Token::Literal)
+                    || matches!(token, Token::Punct('(' | ')' | ','))
+            }) =>
+        {
+            true
+        }
         // These crate built-ins change preludes, entry-point generation or
         // compiler limits/features, rather than replacing source items.
         // Keep their declared forms closed; this is not compiler admission
@@ -695,7 +835,7 @@ fn preserving_attribute(
             match availability_predicate(condition, depth + 1) {
                 Ok(Some(false)) => true,
                 Ok(_) => introduced.iter().all(|(attribute, strings)| {
-                    preserving_attribute(attribute, strings, inner_attribute, depth + 1)
+                    preserving_attribute(attribute, strings, inner_attribute, depth + 1, entry)
                 }),
                 Err(()) => false,
             }
@@ -734,6 +874,71 @@ fn preservation_arguments<'a, 's>(
             Ok((part, values))
         })
         .collect()
+}
+
+/// `derive(..)` arguments: every path is a std builtin derivable trait,
+/// bare or `core::`/`std::` qualified (`std::clone::Clone`, `core::fmt::Debug`).
+fn builtin_derive_arguments(inner: &[Token]) -> bool {
+    let Ok(parts) = availability_arguments(inner) else {
+        return false;
+    };
+    !parts.is_empty()
+        && parts.iter().all(|part| {
+            let mut words = Vec::new();
+            let mut expect_word = true;
+            let mut index = 0;
+            while index < part.len() {
+                match (&part[index], expect_word) {
+                    (Token::Word(word), true) => {
+                        words.push(word.as_str());
+                        expect_word = false;
+                        index += 1;
+                    }
+                    (Token::Punct(':'), false)
+                        if part.get(index + 1) == Some(&Token::Punct(':')) =>
+                    {
+                        expect_word = true;
+                        index += 2;
+                    }
+                    _ => return false,
+                }
+            }
+            if expect_word {
+                return false;
+            }
+            let Some((last, qualifiers)) = words.split_last() else {
+                return false;
+            };
+            let qualified_ok = match qualifiers {
+                [] => true,
+                [root, module @ ..] => {
+                    matches!(*root, "core" | "std")
+                        && module.len() == 1
+                        && matches!(
+                            (module[0], *last),
+                            ("clone", "Clone")
+                                | ("marker", "Copy")
+                                | ("fmt", "Debug")
+                                | ("default", "Default")
+                                | ("cmp", "PartialEq" | "Eq" | "PartialOrd" | "Ord")
+                                | ("hash", "Hash")
+                        )
+                }
+            };
+            qualified_ok
+                && matches!(
+                    *last,
+                    "Clone"
+                        | "Copy"
+                        | "Debug"
+                        | "Default"
+                        | "PartialEq"
+                        | "Eq"
+                        | "PartialOrd"
+                        | "Ord"
+                        | "Hash"
+                )
+        })
 }
 
 fn introduces_crate_identity(tokens: &[Token], depth: usize) -> bool {
@@ -880,6 +1085,63 @@ fn availability_all(values: &[Option<bool>]) -> Option<bool> {
         Some(true)
     } else {
         None
+    }
+}
+
+fn attribute_envelope_body(tokens: &[Token]) -> Option<&[Token]> {
+    match tokens {
+        [
+            Token::Punct('#'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ]
+        | [
+            Token::Punct('#'),
+            Token::Punct('!'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ] => Some(body),
+        _ => None,
+    }
+}
+
+fn cfg_attr_evaluable_unestablished_cfg_gate(attr_text: &str) -> Option<bool> {
+    let tokens: Vec<_> = positioned_tokens(attr_text)?
+        .into_iter()
+        .map(|positioned| positioned.token)
+        .collect();
+    let body = attribute_envelope_body(tokens.as_slice())?;
+    let [
+        Token::Word(name),
+        Token::Punct('('),
+        inner @ ..,
+        Token::Punct(')'),
+    ] = body
+    else {
+        return None;
+    };
+    if name != "cfg_attr" || !body_is_balanced(inner) {
+        return None;
+    }
+    let parts = availability_arguments(inner).ok()?;
+    let (condition, introduced) = parts.split_first()?;
+    if introduced.is_empty() {
+        return None;
+    }
+    if availability_predicate(condition, 0) != Ok(Some(true)) {
+        return None;
+    }
+    let introduced = introduced
+        .iter()
+        .map(|part| availability_attribute(part, 1, true))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    match availability_all(&introduced) {
+        None => Some(true),
+        Some(true) => Some(false),
+        Some(false) => None,
     }
 }
 
