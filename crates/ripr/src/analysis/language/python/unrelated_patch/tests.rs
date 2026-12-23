@@ -9,14 +9,18 @@ use std::path::Path;
 const OWNER_SOURCE: &str = "def rate_for(region):\n    return 1\n\n\ndef tax_for(amount, region):\n    base = amount * 2\n    return base * rate_for(region)\n";
 
 fn exempt(test_source: &str) -> Result<bool, String> {
-    let owners = extract_owners(Path::new("src/subject.py"), OWNER_SOURCE);
+    exempt_owner(OWNER_SOURCE, test_source)
+}
+
+fn exempt_owner(owner_source: &str, test_source: &str) -> Result<bool, String> {
+    let owners = extract_owners(Path::new("src/subject.py"), owner_source);
     let owner = owners
         .iter()
         .find(|owner| owner.name == "tax_for")
         .ok_or_else(|| "owner extracts".to_string())?;
     let tests = extract_tests(Path::new("tests/test_subject.py"), test_source);
     let test = tests.first().ok_or_else(|| "test extracts".to_string())?;
-    Ok(unrelated_literal_patch(test, owner, OWNER_SOURCE))
+    Ok(unrelated_literal_patch(test, owner, owner_source))
 }
 
 fn with_patch(statement: &str) -> String {
@@ -89,5 +93,86 @@ fn an_unread_owner_stays_limited() -> Result<(), String> {
     );
     let test = tests.first().ok_or_else(|| "test extracts".to_string())?;
     assert!(!unrelated_literal_patch(test, owner, ""));
+    Ok(())
+}
+
+fn patched(target: &str) -> String {
+    with_patch(&format!(
+        "with patch(\"{target}\", return_value=0):\n        pass"
+    ))
+}
+
+/// #20109 review: `patch("config.rate")` changes `surcharge`, which the owner
+/// calls from another file. The owner's own file never names `config`.
+#[test]
+fn an_owner_that_leaves_its_file_stays_limited() -> Result<(), String> {
+    for (target, imports, value) in [
+        (
+            "config.rate",
+            "from helpers import surcharge\n",
+            "surcharge(amount)",
+        ),
+        (
+            "config.rate",
+            "import helpers\n",
+            "helpers.surcharge(amount)",
+        ),
+        ("time.time", "from helpers import late\n", "late(amount)"),
+        (
+            "config.READY",
+            "from gate import ready\n",
+            "1 if ready() else 0",
+        ),
+        ("os.getenv", "from gate import ready\n", "int(ready())"),
+        ("config.rate", "from helpers import *\n", "len(amount)"),
+        (
+            "config.rate",
+            "from helpers import surcharge\n",
+            "list(map(surcharge, amount))",
+        ),
+        (
+            "config.rate",
+            "from helpers import LIMIT\n",
+            "amount + LIMIT",
+        ),
+        ("config.rate", "", "amount.total()"),
+        ("config.rate", "", "amount.total"),
+        ("config.rate", "", "region(amount)"),
+    ] {
+        let source = format!("{imports}\n\ndef tax_for(amount, region):\n    return {value}\n");
+        assert!(!exempt_owner(&source, &patched(target))?, "{value}");
+    }
+    Ok(())
+}
+
+/// The same limit through a second function of the owner's file, a module
+/// variable, a decorator, and a builtin's name the file binds again.
+#[test]
+fn an_owner_that_leaves_its_file_indirectly_stays_limited() -> Result<(), String> {
+    for source in [
+        "from helpers import surcharge\n\n\ndef rate_for(region):\n    return surcharge(region)\n\n\ndef tax_for(amount, region):\n    return amount * rate_for(region)\n",
+        "from helpers import surcharge\n\nTABLE = [surcharge]\n\n\ndef tax_for(amount, region):\n    return max(amount, TABLE[0])\n",
+        "from helpers import cached\n\n\n@cached\ndef tax_for(amount, region):\n    return amount * 2\n",
+        "from helpers import surcharge\n\nmax = surcharge\n\n\ndef tax_for(amount, region):\n    return max(amount, 2)\n",
+        "from helpers import surcharge as max\n\n\ndef tax_for(amount, region):\n    return max(amount, 2)\n",
+        "def rate_for(region):\n    return 1\n\n\nfrom helpers import rate_for\n\n\ndef tax_for(amount, region):\n    return amount * rate_for(region)\n",
+        "def tax_for(amount, region):\n    from helpers import surcharge\n\n    return amount\n",
+        "def tax_for(amount, region):\n    with region:\n        return amount * 2\n",
+        "class Rates:\n    def tax_for(self, amount, region):\n        return amount * 2\n",
+    ] {
+        assert!(!exempt_owner(source, &patched("config.rate"))?, "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_owner_that_stays_in_its_file_is_exempt() -> Result<(), String> {
+    for source in [
+        "import json\n\nSTEPS = [1, 2]\n\n\ndef rate_for(region):\n    return max(len(region), STEPS[0])\n\n\ndef tax_for(amount, region):\n    if amount < 0:\n        raise ValueError(f\"bad {amount}\")\n    total = 0\n    for step in range(amount):\n        total += step * rate_for(region)\n    return total\n\n\ndef dump(value):\n    return json.dumps(value)\n",
+        "def tax_for(amount, region):\n    return amount if amount < 2 else tax_for(amount - 1, region)\n",
+        "def tax_for(amount, region):\n    return sum(int(x) for x in region) + amount\n",
+    ] {
+        assert!(exempt_owner(source, &patched("config.rate"))?, "{source}");
+    }
     Ok(())
 }

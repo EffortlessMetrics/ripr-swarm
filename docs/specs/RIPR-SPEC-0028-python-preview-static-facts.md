@@ -1728,11 +1728,15 @@ values defined in RIPR-SPEC-0026:
   observed at the related-test call site). A related test whose every mock
   site is a single-line literal dotted target sharing no segment with the
   owner's file's identifiers, callees, imports, re-exporting modules or
-  module stem is not this limit for that owner (#9098): the substitution
-  cannot stand in for the owner. Non-literal or concatenated targets,
-  `patch.dict`, `patch.multiple`, `monkeypatch.setitem`/`delattr`, a patch
-  decorator and an unread owner stay this limit; a patched name reached
-  only through another file's code remains a residual blind spot
+  module stem is not this limit for that owner (#9098), when the owner is an
+  undecorated top-level function that runs only code of its own file: every
+  call in it, and in the functions of that file it names, is of such a
+  function or of a value builtin, and it reads no attribute or imported name.
+  The substitution then cannot stand in for the owner. An owner that leaves
+  its file keeps this limit, because code there may reach the patched name.
+  Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,
+  `monkeypatch.setitem`/`delattr`, a patch decorator and an unread owner
+  stay this limit
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed
   owner only through an `assert_*(...)` helper body the adapter does not
   inspect; a same-file helper that is only `assert` statements, called with
