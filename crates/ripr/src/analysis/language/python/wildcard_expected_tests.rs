@@ -162,7 +162,7 @@ fn an_assignment_alias_that_may_not_be_the_wildcard_stays_exact() {
         ),
         // `mock` or `ANY` rebound before the alias reads it.
         (
-            "from unittest import mock\n\n\nclass F:\n    ANY = 8\n\n\nmock = F\nanything = mock.ANY\n",
+            "from unittest import mock\n\n\nclass Fake:\n    ANY = 8\n\n\nmock = Fake\nanything = mock.ANY\n",
             "        assert f(2) == anything\n",
         ),
         (
