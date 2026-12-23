@@ -935,16 +935,25 @@ fn boolean_extraction_requires_identifier_boundaries() {
 }
 
 // #3295 review N4: a local that re-binds a parameter name wins over
-// the raw call argument.
+// the raw call argument. The owner is `score`, the function the test calls
+// (`function` names its summary `score`, #20013).
 #[test]
 fn shadowing_local_wins_over_the_parameter_argument() -> Result<(), String> {
     let owner = function(
-        "pub fn split_after(input: &str) -> bool {
+        "pub fn score(input: &str) -> bool {
     let input = input.strip_prefix(\"x\").map_or(\"none\", |s| s);
     input == \"y\"
 }",
     );
+    assert_eq!(
+        owner.name, "score",
+        "premise: the owner is the called function"
+    );
     let test = test_with_call("boundary", "score(\"xy\");");
+    assert!(
+        test.calls.iter().any(|call| call.name == owner.name),
+        "premise: the test calls the owner"
+    );
     let mut probe = probe(ProbeFamily::Predicate, "input == \"y\"");
     probe.location = SourceLocation::new("src/lib.rs", 3, 1);
 

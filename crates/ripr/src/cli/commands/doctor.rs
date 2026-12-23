@@ -2317,7 +2317,7 @@ fn detect_perl_framework(root: &Path) -> &'static str {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|e| e == "t"))
-        .filter_map(|path| std::fs::read_to_string(path).ok());
+        .filter_map(|path| crate::bounded_input::read_repository_artifact(path).ok());
     perl_framework_in(sources).unwrap_or("not detected")
 }
 
@@ -2868,7 +2868,7 @@ fn detect_perl_frameworks(root: &Path) -> Vec<&'static str> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "t")
-                && let Ok(content) = std::fs::read_to_string(&path)
+                && let Ok(content) = crate::bounded_input::read_repository_artifact(&path)
             {
                 contents.push(content);
             }

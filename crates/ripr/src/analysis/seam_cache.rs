@@ -891,7 +891,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.253`: an exported assertion wrapper imported inside the inline test
 /// module that calls it names the macro-wrapped limit (#12886); 1.249 to
 /// 1.252 are claimed in flight.
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.253";
+/// `1.254`: repair packets carry every target-file function name for suggested
+/// test uniquification (#19135).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1166,7 +1168,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.253";
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
+/// `0.256`: same target-file function-name authority as full `1.254` (#19135).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1443,7 +1446,7 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1696,7 +1699,11 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.73`: only [`macro_binding_candidates`] skips method-shaped `.expect(..)`
 /// tokens; [`macro_binding_ambiguities`] keeps opaque `).expect(` captures
 /// uncertain (#7901); `1.72` facts may carry the stale binding.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.73";
+/// `1.74`: a literal `#[path] mod` in a block is a module declaration with
+/// `block_level` set and the inline modules around the block recorded
+/// (#19920, #19984, #19985); `1.73` facts lack such declarations, so a warm
+/// hit would keep crediting tests libtest never runs.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.74";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -2833,7 +2840,10 @@ impl RepoCorpusFingerprintCache {
 }
 
 /// Schema generation of the persisted module-tree scan bundle.
-pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.1";
+/// `0.2`: a literal `#[path] mod` in a block is a `BlockPath` edge carrying
+/// the inline modules around the block (#19920, #19984); a `0.1` scan of the
+/// same text is incomplete and has no such edge.
+pub(crate) const MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.2";
 
 /// Most scans one bundle keeps. A workspace holds a few thousand Rust files;
 /// the bound stops a long-lived cache directory from growing with every
