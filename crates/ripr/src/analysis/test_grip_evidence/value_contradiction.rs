@@ -1789,7 +1789,17 @@ fn assertion_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand
             .map(Vec::from)
             .unwrap_or_default(),
     };
-    resolve_operands(operands, oracle_text, test_body)
+    let mut operands = resolve_operands(operands, oracle_text, test_body);
+    // #19988: read after the `let`s, so `let e = (0u32, 4);` compares its
+    // tuple, and a table row's expected tuple stays a name.
+    if let [left, right] = operands.as_mut_slice()
+        && let Some((actual, expected)) =
+            tuple_pair::deciding_element(&left.text, &right.text, true)
+    {
+        left.text = actual;
+        right.text = expected;
+    }
+    operands
 }
 
 /// Each operand with a bare identifier replaced by the one `let` initializer
@@ -2603,7 +2613,15 @@ fn equality_assertion_shape_uncached(oracle_text: &str) -> Option<(bool, Vec<Str
     if !asserts_equality && !asserts_inequality {
         return None;
     }
-    let arguments = equality_assertion_arguments(oracle_text)?;
+    let mut arguments = equality_assertion_arguments(oracle_text)?;
+    // #19988: a tuple compared with a tuple is decided by its one open
+    // element, so every reader of this shape sees that pair.
+    if let [left, right, ..] = arguments.as_mut_slice()
+        && let Some((actual, expected)) = tuple_pair::deciding_element(left, right, false)
+    {
+        *left = actual;
+        *right = expected;
+    }
     Some((asserts_inequality, arguments))
 }
 
@@ -2917,6 +2935,7 @@ mod module_const_inline;
 mod owner_fold;
 mod transformed_call;
 mod tuple_guard;
+mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 use owner_fold::{Folded, OwnerFold, receiver_call};
