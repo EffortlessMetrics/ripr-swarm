@@ -224,16 +224,13 @@ fn event_drifts_committed_source(
         // still names a committed source, that source was replaced by a link
         // pointing outside: drift, without reading the new target.
         return paths_equal_or_below_on(committed.root, &path, case_insensitive)
-            && committed
-                .consumed
-                .digest(&strip_root_prefix_on(
-                    committed.root,
-                    &path,
-                    case_insensitive,
-                ))
-                .is_some();
+            && committed.consumed.is_captured_input(&strip_root_prefix_on(
+                committed.root,
+                &path,
+                case_insensitive,
+            ));
     };
-    if committed.consumed.digest(&relative).is_some() {
+    if committed.consumed.is_captured_input(&relative) {
         return committed
             .consumed
             .first_drift([relative.as_path()], |relative| {

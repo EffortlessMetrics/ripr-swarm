@@ -767,6 +767,12 @@ pub(crate) fn module_item_scopes_in(
 /// macro invocation's token tree are not parsed patterns and are not
 /// counted here; callers keep a lexical scan for those.
 pub(crate) fn fn_name_binding_count(fn_text: &str, name: &str) -> Option<usize> {
+    fn_name_binding_count_before(fn_text, name, fn_text.len())
+}
+
+/// As above, except a pattern after `at` cannot bind the name at that site.
+/// Item bindings remain visible throughout their block.
+pub(crate) fn fn_name_binding_count_before(fn_text: &str, name: &str, at: usize) -> Option<usize> {
     let parse = parse_clean_source_file(fn_text)?;
     let function = parse
         .tree()
@@ -778,6 +784,9 @@ pub(crate) fn fn_name_binding_count(fn_text: &str, name: &str) -> Option<usize> 
             .syntax()
             .descendants()
             .filter(|node| node != function.syntax())
+            .filter(|node| {
+                !ast::IdentPat::can_cast(node.kind()) || usize::from(node.text_range().start()) < at
+            })
             .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
             .filter(|bound| bound.text() == name)
             .count(),
@@ -1429,6 +1438,91 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
 /// decisions equal the lexical scanners' decisions on the same masked body
 /// for realistic Rust — the equivalence battery in this module pins it.
 ///
+fn unraw_identifier(text: &str) -> &str {
+    text.strip_prefix("r#").unwrap_or(text)
+}
+
+fn push_pattern_binding_names(pat: &ast::Pat, names: &mut Vec<String>) {
+    match pat {
+        ast::Pat::IdentPat(ident) => {
+            if let Some(name) = ident.name() {
+                names.push(unraw_identifier(name.text()).to_string());
+            }
+            if let Some(sub) = ident.pat() {
+                push_pattern_binding_names(&sub, names);
+            }
+        }
+        ast::Pat::TuplePat(tuple) => {
+            for field in tuple.fields() {
+                push_pattern_binding_names(&field, names);
+            }
+        }
+        ast::Pat::TupleStructPat(tuple) => {
+            for field in tuple.fields() {
+                push_pattern_binding_names(&field, names);
+            }
+        }
+        ast::Pat::RecordPat(record) => {
+            if let Some(field_list) = record.record_pat_field_list() {
+                for field in field_list.fields() {
+                    if let Some(pat) = field.pat() {
+                        push_pattern_binding_names(&pat, names);
+                    }
+                }
+            }
+        }
+        ast::Pat::RefPat(reference) => {
+            if let Some(pat) = reference.pat() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::BoxPat(boxed) => {
+            if let Some(pat) = boxed.pat() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::OrPat(or_pat) => {
+            for pat in or_pat.pats() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::SlicePat(slice) => {
+            for pat in slice.pats() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::ParenPat(paren) => {
+            if let Some(pat) = paren.pat() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The identifiers a `let` pattern text actually binds (not struct field
+/// labels). Falls back to whole-word extraction when the text does not parse.
+pub(crate) fn let_pattern_binding_names(pattern: &str) -> Vec<String> {
+    let wrapped = format!("fn __ripr_let_pat_names__() {{ let {pattern} = (); }}");
+    let Some(parse) = parse_clean_source_file(&wrapped) else {
+        return extract_pattern_words(pattern);
+    };
+    let Some(function) = parse.tree().syntax().descendants().find_map(ast::Fn::cast) else {
+        return extract_pattern_words(pattern);
+    };
+    let Some(let_stmt) = function.syntax().descendants().find_map(ast::LetStmt::cast) else {
+        return extract_pattern_words(pattern);
+    };
+    let Some(pat) = let_stmt.pat() else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    push_pattern_binding_names(&pat, &mut names);
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// `line_of` maps a tree offset to a 1-based line, and `fn_line` is the
 /// 1-based line of the function's `fn` keyword — the two inputs that make
 /// this helper reusable over the file text (the summarizer) and over a
@@ -1454,6 +1548,10 @@ fn collect_body_shadow_facts(
     nested_fn_names.sort();
     nested_fn_names.dedup();
 
+    let body_anchor = function
+        .fn_token()
+        .map(|token| token.text_range().start())
+        .unwrap_or_else(|| function.syntax().text_range().start());
     let mut let_bindings: Vec<LetBindingFact> = Vec::new();
     for let_stmt in function
         .syntax()
@@ -1468,17 +1566,21 @@ fn collect_body_shadow_facts(
         let Some(pattern) = let_stmt.pat() else {
             continue;
         };
-        let let_line = let_stmt
-            .let_token()
-            .map(|token| line_of(token.text_range().start()))
-            .unwrap_or_else(|| line_of(let_stmt.syntax().text_range().start()));
-        let Some(body_relative_line) = let_line.checked_sub(fn_line) else {
+        let stmt_end = let_stmt.syntax().text_range().end();
+        let Some(body_relative_line) = line_of(stmt_end).checked_sub(fn_line) else {
             continue;
         };
-        for name in extract_pattern_words(&pattern.syntax().text().to_string()) {
+        let shadow_after_offset = usize::from(stmt_end - body_anchor);
+        let shadow_after_offset = u32::try_from(shadow_after_offset).unwrap_or(u32::MAX);
+        let mut names = Vec::new();
+        push_pattern_binding_names(&pattern, &mut names);
+        names.sort();
+        names.dedup();
+        for name in names {
             let_bindings.push(LetBindingFact {
                 line: body_relative_line,
                 name,
+                shadow_after_offset,
             });
         }
     }
@@ -1497,10 +1599,7 @@ fn collect_body_shadow_facts(
                 .any(|node| node.kind() == ra_ap_syntax::SyntaxKind::TOKEN_TREE)
         })
     {
-        let Some(body_relative_line) = line_of(token.text_range().start()).checked_sub(fn_line)
-        else {
-            continue;
-        };
+        let _let_kw_line = line_of(token.text_range().start());
         let mut pattern = String::new();
         let mut in_type = false;
         let mut initialized = false;
@@ -1537,10 +1636,25 @@ fn collect_body_shadow_facts(
             next = current.next_token();
         }
         if initialized {
-            for name in extract_pattern_words(&pattern) {
+            let mut cursor = token.clone();
+            let mut stmt_end = token.text_range().end();
+            while let Some(next) = cursor.next_token() {
+                if next.kind() == ra_ap_syntax::SyntaxKind::SEMICOLON {
+                    stmt_end = next.text_range().end();
+                    break;
+                }
+                cursor = next;
+            }
+            let Some(body_relative_line) = line_of(stmt_end).checked_sub(fn_line) else {
+                continue;
+            };
+            let shadow_after_offset =
+                u32::try_from(usize::from(stmt_end - body_anchor)).unwrap_or(u32::MAX);
+            for name in let_pattern_binding_names(pattern.trim()) {
                 let_bindings.push(LetBindingFact {
                     line: body_relative_line,
                     name,
+                    shadow_after_offset,
                 });
             }
         }
