@@ -87,6 +87,12 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         let Some(other) = other_type_method(index, test, owner, &owner_type, &receiver) else {
             // #20159: a receiver the test wrote as a primitive number runs
             // that primitive's own method, which wins over any trait's.
+            // The names are read in the test function, so the assertion
+            // must be written there: one lent by a helper names the
+            // helper's own parameters and locals.
+            if !assertion_is_written_in_test(test, assertion) {
+                return false;
+            }
             let lets = number_scope.get_or_init(|| SoleLets::of_test(test));
             if primitive_receiver(lets, &receiver)
                 .is_some_and(|primitive| primitive_defines_method(primitive, name))
@@ -260,6 +266,25 @@ fn primitive_receiver(lets: &SoleLets, receiver: &str) -> Option<&'static str> {
         }
         None => suffixed_literal(initializer),
     }
+}
+
+/// Whether `assertion` sits in the test function's own text: its line is
+/// inside the test's span and that line of the body holds the assertion's
+/// first line. A helper's assertion is outside the span, or, from another
+/// file, does not match the test's text there.
+fn assertion_is_written_in_test(test: &TestSummary, assertion: &OracleFact) -> bool {
+    if !(test.start_line..=test.end_line).contains(&assertion.line) {
+        return false;
+    }
+    let Some(first) = assertion.text.lines().next().map(str::trim) else {
+        return false;
+    };
+    !first.is_empty()
+        && test
+            .body
+            .lines()
+            .nth(assertion.line - test.start_line)
+            .is_some_and(|line| line.contains(first))
 }
 
 /// The locals of one test whose single `let name [: T] = ..;` is the only

@@ -3973,6 +3973,16 @@ hold together:
    closure or a nested macro keeps the earlier reading, since it may carry
    the owner's result into the number method.
 
+The assertion must be written in the test function itself. An assertion a
+helper lends to the test names the helper's parameters and locals, so it
+keeps the earlier reading.
+
+A test whose only assertion naming the method is such a number assertion
+loses the credit that assertion gave, also when the test would notice the
+change another way that no assertion states (an arithmetic overflow or an
+index on the owner's dropped result). The reading is then the one the test
+has without the number assertion.
+
 Left as before: a receiver whose number type is not written in the test (a
 function's return, a field, a constant, an unsuffixed and unascribed literal,
 a `mut` local, a hex, octal or binary literal, a parenthesised or cast

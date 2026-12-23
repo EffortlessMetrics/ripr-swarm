@@ -225,5 +225,13 @@ fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), 
             "the assertion reads the changed owner:\n{body}"
         );
     }
+    // The assertion is a helper's, whose parameter is not the test's number
+    // local of the same name: the reading stays the helper route's own.
+    let helper = "    let got = 0u32;\n    let _ = got;\n    check(Buffer::new().wrapping_add(5));\n}\n\nfn check(got: u32) {\n    assert_eq!(0u32.wrapping_add(got), 10);\n";
+    assert_eq!(
+        number_class_with("", helper)?,
+        ExposureClass::WeaklyExposed,
+        "a helper's assertion is not read with the test's locals"
+    );
     Ok(())
 }
