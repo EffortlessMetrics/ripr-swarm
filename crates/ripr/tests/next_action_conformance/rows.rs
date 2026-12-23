@@ -1770,10 +1770,10 @@ impl LspSession {
             pending: std::collections::VecDeque::new(),
             next_id: 0,
         };
-        let root_uri = format!(
-            "file:///{}",
-            fixture.root.to_string_lossy().replace('\\', "/")
-        );
+        // A Unix root already starts with `/`; a fourth slash is not a valid
+        // file URI, and the server then publishes nothing.
+        let root_path = fixture.root.to_string_lossy().replace('\\', "/");
+        let root_uri = format!("file:///{}", root_path.trim_start_matches('/'));
         let init = session.request(
             "initialize",
             serde_json::json!({
