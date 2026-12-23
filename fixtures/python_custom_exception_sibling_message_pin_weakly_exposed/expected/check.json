@@ -161,5 +161,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:598936fa02267e1c9fb47d37a4f629e9753aa565361040eeb61357e639bc8779"},{"path":"tests/test_lib.py","digest":"sha256:47af0d3aabcb76392c2b076da24f5f44ecee902547ce91ad17a428e2940f23a5"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:598936fa02267e1c9fb47d37a4f629e9753aa565361040eeb61357e639bc8779"},{"path":"tests/test_lib.py","digest":"sha256:ba74aaff7f9ed339a1c325edb777f715feccc92e5bad95808391806926bb4cd9"}]}
 }
