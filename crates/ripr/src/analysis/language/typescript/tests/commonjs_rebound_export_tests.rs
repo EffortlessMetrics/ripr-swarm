@@ -187,3 +187,73 @@ fn an_export_name_bound_to_the_declaration_still_credits_it() -> Result<(), Stri
     }
     Ok(())
 }
+
+/// #19408: `export { price as raw, flat as price }` through the reads that do
+/// not name `price` in a named import: a namespace member, a dynamic import
+/// and a barrel. Each row's truth is `node --test` on the edited module.
+#[test]
+fn a_rebound_esm_slot_is_read_the_same_through_every_import_form() -> Result<(), String> {
+    let exports = "export { price as raw, flat as price };";
+    let head = "import test from 'node:test';\nimport assert from 'node:assert';\n";
+    for (label, body, credited) in [
+        (
+            "namespace-slot",
+            "import * as calc from '../lib/calc.mjs';\ntest('price', () => {\n  assert.strictEqual(calc.price(2), 6);\n});\n",
+            false,
+        ),
+        (
+            "dynamic-slot",
+            "test('price', async () => {\n  const { price } = await import('../lib/calc.mjs');\n  assert.strictEqual(price(2), 6);\n});\n",
+            false,
+        ),
+    ] {
+        let finding = finding(label, "mjs", exports, &format!("{head}{body}"))?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            credited,
+            "{label}: {:?}",
+            finding.class
+        );
+        assert!(
+            finding
+                .related_tests
+                .iter()
+                .all(|test| test.oracle_strength != OracleStrength::Strong),
+            "{label}: {:?}",
+            finding.related_tests
+        );
+    }
+    for (import, class) in [
+        ("raw", ExposureClass::Exposed),
+        ("price", ExposureClass::NoStaticPath),
+    ] {
+        let root = ts_unique_tempdir("rebound-barrel")?;
+        ts_write_file(
+            &root.join("lib/calc.mjs"),
+            &format!("{DECLARATIONS}{exports}\n"),
+        )?;
+        ts_write_file(
+            &root.join("lib/index.mjs"),
+            "export { raw, price } from './calc.mjs';\n",
+        )?;
+        ts_write_file(
+            &root.join("test/calc.test.mjs"),
+            &format!(
+                "{head}import {{ {import} }} from '../lib/index.mjs';\ntest('t', () => {{\n  assert.strictEqual({import}(2), 6);\n}});\n"
+            ),
+        )?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines("lib/calc.mjs", &[(2, CHANGED)])],
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let classes: Vec<_> = result?
+            .findings
+            .into_iter()
+            .map(|finding| finding.class)
+            .collect();
+        assert_eq!(classes, [class], "{import} through a barrel");
+    }
+    Ok(())
+}

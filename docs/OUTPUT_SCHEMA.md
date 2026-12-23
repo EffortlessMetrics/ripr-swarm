@@ -189,6 +189,7 @@ records that distinction.
 | `schemas/ripr/diff.schema.json` | `0.1` | `crates/ripr/src/output/diff_report.rs`; `ripr_diff` report (`ripr diff --json`) |
 | `schemas/ripr/diff-refusal.schema.json` | `0.1` | `crates/ripr/src/cli/commands.rs`; the refusal envelope `ripr diff --json` writes when it cannot produce a report, keyed with the diff report's version |
 | `schemas/ripr/help.schema.json` | `5` | `crates/ripr/src/cli/help_json.rs` (`HELP_JSON_SCHEMA_VERSION`, an integer); command and workflow discovery (`ripr help --json`) |
+| `schemas/ripr/readiness-rehearsal-plan.schema.json` | `1.1` | `xtask/src/readiness_snapshot/model.rs` (`REHEARSAL_PLAN_SCHEMA_VERSION`); plan-only no-publish rehearsal receipt (`cargo xtask readiness-rehearsal --sha <rev> --plan --json`) |
 | `schemas/ripr/rerun.schema.json` | `ripr-targeted-rerun-v1` | `crates/ripr/src/cli/rerun.rs` (`TARGETED_RERUN_SCHEMA_VERSION`); targeted rerun report (`ripr rerun --json`) |
 | `schemas/ripr/rerun-refusal.schema.json` | `ripr-targeted-rerun-v1` | `crates/ripr/src/cli/rerun.rs`; the refusal envelope `ripr rerun --json` writes when it cannot produce a targeted rerun report, keyed with that report's version |
 | `schemas/ripr/agent-brief-refusal.schema.json` | `0.2` | `crates/ripr/src/output/agent_brief.rs`; the refusal envelope `ripr agent brief --json` writes when it cannot produce a brief, keyed with the brief's version |
@@ -1950,6 +1951,13 @@ Human output then says `Nothing to check: every changed source file in scope
 is test code (test, bench or example files, inline test modules, or files
 outside a source layout), so ripr examined no production behavior.`
 
+The same kind also carries the detail prefix
+`typescript_conditional_assertion_withheld` (#17987, #18640): a test
+assertion runs only when the process environment allows it (an environment
+`if` or `switch` arm, an assertion after an environment-conditioned `return`
+at any statement depth, or a loop over an empty array literal), so it was
+not credited. The detail names the test file and the condition.
+
 `requested_scope_excluded` (#13894) is the scope note for files the operator
 left out on purpose: `--path`/`--exclude` on `ripr check`, a configured
 `[languages.rust] generated_file_patterns` entry, or a configured preview
@@ -3219,6 +3227,9 @@ The evidence-first fields are additive in schema `0.2`:
   `strong_oracle_observes_owner_result_field`. A strong literal comparison
   of a direct read of a plain builtin `@property` owner surfaces `direct`
   with `strong_oracle_observes_property_read` (RIPR-SPEC-0238 Decision 10).
+  A strong literal comparison of an attribute read off a built instance,
+  whose outcome a changed `__init__` store or default flips, surfaces
+  `direct` with `strong_oracle_observes_constructor_store` (RIPR-SPEC-0028).
   A strong exception assertion whose body builds the owner's class surfaces
   `direct` with `strong_oracle_observes_constructor_call` for an `__init__`
   or dataclass `__post_init__` owner that construction runs (#17856).
@@ -4920,6 +4931,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 
 - `python_transitive_reach_unresolved` -- (RIPR-SPEC-0201, additive) A Python test constructs or calls into the owner's class, and a bounded same-class `self.` / `cls.` path may reach the changed method, but the preview adapter does not fully trace that path. Classification stays `no_static_path`; this is a named limitation, not a related-test or coverage claim. The same kind is attached, with classification `static_unknown`, to a changed top-level function whose chain of bare-name callers goes further than the caller walk follows (twelve calls deep, 64 callers) when no test relates to the function or to a followed caller (#18927).
   It is also attached, with `static_unknown`, to a changed method with no related test that another method of its module calls through an attribute of a typed receiver, since ripr does not follow a method's callers; the evidence names that method (#19633).
+  It is also attached, with classification `no_static_path`, to a nested function its enclosing function never calls itself (a closure it returns or passes on as a callback) when a test reaches an enclosing function; the evidence names that function (#17437).
 
 - `rust_assertion_context_unresolved` -- (RIPR-SPEC-0240, additive) Every related `assert_eq!` ripr refused was refused for a limit of its own reading (an unparsed or unplaced file, an unidentified test, a feature `cfg`, a binding that only may rebind the macro). The `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
 - `rust_log_capture_unresolved` -- (#7133, additive) A changed `log::` record is checked by a related test that installs a capturing logger before calling the owner and asserts exactly on the captured store, against a string literal that carries the record's static template text. `tracing::` events and count or status assertions (`lines.len()`) keep their gap. ripr does not resolve the logger or the format template, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
@@ -13069,11 +13081,12 @@ Field contract:
   parsed; only the warn-only inputs that no reader parses (`repo_exposure`,
   `sarif_policy`, `agent_verify`, `agent_receipt`) hash a fresh read taken
   at subject-build time. The auto-loaded causal artifacts are outside
-  this block: they are workspace-durable files that self-identify (the
-  canonical-delta artifact carries its own identity fields), not invocation
-  inputs. `labels_sha256` appears when `--labels` strings were supplied on
-  the command line (SHA-256 over the label strings joined with NUL
-  separators); labels supplied through `--labels-json` hash as that file's
+  this block: they are workspace-durable files, not invocation inputs. The
+  canonical delta records the base and head commits it compared, and the
+  gate applies it only when they match this run (#18061); a mismatched file
+  is ignored with a warning. `labels_sha256` appears when `--labels`
+  strings were supplied on the command line (SHA-256 over the label
+  strings joined with NUL separators); labels supplied through `--labels-json` hash as that file's
   entry instead. The `pr_guidance` entry additionally carries
   `producer_subject` only when its document recorded a `run_receipt` with
   resolved, non-empty `base_sha` and `head_sha`; a receipt missing either is
@@ -22094,7 +22107,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.253",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.254",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22641,8 +22654,10 @@ before adopting any proposal.
 
 ## Canonical PR Delta Artifact
 
-`cargo xtask ripr-pr` writes `target/ripr/pr/canonical-delta.json` after it
-materializes one canonical repo-exposure snapshot for each requested revision.
+In the affected workspace, `ripr pr-evidence --canonical-delta` writes
+`target/ripr/pr/canonical-delta.json` from the committed base and head.
+`cargo xtask ripr-pr` writes the same format in the ripr source repository.
+Both compare one canonical repo-exposure snapshot per requested revision.
 The artifact is producer-owned and versioned independently from the check and
 repo-exposure schemas.
 
@@ -22651,8 +22666,8 @@ The top-level contract is:
 ```json
 {
   "schema_version": "0.1",
-  "base": {"revision": "<rev>", "status": "complete", "available": true},
-  "head": {"revision": "<rev>", "status": "complete", "available": true},
+  "base": {"revision": "<rev>", "commit": "<40-hex>", "status": "complete", "available": true},
+  "head": {"revision": "<rev>", "commit": "<40-hex>", "status": "complete", "available": true},
   "coverage": {
     "base_items": 1,
     "head_items": 1,
@@ -22667,6 +22682,28 @@ The top-level contract is:
   "deltas": []
 }
 ```
+
+`base.commit` and `head.commit` are the commits the comparison resolved
+(`<rev>^{commit}`), recorded next to the spelled revisions by both writers,
+`ripr pr-evidence --canonical-delta` and `cargo xtask ripr-pr` (#18061). The file
+outlives the run that wrote it, so every consumer applies it only to the run it
+describes: the gate (`ripr gate check`/`evaluate`) requires both commits to
+match the PR guidance `run_receipt.base_sha` and `head_sha` when that receipt
+is present, `ripr baseline diff` requires them to match the
+`subject.inputs.pr_guidance.producer_subject` its gate decision recorded, and
+`ripr review-comments` requires
+both to match its own resolved `--base` and `--head`. Consumers with no base of
+their own (the gate without a receipt, `baseline diff` without a recorded
+producer subject, the LSP, `ripr agent brief`/`packet`,
+agent seam packets and `ripr pilot`) require `head.commit` to match the
+checkout's `HEAD`. An artifact that records no commit, records other commits,
+or meets a run whose own commit cannot be resolved is ignored with a warning
+naming both identities, and attribution falls back to what it is with no
+artifact; a leftover delta can never relax a gate blocker. The LSP reports an
+ignored artifact as the `causal_projection` component with kind
+`causal_projection_stale`. The head check compares commits only: uncommitted
+edits on top of the recorded head are not detected, and a head-only consumer
+does not detect a delta computed for the same head against another base.
 
 Each `deltas[]` entry is the serialized `CanonicalDelta` from
 `ripr::domain`, with base/head locations, seam ids, and a `match_kind` of
@@ -22903,7 +22940,7 @@ targeted-rerun receipt shape:
     "direct_call_names": ["discounted_total"]
   },
   "cache": {
-    "schema_version": "1.73",
+    "schema_version": "1.74",
     "reuse_state": "reused_file_facts",
     "file_fact_status": "hits_2_misses_0_corrupt_0_store_errors_0",
     "hits": 2,
@@ -22916,7 +22953,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.253",
+      "schema_version": "1.254",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

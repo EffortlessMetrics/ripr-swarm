@@ -43,10 +43,14 @@ Linked issues:
 - #16353 (getter read straight off `new Class(...)`)
 - #16306 (class method shadowed by a same-key field; rule 28)
 - #16314 (class method replaced by an assignment; rule 29)
+- #18939 (registration loops over literal tables read through their rows;
+  rule 21b)
 - #18873 (prototype method replaced by a module the test loads; rule 29)
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #19460 (class prototype written by its own source file; rule 29. Static
   property or second export beside a class whole export; rule 19)
+- #19486 (class prototype reached through an escaped prototype or class, a
+  late alias, `__proto__` or `.constructor.prototype`; rule 29)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
@@ -312,6 +316,22 @@ when all of the following conditions hold:
   changes an expected value or a title;
 - the file contains no `\u` escape, and at most eight calls expand per file.
 
+A top-level call with an inline arrow callback also expands when its same-file
+wrapper invokes that callback exactly once with a named runner import
+(`it`/`test`, including renamed imports), or with a local helper that forwards
+the title and supplied test body to that import. An optional enclosing
+`describe` must be a named import from the same runner and must pass the suite
+title through unchanged. The supplied callback must contain only direct
+registrations through its parameter, with literal titles and inline bodies.
+An adapter that instead calls the supplied body with a plain object of
+functions from inside the runner callback supplies reach only: no assertion in
+that body is credited, and its assertion admission is unresolved. Guards,
+substituted or dropped bodies, rebinding, unresolved forwarding and cross-file
+wrappers do not expand. Unindexed runner calls keep their existing disclosure;
+a relative wrapper called with a titled inline callback that uses an `it` or
+`test` parameter in registration position is disclosed without resolving the
+other file. These calls share the same eight-expansion budget.
+
 A local Vitest table helper can supply a related-test location without expanding
 its rows (#18542). The file must call the helper directly with an imported
 function. A `describe` callback must iterate the supplied table and register an
@@ -321,6 +341,75 @@ Rebinding the function, replacing the table with an unrelated value, or passing
 the table to an unknown function withholds the relation. The report groups the
 dynamic registrations at the helper call line and leaves their oracle strength
 unknown.
+
+A call of such a helper is read through the helper's registrations when the
+call itself shows they run (#19086). Each registration is then read as written
+for the imported function the call passes, at its own line and with its own
+assertions, and no longer counts as an unindexed test. All of the following
+must hold; otherwise the call keeps the #18542 relation above:
+
+- the table argument is a literal with an entry written out: an array with at
+  least one element that is not a spread and with no hole (a hole is an
+  `undefined` row, on which the loop body throws), or an object with at least
+  one plain, non-computed property other than `__proto__`. A spread or a
+  computed key beside it can add entries, never remove that one. The table
+  names only globals and other imports: not the function passed, nothing of
+  Vitest's (`expect.anything()`), no local of the file;
+- every other argument of the call is a string, number or boolean literal or a
+  template without substitutions;
+- the helper holds nothing ahead of `describe` except, at most,
+  `if (!Array.isArray(T)) { T = Object.entries(T).map((e) => ...); }` whose
+  arrow has an expression body that names nothing but its one parameter, and
+  the file leaves `Object` alone (Rule 21b's screen). An object table needs
+  that statement;
+- the `describe` callback holds only declarations without an initializer ahead
+  of the loop, the loop is `for (const row of T)` or `for (let row of T)`, and
+  its body holds only `const` / `let` declarations and registrations, none of
+  which can leave the loop early. A header that takes each row apart
+  (`for (const [input, expected] of T)`) needs an array table whose rows are
+  all written out and fit the pattern, as Rule 21b reads them: a row it cannot
+  take apart throws while the file is collected, and nothing registers;
+- the function parameter is named nowhere in the file except as the callee of
+  the calls inside the registration callbacks, and the helper does not name
+  the import, so no expected value is computed from the function under test
+  outside the registration;
+- the file binds the imported function's name exactly once, and likewise each
+  import the registration reads (`expect`), so no local of the helper can be
+  read as the import;
+- the registration's title assigns nothing;
+- every call of the parameter inside the registration callback sits on one
+  line and is at least as long as the import's name. The reading replaces the
+  callee in place (`(function_ as unknown as F)(...args)` reads as
+  `normalize(...args)`), so lines and offsets stay those of the file.
+
+Three further shapes read the same way (#19527):
+
+- the table argument may be a name instead of a literal when a top-level
+  `const` statement with that one declarator stands before the call, binds a
+  literal table that meets the condition above, and the file binds the name
+  once and names it nowhere else. A `let` or `var`, a second use (another
+  call, `cases.pop()`, a read inside the helper), a destructured binding and
+  a declaration after the call keep the #18542 relation;
+- an object table's written-out entry may have a numeric key (`{ 1: '/1' }`);
+- the registration callback may bind the call's result in a declaration
+  (`const result = function_(...args); expect(result)...`) when every later
+  statement of the callback is an expression statement or a declaration, so
+  no `if` stands around the assertion. What the later assertion observes
+  through that name is judged as for a test written directly.
+
+A parameter name shorter than the import's name is still not rewritten.
+
+A registration stops counting as an unindexed test only when every call of the
+helper is credited; one call with a table that may be empty keeps the
+`typescript_test_extraction_partial` limitation for the file. Row values are
+not followed: an expected value taken from the row stays a dynamic argument
+(`typescript_dynamic_assertion_unresolved`), and a row the loop body cannot
+use under a plain row name (`row.pop()` on a row that is not an array) is not
+detected; that suite stops at collection for every version of the function. What the registration's own assertion
+observes is judged as for a test written directly, with the same limits. Code
+outside the file that changes a built-in the helper uses (a side-effect import
+or setup file replacing `Array.prototype.pop`) is outside the static model, as
+for Rule 21b.
 
 The file-level passes follow the expansion rather than the declaration. A
 committed snapshot (RIPR-SPEC-0258) counts the file's snapshot calls with each
@@ -371,6 +460,119 @@ tests. A loop over a known non-empty literal keeps its expansion (Rule 13). A
 loop variable or callback parameter named `test`, `it` or `describe` is not
 descended. The dropped-registration disclosure no longer fires for these shapes.
 
+**Rule 21b. A registration loop reads a literal table through its rows (#18939).**
+A `const` bound to an array or object literal carries the literal's shape:
+arrays element by element, objects property by property, constants as truthy or
+falsy, and everything else (a call, a name, a spread, a hole, a computed,
+repeated or `__proto__` key, an accessor, an object with an own `length`,
+`toString`, `toLocaleString` or `valueOf` key, since a `.length` read or a
+`join` would reach it) as unknown. A `for...of` over that
+name, over `Object.entries`/`keys`/`values` of it or over an inline literal, or
+a `.forEach` over that name or an inline literal, binds each name of its header
+pattern to the values it takes across the rows; a name with a default, a rest
+element, or a key the pattern reads twice (`{ cases, cases: alias }`) stays
+unknown, as does every name of an object pattern holding a computed or
+numeric key (`{ cases, [k]: other }`, `{ '1': cases, 1: other }`), and a `.forEach` callback that
+declares more than the row and its index, or a rest, binds nothing, since
+the further parameter is the array itself. A loop over such a binding is
+read only when every row fits its header pattern (an array for an array
+pattern, anything but a falsy or unknown value for an object pattern), since
+a row that does not throws while the file is collected, so a loop whose
+known rows do not fit its header is not walked as running and binds no name; a table is read only by statements after its
+declaration; and an
+`import r = t.x` alias anywhere in the file withholds every table. Two
+readings follow, and both
+need the values to be known:
+
+- a loop over such a binding (`for (const [a, b, todo] of cases)`, where
+  `cases` came from `for (const [platform, cases] of Object.entries(globs))`)
+  is known to run when one of the arrays it can hold has a row, so it is walked
+  as a loop over a known non-empty literal instead of guarded under Rule 21;
+- an `if (flag)` or `if (!flag)` around a registration is decided per arm: the
+  arm some row takes is walked without a guard, and the other arm stays guarded
+  under Rule 20. Inside a decided arm only bindings with one value are still
+  read, because which rows reached the arm is not tracked, so a second flag
+  test or a loop over a per-row binding inside it is guarded again.
+
+Both readings take the values from the rows that reach the registration
+(review of #19085). A loop over a per-row binding runs only on the enclosing
+rows whose value has items, so inside it the other names of those rows keep
+only those rows' values, and a name with several values bound by any other
+loop is no longer read: `for (const [run, cases] of [[false, [row]], [true,
+[]]])` around `for (... of cases) { if (run) it(...) }` stays guarded, since no
+one row both sets `run` and has a case. A `for (var ...)` header binds no known
+values: a `var` is one variable for every pass, and a deferred `describe`
+callback reads it after the last pass. A `.forEach` whose callback is a
+generator is not walked, since `forEach` discards the generator without running
+its body.
+
+The literal says what runs only while the file leaves it as written. One pass
+over the file records how each name is used, and every use is unsafe unless
+listed (an allowlist). For the first-level reading of Rule 13 (the table is not
+empty) the container must be untouched: no member write, `delete`, mutating or
+unrecognized method call, rebinding, alias, or use as an argument; reads of
+`.length`, index reads, `includes`/`indexOf`/`join`, `slice`/`concat`/`flat`/
+`at`, `push`/`unshift` (which only add), a spread (`[...rows]`), and
+`JSON.stringify(rows)`, `Array.from(rows)`, `Object.freeze(rows)` and
+`console.log(rows)` with that one argument are allowed. The method rules name
+the array built-ins, so a table bound to an object, or a binding with an object
+among its values, is withheld once the file calls any method by name on it:
+an object literal can define its own `includes` (review of #19085). A file
+with a backslash anywhere runs the pass whatever its loops look like, since
+`rows.forE\u0061ch(...)` is `forEach`. A callback method (`forEach`, `map`, `filter`,
+`find`, `some`, `every`, `flatMap`, `reduce`, ...) is allowed only with a
+callback written in place that declares no parameter for the array the runtime
+passes last (at most element and index; accumulator, element and index for
+`reduce`; no rest). A computed method call (`rows["pop"]()`), a member used as
+a template tag, `expect(rows)` and `it.each(rows)` are unrecognized uses. The
+built-ins are trusted by name, so a file that declares or imports `Object`,
+`JSON`, `Array` or `console`, writes a member of one (`Object.entries = ...`),
+uses one as a value (`Object = ...`, `const O = Object`,
+`vi.spyOn(Object, "entries")`; naming the constructor in `expect.any(Array)`,
+`expect(x).toBeInstanceOf(Array)`, `new Array(2)`, `Array(2)`,
+`x instanceof Object`, `typeof Object` or a type position is not such a use),
+reads its `prototype` other than as `X.prototype.method.call(...)` /
+`.apply(...)` or reads a computed member of one, uses `globalThis`, `global`,
+`window` or `self` as a value, or roots a member chain at one that names a
+built-in, `eval`, `Function` or `Reflect` in any link, has a computed link, or
+starts with another name of the global object (`frames`, `top`, `parent`,
+`opener`, `document`; `globalThis.fetch = ...` and `window.location.href` are
+ordinary), reads a `constructor`, `__proto__`,
+`getPrototypeOf` or `setPrototypeOf` member of anything other than
+`expect(name.member...)` over a plain member chain or
+`expect(Object.getPrototypeOf(x))`, uses `stubGlobal`
+other than as `x.stubGlobal("name", ...)` with an ordinary literal name, or
+reads `arguments`, withholds every table. `console` is the exception:
+declaring, spying on, aliasing or writing it (`vi.spyOn(console, "warn")`)
+withholds only the tables handed to a `console.*` call. This is a screen,
+not a proof: a built-in replaced from another module or a setup file, or
+through a spelling built to hide it (`vm.runInThisContext`, a string
+assembled at run time), is outside the static model. For the row readings above the
+contents must also be untouched: the name is declared once in the file,
+iterated at most once, and its elements are reached no other way. `eval`,
+`Function` or a `with` statement anywhere in the file withholds every table.
+The pass is scope-blind on purpose: a same-named local counts against the
+table.
+
+A statement that can leave its statement list early (a `return`, or a
+`continue`/`break` that targets an enclosing loop or a label outside the
+statement; nested function bodies are not entered, and `done: { break done; }`
+ends only its own block) guards every later registration in that list with
+`no earlier exit at <statement>`: `if (row.skip) continue;` may skip the
+registration on every pass. A registration written before the exit keeps the
+first-level credit of Rule 13, since the first pass reaches it. The row
+readings above need every row, so a `for...of` whose body can end the loop
+early (a `break` that targets it, a labeled jump, a `return`) binds no known
+values: `if (run) { it(...) } break;` and `if (stop) { break; } else { it(...) }`
+stay guarded. A `throw` is not an exit here: it fails the file's collection,
+which the run reports.
+
+Before this rule a table emptied by `rows.length = 0`, `rows.splice(0)` or a
+`delete`, and a registration behind `continue`, `break` or an early `return`,
+were credited and could read `exposed` with no test registered. They now read
+as Rule 21 loops do: reach yes, `static_unknown`, with the
+`typescript_conditional_registration` limitation naming the guard.
+
 **Rule 21a. A `#private` class method is an owner whose reach is unknown (#10440).**
 A direct ordinary method of a top-level class declared with a `#name` key is extracted as an owner named with its
 `#` (`#calculateDelay`), so a change inside it no longer reads as a
@@ -387,6 +589,25 @@ disclosure counts affected files, not methods or changed lines. Human stop
 reasons, actionability and preview cards must not invent a candidate test path
 or prescribe an assertion for this unknown. Resolving the call chain from the
 tests' public entry, extracting nested private owners and disclosing a wholly deleted private member (boundaries come from candidate-side source, so removing the entire method stays a silent gap) are future work.
+
+**Rule 21b. An owner a computed module load may reach is unknown (#18359).**
+A test file that both lists files (`readdir`/`readdirSync`, a `glob(...)`/`globSync(...)` call or `import.meta.glob`) and loads a
+module by a non-literal `import(...)` or `require(...)` (for example
+`import(resolve(dir, name))` over a fixture directory) may load any workspace
+source file under its own directory. A loader at the workspace root puts
+nothing in scope, and more than 2,000 candidate files put nothing in scope.
+When a changed owner has no related test and one of those candidate modules
+imports it (resolved through the re-export index), the finding reads
+`static_unknown` with reach, observation and discrimination unknown and names
+the loader file, its computed-load line and the importing module, never the
+confident `no_static_path`. Its stop reason is unmodeled transitive reach, not
+an assertion in an unresolved callback. The rule relates no test and credits no
+oracle; an owner with a related test keeps its ordinary verdict. A literal
+load, a candidate module importing another name, an importer outside the
+loader's directory and a computed load without a file listing keep the
+confident negative. Both detections scan source text, so a file listing or
+computed load that appears only in a comment or string still triggers this
+unknown.
 
 **Rule 22. A test inside `describe.skipIf(cond)` / `describe.runIf(cond)` is reached, never credited (#10629).**
 Vitest's conditional suite factories take a runtime condition static analysis
@@ -864,7 +1085,9 @@ ladder's reading.
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
-argument does not (amended 2026-12-10, #18869). The thrown callback of
+argument does not (amended 2026-12-10, #18869; a built-in error instance
+payload such as `new TypeError('...')` follows the same rule, pinned
+2026-12-20, #18876). The thrown callback of
 `assert.throws(() => parseStrict(''), { message: 'invalid media type' })`
 runs `parseStrict`; a separate `assert.strictEqual(parse('Text/HTML'), ...)`
 in the same test relates the test to `parse`, but the payload never reaches
@@ -1071,8 +1294,30 @@ RangeError("x")`), only the class check can separate the versions: a
 `name` or instance class credits when it names exactly one side's built-in
 class, an AVA `instanceOf` credits only for a built-in sibling swap that
 names one side (AVA tests `instanceof`), and a payload with no class check
-does not credit (#17576). An
-anchored regex credits only when ripr can match it as a plain literal
+does not credit (#17576). No other `throw` statement, `reject(...)` call, or may-throw helper call in
+the owner may throw the message an object or instance pins: one that holds it as a literal, builds a
+message from a template or a `+` concatenation that could form it, or holds
+no literal at all (a forwarded error, a message read from a name, or an
+argument passed through a call ripr cannot prove non-throwing) lets the
+test pass on both versions without reaching the changed line, so it reads
+`broad_error` / weak, as does an owner ripr cannot read (amended
+2026-12-10, #18868; helper calls amended 2026-12-20, #18995; the built-in
+error instance form is pinned by #18876). Another site is ruled out only when it throws a
+primitive or a built-in error class and ripr reads every
+argument as a literal, a number or a flat `+` chain: a user class or
+factory may build any message from a literal argument, and an
+argument that picks between alternatives or calls something
+(`cond ? supplied : 'fallback'`, `supplied || 'fallback'`,
+`format('fallback', supplied)`) may throw the pinned message whatever
+unrelated literal it holds (amended 2026-12-12, #18868). A number is
+compared only when it is plain decimal digits (`0x10` is the message
+`16`), a following line that can only continue the expression belongs to
+the site, and an owner that rebinds a built-in error class name (a
+parameter or declaration named `Error`) is unread (amended 2026-12-13,
+#18868). The changed throw is left out of the owner's other sites by
+the changed file line when the owner source line is known; when several
+throws share that line, the owner is unread for this guard (amended
+2026-12-20, #19522). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
 `node:assert` tests the regex against `String(err)`: ripr knows it as
@@ -1510,8 +1755,9 @@ Candidates come from the first non-empty tier:
    reach, observe and discriminate are unknown, the first missing line says
    reach through more than 32 importers was not checked, and the
    discriminate summary and next step say so and offer no repair packet (an
-   empty relation set past the limit is not the confident negative). The
-   limit is carried on every changed-line path, deleted lines included. When
+   empty relation set past the limit is not the confident negative). Its stop
+   reason is unmodeled transitive reach, not an assertion in an unresolved
+   callback (#18376). The limit is carried on every changed-line path, deleted lines included. When
    some related tests reach the owner through same-module callers and others
    through other modules' exports, the text names both ("same-module or
    cross-module callers"); the class follows the same-module rule because not
@@ -1519,6 +1765,19 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Exported namespace functions (#18443).** A directly exported concrete
+   function in a top-level runtime TypeScript namespace owns its body as
+   `Namespace.member`. An ordinary named import, including a renamed import
+   or resolved barrel, can call that member. Its bare calls to imported helpers
+   use the same bounded cross-module rules above. Function overloads and
+   erased type declarations can coexist with the implementation. Ambient,
+   nested, private, duplicate and runtime-merged declarations supply no entry.
+   An ordinary call to a generator leaves its body dormant. A function that
+   reads `this` in its body or a parameter default can expose the namespace.
+   The namespace object must retain its identity in the declaring and test
+   modules. A static member read into a variable or argument preserves it,
+   while a write, a computed member, a use of the object as a value or an
+   inherited member refuses it. A shadowed receiver cannot establish a call.
    **Closure continuation (#13592).** The same-module graph also records
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a
@@ -1592,6 +1851,14 @@ Candidates come from the first non-empty tier:
    owner module, with no shadow (including an enclosing describe-level or
    test-callback binding), mock or comment/string-only mention; it reads at
    most `weakly_exposed`.
+
+   A named exported class can also be the terminal importer (#18519). Calling
+   its public static method reaches a named value import that the implementation
+   calls directly. The class, method and helper must retain their identities
+   through imports, aliases and barrels. A replaced member, escaped class,
+   computed member, type-only import or call inside a deferred function adds no
+   edge. This indirect helper reach carries `static_unknown` and supplies no
+   repair packet.
 
 Relation rank, `uses_oracle` and reason:
 
@@ -1782,7 +2049,13 @@ its own name (`{ name }` or `{ name: name }`) or a distinct, static key
 (`{ publicKey: name }`, #17493). Only the exported key names a member call
 on the default import. The object may also be a file-local `const` used
 by `export default`, or the single object literal passed to
-`Object.assign` on a local function. The resulting callable and target may be called directly. An ambiguous
+`Object.assign` on a local function. The assign target may be declared as
+`export function` (#17493): that export exposes the function itself, and
+every other use of its name in the module still counts against the
+exclusive references; a specifier or variable export of the target name
+withholds the relation, as the sindresorhus/is shape
+(`const is = Object.assign(detect, { ... }); export default is`, with the
+target an exported function declaration) otherwise reads no path. The resulting callable and target may be called directly. An ambiguous
 target, rebound or escaped object, shadowed `Object`, or special function
 property withholds the relation. A spread, computed key, method, getter,
 explicit `__proto__` initializer or duplicate key leaves every owner unmarked, as does a
@@ -1990,6 +2263,34 @@ itself (not writable), and the read-only calls listed below. Known limit: a
 source file that re-parents an instance onto another class
 (`Object.setPrototypeOf(this, Other.prototype)`) keeps its relation.
 
+Amended 2026-12-13 (#19486), same scan and same reading. A member written on
+any prototype-shaped base names the method it withholds, in any scope:
+`C.prototype.NAME = ...` on a parameter or inside a function body,
+`x.__proto__.NAME = ...`, `x.constructor.prototype.NAME = ...`,
+`Object.getPrototypeOf(x).NAME = ...`. A bare name assigned a prototype
+after its declaration (`var p; p = Class.prototype;`) is an alias like a
+declared one. A prototype handed to code the scan does not follow withholds
+every instance method: a call argument other than a first argument that a
+second one follows (`patch(Class.prototype)`, `patch('m', Class.prototype)`)
+and an array-literal element (`[Class.prototype].forEach(...)`). Exempt
+calls, by their intrinsic receiver: the read-only calls listed below,
+`Object.keys`, `Object.values`, `Object.entries`,
+`Object.getOwnPropertySymbols`, `Object.getPrototypeOf`,
+`Reflect.getPrototypeOf`, `Reflect.ownKeys`, `Object.isFrozen`,
+`Object.isSealed`, `Object.isExtensible`, `Object.freeze`, `Object.seal`,
+`Object.preventExtensions`, `setPrototypeOf` and a later argument of
+`Object.assign`; a parenthesis after `if`, `typeof`, `return` and the other
+statement keywords is not a call, and a `typeof` operand is not handed over.
+A member write on the prototype of a name the file declares as a class or a
+function, or imports (`Class.prototype.NAME = ...`), stays with the statement
+rule above, which keeps a wrap of the original
+(`Cart.prototype.total = wrap(Cart.prototype.total)`); a variable that may
+alias the class (`var C = Class; C.prototype.NAME = ...`) is not exempt.
+Known limits: a
+prototype that leaves through a `return`, an object-literal value, a default
+parameter or a member (`this.p = Class.prototype`) is not followed; a class
+handed to another module is not followed.
+
 Rule 29 also applies to the test file (#18227): a class-method relation is
 withheld (`no_static_path`) when the related test file, anywhere including
 hooks and top level, names the method in a `.NAME =` write, or writes members through a prototype-shaped target without
@@ -2111,6 +2412,136 @@ StaticUnknown families always pass it.
   so `expect(1).toBe(log.length)` keeps its existing reading. A separate
   assertion in the same test can still establish observation.
 
+  **Spied method (#18782).** A spy made in place on one method records only
+  calls of that method. The rule applies when the observed expression is a
+  plain state read rooted at a test local that the test body declares once
+  with `const` and initializes by `spyOn(receiver, 'method')`,
+  `mock.method(receiver, 'method')`, `sinon.spy(receiver, 'method')` or
+  `sinon.stub(receiver, 'method')` (a plain receiver path, a literal method
+  name, exactly two arguments, the factory call first in the initializer),
+  and the test body names the receiver's root identifier nowhere else. The
+  rest of the test file (hooks, helpers, module statements, other tests) is
+  read as an allow-list: outside comments and literal text, every mention of
+  that root is the receiver of a dotted in-place spy call (`vi.spyOn(`,
+  `jest.spyOn(`, `sinon.spy(`, `sinon.stub(`, `mock.method(`) with one more
+  plain argument; exactly one of them is the observed local's own initializer,
+  and every other one is a whole expression statement left bare, silenced
+  (`.mockImplementation(() => {})`, `.mockReturnValue(undefined)`) or
+  restored, cleared or reset. A sibling spy bound to a name or wrapped in
+  another expression, a spy given any other implementation, an assignment to
+  one of the root's methods, the root handed to other code, the root's name
+  anywhere in literal text or a comment (a module specifier such as
+  `node:console` reaches it under another name), a backslash escape in code,
+  a word of indirect access (`eval`, `Function`, `constructor`, `prototype`,
+  `__proto__`, `this`, `Reflect`, `Proxy`, `globalThis`, `window`, `global`,
+  `self`, `document`, `top`, `parent`, `frames`, `require`, `module`,
+  `setTimeout`, `setInterval`, `stubGlobal`, `defineProperty`,
+  `getPrototypeOf` and their siblings, `importActual`, `requireActual`,
+  `createRequire`, `extend`, `toSatisfy`), a dynamic `import(..)` or
+  `import.meta`, a local declaration named like a spy framework (`vi`,
+  `jest`, `sinon`, `mock`, `spyOn`), or non-ASCII literal text keeps the
+  reading. The parsed file must also pass a name allow-list: every identifier
+  it reads is bound in an enclosing scope of the file (an import that is not
+  type-only, a declaration, a parameter) or is a test-runner or value global
+  (`describe`, `it`, `test`, `expect`, `assert`, `vi`, `jest`, `sinon`,
+  `mock`, the hook names, `console`, `undefined`, `NaN`, `Infinity`, `Math`,
+  `JSON`, `Number`, `String`, `Boolean`, `Array`, `Error`); every
+  module it loads is a relative path or `vitest`, `@jest/globals`, `sinon`,
+  `chai`, `node:test` or an assert module; and it holds no `this`, `super`,
+  `with`, ambient `declare`, overload signature, namespace, re-export,
+  `import =`, computed property key, parameter default that reads a name or
+  holds a function, or member access whose key is not a number literal. A name
+  the file does not bind could be the global object under another name. Both
+  files are read through one more check: the text mask the textual scans use
+  must agree with the parser, byte for byte, about what is code (every
+  comment and string body blanked, everything outside comments, strings,
+  regexes and templates unchanged), so a `/` or a quote the mask misjudges
+  cannot hide a statement from them. The test file also spells no `try`,
+  `catch`, `finally`, `then`, `allSettled`, `rejects`, `throws` or
+  `toThrow`, and `Promise` is not a known global. A
+  framework object (`vi`, `jest`, `sinon`, `mock`, `chai`) appears only as
+  `name.member` with a member that makes, restores or resets spies (`spyOn`,
+  `fn`, `spy`, `stub`, `method`, `restore`, `restoreAll`, `reset`,
+  `restoreAllMocks`, `clearAllMocks`, `resetAllMocks`) or `expect`/`assert`,
+  and a package import keeps a known name: a spy registry or a fake clock
+  can observe a sibling call. A value imported from a relative module is only
+  called (`run(2)`, `new Cart()`), never stored, passed or turned into text,
+  and no relative module is imported as a namespace. A callback handed to a
+  runner function (`test`, `it`, `describe`, `suite`, a hook, or a chain from
+  one such as `test.each(rows)`) takes no parameter: a runner context can
+  carry the captured console output. Neither file holds a class, a named
+  function expression, or a function expression or arrow anywhere but as the
+  whole initializer of a variable or (test file only) written directly as an
+  argument of a runner function, or as an empty parameterless argument of
+  any call (a library may run a callback from deep inside its own recursion,
+  as `JSON.stringify(nested, replacer)` does); no call goes through a parameter or a plain variable; and
+  the functions a file names do not call one another in a cycle. The owner's
+  functions call no function of the file or of a relative module at all. A
+  recursion can sit one call away from a stack overflow, and the deleted call
+  would be that call. Neither file holds a loop (`for`, `for..in`,
+  `for..of`, `while`, `do`), and a runner function takes a string title and
+  callbacks only: a loop sets how long a test runs, and a time limit
+  (`test('t', fn, 400)`, `{ timeout: 400 }`) can turn the cost of the deleted
+  console call into a different result. For the same reason the
+  changed line is at most 240 bytes and each file at most 64 KiB. So
+  does an observed local that leaves the assertions: each of its mentions in
+  the file must be its one `const` declaration or a read inside an `expect`
+  or `assert` call. The same holds for a test file
+  that cannot be read. Files other than the owner's and the test's are not
+  read; a setup file that forwards one receiver method to another is a
+  declared limit. The
+  call record then confirms the changed side effect only when the changed
+  statement may move it. It cannot when the changed line is one whole call
+  statement (`callee.path(..)` and nothing else) that does not spell the
+  method name, is ASCII, holds no flow or loop word (`throw`, `await`,
+  `yield`, `delete`, `break`, `continue`, `for`, `while`, `do`, `of`, `in`,
+  `with`), assignment, update, template or generic, non-null or tagged call,
+  keeps the callee and its `(` on one line, and is a `console.log`, `info`,
+  `debug`, `warn` or `error` call while the spy is on another `console`
+  method, with arguments that are only string, number, `true`, `false` or
+  `null` literals and no `%` (a `%j` format can throw), in an owner file that
+  uses `console` only as the receiver of direct calls. That file must also
+  pass the name allow-list above, spell no word of indirect access, no
+  `toString` and no stack word (`stack`, `trace`, `captureStackTrace`,
+  `prepareStackTrace`: a deleted line shifts later line numbers), hold no
+  backslash in code or non-ASCII literal text, and keep every code line a
+  whole statement: a lone `;`, or a line that begins with a name, a quote or
+  `}` and ends with `;`, `{` or `}`. A brace-less `if`, `else` or loop head
+  would take the next statement once the call is deleted, and a line without
+  its semicolon could join the next one, so the changed line itself ends
+  with `;`. The file holds no template literal (the changed line could be
+  text inside one), no `try`, `catch`, `finally`, `then`, `async`, `await`,
+  `yield` or `Promise` (a handler or a rejection can absorb a stack overflow
+  and so measure how deep a recursion got, which one call fewer per frame
+  moves) and no class. A name declared as a function, or bound to one, is only called
+  there too (`String(run)` is its source text), and every function
+  expression or arrow in the owner's file is the whole initializer of a
+  variable: one held by an array, an object or an argument list is readable
+  through its holder, and the inner name of a function expression reads it
+  as well. An argument that is a name, a member read, an operator, a
+  spread or a nested call can throw on the test's input, and so can a helper
+  or a global conversion (`BigInt('x')`), so each keeps the
+  reading. A computed or call-result callee, a `new`, a method on any other
+  receiver (including `this` and `super`), any other `console` method
+  (`trace`, `assert`, `table` and the timers write through `error`, `warn` or
+  `log`), any bare callee, an unreadable file,
+  an assertion that combines two records, a spy declared outside the test
+  body (a hook or module scope), and a spy whose target is not one literal
+  method keep the reading above. A
+  chain after the factory call (`.mockImplementation(..)`) does not change
+  the target. The assertion reads the spy itself or its call record
+  (`mock`, `calls`, `callCount`, `called`, `notCalled`, `calledOnce`,
+  `calledTwice`, `calledThrice`, `args`); a test file that spells an order
+  or stack member (`invocationCallOrder`, `callId`, `calledBefore`, `stack`
+  and the like) keeps the reading, because a silenced sibling spy shares
+  that counter. Outside the static model is a file other than the
+  owner's and the test's (a
+  setup file, a module either one imports) that forwards one method of the
+  receiver to another. Only
+  credit is withdrawn: `expect(warn.mock.calls.length)` after
+  `vi.spyOn(console, 'warn')` cannot notice deleting `console.log(..)`, so
+  the finding reads `weakly_exposed`.
+
 **Rule 6. Value-family references match whole identifiers.** In the value
 branch, "references the owner" and "contains a changed token" mean a whole
 identifier occurrence: the characters on both sides are not `[A-Za-z0-9_$]`.
@@ -2140,6 +2571,16 @@ from owner credit when a body-local destructuring names it
 (`const { p } = helpers`). For the alias rename this also drops the
 `ImportAliasOwnerCall` relation; a default import keeps its
 `ImportedOwnerCall` relation, which the import record proves.
+
+In JSX and TSX tests, bare calls must occur in code. Text such as
+`<b>price(1)</b>` and quoted attribute values do not supply that evidence
+(#7365). A quote or apostrophe in JSX text can hide a real call from the
+line scan. For example, `render(<b>{name}'s total {price(1)}</b>)` can
+still establish the call when the test declares `render` as an unchanged
+identity helper. The parser must find the call as an entire child value
+under intrinsic elements or fragments in the observed expression. This
+recovery excludes calls inside callbacks, attributes or calculations.
+The existing import, shadow and assertion rules still apply.
 
 ### Changed-line shapes
 
@@ -2655,28 +3096,54 @@ because the search compares the whole value. An added element in the other
 case is never activated, since no lowered argument equals `"B"`. Any other
 argument keeps the plain reading, since an input must still hold the element
 for the search to find it, and a `fromIndex` argument can only skip it, except
-that a negative `fromIndex` moves with the array's length: a test reaching the
-addition only through that shift is not credited. An appended replace widens
+when a negative `fromIndex` on a forward value search (`includes`, `indexOf`,
+not `lastIndexOf`) shifts the search onto the appended element only: an input
+whose evaluated search value matched a prior element in the old search window
+(`elements[old_start..start]` with `old_start = (added_index + fromIndex).max(0)`)
+but not the added element text credits the change there, using the argument's
+`toLowerCase` / `toUpperCase` mode, not an unconditional fold (#19614). An appended replace widens
 its activating set only where the earlier chain is read exactly (#17589).
 Walking back from the appended call: a `trim` step keeps the set unless a
 needle holds whitespace; a replace whose pattern matches a needle may remove
 it and stops the widening; a case change keeps only needles already in its
-case and folds the comparison (none left means never activated); an earlier
+case and folds the comparison (none left means never activated; a folded
+comparison reads no text whose characters' lowercase and uppercase forms do
+not map back onto each other, such as KELVIN SIGN `K`, which `toUpperCase`
+keeps although it lowercases to `k`, #20052); an earlier
 replace adds its pattern needles only when its replacement is a plain string
 without `$`, or an arrow function whose body is a plain string (where a `$` is
 literal text, #19614), that holds a current needle, compared case-sensitively unless the
 folding comes from a case change or the appended pattern's `i` flag, and every
 needle is one character, because a removal can join neighbours into a longer
-needle (`axb` becomes `ab`). A pattern that is one atom repeated with `+`
+needle (`axb` becomes `ab`), except for the one exact deletion-join shape: an
+earlier replace whose replacement is empty and whose pattern is one literal
+character, with no older replace or concat step left in the walk and case
+flags agreeing on any cased text, widens each longer needle to itself plus
+the deleted character inserted at each internal boundary, so
+`s.replace(/-/g, "")` gaining `.replace(/ab/g, "X")` is activated by an input
+holding `a-b` exactly as it is by one holding `ab` (#19614). A pattern that is one atom repeated with `+`
 (`/;+/`, `/[xy]+/`) reads as the atom, and `\d` as the ten ASCII digits
-(#19614). A parenthesized base `(s + "text")` or `("text" + s)` that joins a
+(#19614). A replace whose pattern is one literal capture `(c)` and whose
+replacement is a plain string whose only `$` tokens are `$1` for that capture
+expands to the match text holding any one-character needle (#19614). A sticky (`y`) earlier replace whose pattern is one literal character and whose
+replacement holds a one-character needle widens activation to inputs whose
+whole value equals that character, not as a substring; when the chain has an
+earlier step before that sticky replace or the sticky pattern's `i` flag
+disagrees with the chain's folded state, the widening fails closed (#19614). A parenthesized
+base `(s + "text")` or `("text" + s)` that joins a
 plain string to the name puts that text in every result, so when the text
 holds a needle every input activates the call; a text that holds none adds
-nothing, and with a longer needle the join keeps the plain reading. So `s.replace(/&/g, "&amp;")` gaining
+nothing, and with a longer needle the join keeps the plain reading, except
+for a suffix join `(s + "text")` reached through only trims and case changes:
+the result then holds a longer needle exactly when the input does or ends in
+the needle's head while `text` starts with the rest, so a literal input ending
+in such a head activates the call (`(s + "b")` gaining `.replace(/ab/g, "X")`
+is activated by `"a"`, not by `"A"` or `"a-"`; #20047). So `s.replace(/&/g, "&amp;")` gaining
 `.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
 witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
 `.replace(/A/g, "x")` is never activated. A base that is not a name or member
-path, any other call, a sticky (`y`) pattern, a function or `$` replacement, a
+path, any other call, a sticky (`y`) pattern outside the start-match shape
+above, an unreadable `$` replacement, a function replacement, a
 multi-character needle after an earlier replace or an unreadable earlier
 pattern stops the widening and keeps the plain reading (the appended needles
 alone), never the ladder verdict. Those cases under-credit a test whose input
@@ -3929,6 +4396,23 @@ keys); do not take the next number.
     by an assertion, and bodies asserting through `node:assert` or chai
     bindings. An AVA receiver assertion (`t.is`) under an environment
     condition is withheld without the named site.
+    Nested forms (#18640): the environment `return` also withholds when
+    it sits at any statement depth inside the statement before the
+    assertion (`if (data) { if (process.env.CI) return; }`, a block, a
+    loop body, a `switch` arm, `try`/`catch`/`finally`, or a data
+    `return` under an environment `if`); a `return` in a callback or a
+    nested function, a nested guard that throws, and a guard in a branch
+    a constant condition never runs do not. An arm of an environment `if`
+    or `switch` counts as asserting only when every path through it runs
+    an assertion: `else if (x) { expect(...) }`,
+    `else { if (x) expect(...) }`, an arm that returns on the test's data
+    before its assertion, and an arm whose assertion sits in a loop, a
+    `switch` or the body of a `try` that has a `catch` are withheld; an
+    `if`/`else` whose arms both assert, a `try` body without a `catch`
+    and a loop over a non-empty array literal whose body asserts on
+    every path still count. Not
+    read: environment values reached through an alias or a helper, and an
+    environment loop condition.
     A `try` is an unconditional exit too (#9138) when its finalizer
     exits, or when its block exits and it has no `catch` or its `catch`
     exits as well (`try { return; } finally { cleanup(); }`,
@@ -4430,6 +4914,22 @@ keys); do not take the next number.
   Vitest) are in the test comments. The fixture
   `fixtures/javascript_class_source_prototype_assign_withheld` and its
   honesty-corpus case pin the `Object.assign` row at `no_static_path`.
+- #19486 (rule 29, prototype escapes and late aliases): the same test file
+  runs fifteen more source spellings that replace `first` (a prototype as a
+  call argument in three positions, through an alias and through
+  `Object.getPrototypeOf`, a prototype or the class in an array literal, the
+  class as a call argument or through a variable, a late alias, `__proto__`,
+  `.constructor.prototype`, `Object.getPrototypeOf(x).first` and
+  `this.prototype.first` in a static): each reads `no_static_path` and names
+  the prototype write. Seventeen controls keep `exposed`: the same spellings
+  naming `other`, a late alias that only reads, a class handed to a call
+  that writes no prototype member, and prototype reads (`Object.keys`,
+  `Object.getPrototypeOf`, one-argument `Object.create`, `Object.freeze`, a
+  comparison, an `if` condition, `typeof (...)`). Jest 29.7 and Vitest
+  old/new columns are in the test comments. The fixture
+  `fixtures/javascript_class_source_prototype_escape_withheld` and its
+  honesty-corpus case pin the `patch(Negotiator.prototype)` row at
+  `no_static_path`.
 - #16349 (rule 19, anonymous default class):
   `crates/ripr/src/analysis/language/typescript/tests/anonymous_default_class_tests.rs`
   runs `analyze_diff` on a method of `export default class {}` (also
@@ -5179,12 +5679,14 @@ keys); do not take the next number.
   step the rule reads exactly stay `exposed`, inputs that leave it unchanged
   (function and `$` replacements, a joined needle, a case change in the wrong
   direction, an unreadable pattern or base, a later step that removes the
-  written needle, a sticky pattern, a substring of a folded search value) stay
-  `weakly_exposed`, and five rows whose input changes the result through a step the rule cannot read
-  exactly are pinned as known under-credit at `weakly_exposed`. The #19614
-  rows credit a constant arrow replacement, a `(s + ";")` base and `\d+` and
-  one-atom `+` patterns, beside survivors whose input the earlier step does not
-  write the needle for.
+  written needle, a sticky pattern on a non-start match, a substring of a folded
+  search value) stay `weakly_exposed`, and `join-a-b` is `exposed` through the
+  exact deletion-join widening above, beside its `a-xb` and
+  non-empty-replacement survivors. The #19614 rows
+  credit a constant arrow replacement, a `(s + ";")` base, `\d+` and one-atom
+  `+` patterns, a readable `$1` capture write, a sticky start match and a
+  negative `fromIndex` shift onto the appended element, beside survivors whose
+  input the earlier step does not write the needle for.
   `widened_needles_bind_to_the_chain_base_parameter` pins the same widened
   texts in a second owner argument at `weakly_exposed` and in the chain's base
   argument at `exposed`. The `must_not_promote` cases

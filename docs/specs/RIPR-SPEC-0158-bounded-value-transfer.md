@@ -124,7 +124,27 @@ exercised boundary from a missing one.
   method chain before `.len()` and rows on one side only stay unknown. For
   both guards, only the owner call's own argument list is checked for a call
   that would hide the input: text after its closing parenthesis, such as the
-  `Err(1)` an `assert_eq!` expects, is not an argument. Integer owner
+  `Err(1)` an `assert_eq!` expects, is not an argument. An argument that
+  indexes a value, opens a block or reads a tuple field (`&"a"[1..]`) selects
+  part of what is written and is no row. The length may also be that of a
+  byte view of the caller's literal: a parameter of the owner's one type
+  parameter bound exactly `AsRef<[u8]>` when the only statement naming it
+  before the guard is `let data = data.as_ref();`. A string literal row has
+  its byte length; another bound, a `where` clause, a second statement, or
+  an `AsRef` the file binds itself stays unknown. Three kinds of row are
+  read, so that no call hides an input, and count for neither side: a smoke
+  check on the owner call (`decode("6b").unwrap();`), tolerated beside
+  strong assertions; a byte-string row (`decode(b"6b")`); and a row inside
+  an assertion wrapped over several lines. The discriminator stage pairs an
+  oracle only with a string or scalar input asserted on the call's own
+  line, and a side it cannot pair would read as a gap, not as unknown. A
+  plain `&[u8]` parameter takes only byte rows and stays unknown. An associated owner reads
+  only rows spelled on its own type (`Vec::half(..)`, `<Vec<u8> as
+  Half>::half(..)`); a row spelled on a bracketed, tuple or reference type
+  is another method's and is dropped, and any other spelling, another
+  `impl` of the method on a type with the same leading name, or a test file
+  other than the owner's that binds the type name keeps the unknown
+  reading. Integer owner
   parameters must be 32 bits or wider (`u32`, `i32`, `u64`, `i64`,
   `u128`, `i128`, `usize`, `isize`); `u8`/`i8`/`u16`/`i16` stay unknown.
   A computed or call-result argument, a generic or slice receiver and a
