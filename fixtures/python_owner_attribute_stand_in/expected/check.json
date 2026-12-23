@@ -7,11 +7,11 @@
   "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
-    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:f837c6abd2623c07f200496e05e5e1bcb370bdfa95766bd3831fc2838286eeda","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:e30c6fc7d32dc9b6b8bd3807bedd95b10a0a2add8cc2a88f2dcce3f9be8c1eb1","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
   },
   "findings": [
     {
-      "id": "probe:src_m.py:python_preview:ea7b6f1e",
+      "id": "probe:src_m.py:python_preview:192f116f",
       "classification": "static_unknown",
       "severity": "note",
       "confidence": 0.20,
@@ -22,16 +22,16 @@
       ],
       "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
       "probe": {
-        "id": "probe:src_m.py:python_preview:ea7b6f1e",
+        "id": "probe:src_m.py:python_preview:192f116f",
         "family": "return_value",
         "delta": "value",
         "file": "src/m.py",
-        "line": 3,
-        "expression": "        return n * 4",
-        "owner": "python:src/m.py::A.make"
+        "line": 2,
+        "expression": "    return n * 4",
+        "owner": "python:src/m.py::price"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `make`"},
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `price`"},
         "infect": {"state":"unknown","confidence":"low","summary":"Static limit `mocked_module` prevents a safe Python infection claim."},
         "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `mocked_module` prevents a safe Python propagation claim."},
         "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
@@ -44,11 +44,11 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `make`", "infection unknown: Static limit `mocked_module` prevents a safe Python infection claim.", "propagation unknown: Static limit `mocked_module` prevents a safe Python propagation claim.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator unknown: Static limit `mocked_module` prevents a safe Python discriminator claim.", "related test tests/test_m.py:6 test_make uses strong exact value oracle: assert a.make(2) == 6"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `price`", "infection unknown: Static limit `mocked_module` prevents a safe Python infection claim.", "propagation unknown: Static limit `mocked_module` prevents a safe Python propagation claim.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator unknown: Static limit `mocked_module` prevents a safe Python discriminator claim.", "related test tests/test_m.py:6 test_price uses strong exact value oracle: assert m.price(2) == 6"],
       "flow_sinks": [
       ],
-      "evidence": ["owner: A.make", "owner_kind: method", "static_limit mocked_module: related test uses patch/mock/monkeypatch module syntax", "test_framework: pytest (test_make)", "test_verify_command: python -m pytest tests/test_m.py::test_make (test_make)", "related_test_relation: syntactic_call (test_make)", "test_oracle: exact_value strong (test_make)"],
-      "missing": ["Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics."],
+      "evidence": ["owner: price", "owner_kind: function", "static_limit mocked_module: related test replaces `price` before asserting on it", "test_framework: pytest (test_price)", "test_verify_command: python -m pytest tests/test_m.py::test_price (test_price)", "related_test_relation: import_alias_call (test_price)", "test_oracle: exact_value strong (test_price)"],
+      "missing": ["Static limit `mocked_module`: the related Python test assigns or patches a stand-in over `price`, so its assertion reads the stand-in; static evidence cannot tell whether any test runs the changed code."],
       "assertion_texts": {
       },
       "activation": {
@@ -64,12 +64,12 @@
       "related_tests_total": 1,
       "related_tests": [
         {
-          "name": "test_make",
+          "name": "test_price",
           "file": "tests/test_m.py",
           "line": 6,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert a.make(2) == 6"
+          "oracle": "assert m.price(2) == 6"
         }
       ],
       "stop_reasons": ["static_probe_unknown"],
@@ -79,7 +79,7 @@
       "suggested_next_action": "",
       "language": "python",
       "language_status": "preview",
-      "owner_kind": "method",
+      "owner_kind": "function",
       "static_limit_kind": "mocked_module",
       "oracle_alignment": "unknown",
       "alignment_reason": "no_strong_oracle",
@@ -97,5 +97,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/m.py","digest":"sha256:067fad86d508bb9d2feb7b78b1fe2a0ce52a5f93200d6b0001255b6d490d6339"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/m.py","digest":"sha256:5f457f4c8c01f70e297e92c1f560b4568d5fefe91f1a8d2402b939bd6d7a6f5e"}]}
 }

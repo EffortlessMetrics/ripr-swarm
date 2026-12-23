@@ -16,37 +16,37 @@ Changed file(s) by language: python = 1
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
-NOTE src/m.py:3
-  id: probe:src_m.py:python_preview:ea7b6f1e
+NOTE src/m.py:2
+  id: probe:src_m.py:python_preview:192f116f
 
 Changed
-  after:          return n * 4
+  after:      return n * 4
 
 Change type
   a returned value changed
   family: return_value
   delta:  value (changes a computed value)
-  owner:  python:src/m.py::A.make
+  owner:  python:src/m.py::price
 
 Language
   language: python
   status: preview
-  owner kind: method
+  owner kind: function
 
 Static exposure
   static_unknown (note, confidence 0.20)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
 
 Evidence
-  - reach yes: 1 related Python test(s) found for owner `make`
+  - reach yes: 1 related Python test(s) found for owner `price`
   - infection unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python infection claim
   - propagation unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python propagation claim
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python discriminator claim
-  - related test tests/test_m.py:6 test_make uses strong exact value oracle: assert a.make(2) == 6
+  - related test tests/test_m.py:6 test_price uses strong exact value oracle: assert m.price(2) == 6
 
 Weakness
-  - Analysis limit (a test mocks or replaces the module): a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics
+  - Analysis limit (a test mocks or replaces the module): the related Python test assigns or patches a stand-in over `price`, so its assertion reads the stand-in; static evidence cannot tell whether any test runs the changed code
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)
@@ -57,7 +57,7 @@ Static limitation
   Next: Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result.
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_owner_attribute_stand_in/input --diff <cwd>/fixtures/python_owner_attribute_stand_in/diff.patch --mode fast probe:src_m.py:python_preview:ea7b6f1e
-  ripr context --root <cwd>/fixtures/python_owner_attribute_stand_in/input --diff <cwd>/fixtures/python_owner_attribute_stand_in/diff.patch --mode fast --at probe:src_m.py:python_preview:ea7b6f1e
+  ripr explain --root <cwd>/fixtures/python_owner_attribute_stand_in/input --diff <cwd>/fixtures/python_owner_attribute_stand_in/diff.patch --mode fast probe:src_m.py:python_preview:192f116f
+  ripr context --root <cwd>/fixtures/python_owner_attribute_stand_in/input --diff <cwd>/fixtures/python_owner_attribute_stand_in/diff.patch --mode fast --at probe:src_m.py:python_preview:192f116f
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

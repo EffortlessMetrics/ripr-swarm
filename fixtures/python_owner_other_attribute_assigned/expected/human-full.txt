@@ -16,45 +16,45 @@ Changed file(s) by language: python = 1
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
-INFO src/m.py:3
-  id: probe:src_m.py:python_preview:ea7b6f1e
+INFO src/m.py:2
+  id: probe:src_m.py:python_preview:192f116f
 
 Changed
-  after:          return n * 4
+  after:      return n * 4
 
 Change type
   a returned value changed
   family: return_value
   delta:  value (changes a computed value)
-  owner:  python:src/m.py::A.make
-  gap id (for scripts): gap:python:src/m.py:A.make:return_value:return_value:n*4
+  owner:  python:src/m.py::price
+  gap id (for scripts): gap:python:src/m.py:price:return_value:return_value:n*4
 
 Language
   language: python
   status: preview
-  owner kind: method
+  owner kind: function
 
 Static exposure
   exposed (info, confidence 0.60)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
 
 Evidence
-  - reach yes: 1 related Python test(s) found for owner `make`
+  - reach yes: 1 related Python test(s) found for owner `price`
   - infection yes: Changed Python return expression can alter the owner return value: `return n * 4`
   - propagation yes: Changed Python return value is already at the owner output boundary
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
-  - local flow reaches returned value: return n * 4 (line 3)
-  - related test tests/test_m.py:4 test_make uses strong exact value oracle: assert a.make(2) == 6
+  - local flow reaches returned value: return n * 4 (line 2)
+  - related test tests/test_m.py:4 test_price uses strong exact value oracle: assert m.price(2) == 6
 
 Weakness
-  - Related Python test reaches `make` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
+  - Related Python test reaches `price` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
 
 Next step
   Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_owner_other_attribute_assigned/input --diff <cwd>/fixtures/python_owner_other_attribute_assigned/diff.patch --mode fast probe:src_m.py:python_preview:ea7b6f1e
-  ripr context --root <cwd>/fixtures/python_owner_other_attribute_assigned/input --diff <cwd>/fixtures/python_owner_other_attribute_assigned/diff.patch --mode fast --at probe:src_m.py:python_preview:ea7b6f1e
+  ripr explain --root <cwd>/fixtures/python_owner_other_attribute_assigned/input --diff <cwd>/fixtures/python_owner_other_attribute_assigned/diff.patch --mode fast probe:src_m.py:python_preview:192f116f
+  ripr context --root <cwd>/fixtures/python_owner_other_attribute_assigned/input --diff <cwd>/fixtures/python_owner_other_attribute_assigned/diff.patch --mode fast --at probe:src_m.py:python_preview:192f116f
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
