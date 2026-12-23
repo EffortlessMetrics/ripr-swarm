@@ -841,6 +841,26 @@ fn classify_change_for_owner_inner<'a>(
             forwarder: None,
         })
         .collect();
+    // #17436: `assert str(exc.value) in ("old", "other")` pins the changed
+    // message for this finding only, so every gate below reads it as strong.
+    let membership_pins = message_pin::membership::membership_pins(
+        line_text,
+        old_line_text,
+        owner,
+        owner_source,
+        line,
+        &related_candidates,
+        &focus,
+    );
+    let pinned: Vec<Option<PythonTest>> = related_candidates
+        .iter()
+        .map(|candidate| message_pin::membership::pinned_test(candidate.test, &membership_pins))
+        .collect();
+    for (candidate, pinned) in related_candidates.iter_mut().zip(&pinned) {
+        if let Some(pinned) = pinned {
+            candidate.test = pinned;
+        }
+    }
     if let Some(dropped) = set_aside_mock_siblings {
         *dropped = super::callee_patch::drop_limited_siblings(
             &mut related_candidates,
@@ -1180,26 +1200,6 @@ fn classify_change_for_owner_inner<'a>(
             &built_prep
         }
     };
-    let membership_pins = message_pin::membership::membership_pins(
-        line_text,
-        old_line_text,
-        owner,
-        owner_source,
-        line,
-        &related_candidates,
-        &focus,
-    );
-    for candidate in &related_candidates {
-        let test = candidate.test;
-        if membership_pins.iter().any(|pin| pin.is_in(test))
-            && let Some(row) = related
-                .iter_mut()
-                .find(|row| row.file == test.file && row.line == test.line && row.name == test.name)
-        {
-            row.oracle_kind = OracleKind::ExactErrorVariant;
-            row.oracle_strength = OracleStrength::Strong;
-        }
-    }
     let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
         &related,

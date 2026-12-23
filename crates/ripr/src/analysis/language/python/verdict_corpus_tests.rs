@@ -1373,6 +1373,16 @@ fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
     let refused = [
         ("another raise", sibling(big), raises_test("f(9)", pair)),
         (
+            "same text",
+            sibling("raise ValueError(\"old\")"),
+            raises_test("f(9)", pair),
+        ),
+        (
+            "same text, one member",
+            sibling("raise ValueError(\"old\")"),
+            raises_test("f(9)", "assert str(e.value) in (\"old\",)"),
+        ),
+        (
             "another raise, unittest",
             sibling(big),
             unittest.to_string(),

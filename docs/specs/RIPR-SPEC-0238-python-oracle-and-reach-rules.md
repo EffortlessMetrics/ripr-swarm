@@ -1800,7 +1800,7 @@ the rule; ripr still reports only what the static shape shows.
     whose arguments cannot raise (literals, names, and `io.StringIO` or
     `io.BytesIO` over a literal), no test-side code may translate the error,
     and no other `raise` or `assert` in the owner's module can give one of
-    the remaining members. One whose message is not a plain literal, or whose
+    the members. One whose message is not a plain literal, or whose
     class is not a builtin exception, counts as one that can. For `KeyError`,
     which shows its argument's `repr`, a message with a quote, a backslash or
     a non-printable character does not promote. An error raised without a

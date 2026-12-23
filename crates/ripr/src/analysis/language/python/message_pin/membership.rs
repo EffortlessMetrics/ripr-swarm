@@ -8,7 +8,7 @@
 //! - the `with` body is one direct call of the changed owner whose arguments
 //!   cannot raise, and nothing on the test side may translate the error;
 //! - no other `raise` or `assert` in the owner's module can give one of the
-//!   remaining members. One whose text is not read counts as one that can.
+//!   members. One whose text is not read counts as one that can.
 //!
 //! Not read: an error the owner's body raises without a `raise` statement
 //! (`int(text)`, `table[key]`), or one a function in another module raises.
@@ -27,6 +27,7 @@ use crate::analysis::language::python::source_utils::{
     SourceText, line_for_range_end, line_for_range_start,
 };
 use crate::analysis::language::python::{PythonAssertion, PythonImport, PythonOwner, PythonTest};
+use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::{Path, PathBuf};
 
@@ -40,16 +41,13 @@ pub(in crate::analysis::language::python) struct MembershipPin {
 }
 
 impl MembershipPin {
-    pub(in crate::analysis::language::python) fn is_in(&self, test: &PythonTest) -> bool {
-        self.file == test.file && self.test_line == test.line
-    }
-
     pub(in crate::analysis::language::python) fn names(
         &self,
         test: &PythonTest,
         assertion: &PythonAssertion,
     ) -> bool {
-        self.is_in(test)
+        self.file == test.file
+            && self.test_line == test.line
             && self.assertion_line == assertion.line
             && self.gate_text == assertion.gate_text
     }
@@ -90,6 +88,26 @@ pub(in crate::analysis::language::python) fn membership_pins(
         }
     }
     pins
+}
+
+/// A copy of `test` whose pinned checks read as exact error assertions, or
+/// `None` when it holds none.
+pub(in crate::analysis::language::python) fn pinned_test(
+    test: &PythonTest,
+    pins: &[MembershipPin],
+) -> Option<PythonTest> {
+    let pinned = |assertion: &PythonAssertion| pins.iter().any(|pin| pin.names(test, assertion));
+    if !test.assertions.iter().any(pinned) {
+        return None;
+    }
+    let mut copy = test.clone();
+    for (assertion, original) in copy.assertions.iter_mut().zip(&test.assertions) {
+        if pinned(original) {
+            assertion.oracle_kind = OracleKind::ExactErrorVariant;
+            assertion.oracle_strength = OracleStrength::Strong;
+        }
+    }
+    Some(copy)
 }
 
 pub(super) fn has_membership(related_candidates: &[PythonRelatedCandidate<'_>]) -> bool {
@@ -156,17 +174,13 @@ impl<'a> MembershipChange<'a> {
         {
             return false;
         }
-        let mut remaining = members
-            .iter()
-            .filter(|member| **member != self.old)
-            .peekable();
         // `in ("old",)` pins the message as `== "old"` does.
-        if remaining.peek().is_none() {
+        if members.iter().all(|member| *member == self.old) {
             return true;
         }
         self.other_texts
             .as_ref()
-            .is_some_and(|texts| remaining.all(|member| !texts.contains(member)))
+            .is_some_and(|texts| !members.iter().any(|member| texts.contains(member)))
             && !test_side_may_translate(candidate, assertion)
             && body_only_calls_owner(self.owner, candidate.test, assertion)
     }
