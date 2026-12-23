@@ -22,8 +22,11 @@ cargo xtask fixtures javascript_node_assert_message_duplicate_throw
 
 The first, unchanged throw still throws the pinned message, so the test can
 pass on both versions without reaching the changed line (a real `node --test`
-run passes before and after the edit). The changed line reads
-`weakly_exposed` with broad error evidence (#18868).
+run passes before and after the edit). The test file opens with a strict
+directive, which feeds no input to `parse`, so its only observed call is
+`parse('')`. That call stops at the first guard. The changed line reads
+`reachable_unrevealed`, and the payload keeps broad error evidence
+(#18868, #17972).
 
 ## Must Not
 
