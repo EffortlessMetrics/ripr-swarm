@@ -851,8 +851,11 @@ fn build_index_with_adapters(
     Ok(index)
 }
 
-/// The crate names of the analyzed root manifest: the `[package] name`
-/// plus the `[lib] name` target when the manifest declares one. Root
+/// The crate names of the analyzed root manifest: the `[lib] name` target
+/// when the manifest declares one, else the `[package] name`. Cargo resolves
+/// an import root by extern crate name, so with `[lib] name = "svlib"` a
+/// test's `use sv::...` names a dependency keyed `sv`, never this package
+/// (#20017): the package name joins only when it is the library's name. Root
 /// manifest only: a member crate's import of another member's owner is
 /// admitted per test and owner by `MemberCrates`, which reads the member
 /// manifests (RIPR-SPEC-0197 rule 5). Each name is stored in BOTH spellings —
@@ -877,19 +880,23 @@ fn manifest_package_names(root: &Path) -> std::collections::BTreeSet<String> {
         names.insert(name.to_string());
         names.insert(name.replace('-', "_"));
     };
-    if let Some(name) = value
+    let package = value
         .get("package")
         .and_then(|package| package.get("name"))
-        .and_then(toml::Value::as_str)
-    {
-        insert(name);
-    }
-    if let Some(name) = value
+        .and_then(toml::Value::as_str);
+    let lib = value
         .get("lib")
         .and_then(|lib| lib.get("name"))
-        .and_then(toml::Value::as_str)
-    {
-        insert(name);
+        .and_then(toml::Value::as_str);
+    match (package, lib) {
+        (Some(package), Some(lib)) => {
+            insert(lib);
+            if package.replace('-', "_") == lib.replace('-', "_") {
+                insert(package);
+            }
+        }
+        (Some(name), None) | (None, Some(name)) => insert(name),
+        (None, None) => {}
     }
     names
 }

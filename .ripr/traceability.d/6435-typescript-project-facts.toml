@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::a_later_test_can_withhold_the_package_runner",
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::cannot_discover_a_package_through_a_link",
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::excluded_and_support_files_do_not_supply_test_environments",
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::languages_share_repository_identity_without_sharing_package_scope",
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::manager_inputs_keep_package_workspace_and_config_roots_distinct",
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::missing_and_ambiguous_inputs_cannot_select_a_runner",
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::opaque_manifest_and_dependency_only_profile_stay_bounded",
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::package_context_changes_do_not_invalidate_same_named_siblings",
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::projects_concrete_languages_and_only_their_own_runner_candidates",
+  "crates/ripr/src/analysis/language/typescript/project_facts/tests.rs::repeated_source_spellings_keep_one_identity_in_either_order",
+]
+code = ["crates/ripr/src/analysis/language/typescript/project_facts.rs"]

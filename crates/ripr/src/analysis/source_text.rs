@@ -12,7 +12,7 @@
 //! offset in this reading back with [`raw_offset`].
 
 use std::borrow::Cow;
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+#[cfg(feature = "lang-python")]
 use std::path::Path;
 
 /// `text` with each `\r\n` read as `\n`; borrowed when there is none.
@@ -36,18 +36,9 @@ pub(crate) fn lf_string(text: String) -> String {
 
 /// [`std::fs::read_to_string`] in the analyzers' reading: the same errors
 /// (including not-UTF-8), with `\r\n` read as `\n`.
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+#[cfg(feature = "lang-python")]
 pub(crate) fn read_lf(path: &Path) -> std::io::Result<String> {
     std::fs::read_to_string(path).map(lf_string)
-}
-
-/// [`crate::analysis::committed_source::read_source_bytes`] decoded as UTF-8
-/// in the analyzers' reading; `None` when it is unreadable, absent at `HEAD`
-/// or not UTF-8.
-#[cfg(feature = "lang-typescript")]
-pub(crate) fn read_committed_lf(root: &Path, relative: &Path) -> Option<String> {
-    let bytes = crate::analysis::committed_source::read_source_bytes(root, relative).ok()??;
-    String::from_utf8(bytes).ok().map(lf_string)
 }
 
 /// Byte offset in `raw` (the on-disk text) of `offset` in its reading, where

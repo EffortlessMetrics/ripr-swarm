@@ -20,6 +20,7 @@ pub(crate) use build::streamed_source_bytes;
 pub(crate) use build::{RUST_SOURCE_NOT_UTF8_REASON, rust_source_raw_offset, rust_source_text};
 pub(crate) use doctests::NATIVE_HOST_TEST_BUILD;
 pub(crate) use doctests::SYNTHETIC_NAME as DOCTEST_FUNCTION_NAME;
+pub(crate) use doctests::cfg_gate_is_off_on_native_host;
 pub(crate) use doctests::owner_gate_atoms;
 pub(crate) use doctests::test_gate_is_default_enabled;
 pub(crate) use execution_context::ExecutionContext;
@@ -30,8 +31,13 @@ pub(crate) mod drop_in;
 mod harness_registry;
 mod includes;
 mod index;
+pub(crate) mod inert_attribute;
 mod invisible_owners;
 mod local_test_alias;
+mod macro_generated_owners;
+pub(in crate::analysis) use macro_generated_owners::{
+    macro_generated_owner, macro_generated_owner_before,
+};
 mod macro_generated_tests;
 pub(crate) mod macro_visibility;
 pub(crate) mod resource_dependencies;
@@ -63,7 +69,8 @@ pub(crate) fn compose_fixture_source_roles(index: &mut RustIndex, root: &Path) {
     role_composition::compose_index_source_roles(index, root);
 }
 mod quickcheck_generator;
-mod rebound_assertion_roots;
+pub(crate) mod rebound_assertion_roots;
+mod renamed_import_calls;
 pub(crate) use quickcheck_generator::is_generator_subject;
 #[cfg(test)]
 mod quickcheck_generator_tests;

@@ -160,7 +160,8 @@ pub(crate) fn ts_boundary_fact_for_change(
         return None;
     }
     let root = workspace_root?;
-    let source = crate::analysis::source_text::read_lf(&root.join(&owner.file)).ok()?;
+    let source =
+        super::bounded_read::normalize_crlf(super::read_source_text(&root.join(&owner.file))?);
     ts_boundary_fact_in_source(&source, line, line_text, owner)
 }
 
@@ -1131,6 +1132,17 @@ fn is_call_argument(source: &str, tokens: &[Tok], at: usize) -> bool {
         return false;
     };
     let callee_ok = match callee.kind {
+        // `pick((NAME))`: a group that is itself a whole argument of a call
+        // only groups its name. Nothing binds inside a parenthesized
+        // argument, and the outer group must still pass this same check.
+        Kind::LParen | Kind::Comma => {
+            return matching_close(tokens, open).is_some_and(|close| {
+                matches!(
+                    tokens.get(close + 1).map(|token| token.kind),
+                    Some(Kind::RParen | Kind::Comma)
+                )
+            }) && is_call_argument(source, tokens, open);
+        }
         // `pick<number>(NAME)` (#18650): the type-argument list closes on
         // `>` (or `>>` / `>>>` when lists nest). Nothing declares through
         // `> (`, and in `a > (NAME)` the name is a read either way.

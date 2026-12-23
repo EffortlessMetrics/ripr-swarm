@@ -5,6 +5,7 @@ mod classification_properties;
 mod classifier;
 mod classify;
 pub(crate) mod committed_source;
+pub(crate) mod confined_path;
 pub(crate) mod consumed_source;
 pub(crate) mod diagnostic_origin;
 mod diff;
@@ -63,6 +64,7 @@ pub(crate) use pipeline::{
 pub(crate) use pipeline::{capture_disclosures, emit_disclosure};
 pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
 mod diff_intake_disclosure;
+pub(crate) mod evidence_only;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
 /// Installed by the app progress owner for the duration of one walk; the
 /// evidence pass reports `processed`/`total` here instead of inventing a
@@ -133,16 +135,17 @@ pub use diff::records::{
     PathRecordError, StatusRecord, parse_git_path_records, parse_git_status_records,
 };
 pub(crate) use diff::{
-    AnalyzedRevisions, ChangedFile, HeadRefState, another_base_candidate,
+    AnalyzedRevisions, ChangedFile, HeadRefState, WorktreeCommitMatch, another_base_candidate,
     artifact_root_gitignore_entry, artifact_root_pathspec, base_is_checked_out_head,
     base_is_checked_out_head_with_parent, default_base_unresolved_message, doctor_base_history,
-    git_operation_advisory, is_shallow_repository, load_diff, load_diff_core,
+    git_operation_advisory, git_operation_step, is_shallow_repository, load_diff, load_diff_core,
     load_diff_range_with_deadline_and_git_stdout_limit_core, load_diff_with_effective_base_core,
     load_worktree_diff, load_worktree_diff_with_effective_base_core, names_shallow_no_merge_base,
     no_merge_base_diagnosis, origin_lacks_head_pointer, parse_unified_diff, probe_head_ref_state,
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_effective_base,
     resolve_effective_base_core, ripr_artifact_roots, untrack_artifacts_command,
     working_tree_has_tracked_changes, working_tree_has_uncommitted_changes,
+    worktree_tracked_content_matches_commit,
 };
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,
@@ -207,19 +210,17 @@ pub(crate) use seam_inventory::file_fact_store_failure_rows;
 #[cfg(test)]
 pub(crate) use seam_inventory::hold_seam_limit_mutators;
 #[cfg(test)]
-pub(crate) use seam_inventory::inventory_compact_classified_seams_at_with_config;
-#[cfg(test)]
-#[cfg(test)]
 pub(crate) use seam_inventory::inventory_seams_from_index;
 pub(crate) use seam_inventory::{
     ClassifiedChangeReport, ClassifiedSeamsReport, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT,
-    DiffScopedCacheStatsAttribution, FileSeamIndex, PilotInventoryDefault,
-    PreparedDiffScopedClassifiedWorkspace, PreparedDiffScopedEvaluationInput, REPAIR_SEAM_CEILING,
-    REPO_EXPOSURE_SEAM_LIMIT_ENV, ScopedClassifiedSeamInventory, ScopedEvidenceConsumer,
-    SeamLimitInfo, SeamLimitSource, SecondStageScope, TargetedTestInventoryError,
-    announce_seam_facts_cache_misses, apply_pilot_seam_budget,
-    classify_seams_in_file_with_shared_index_where, classify_seams_in_files_at_with_config,
-    diff_only_rust_files, evaluate_diff_scoped_classified_seams_from_prepared,
+    DiffScopedCacheStatsAttribution, FileSeamIndex, PilotCanonicalSnapshotSeamLimits,
+    PilotInventoryDefault, PreparedDiffScopedClassifiedWorkspace,
+    PreparedDiffScopedEvaluationInput, REPAIR_SEAM_CEILING, REPO_EXPOSURE_SEAM_LIMIT_ENV,
+    ScopedClassifiedSeamInventory, ScopedEvidenceConsumer, SeamLimitInfo, SeamLimitSource,
+    SecondStageScope, TargetedTestInventoryError, announce_seam_facts_cache_misses,
+    apply_pilot_seam_budget, classify_seams_in_file_with_shared_index_where,
+    classify_seams_in_files_at_with_config, diff_only_rust_files,
+    evaluate_diff_scoped_classified_seams_from_prepared,
     inventory_changed_test_classified_seams_at_with_config_node,
     inventory_classified_seams_at_with_config, inventory_classified_seams_report_at_with_config,
     inventory_diff_scoped_bound_seams_at_with_config,
@@ -385,6 +386,12 @@ pub(crate) fn targeted_typescript_findings_for_scope(
             absolute.display()
         )
     })?;
+    // A UTF-8 BOM is encoding metadata, not line-1 text (#18315).
+    let source = if let Some(rest) = source.strip_prefix('\u{feff}') {
+        rest.to_owned()
+    } else {
+        source
+    };
     let mut added_lines = Vec::new();
     match line {
         Some(line) if line > 0 => {
@@ -486,7 +493,8 @@ pub(crate) fn detect_python_test_frameworks(root: &Path) -> Vec<&'static str> {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, is_test_file, resolve_package_discovery, verify_command_for_discovery,
+        TsPackageConfidence, file_has_node_test_registration, is_test_file,
+        resolve_package_discovery, verify_command_for_test_file,
     };
 
     let files = workspace_preview_language_files(root)
@@ -530,7 +538,12 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
             package_roots.insert(display_readiness_path(package_root));
         }
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
-        if file_is_test && verify_command_for_discovery(discovery, file).is_some() {
+        if file_is_test
+            && verify_command_for_test_file(discovery, file, || {
+                file_has_node_test_registration(root, &root.join(file))
+            })
+            .is_some()
+        {
             verify_command_count += 1;
         }
         for limitation in &discovery.limitations {

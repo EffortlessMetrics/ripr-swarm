@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::super::repair_attempt::{
     REPAIR_ATTEMPT_SCHEMA_VERSION, RepairAttemptId, RepairAttemptState,
 };
@@ -8,6 +9,7 @@ use crate::analysis::seams::{
 use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::DiscriminatorShape;
 use crate::domain::{Confidence, FixInstructionState, StageEvidence, StageState};
+use std::collections::BTreeMap;
 
 fn stage(state: StageState) -> StageEvidence {
     StageEvidence::new(state, Confidence::Medium, "test stage")
@@ -249,6 +251,7 @@ fn weakly_gripped_entry_for_seam(seam: RepoSeam) -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     }
@@ -1755,6 +1758,7 @@ fn evidence_probe_paths_keep_the_filesystem_spelling() -> Result<(), String> {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     };
