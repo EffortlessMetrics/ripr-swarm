@@ -1400,9 +1400,11 @@ fn widened_reach_structures_build_once_per_file_set() -> Result<(), String> {
         "pub fn relay_one(flag: bool) -> bool {\n    scope_a::gauge_one(flag)\n}\n\
              pub fn relay_two(flag: bool) -> bool {\n    scope_a::gauge_two(flag)\n}\n",
     )?;
+    // The test calls neither relay: a workspace member's own tests reach its
+    // library's entries (#20001), and this subject needs findings with no path.
     write(
         &root.join("b/tests/unrelated.rs"),
-        "#[test]\nfn unrelated_holds() {\n    assert!(scope_b::relay_one(false) && scope_b::relay_two(true));\n}\n",
+        "#[test]\nfn unrelated_holds() {\n    assert_eq!(1 + 1, 2);\n}\n",
     )?;
     let changed = diff::parse_unified_diff(
         "diff --git a/a/src/lib.rs b/a/src/lib.rs\n\
