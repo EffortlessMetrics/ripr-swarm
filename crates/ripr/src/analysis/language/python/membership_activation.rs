@@ -71,11 +71,23 @@
 //! The parameter must be unrebound before the
 //! comparison: a normalization or any other rebinding places no input.
 //!
+//! A subject that is a local bound once, before the comparison, to a read of
+//! the process environment (`os.environ.get(...)`, `os.getenv(...)`,
+//! `os.environ[...]`, optionally followed by a method chain, and nothing
+//! else on the right-hand side) takes its value from the environment. No call
+//! row is placed on it: the rule withholds credit and names an altered member
+//! no related test spells as a literal (`unplaced_gap`, #17643). A right-hand
+//! side that can select another value (a conditional, `or`, an operator) does
+//! not engage the rule.
+//!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
-//! a subject that is not a parameter, one of the transforms above or an
-//! arithmetic expression of no owner parameter (an alias, `self.attr`,
-//! `cfg["key"]`), a source that does not parse, and a `match` arm.
+//! a subject that is not a parameter, an environment-read local, one of the
+//! transforms above or an arithmetic expression of no owner parameter (an
+//! alias, `self.attr`, `cfg["key"]`), a source that does not parse, and a
+//! `match` arm.
+
+mod unplaced_subject;
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -581,7 +593,16 @@ fn member_gap(
         .iter()
         .any(|parameter| parameter.name == subject)
     {
-        return None;
+        // #17643: a local read once from the process environment takes the
+        // value a test sets with `monkeypatch.setenv` or
+        // `mock.patch.dict(os.environ, ...)`, which no call row carries.
+        let read =
+            unplaced_subject::environment_read(owner, owner_source, new.lines.0 - 1, subject)?;
+        let altered = altered_members(&old.members, &new.members)?;
+        if owner.term_facts.runs_beyond_test_calls() {
+            return None;
+        }
+        return unplaced_subject::environment_gap(owner, new, &altered, &read, related_candidates);
     }
     let unreadable = old
         .members
