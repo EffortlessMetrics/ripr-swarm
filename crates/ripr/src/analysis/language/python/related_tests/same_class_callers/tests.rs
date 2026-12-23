@@ -1,46 +1,93 @@
-//! Replacement reading of the same-class caller relation (#18340 review): an
-//! attribute assignment replaces the method whatever the target's shape. The
-//! classifier-level tests cannot show this, because a test that names
-//! `p._split` already relates to it directly.
-
-use super::super::super::owners_tests::extract_tests;
+//! #18375 review: the replacement guard reads every assignment-target form
+//! from the parsed body and fails closed on a body that does not parse.
 use super::*;
-use std::path::Path;
-
-fn replaces(statement: &str) -> bool {
-    let source = format!(
-        "from pkg.parser import Parser\n\n\ndef test_parse():\n    p = Parser('a')\n    {statement}\n    assert p.parse('x') == ['x']\n"
-    );
-    let tests = extract_tests(Path::new("tests/test_parser.py"), &source);
-    assert_eq!(tests.len(), 1, "fixture must collect exactly one test");
-    replaces_owner_name(&tests[0], "_split")
-}
 
 #[test]
-fn plain_annotated_tuple_list_starred_and_augmented_targets_replace_the_method() {
-    for statement in [
-        "p._split = lambda text: ['x']",
-        "p._split: object = lambda text: ['x']",
-        "p._split, unused = (lambda text: ['x']), 1",
-        "[p._split] = [lambda text: ['x']]",
-        "*p._split, rest = [1, 2]",
-        "p._split += 0",
-        "for p._split in [len]: pass",
-        "if True:\n        p._split = len",
+fn replacement_guard_reads_every_assignment_target_form() {
+    for body in [
+        "p._strip = lambda parts: ['x']\n",
+        "p._strip: object = lambda parts: ['x']\n",
+        "p._strip, unused = (lambda parts: ['x']), 1\n",
+        "[p._strip, unused] = (lambda parts: ['x']), 1\n",
+        "first, *p._strip = (1, 2)\n",
+        "p._strip += 1\n",
+        "del p._strip\n",
+        "for p._strip in [len]:\n    pass\n",
+        "with ctx() as p._strip:\n    pass\n",
+        "if ready:\n    p._strip = len\n",
     ] {
-        assert!(replaces(statement), "{statement}");
+        assert!(replaces_owner_name(body, "_strip"), "{body}");
     }
 }
 
 #[test]
-fn reads_comparisons_and_other_attributes_do_not_replace_the_method() {
-    for statement in [
-        "assert p._split is not None",
-        "assert p._split == p._split",
-        "p._split_extra = 1",
-        "p.other = p._split",
-        "# p._split = len",
+fn replacement_guard_keeps_reads_and_unrelated_targets() {
+    for body in [
+        "assert p.parse('x') == ['x']  # reaches _strip\n",
+        "value = p._strip\n",
+        "p._strip_extra = 1\n",
+        "p.other, unused = 1, 2  # _strip\n",
+        "assert p._strip == other\n",
     ] {
-        assert!(!replaces(statement), "{statement}");
+        assert!(!replaces_owner_name(body, "_strip"), "{body}");
     }
+}
+
+#[test]
+fn replacement_guard_fails_closed_on_an_unparsable_body() {
+    assert!(replaces_owner_name("x = (_strip\n", "_strip"));
+    // A body that never names the method stays unreplaced without a parse.
+    assert!(!replaces_owner_name("x = (\n", "_strip"));
+}
+
+// #18946 review: a patch helper imported under another name leaves no writer
+// spelling in the body, a mocked intermediate or entry method is named as a
+// quoted target, and the entry caller is withheld only by a parsed
+// replacement or such a quoted patch target.
+#[test]
+fn quoted_patch_target_reads_plain_and_dotted_names() {
+    assert!(names_quoted_target("patch.object(Gauge, 'show')", "show"));
+    assert!(names_quoted_target("patch(\"pkg.Gauge.show\")", "show"));
+    assert!(!names_quoted_target("Gauge().show(9)", "show"));
+    assert!(!names_quoted_target("patch(\"pkg.Gauge.shown\")", "show"));
+}
+
+#[test]
+fn parsed_replacement_ignores_a_patch_word_and_reads_assignments() {
+    assert!(!parsed_replaces_name(
+        "with patch('os.getcwd'):\n    g.show(9)\n",
+        "show"
+    ));
+    assert!(parsed_replaces_name("g.show = lambda v: 6\n", "show"));
+    assert!(parsed_replaces_name("x = (show\n", "show"));
+}
+
+#[test]
+fn class_writer_with_an_unread_name_is_seen() {
+    // #18946 review: a dynamic or indirect name on a writer aimed at the
+    // class may replace any route method.
+    for body in [
+        "patch.object(Gauge, name)",
+        "mocker.patch.object( Gauge , NAME)",
+        "monkeypatch.setattr(Gauge, \"_\" + \"clamp\", stub)",
+        "setattr(Gauge, attr, None)",
+        "vars(Gauge)[key] = 1",
+        "Gauge.__dict__",
+        "mocker.patch(\"src.gauge.Gauge.\" + n)",
+        "patch('Gauge.' + n)",
+        "patch.object(pkg.Gauge, name)",
+        "setattr(mod.Gauge, n, v)",
+        "vars(mod.Gauge)[k] = 1",
+    ] {
+        assert!(writes_into_class(body, "Gauge"), "{body}");
+    }
+    for body in [
+        "patch(\"os.getcwd\")",
+        "Gauge().show()",
+        "patch.object(Other, name)",
+        "GaugeFactory.__dict__",
+    ] {
+        assert!(!writes_into_class(body, "Gauge"), "{body}");
+    }
+    assert!(!writes_into_class("patch.object(Gauge, n)", ""));
 }

@@ -1,0 +1,223 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_swallowed_assert/input
+config: <cwd>/fixtures/python_swallowed_assert/input/ripr.toml
+
+Summary: 3 changed behavior(s) checked: 0 exposed, 3 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 3 of 3 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 6 changed line(s), 3 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+WARNING swallow/fees.py:2
+  id: probe:swallow_fees.py:python_preview:905bcb94
+
+Changed
+  after:      return x * 4
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:swallow/fees.py::suppress_fee
+  gap id (for scripts): gap:python:swallow/fees.py:suppress_fee:return_value:return_value:x*4
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `suppress_fee`
+  - infection yes: Changed Python return expression can alter the owner return value: `return x * 4`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
+  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`
+  - local flow reaches returned value: return x * 4 (line 2)
+  - related test tests/test_fees.py:8 test_suppress_fee uses no oracle
+
+Weakness
+  - Related Python test reaches `suppress_fee` but the strongest extracted oracle is `unknown`; add or strengthen a focused assertion for the returned value
+  - missing discriminator return value == <expected value>: changed Python returned-value at line 2 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:swallow/fees.py:suppress_fee:return_value:return_value:x*4
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: suppress_fee
+  changed behavior: return_value changed at swallow/fees.py:2: `return x * 4`
+  current test evidence: tests/test_fees.py:8 test_suppress_fee currently has oracle_strength=unknown, oracle_kind=unknown
+  missing discriminator: return value == <expected value>
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_fees.py
+  suggested test: test_suppress_fee
+  pytest node: tests/test_fees.py::test_suppress_fee
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_suppress_fee) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_swallowed_assert/input --diff <cwd>/fixtures/python_swallowed_assert/diff.patch --mode fast probe:swallow_fees.py:python_preview:905bcb94
+  ripr context --root <cwd>/fixtures/python_swallowed_assert/input --diff <cwd>/fixtures/python_swallowed_assert/diff.patch --mode fast --at probe:swallow_fees.py:python_preview:905bcb94
+
+WARNING swallow/fees.py:6
+  id: probe:swallow_fees.py:python_preview:b859d032
+
+Changed
+  after:      return x * 4
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:swallow/fees.py::raises_fee
+  gap id (for scripts): gap:python:swallow/fees.py:raises_fee:return_value:return_value:x*4
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `raises_fee`
+  - infection yes: Changed Python return expression can alter the owner return value: `return x * 4`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`)
+  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`
+  - local flow reaches returned value: return x * 4 (line 6)
+  - related test tests/test_fees.py:13 test_raises_fee uses no oracle
+
+Weakness
+  - Related Python test reaches `raises_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen a focused assertion for the returned value
+  - missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:swallow/fees.py:raises_fee:return_value:return_value:x*4
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: raises_fee
+  changed behavior: return_value changed at swallow/fees.py:6: `return x * 4`
+  current test evidence: tests/test_fees.py:13 test_raises_fee currently has oracle_strength=unknown, oracle_kind=unknown
+  missing discriminator: return value == <expected value>
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_fees.py
+  suggested test: test_raises_fee
+  pytest node: tests/test_fees.py::test_raises_fee
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_raises_fee) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_swallowed_assert/input --diff <cwd>/fixtures/python_swallowed_assert/diff.patch --mode fast probe:swallow_fees.py:python_preview:b859d032
+  ripr context --root <cwd>/fixtures/python_swallowed_assert/input --diff <cwd>/fixtures/python_swallowed_assert/diff.patch --mode fast --at probe:swallow_fees.py:python_preview:b859d032
+
+WARNING swallow/fees.py:10
+  id: probe:swallow_fees.py:python_preview:2c311569
+
+Changed
+  after:      return x * 4
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:swallow/fees.py::dead_fee
+  gap id (for scripts): gap:python:swallow/fees.py:dead_fee:return_value:return_value:x*4
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `dead_fee`
+  - infection yes: Changed Python return expression can alter the owner return value: `return x * 4`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`)
+  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`
+  - local flow reaches returned value: return x * 4 (line 10)
+  - related test tests/test_fees.py:18 test_dead_fee uses no oracle
+
+Weakness
+  - Related Python test reaches `dead_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen a focused assertion for the returned value
+  - missing discriminator return value == <expected value>: changed Python returned-value at line 10 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:swallow/fees.py:dead_fee:return_value:return_value:x*4
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: dead_fee
+  changed behavior: return_value changed at swallow/fees.py:10: `return x * 4`
+  current test evidence: tests/test_fees.py:18 test_dead_fee currently has oracle_strength=unknown, oracle_kind=unknown
+  missing discriminator: return value == <expected value>
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_fees.py
+  suggested test: test_dead_fee
+  pytest node: tests/test_fees.py::test_dead_fee
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_dead_fee) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_swallowed_assert/input --diff <cwd>/fixtures/python_swallowed_assert/diff.patch --mode fast probe:swallow_fees.py:python_preview:2c311569
+  ripr context --root <cwd>/fixtures/python_swallowed_assert/input --diff <cwd>/fixtures/python_swallowed_assert/diff.patch --mode fast --at probe:swallow_fees.py:python_preview:2c311569
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

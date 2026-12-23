@@ -31,10 +31,21 @@ const PARSER_PY: &str = "class Parser:
 ";
 
 fn finding_at(source: &str, tests_source: &str, needle: &str) -> Result<Finding, String> {
+    finding_at_in("tests/test_parser.py", source, tests_source, needle)
+}
+
+/// [`finding_at`] with the test module at `tests_path`, so a neutral name
+/// (`tests/test_behavior.py`) keeps the same-stem relation out of the reading.
+fn finding_at_in(
+    tests_path: &str,
+    source: &str,
+    tests_source: &str,
+    needle: &str,
+) -> Result<Finding, String> {
     let owner_path = Path::new(OWNER_PATH);
     let mut owners = extract_owners(owner_path, source);
     apply_class_facts(&mut owners);
-    let tests = extract_tests(Path::new("tests/test_parser.py"), tests_source);
+    let tests = extract_tests(Path::new(tests_path), tests_source);
     // A fixture that collects no test would read as an honest unknown.
     assert_eq!(tests.len(), 1, "fixture must collect exactly one test");
     let matches: Vec<(usize, &str)> = source
@@ -55,8 +66,12 @@ fn assert_related_through(finding: &Finding, caller: &str) {
         finding
             .related_tests
             .iter()
-            .all(|row| row.oracle.is_none() && row.oracle_strength == OracleStrength::Unknown),
-        "same-class reach must not carry an oracle: {:?}",
+            // #18699: a helper-only row may show the caller-side assertion,
+            // but it is never graded against the changed helper.
+            .all(|row| row.oracle_strength == OracleStrength::Unknown
+                && (row.oracle.is_none()
+                    || row.miss == Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed))),
+        "same-class reach must not carry a graded oracle: {:?}",
         finding.related_tests
     );
     let prefix = format!("helper_owner_call: {caller} calls");
@@ -75,6 +90,28 @@ fn assert_unrelated(finding: &Finding) {
     assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
     assert!(finding.related_tests.is_empty(), "{finding:?}");
 }
+
+/// A linear `run` -> `_a` -> ... chain with `hops` `self.` steps from `run`
+/// to the innermost method, which returns `42`.
+fn self_hop_chain_source(hops: usize) -> String {
+    let mut source = String::from(
+        "class Chain:\n    def run(self):\n        return self._a()\n\n    def _a(self):\n",
+    );
+    const NAMES: [&str; 8] = ["_b", "_c", "_d", "_e", "_f", "_g", "_h", "_i"];
+    for index in 0..hops.saturating_sub(1) {
+        let Some(next) = NAMES.get(index) else {
+            break;
+        };
+        source.push_str(&format!(
+            "        return self.{next}()\n\n    def {next}(self):\n"
+        ));
+    }
+    source.push_str("        return 42\n");
+    source
+}
+
+const CHAIN_TESTS: &str =
+    "from pkg.parser import Chain\n\n\ndef test_run():\n    assert Chain().run() == 42\n";
 
 const CALLS_PARSE: &str = "from pkg.parser import Parser\n\n\ndef test_parse():\n    parser = Parser('a')\n    assert parser.parse('x, y') == ['x', 'y']\n";
 
@@ -200,37 +237,45 @@ fn given_call_only_inside_nested_function_when_helper_changes_then_unrelated() -
 }
 
 #[test]
-fn given_six_self_hops_when_innermost_method_changes_then_unrelated() -> Result<(), String> {
-    let source = "class Chain:
+fn given_nine_self_hops_when_innermost_method_changes_then_unrelated() -> Result<(), String> {
+    let source = self_hop_chain_source(9);
+    let deepest = finding_at(&source, CHAIN_TESTS, "return 42")?;
+    assert_unrelated(&deepest);
+    // Eight hops (`run` -> `_a` ... -> `_h`) still relate through the entry.
+    let at_eight = finding_at(&source, CHAIN_TESTS, "return self._i()")?;
+    assert_related_through(&at_eight, "Chain.run");
+    Ok(())
+}
+
+#[test]
+fn given_six_seven_and_eight_self_hops_when_owner_changes_then_weakly_exposed() -> Result<(), String>
+{
+    for hops in [6usize, 7, 8] {
+        let source = self_hop_chain_source(hops);
+        let finding = finding_at(&source, CHAIN_TESTS, "return 42")?;
+        assert_related_through(&finding, "Chain.run");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_mutual_same_class_calls_when_leaf_changes_then_weakly_exposed() -> Result<(), String> {
+    let source = "class Loop:
     def run(self):
-        return self._a()
+        return self.a()
 
-    def _a(self):
-        return self._b()
+    def a(self):
+        return self.b()
 
-    def _b(self):
-        return self._c()
+    def b(self):
+        return self.a() if False else self.leaf()
 
-    def _c(self):
-        return self._d()
-
-    def _d(self):
-        return self._e()
-
-    def _e(self):
-        return self._f()
-
-    def _f(self):
-        return 42
+    def leaf(self):
+        return 1
 ";
-    let tests =
-        "from pkg.parser import Chain\n\n\ndef test_run():\n    assert Chain().run() == 42\n";
-
-    let six = finding_at(source, tests, "return 42")?;
-    assert_unrelated(&six);
-    // Five hops (`run` -> `_a` ... -> `_e`) still relate.
-    let five = finding_at(source, tests, "return self._f()")?;
-    assert_eq!(five.class, ExposureClass::WeaklyExposed, "{five:?}");
+    let tests = "from pkg.parser import Loop\n\n\ndef test_run():\n    assert Loop().run() == 1\n";
+    let finding = finding_at(source, tests, "return 1")?;
+    assert_related_through(&finding, "Loop.run");
     Ok(())
 }
 
@@ -406,19 +451,13 @@ fn given_test_names_an_overriding_subclass_beside_the_owner_class_then_no_same_c
     Ok(())
 }
 
-fn assert_no_same_class_reach(finding: &Finding) {
-    assert!(
-        !finding
-            .evidence
-            .iter()
-            .any(|line| line.starts_with("helper_owner_call:")),
-        "{:?}",
-        finding.evidence
-    );
+fn has_helper_row(finding: &Finding) -> bool {
+    finding
+        .evidence
+        .iter()
+        .any(|line| line.starts_with("helper_owner_call:"))
 }
 
-// #18340 review: a method name the class defines twice binds only its last
-// definition, so neither definition is an edge.
 const DUPLICATE_MIDDLE_PY: &str = "class Parser:
     def parse(self, text):
         return self._middle(text)
@@ -434,87 +473,325 @@ const DUPLICATE_MIDDLE_PY: &str = "class Parser:
 ";
 
 #[test]
-fn given_intermediate_defined_twice_when_helper_changes_then_no_same_class_reach()
+fn given_intermediate_method_defined_twice_when_helper_changes_then_no_same_class_reach()
 -> Result<(), String> {
-    let finding = finding_at(DUPLICATE_MIDDLE_PY, CALLS_PARSE, "return text.split(',')")?;
+    // #18375 review: the later `_middle` binds the name and never calls
+    // `_split`, so the earlier definition's edge is no path from `parse`.
+    let tests = "from pkg.parser import Parser\n\n\ndef test_parse():\n    assert Parser().parse('x') == 0\n";
 
-    assert_no_same_class_reach(&finding);
-    Ok(())
-}
+    let duplicate = finding_at(DUPLICATE_MIDDLE_PY, tests, "return text.split(',')")?;
+    assert!(!has_helper_row(&duplicate), "{:?}", duplicate.evidence);
 
-#[test]
-fn given_intermediate_defined_once_when_helper_changes_then_related_control() -> Result<(), String>
-{
-    let source =
-        DUPLICATE_MIDDLE_PY.replacen("    def _middle(self, text):\n        return 0\n\n", "", 1);
-
-    let finding = finding_at(&source, CALLS_PARSE, "return text.split(',')")?;
-
+    // Control: with `_middle` defined once, the same test relates through `parse`.
+    let unique =
+        DUPLICATE_MIDDLE_PY.replace("    def _middle(self, text):\n        return 0\n\n", "");
+    assert_ne!(
+        unique, DUPLICATE_MIDDLE_PY,
+        "control must drop the second `_middle`"
+    );
+    let finding = finding_at(&unique, tests, "return text.split(',')")?;
     assert_related_through(&finding, "Parser.parse");
     Ok(())
 }
 
-// #18340 review: the caller must be called on a receiver bound to the class.
 #[test]
-fn given_caller_called_on_another_class_beside_a_class_mention_then_no_same_class_reach()
+fn given_caller_called_on_another_class_beside_owner_class_reference_then_no_same_class_reach()
 -> Result<(), String> {
-    let tests = "from pkg.other import Other\nfrom pkg.parser import Parser\n\n\ndef test_parse():\n    assert Parser is not None\n    assert Other().parse('x') == 5\n";
-
+    // #18375 review (RIPR-SPEC-0201 item 3): `Other().parse` is a namesake
+    // call; the separate `Parser` reference binds no receiver of the call.
+    let other = "class Other:\n    def parse(self, text):\n        return 5\n";
+    let foreign = "from pkg.parser import Parser\nfrom pkg.other import Other\n\n\ndef test_parse():\n    assert Other().parse('x') == 5\n    assert Parser is not None\n";
     let finding = finding_with_extra_module(
         "src/pkg/other.py",
-        "class Other:\n    def parse(self, text):\n        return 5\n",
-        tests,
+        other,
+        foreign,
         "return self._strip(text.split(','))",
     )?;
+    assert!(!has_helper_row(&finding), "{:?}", finding.evidence);
 
-    assert_no_same_class_reach(&finding);
+    // A local bound to `Other` is no receiver of the class either, even when
+    // the test also builds a `Parser`.
+    let foreign_local = "from pkg.parser import Parser\nfrom pkg.other import Other\n\n\ndef test_parse():\n    parser = Parser('a')\n    other = Other()\n    assert other.parse('x') == 5\n    assert parser is not None\n";
+    let finding = finding_with_extra_module(
+        "src/pkg/other.py",
+        other,
+        foreign_local,
+        "return self._strip(text.split(','))",
+    )?;
+    assert!(!has_helper_row(&finding), "{:?}", finding.evidence);
+
+    // Controls: an inline instance and a bound local of `Parser` relate.
+    let inline = "from pkg.parser import Parser\nfrom pkg.other import Other\n\n\ndef test_parse():\n    assert Parser('a').parse('x, y') == ['x', 'y']\n    assert Other is not None\n";
+    let finding = finding_with_extra_module(
+        "src/pkg/other.py",
+        other,
+        inline,
+        "return self._strip(text.split(','))",
+    )?;
+    assert_related_through(&finding, "Parser.parse");
+    let bound = finding_at(
+        PARSER_PY,
+        CALLS_PARSE,
+        "return self._strip(text.split(','))",
+    )?;
+    assert_related_through(&bound, "Parser.parse");
     Ok(())
 }
 
 #[test]
-fn given_caller_called_on_a_bound_or_inline_instance_then_related_controls() -> Result<(), String> {
-    for tests in [
-        "from pkg.parser import Parser\n\n\ndef test_parse():\n    assert Parser('a').parse('x, y') == ['x', 'y']\n",
-        "from pkg.parser import Parser as P\n\n\ndef test_parse():\n    parser: P = P('a')\n    assert parser.parse('x, y') == ['x', 'y']\n",
-        "from pkg import parser\n\n\ndef test_parse():\n    with parser.Parser('a') as made:\n        assert made.parse('x, y') == ['x', 'y']\n",
-        "from pkg.parser import Parser\n\n\ndef test_parse():\n    result = (\n        Parser('a')\n        .parse('x, y')\n    )\n    assert result == ['x', 'y']\n",
+fn given_test_replaces_helper_through_annotated_or_tuple_target_then_no_same_class_reach()
+-> Result<(), String> {
+    // #18375 review: every assignment-target form replaces the method. The
+    // neutral module and test names keep a same-stem relation, which would
+    // hide the helper rows, out of the reading.
+    for replacement in [
+        "    parser._strip = lambda parts: ['x']\n",
+        "    parser._strip: object = lambda parts: ['x']\n",
+        "    parser._strip, unused = (lambda parts: ['x']), 1\n",
     ] {
-        let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
-        assert_related_through(&finding, "Parser.parse");
+        let tests = format!(
+            "from pkg.parser import Parser\n\n\ndef test_run():\n    parser = Parser('a')\n{replacement}    assert parser.parse('x') == ['x']\n"
+        );
+        let finding = finding_at_in(
+            "tests/test_behavior.py",
+            PARSER_PY,
+            &tests,
+            "return [part.strip() for part in parts]",
+        )?;
+        assert!(
+            !has_helper_row(&finding),
+            "{replacement}: {:?}",
+            finding.evidence
+        );
     }
+    // Control: a test that only names the method in a comment keeps the reach.
+    let tests = "from pkg.parser import Parser\n\n\ndef test_run():\n    parser = Parser('a')\n    # parse runs _strip\n    assert parser.parse('x') == ['x']\n";
+    let finding = finding_at_in(
+        "tests/test_behavior.py",
+        PARSER_PY,
+        tests,
+        "return [part.strip() for part in parts]",
+    )?;
+    assert_related_through(&finding, "Parser.parse");
     Ok(())
+}
+
+const GAUGE_PY: &str = "class Gauge:
+    def __init__(self, limit):
+        self.limit = limit
+        self.output = 0
+
+    def _clamp(self, value):
+        if value > self.limit:
+            return self.limit
+        return value
+
+    def _store(self, value):
+        self.output = self.limit
+
+    def _reset(self, value):
+        self.output = value
+
+    def show(self, value):
+        self._store(value)
+        self._reset(value)
+        return str(self._clamp(value))
+";
+
+/// The related test names, in row order, for a change to the `needle` line of
+/// [`GAUGE_PY`].
+fn gauge_row_names(tests_source: &str, needle: &str) -> Result<Vec<String>, String> {
+    let owner_path = Path::new("src/pkg/gauge.py");
+    let mut owners = extract_owners(owner_path, GAUGE_PY);
+    apply_class_facts(&mut owners);
+    let tests = extract_tests(Path::new("tests/test_gauge.py"), tests_source);
+    assert_eq!(tests.len(), 2, "fixture must collect exactly two tests");
+    let index = GAUGE_PY
+        .lines()
+        .position(|line| line.trim() == needle)
+        .ok_or_else(|| format!("fixture must contain `{needle}`"))?;
+    let line = GAUGE_PY.lines().nth(index).unwrap_or_default();
+    let finding = classify_change(owner_path, index + 1, line, &owners, &tests)
+        .ok_or_else(|| format!("expected a finding for `{needle}`"))?;
+    assert!(has_helper_row(&finding), "{:?}", finding.evidence);
+    Ok(finding
+        .related_tests
+        .iter()
+        .map(|row| row.name.clone())
+        .collect())
+}
+
+#[test]
+fn given_keyword_call_before_attribute_setter_when_helper_changes_then_setter_row_first()
+-> Result<(), String> {
+    // #18375 review: `show(value=2)` passes the changed parameter by keyword
+    // to the caller, which the #15292 keyword preference ranks ahead of a
+    // positional call. The helper rows keep the attribute preference first.
+    let tests = "from pkg.gauge import Gauge\n\n\ndef test_show_small():\n    gauge = Gauge(10)\n    assert gauge.show(value=2) == '2'\n\n\ndef test_show_with_limit():\n    gauge = Gauge(3)\n    gauge.limit = 4\n    assert gauge.show(9) == '4'\n";
+    assert_eq!(
+        gauge_row_names(tests, "if value > self.limit:")?,
+        vec!["test_show_with_limit", "test_show_small"]
+    );
+    // Control: when neither test names `limit`, the keyword test leads.
+    let tests = "from pkg.gauge import Gauge\n\n\ndef test_show_plain():\n    gauge = Gauge(3)\n    assert gauge.show(9) == '3'\n\n\ndef test_show_small():\n    gauge = Gauge(10)\n    assert gauge.show(value=2) == '2'\n";
+    assert_eq!(
+        gauge_row_names(tests, "if value > self.limit:")?,
+        vec!["test_show_small", "test_show_plain"]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_changed_line_stores_one_attribute_and_reads_another_then_reader_row_first()
+-> Result<(), String> {
+    // #18375 review: `self.output = self.limit` reads `limit` only, so the
+    // test naming `output` (the store target) does not lead.
+    let tests = "from pkg.gauge import Gauge\n\n\ndef test_show_output():\n    gauge = Gauge(10)\n    assert gauge.show(2) == '2'\n    assert gauge.output == 10\n\n\ndef test_show_with_limit():\n    gauge = Gauge(3)\n    gauge.limit = 4\n    assert gauge.show(9) == '4'\n";
+    assert_eq!(
+        gauge_row_names(tests, "self.output = self.limit")?,
+        vec!["test_show_with_limit", "test_show_output"]
+    );
+    // A line that only stores gives no preference: the caller scan's order
+    // (by name) stays, so the test naming the stored `output` does not move
+    // ahead of `test_a_limit`.
+    let tests = "from pkg.gauge import Gauge\n\n\ndef test_a_limit():\n    gauge = Gauge(3)\n    gauge.limit = 4\n    assert gauge.show(9) == '4'\n\n\ndef test_show_output():\n    gauge = Gauge(10)\n    assert gauge.show(2) == '2'\n    assert gauge.output == 2\n";
+    assert_eq!(
+        gauge_row_names(tests, "self.output = value")?,
+        vec!["test_a_limit", "test_show_output"]
+    );
+    Ok(())
+}
+
+/// Runs `body` as a test that imports `Parser`, against a change to the
+/// `_split` helper that only `Parser.parse` calls.
+fn finding_for_receiver_body(parameters: &str, body: &str) -> Result<Finding, String> {
+    let tests = format!("from pkg.parser import Parser\n\n\ndef test_parse({parameters}):\n{body}");
+    finding_at(PARSER_PY, &tests, "return self._strip(text.split(','))")
 }
 
 #[test]
 fn given_receiver_also_bound_to_something_else_then_no_same_class_reach() -> Result<(), String> {
-    // #18340 review: a parameter, a walrus, a comprehension target or a call
-    // result in front of the name may hold another object.
-    for body in [
-        "    parser = Parser('a')\n    parser = other\n    assert parser.parse('x, y') == ['x', 'y']\n",
-        "    parser = Parser('a')\n    if (parser := other):\n        assert parser.parse('x, y') == ['x', 'y']\n",
-        "    parser = Parser('a')\n    assert [parser.parse('x') for parser in other]\n",
-        "    Parser = other\n    assert Parser('a').parse('x, y') == ['x', 'y']\n",
-        "    assert make().Parser('a').parse('x, y') == ['x', 'y']\n",
+    // #18340 review: `parser` may hold another object when `parse` runs, so the
+    // construction beside it names no receiver of the call.
+    for (parameters, body) in [
+        (
+            "other",
+            "    parser = Parser('a')\n    parser = other\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    if (parser := other):\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    assert [parser.parse('x') for parser in other]\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    run = lambda parser: parser.parse('x')\n    assert run(other) == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    for parser in other:\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    parser, _ = other\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    with other() as parser:\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "go",
+            "    parser = Parser('a')\n    try:\n        go()\n    except Exception as parser:\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    match other:\n        case [parser]:\n            assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "",
+            "    parser = Parser('a')\n    from other import parser\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "",
+            "    parser = Parser('a')\n    class parser:\n        parse = staticmethod(lambda text: [text])\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    def run(parser):\n        return parser.parse('x')\n    assert run(other) == ['x']\n",
+        ),
+        (
+            "parser",
+            "    if not parser:\n        parser = Parser('a')\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    Parser = other\n    assert Parser('a').parse('x') == ['x']\n",
+        ),
+        ("Parser", "    assert Parser('a').parse('x') == ['x']\n"),
+        (
+            "make",
+            "    assert make().Parser('a').parse('x') == ['x']\n",
+        ),
+        (
+            "make",
+            "    parser = Parser('a')\n    assert make().parser.parse('x') == ['x']\n",
+        ),
     ] {
-        let tests =
-            format!("from pkg.parser import Parser\n\n\ndef test_parse(other, make):\n{body}");
-        let finding = finding_at(PARSER_PY, &tests, "return self._strip(text.split(','))")?;
-        assert_no_same_class_reach(&finding);
+        let finding = finding_for_receiver_body(parameters, body)?;
+        assert!(
+            !has_helper_row(&finding),
+            "({parameters})\n{body}{:?}",
+            finding.evidence
+        );
     }
-    let parameter = "from pkg.parser import Parser\n\n\ndef test_parse(parser):\n    if not parser:\n        parser = Parser('a')\n    assert parser.parse('x, y') == ['x', 'y']\n";
-    let finding = finding_at(PARSER_PY, parameter, "return self._strip(text.split(','))")?;
-    assert_no_same_class_reach(&finding);
     Ok(())
 }
 
 #[test]
-fn given_helper_named_without_an_assignment_then_related_control() -> Result<(), String> {
-    // The name alone (here in a comment) is no replacement; a test that reads
-    // `p._split` relates to it directly instead.
-    let tests = "from pkg.parser import Parser\n\n\ndef test_parse():\n    p = Parser('a')\n    # _split keeps its default\n    assert p.parse('x, y') == ['x', 'y']\n";
-
-    let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
-
-    assert_related_through(&finding, "Parser.parse");
+fn given_receiver_only_ever_built_from_the_class_then_same_class_reach() -> Result<(), String> {
+    for (parameters, body) in [
+        (
+            "",
+            "    result = (\n        Parser('a')\n        .parse('x')\n    )\n    assert result == ['x']\n",
+        ),
+        (
+            "",
+            "    parser = Parser('a')\n    result = (\n        parser\n        .parse('x')\n    )\n    assert result == ['x']\n",
+        ),
+        (
+            "",
+            "    parser: Parser = Parser('a')\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "",
+            "    parser = Parser('a')\n    assert parser.parse('x') == ['x']\n    parser = Parser('b')\n    assert parser.parse('y') == ['y']\n",
+        ),
+        (
+            "",
+            "    if (parser := Parser('a')):\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "",
+            "    with Parser('a') as parser:\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "texts",
+            "    parser = Parser('a')\n    assert [parser.parse(text) for text in texts]\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    text, _ = other, parser\n    assert parser.parse(text) == ['x']\n",
+        ),
+        (
+            "",
+            "    from pkg.parser import Parser\n    assert Parser('a').parse('x') == ['x']\n",
+        ),
+    ] {
+        let finding = finding_for_receiver_body(parameters, body)?;
+        assert_related_through(&finding, "Parser.parse");
+    }
     Ok(())
 }

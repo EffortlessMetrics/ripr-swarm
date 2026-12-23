@@ -1,6 +1,6 @@
 use crate::domain::{
     ExposureClass, Finding, LanguageId, LanguageStatus, OracleKind, OracleStrength, ProbeFamily,
-    RelatedTest, STRONG_CHECK_UNTIED_NEXT_STEP, StaticLimitKind,
+    RelatedTest, STRONG_CHECK_UNTIED_NEXT_STEP, StageState, StaticLimitKind,
 };
 use crate::output::preview_actionability::{
     PreviewActionability, PreviewRawEvidenceRef, preview_actionability_for,
@@ -105,6 +105,19 @@ pub(crate) struct TypeScriptBunStableByteProofMode {
     pub(crate) proof_claim: bool,
 }
 
+/// The adapter established that the observed inputs never exercise the edit.
+/// Its infection summary names the missed guard or default and the calls read.
+pub(crate) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
+    let infect = &finding.ripr.infect;
+    (matches!(
+        finding.language,
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+    ) && finding.class == ExposureClass::ReachableUnrevealed
+        && infect.state == StageState::No
+        && !infect.summary.is_empty())
+    .then_some(infect.summary.as_str())
+}
+
 pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPreviewCard> {
     if !matches!(
         finding.language,
@@ -182,6 +195,9 @@ pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPre
             strongest.map(|test| &test.oracle_strength),
             missing_discriminator.as_deref(),
             &static_limits,
+            strongest
+                .and_then(|test| test.oracle.as_deref())
+                .is_none_or(oracle_text_is_jest_matcher_form),
         ),
         static_limits,
         verify_command: evidence_value(finding, "typescript_verify_command: ")
@@ -266,12 +282,27 @@ fn related_test_card(test: &RelatedTest) -> TypeScriptPreviewCardRelatedTest {
     }
 }
 
+/// Whether a related test's rendered oracle is a Jest-style matcher call:
+/// `expect(...)` followed by a `toXxx` matcher. A chai chain
+/// (`expect(...).to.equal(...)`), `assert.ok(...)` and AVA's `t.truthy(...)`
+/// are not, so advice must not name `toBe` for them (#17786).
+fn oracle_text_is_jest_matcher_form(oracle: &str) -> bool {
+    oracle.starts_with("expect(")
+        && oracle.match_indices(".to").any(|(at, matched)| {
+            oracle[at + matched.len()..]
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_uppercase())
+        })
+}
+
 fn suggested_assertion_shape(
     finding: &Finding,
     oracle_kind: Option<&OracleKind>,
     oracle_strength: Option<&OracleStrength>,
     missing_discriminator: Option<&str>,
     static_limits: &[String],
+    jest_matcher_form: bool,
 ) -> String {
     if evidence_value(finding, "actionability_category: ") == Some("private_member_reach_unknown") {
         return evidence_value(finding, "repair_route: ")
@@ -281,6 +312,10 @@ fn suggested_assertion_shape(
     if !static_limits.is_empty() {
         return "Resolve the named static limitation before selecting an assertion shape."
             .to_string();
+    }
+
+    if let Some(reason) = unactivated_typescript_input(finding) {
+        return format!("{reason} Add a test input that exercises the changed behavior.");
     }
 
     if finding.recommended_next_step.as_deref() == Some(crate::domain::TERNARY_COMPARISON_NEXT_STEP)
@@ -308,6 +343,16 @@ fn suggested_assertion_shape(
     }
 
     match oracle_kind {
+        // #17786: `toBe` is advice only for a test written with Jest-style
+        // matchers; a `node:assert`, chai or AVA test has no such call.
+        Some(OracleKind::Snapshot) if !jest_matcher_form => {
+            "Add an exact-value equality assertion from the test's own assertion library alongside the snapshot."
+                .to_string()
+        }
+        Some(OracleKind::SmokeOnly) if !jest_matcher_form => {
+            "Replace or augment the truthiness check with an exact-value equality assertion from the test's own assertion library."
+                .to_string()
+        }
         Some(OracleKind::Snapshot) => {
             "Add an exact-value toBe/toEqual/toStrictEqual assertion alongside the snapshot."
                 .to_string()
@@ -327,6 +372,18 @@ fn suggested_assertion_shape(
             "Name the mock callee and payload before suggesting a repair shape.".to_string()
         }
         Some(OracleKind::BroadError) => {
+            // Name Jest's matchers only for a Jest/Vitest `expect(...)`
+            // check: a `node:assert` or AVA suite pins the error through its
+            // own assertion's second argument (#17576).
+            let non_jest = crate::output::related_test_miss::typescript_script_preview_related_test(
+                finding,
+            )
+            .and_then(|test| test.oracle.as_deref())
+            .is_some_and(|oracle| !oracle.trim_start_matches("await ").starts_with("expect"));
+            if non_jest {
+                return "Pass the exact expected error (its literal message, or its class and message) to the related error assertion; broad error checks stay weak."
+                    .to_string();
+            }
             "Use literal toThrow/rejects.toThrow or rejects.toMatchObject payload evidence; broad error checks stay weak."
                 .to_string()
         }
