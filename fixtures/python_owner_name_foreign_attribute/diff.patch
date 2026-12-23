@@ -1,0 +1,12 @@
+diff --git a/src/box.py b/src/box.py
+index 0000000..1111111 100644
+--- a/src/box.py
++++ b/src/box.py
+@@ -1,6 +1,6 @@
+ class Box:
+     def render(self, value):
+         kind = type(value)
+-        if kind == str:
++        if kind != str:
+             return "other"
+         return "string"

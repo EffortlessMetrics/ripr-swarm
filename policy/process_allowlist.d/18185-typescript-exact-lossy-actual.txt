@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_exact_lossy_actual.rs|Command::new|1|typescript-preview|#18185: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove an exact assertion on a lossy projection of the owner call reads weak and the plain owner value stays exposed; no shell, network, or user-repository mutation.

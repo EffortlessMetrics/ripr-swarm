@@ -63,6 +63,11 @@ pub(super) fn python_nested_result_gap(
             && p.start_line < owner.start_line
             && owner.end_line <= p.end_line
     })?;
+    // The enclosing function's test calls stand for every run of the nested
+    // one only while nothing calls the enclosing function again (#19548).
+    if super::owner_reentry::runs_again_in_its_file(parent, owners, Some(source)) {
+        return None;
+    }
     let Mod::Module(module) = parse_module_result(&owner.file, source).ok()? else {
         return None;
     };

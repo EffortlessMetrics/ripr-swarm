@@ -1,9 +1,12 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_inventory"))]
 #[path = "default_cap_tests.rs"]
 mod default_cap;
 #[path = "moved_tree_store_tests.rs"]
 mod moved_tree_store;
 #[path = "second_stage_budget_tests.rs"]
 mod second_stage_budget;
+#[path = "shared_origin_tests.rs"]
+mod shared_origin;
 
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
@@ -9229,6 +9232,14 @@ fn pilot_seam_budget_default_constant_is_smaller_than_repo_exposure_cap() {
 // drops, so the effective limit is stable while an analysis runs.
 
 #[test]
+fn canonical_snapshot_guard_disables_pilot_and_inventory_limits() -> Result<(), String> {
+    let _guard = PilotCanonicalSnapshotSeamLimits::enter()?;
+    assert_eq!(pilot_seam_budget()?, None);
+    assert_eq!(repo_exposure_seam_limit()?, None);
+    Ok(())
+}
+
+#[test]
 fn pilot_default_guard_excludes_concurrent_mutators_until_dropped() -> Result<(), String> {
     // Anchor the base value under the lock: while the mutator lock is
     // free the cap always equals the restored base, so this anchor is
@@ -9389,6 +9400,7 @@ fn apply_pilot_seam_budget_inner_truncates_when_above_limit() -> Result<(), Stri
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: SeamGripClass::Ungripped,
         }
@@ -9473,6 +9485,7 @@ fn apply_pilot_seam_budget_inner_returns_none_when_at_or_below_limit() {
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: SeamGripClass::Ungripped,
         }
@@ -9696,7 +9709,6 @@ pub struct Alpha;
 impl Alpha { pub fn new() -> Self { Self } }
 pub struct Beta;
 impl Beta { pub fn new() -> Self { Self } }
-use std::collections::BTreeMap;
 #[test] fn selected() {
     let previous = BTreeMap::<usize, usize>::new();
     let plan = diagnostic_refresh_plan();
@@ -9769,6 +9781,7 @@ pub fn diagnostic_refresh_plan() -> Plan {
         &format!(
             r#"
 use super::{module}::{{diagnostic_refresh_plan}};
+use std::collections::BTreeMap;
 #[test] fn selected() {{
     let plan = diagnostic_refresh_plan();
     assert!(plan.published_payload_bytes > 0);

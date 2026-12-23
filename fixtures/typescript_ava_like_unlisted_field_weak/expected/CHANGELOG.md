@@ -12,3 +12,28 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_ava_like_unlisted_field_weak (2)
+
+Reason:
+RIPR-SPEC-0085: exact-value advice names Jest matchers only for Jest-style tests (#17786)
+
+Command:
+`cargo xtask goldens bless typescript_ava_like_unlisted_field_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_ava_like_unlisted_field_weak (3)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_ava_like_unlisted_field_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

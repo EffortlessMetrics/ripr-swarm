@@ -24,3 +24,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_twin_collection_read_helper_built (3)
+
+Reason:
+RIPR-SPEC-0228: block, if and match compared sides stay unexposed (#18413)
+
+Command:
+`cargo xtask goldens bless rust_twin_collection_read_helper_built --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
