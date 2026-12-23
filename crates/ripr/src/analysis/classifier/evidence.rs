@@ -18,13 +18,12 @@ use crate::analysis::classify::{
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
-    outer_imported_names, owner_has_reachable_return_before_line,
-    owner_record_read_masked_anywhere, owner_returns_record, owner_touches_field_only_at,
-    owner_tuple_component_read_masked_anywhere, package_prefix, parameter_rebound,
-    predicate_initialized_field, predicate_returned_tuple_component_index,
-    propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, removed_exit_guard, returned_array_construction_plain,
-    returned_comparison_view, reveal_outcome, same_test_pairing_missing_summary,
+    outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
+    owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
+    parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
+    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
+    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
+    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
     setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
@@ -1797,15 +1796,9 @@ impl ClassifiedProbeEvidence {
             .as_deref()
             .filter(|_| matches!(context.probe.family, ProbeFamily::Predicate))
             .and_then(|line| predicate_initialized_field(line, &context.probe.expression));
-        let pairing_tuple_component = matches!(context.probe.family, ProbeFamily::Predicate)
-            .then(|| predicate_returned_tuple_component_index(context.probe, context.owner_fn))
+        let pairing_returned_tuple = matches!(context.probe.family, ProbeFamily::Predicate)
+            .then(|| returned_tuple_holding_predicate(context.probe, context.owner_fn))
             .flatten();
-        let tuple_tail_sink_text = pairing_tuple_component.as_ref().and_then(|_| {
-            flow_sinks
-                .iter()
-                .find(|sink| sink.kind == FlowSinkKind::ReturnValue)
-                .map(|sink| sink.text.as_str())
-        });
         // #13037: an exact pin of a bare owner call whose literal arguments
         // statically run the owner into the branch returning the changed
         // expression observes that expression's value. Same execution,
@@ -1846,11 +1839,10 @@ impl ClassifiedProbeEvidence {
             })
         };
         let reached_tail_pin = |test: &TestSummary, assertion: &OracleFact| {
-            let tuple_text = tuple_tail_sink_text.filter(|_| {
-                context.owner_fn.is_some_and(|owner| {
-                    owner_has_reachable_return_before_line(Some(owner), context.probe.location.line)
-                })
-            });
+            let tuple_text = pairing_returned_tuple
+                .as_ref()
+                .filter(|returned| returned.may_be_bypassed)
+                .map(|returned| returned.text.as_str());
             (matches!(context.probe.family, ProbeFamily::ReturnValue) || tuple_text.is_some())
                 && owner_name_unique
                 && owner_types_are_primitive()
@@ -1883,9 +1875,9 @@ impl ClassifiedProbeEvidence {
                             })
                             .and_then(|source| top_level_constant(source, name))
                     };
-                    // #16006: a returned tuple tail behind an earlier
-                    // `return` is read by the tuple reader; every other seam
-                    // is one branch of an `if` tail.
+                    // #16006: a returned tuple a call may bypass is read by
+                    // the tuple reader; every other seam is one branch of an
+                    // `if` tail.
                     match tuple_text {
                         Some(text) => {
                             crate::analysis::test_grip_evidence::returned_tuple_tail_reached_by_call(
@@ -2728,24 +2720,18 @@ impl ClassifiedProbeEvidence {
                                 )
                             },
                         )
-                        && !pairing_tuple_component.zip(context.owner_fn).is_some_and(
-                            |(index, owner)| {
+                        && !pairing_returned_tuple
+                            .as_ref()
+                            .zip(context.owner_fn)
+                            .is_some_and(|(returned, owner)| {
                                 owner_tuple_component_read_masked_anywhere(
                                     test,
                                     &assertion.text,
                                     &owner.name,
-                                    index,
-                                )
-                            },
-                        )
-                        && !(pairing_tuple_component.is_some()
-                            && context.owner_fn.is_some_and(|owner| {
-                                owner_has_reachable_return_before_line(
-                                    Some(owner),
-                                    context.probe.location.line,
-                                )
+                                    returned.component_index,
+                                ) || (returned.may_be_bypassed
+                                    && !reached_tail_pin(test, assertion))
                             })
-                            && !reached_tail_pin(test, assertion))
                 },
                 // The same owner-pin decision and binding defeats reveal
                 // applied, so pairing cannot credit a pin reveal refused.

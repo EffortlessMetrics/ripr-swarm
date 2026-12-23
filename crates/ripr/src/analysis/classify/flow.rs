@@ -1181,17 +1181,22 @@ fn predicate_as_owner_tail(
 }
 
 /// The returned tuple one of whose components is the changed comparison.
-struct ReturnedTuplePredicate {
+pub(in crate::analysis) struct ReturnedTuplePredicate {
     /// The whole tuple, which is the sink a related test observes.
-    tuple: LocalTextFact,
+    pub(in crate::analysis) text: String,
+    line: usize,
     /// 0-based position of the changed comparison in the tuple.
-    component_index: usize,
+    pub(in crate::analysis) component_index: usize,
+    /// Whether a call may leave the owner without returning this tuple: an
+    /// earlier owner-body `return`, on the same line included, or a tuple
+    /// `return` that is itself nested in a branch, loop or block.
+    pub(in crate::analysis) may_be_bypassed: bool,
 }
 
 /// A comparison that is one component of the owner's returned tuple tail, or
 /// of a same-line `return (.., ..)` tuple. The sink is the whole tuple, which
 /// is what a related `assert_eq!(owner(..), (..))` observes (#16006 item 1).
-fn returned_tuple_holding_predicate(
+pub(in crate::analysis) fn returned_tuple_holding_predicate(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
 ) -> Option<ReturnedTuplePredicate> {
@@ -1245,12 +1250,29 @@ fn returned_tuple_holding_predicate(
     if tuple_text.contains('\n') {
         return None;
     }
+    let body = function.body()?;
+    let tuple_start = tuple.syntax().text_range().start();
+    let follows_return = body
+        .syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+        .any(|return_expr| {
+            return_expr.syntax().text_range().end() <= tuple_start
+                && return_expr_reaches_owner_body(&return_expr, &body)
+        });
+    // The body's own tail and a `return` statement directly in the body are
+    // evaluated by every call that gets there; anything deeper is conditional.
+    let in_nested_block = tuple
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .take_while(|node| node != body.syntax())
+        .any(|node| ast::BlockExpr::can_cast(node.kind()) || ast::MatchArm::can_cast(node.kind()));
     Some(ReturnedTuplePredicate {
-        tuple: LocalTextFact {
-            line,
-            text: tuple_text,
-        },
+        text: tuple_text,
+        line,
         component_index,
+        may_be_bypassed: follows_return || in_nested_block,
     })
 }
 
@@ -1258,47 +1280,10 @@ fn predicate_in_returned_tuple_tail(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
 ) -> Option<LocalTextFact> {
-    returned_tuple_holding_predicate(probe, owner_fn).map(|returned| returned.tuple)
-}
-
-/// Tuple component index (0-based) of the changed comparison, established
-/// exactly when [`predicate_in_returned_tuple_tail`] establishes a sink.
-pub(in crate::analysis) fn predicate_returned_tuple_component_index(
-    probe: &Probe,
-    owner_fn: Option<&FunctionSummary>,
-) -> Option<usize> {
-    returned_tuple_holding_predicate(probe, owner_fn).map(|returned| returned.component_index)
-}
-
-/// `Some(true)` when the owner body may `return` on a line strictly before
-/// `line` from the owner's own body (not a nested closure or async block).
-pub(in crate::analysis) fn owner_has_reachable_return_before_line(
-    owner_fn: Option<&FunctionSummary>,
-    line: usize,
-) -> bool {
-    use crate::analysis::syntax::parse_clean_source_file;
-    use ra_ap_syntax::{AstNode, ast};
-
-    let Some(owner) = owner_fn else {
-        return false;
-    };
-    let Some(parse) = parse_clean_source_file(&owner.body) else {
-        return false;
-    };
-    let Some(function) = parse.tree().syntax().children().find_map(ast::Fn::cast) else {
-        return false;
-    };
-    let Some(body) = function.body() else {
-        return false;
-    };
-    body.syntax()
-        .descendants()
-        .filter_map(ast::ReturnExpr::cast)
-        .any(|return_expr| {
-            return_expr_reaches_owner_body(&return_expr, &body)
-                && returned_tuple_line(owner, return_expr.syntax())
-                    .is_some_and(|return_line| return_line < line)
-        })
+    returned_tuple_holding_predicate(probe, owner_fn).map(|returned| LocalTextFact {
+        line: returned.line,
+        text: returned.text,
+    })
 }
 
 fn returned_tuple_component_on_probe_line(

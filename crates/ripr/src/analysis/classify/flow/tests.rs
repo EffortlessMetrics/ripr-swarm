@@ -952,7 +952,8 @@ fn predicate_tuple_component_index_identifies_the_changed_field() {
     probe.owner = Some(owner.id.clone());
     probe.location.file = owner.file.clone();
     assert_eq!(
-        super::super::predicate_returned_tuple_component_index(&probe, Some(&owner)),
+        super::returned_tuple_holding_predicate(&probe, Some(&owner))
+            .map(|returned| returned.component_index),
         Some(1)
     );
 }
@@ -995,7 +996,8 @@ fn predicate_tuple_sink_and_component_index_agree() {
         probe.owner = Some(owner.id.clone());
         probe.location.file = owner.file.clone();
         assert_eq!(
-            super::super::predicate_returned_tuple_component_index(&probe, Some(&owner)),
+            super::returned_tuple_holding_predicate(&probe, Some(&owner))
+                .map(|returned| returned.component_index),
             index,
             "{body}"
         );
@@ -1007,14 +1009,49 @@ fn predicate_tuple_sink_and_component_index_agree() {
     }
 }
 
+/// A tuple every call returns is told from one a call may bypass, whether
+/// the other exit is on an earlier line or on the tuple's own.
 #[test]
-fn reachable_return_before_tuple_tail_is_detected() {
-    let body = "pub fn pair(a: i32) -> (i32, bool) {\n    if a < 0 { return (a, false); }\n    (a, a >= 0)\n}";
-    let owner = tail_owner(body);
-    assert!(super::super::owner_has_reachable_return_before_line(
-        Some(&owner),
-        3
-    ));
+fn a_returned_tuple_a_call_may_bypass_is_told_apart() {
+    for (statements, line, bypassed) in [
+        ("    (a, a >= 0)", 2, false),
+        ("    return (a, a >= 0);", 2, false),
+        (
+            "    let f = || { return 3; }; let _ = f();\n    (a, a >= 0)",
+            3,
+            false,
+        ),
+        (
+            "    if a < 0 { return (a, false); }\n    (a, a >= 0)",
+            3,
+            true,
+        ),
+        ("    if a <= 0 { return (a, true); } (a, a >= 0)", 2, true),
+        (
+            "    if a > 0 { return (a, a >= 0); }\n    (0, true)",
+            2,
+            true,
+        ),
+        (
+            "    match a { 1 => return (a, a >= 0), _ => {} }\n    (0, true)",
+            2,
+            true,
+        ),
+    ] {
+        let owner = tail_owner(&format!(
+            "pub fn pair(a: i32) -> (i32, bool) {{\n{statements}\n}}"
+        ));
+        let mut probe = probe(ProbeFamily::Predicate, "a >= 0", line);
+        probe.before = Some("a > 0".to_string());
+        probe.owner = Some(owner.id.clone());
+        probe.location.file = owner.file.clone();
+        assert_eq!(
+            super::returned_tuple_holding_predicate(&probe, Some(&owner))
+                .map(|returned| returned.may_be_bypassed),
+            Some(bypassed),
+            "{statements}"
+        );
+    }
 }
 
 #[test]

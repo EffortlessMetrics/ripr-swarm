@@ -955,6 +955,31 @@ fn a_tuple_tail_behind_an_early_return_is_credited_only_where_a_call_reaches_it(
     ] {
         assert_ne!(class(asserts)?, ExposureClass::Exposed, "{asserts}");
     }
+    // The other exit may share the tuple's line, or the tuple's own `return`
+    // may be the conditional one: `pair(0)` never builds the tuple.
+    for (new, old) in [
+        (
+            "    if a <= 0 { return (a, true); } (a, a >= 0)",
+            "    if a <= 0 { return (a, true); } (a, a > 0)",
+        ),
+        (
+            "    if a > 0 { return (a, a >= 0); } (0, true)",
+            "    if a > 0 { return (a, a > 0); } (0, true)",
+        ),
+    ] {
+        let found = findings_at(
+            &format!("pub fn pair(a: i32) -> (i32, bool) {{\n{new}\n}}\n\npub fn tail() {{}}\n"),
+            2,
+            old,
+            "use invisible::pair;\n\n#[test]\nfn zero() {\n    assert_eq!(pair(0), (0, true));\n}\n",
+        )?;
+        let predicate = of_family(&found, "predicate")?;
+        assert_ne!(
+            predicate.class,
+            ExposureClass::Exposed,
+            "{new}: {predicate:?}"
+        );
+    }
     Ok(())
 }
 

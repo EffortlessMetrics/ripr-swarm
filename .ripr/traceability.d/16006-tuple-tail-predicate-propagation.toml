@@ -4,6 +4,7 @@ tests = [
   "crates/ripr/src/analysis/classify/flow/tests.rs::predicate_in_a_returned_tuple_tail_reaches_the_tuple_return",
   "crates/ripr/src/analysis/classify/flow/tests.rs::predicate_tuple_tail_negative_controls_refuse_unreturned_or_mismatched_shapes",
   "crates/ripr/src/analysis/classify/flow/tests.rs::predicate_tuple_sink_and_component_index_agree",
+  "crates/ripr/src/analysis/classify/flow/tests.rs::a_returned_tuple_a_call_may_bypass_is_told_apart",
   "crates/ripr/tests/invisible_change.rs::a_tuple_tail_predicate_reaches_the_returned_tuple",
   "crates/ripr/tests/invisible_change.rs::a_tuple_tail_behind_an_early_return_is_credited_only_where_a_call_reaches_it",
 ]
