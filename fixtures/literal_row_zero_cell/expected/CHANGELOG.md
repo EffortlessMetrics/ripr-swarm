@@ -26,10 +26,12 @@ Updated:
 ## Pending — literal_row_zero_cell (3)
 
 Reason:
-RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+RIPR-SPEC-0233: name the zero multiplier input that every row of the table passes (#17988)
 
 Command:
 `cargo xtask goldens bless literal_row_zero_cell --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

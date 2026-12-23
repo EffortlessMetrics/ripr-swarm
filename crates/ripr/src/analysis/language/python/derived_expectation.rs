@@ -654,6 +654,22 @@ impl FileBindings {
         }
     }
 
+    /// The assignments of every method `name` a class of this file defines. An
+    /// inherited test is named after the class that runs it, so the class that
+    /// writes its body is not known here; each candidate counts, which can only
+    /// relate more operands.
+    fn inherited_locals(&self, name: &str) -> Vec<&Bindings> {
+        self.locals
+            .iter()
+            .filter(|(qualified, _)| {
+                qualified
+                    .rsplit_once('.')
+                    .is_some_and(|(_, member)| member == name)
+            })
+            .map(|(_, locals)| locals)
+            .collect()
+    }
+
     fn record_function(&mut self, name: &str, body: &[Stmt], path: &[String]) {
         let mut locals = Bindings::default();
         collect_assigns(body, &mut locals);
@@ -758,7 +774,7 @@ struct TestScope<'a> {
     file: Option<(&'a str, &'a FileBindings)>,
     test: &'a PythonTest,
     /// The test function's own assignments.
-    locals: Option<&'a Bindings>,
+    locals: Vec<&'a Bindings>,
     /// Attribute bindings of the test's class and its same-file bases, found
     /// once per test rather than on every name lookup.
     classes: Vec<&'a Bindings>,
@@ -785,7 +801,19 @@ impl<'a> TestScope<'a> {
                 }
             }
         }
-        let locals = file.and_then(|(_, file)| file.locals.get(&test.qualified_name));
+        let locals = file
+            .map(|(_, file)| {
+                // A test read through a subclass in another module is written
+                // under its mixin's name here, whatever this file binds to
+                // the subclass's name.
+                if test.collected_from.is_none()
+                    && let Some(own) = file.locals.get(&test.qualified_name)
+                {
+                    return vec![own];
+                }
+                file.inherited_locals(&test.name)
+            })
+            .unwrap_or_default();
         Self {
             file,
             test,
@@ -1025,7 +1053,7 @@ impl<'a> TestScope<'a> {
                     .map(|span| span_text(source, *span).to_string())
                     .collect()
             };
-            if let Some(locals) = self.locals {
+            for locals in &self.locals {
                 out.extend(texts(locals));
             }
             out.extend(texts(&file.module));

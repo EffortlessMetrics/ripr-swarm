@@ -6,8 +6,10 @@ pub(crate) const PYTHON_REPAIR_CARD_UNAVAILABLE_STATIC_LIMIT_KIND: &str =
 
 use crate::agent::command_specs::{command_display_is_nonblank, command_displays_are_complete};
 use crate::agent::loop_commands::shell_arg_for;
+use crate::app::receipt::receipt_default_path;
 use crate::domain::{CommandRole, CommandSpec, EvidenceState};
 use crate::output::gap_source_subject::{self, GapSourceSubject};
+use crate::output::path::human_path;
 use crate::output::receipt_lifecycle::{
     RECEIPT_MOVEMENT_IMPROVED, RECEIPT_MOVEMENT_UNCHANGED, receipt_movement_is_recognized,
     recognized_receipt_movement_lifecycle,
@@ -21,7 +23,6 @@ use std::path::Path;
 const SCHEMA_VERSION: &str = "0.1";
 const REPORT_KIND: &str = "gap_decision_ledger";
 const DEFAULT_CHECK_AFTER_OUTPUT: &str = "target/ripr/reports/after-check.json";
-const DEFAULT_RECEIPTS_DIR: &str = "target/ripr/receipts";
 
 pub(crate) const DEFAULT_GAP_DECISION_LEDGER_OUT: &str =
     "target/ripr/reports/gap-decision-ledger.json";
@@ -3012,7 +3013,11 @@ fn gap_record_from_python_no_repair_card_finding(
             "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
         )
     } else if first_missing_discriminator_value(finding).is_none() {
-        "static evidence names no concrete missing check".to_string()
+        // #19532: this reads the raw `missing` list, while `ripr check` keys on
+        // the digest's printed label. They agree because this producer only
+        // takes `weakly_exposed` findings with no static limit kind, which the
+        // digest never labels as an analyzer limit.
+        crate::output::human::python_no_card_generic_reason(&missing).to_string()
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
     };
@@ -3222,20 +3227,20 @@ fn attach_check_output_preview_receipt_routes(records: &mut [GapRecord], root: &
 /// same gap: the record's canonical gap id, its first verification command,
 /// and the ledger's default preview receipt path.
 pub(crate) fn preview_receipt_write_command(record: &GapRecord) -> String {
-    let fallback_slug = match record.language.as_str() {
+    let fallback_id = match record.language.as_str() {
         "typescript" => "typescript-gap",
         "javascript" => "javascript-gap",
         _ => "python-gap",
     };
-    let receipt_path = default_preview_receipt_path(record, fallback_slug);
     let gap_id_for_receipt = non_empty(&record.canonical_gap_id)
         .or_else(|| non_empty(&record.gap_id))
-        .unwrap_or(fallback_slug);
+        .unwrap_or(fallback_id);
     let verify_cmd = record
         .verification_commands
         .first()
         .map(|s| s.as_str())
         .unwrap_or("ripr check --root . --json");
+    let receipt_path = human_path(&receipt_default_path(gap_id_for_receipt));
     // #18020: a nested project's verify command is spelled relative to its
     // `verify_cwd`, so the embedded verify string uses the rooted form a
     // reader can run from the workspace root; root-level records (no
@@ -3255,45 +3260,6 @@ pub(crate) fn preview_receipt_write_command(record: &GapRecord) -> String {
         None => verify_cmd,
     };
     receipt_write_command(gap_id_for_receipt, verify_cmd, Some(&receipt_path))
-}
-
-fn default_preview_receipt_path(record: &GapRecord, fallback_slug: &str) -> String {
-    let id = non_empty(&record.canonical_gap_id)
-        .or_else(|| non_empty(&record.gap_id))
-        .unwrap_or(fallback_slug);
-    format!(
-        "{}/{}.json",
-        DEFAULT_RECEIPTS_DIR,
-        receipt_slug_for_gap_id(id, fallback_slug)
-    )
-}
-
-fn receipt_slug_for_gap_id(id: &str, fallback_slug: &str) -> String {
-    let mut slug = String::new();
-    let mut last_was_separator = false;
-    for ch in id.chars() {
-        let next = if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.') {
-            last_was_separator = false;
-            Some(ch.to_ascii_lowercase())
-        } else if !last_was_separator {
-            last_was_separator = true;
-            Some('-')
-        } else {
-            None
-        };
-        if let Some(next) = next {
-            slug.push(next);
-        }
-        if slug.len() >= 120 {
-            break;
-        }
-    }
-    let slug = slug.trim_matches('-');
-    if slug.is_empty() {
-        fallback_slug.to_string()
-    } else {
-        slug.to_string()
-    }
 }
 
 fn typescript_gap_kind(repair_kind: &str, behavior_kind: &str) -> &'static str {

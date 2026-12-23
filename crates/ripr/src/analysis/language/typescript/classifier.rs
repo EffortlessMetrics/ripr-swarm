@@ -6236,7 +6236,7 @@ fn test_file_names_owner_only_outside(
 ) -> bool {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
-    let Some(mut source) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
+    let Some(file_text) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
         .ok()
         .flatten()
         .and_then(super::decode_source_bytes)
@@ -6244,7 +6244,6 @@ fn test_file_names_owner_only_outside(
     else {
         return false;
     };
-    let file_text = source.clone();
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
@@ -6271,11 +6270,14 @@ fn test_file_names_owner_only_outside(
     };
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding an owner reference there; refuse instead.
-    if source.matches(test.body_text.as_str()).count() != 1
-        || bodies.iter().any(|body| source.matches(body).count() != 1)
+    if file_text.matches(test.body_text.as_str()).count() != 1
+        || bodies
+            .iter()
+            .any(|body| file_text.matches(body).count() != 1)
     {
         return false;
     }
+    let mut source = super::static_require_binding::after_strict_directive(&file_text).to_owned();
     for body in bodies {
         source = source.replace(body, "");
     }
@@ -10889,7 +10891,11 @@ pub(crate) fn owner_line_context<'a>(
             Vec::new()
         };
     let named_limitations_from_spy: Vec<TypeScriptNamedLimitation> =
-        named_limitations_for_spy_fabrication_from_candidates(owner, &index_candidates);
+        named_limitations_for_spy_fabrication_from_candidates(
+            owner,
+            &index_candidates,
+            reexport_index,
+        );
     OwnerLineContext {
         related_candidates,
         mock_paths,
@@ -12561,6 +12567,7 @@ fn classify_resolved_owner_once(
             key_change: key_change.as_ref(),
         },
         mock_paths: &context.mock_paths,
+        reexport_index,
         alias_map,
         workspace_root,
     };
@@ -13846,6 +13853,7 @@ struct TsPostLadderContext<'a> {
     candidates: &'a [TypeScriptRelatedCandidate<'a>],
     ladder: Rule8LadderFacts<'a>,
     mock_paths: &'a [String],
+    reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
 }
@@ -14599,6 +14607,13 @@ fn ts_excluded_guard_inputs(
         // arm with inputs this reader never sees.
         let root = context.workspace_root?;
         for import in &test.imports_in_file {
+            if context
+                .reexport_index
+                .is_other_default_spy(test, owner, &import.local)
+            {
+                // This source can only supply the unrelated spy's receiver.
+                continue;
+            }
             if import.namespace {
                 if !receivers.contains(&import.local) && !is_test_framework_source(&import.source) {
                     return None;
@@ -14643,7 +14658,17 @@ fn ts_excluded_guard_inputs(
             .chain(["expect", "assert", "test", "it", "describe"])
             .collect();
         let registration = super::guard_entry_guard::registration_root_as_test(callback);
-        if !super::guard_entry_guard::calls_only_allowed(&registration, &allowed, &receivers) {
+        let mut spy_handles = context
+            .reexport_index
+            .other_default_spy_handles(test, owner);
+        let allowed_receivers = if spy_handles.is_empty() {
+            &receivers
+        } else {
+            spy_handles.extend_from_slice(&receivers);
+            &spy_handles
+        };
+        if !super::guard_entry_guard::calls_only_allowed(&registration, &allowed, allowed_receivers)
+        {
             return None;
         }
         // A body binding of `undefined`, `NaN` or `Infinity` makes an
@@ -18055,6 +18080,7 @@ fn exported_entry_names(owner: &TypeScriptOwner) -> String {
 }
 
 pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
+    use crate::domain::TYPESCRIPT_INSPECT_CALLS_STEP;
     if matches!(
         owner.method_kind,
         TypeScriptMethodKind::ReplacedInConstructor | TypeScriptMethodKind::ReplacedByAssignment
@@ -18134,12 +18160,12 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
             let entries = exported_entry_names(owner);
             if !entries.is_empty() {
                 return format!(
-                    "TypeScript preview advisory: no statically linked test calls `{}(` or the exports that reach it ({}); inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                    "TypeScript preview advisory: no statically linked test calls `{}(` or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
                     owner.name, entries
                 );
             }
             format!(
-                "TypeScript preview advisory: no statically linked test calls `{}(`; inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                "TypeScript preview advisory: no statically linked test calls `{}(`; {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
                 owner.name
             )
         }
