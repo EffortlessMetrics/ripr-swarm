@@ -353,8 +353,10 @@ invocations, so a macro nothing invokes gates those names too. A gated alias of
 an inline module also gates what that module re-exports with `pub use`, named
 or through a glob. When a mode indexes only part of a package, its other files
 are read for these gates alone, from the same committed or worktree content as
-the indexed ones. They can only add gates. Past 64 such files with a possible
-gate, or when one cannot be read, no owner is credited.
+the indexed ones. They can only add gates. A run records the bytes it read, so a
+later change to one makes the findings stale, but such a file is not an analyzed
+source: the editor never takes it for a file the snapshot covers. Past 64 such
+files with a possible gate, or when one cannot be read, no owner is credited.
 
 Not read: a module or re-export emitted by a procedural macro; a private `use`
 gated only through its enclosing module; a gated `use` whose name reaches a

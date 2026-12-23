@@ -10,8 +10,11 @@ tests = [
   "crates/ripr/tests/base_owner_cfg_gates.rs::instant_mode_reads_the_gates_of_files_it_does_not_index",
   "crates/ripr/src/analysis/diff/base_owner/tests.rs::omitted_files_are_read_at_the_analyzed_commit",
   "crates/ripr/src/analysis/diff/base_owner/tests.rs::omitted_files_past_the_budget_refuse_every_owner",
+  "crates/ripr/src/analysis/consumed_source/tests.rs::a_gate_read_is_an_input_but_not_an_analyzed_source",
+  "crates/ripr/src/lsp/tests/consumed_source_tests.rs::a_file_read_only_for_its_gates_has_no_analyzed_digest",
 ]
 code = [
+  "crates/ripr/src/analysis/consumed_source.rs",
   "crates/ripr/src/analysis/diff/base_owner.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
 ]
