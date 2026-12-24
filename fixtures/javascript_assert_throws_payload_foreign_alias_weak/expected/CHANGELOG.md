@@ -26,6 +26,19 @@ Updated:
 ## Pending — javascript_assert_throws_payload_foreign_alias_weak (3)
 
 Reason:
+RIPR-SPEC-0243 rule 4 (#19535): callback-mismatch missing/advice; related-test oracle remains exact_error_variant strong
+
+Command:
+`cargo xtask goldens bless javascript_assert_throws_payload_foreign_alias_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — javascript_assert_throws_payload_foreign_alias_weak (4)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

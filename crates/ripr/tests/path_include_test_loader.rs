@@ -12,7 +12,9 @@
 //!
 //! The control rows pin the class main gives them (measured on the unfixed
 //! tree, which is `infection_unknown` for every unbuilt `#[path]` loader):
-//! no row may become more credited than main.
+//! no row may become more credited than main. One row reads lower since
+//! #19984: loader text in a comment or a string loads nothing, so that file
+//! reads `no_static_path`.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -560,7 +562,9 @@ fn an_unmodeled_or_doubled_loader_stays_uncredited() -> Result<(), String> {
             ),
             ("tests/sub/gate.rs", CHECK),
         ],
-        ExposureClass::InfectionUnknown,
+        // Text in a comment or a string loads nothing, so no built target
+        // reaches the file (#19984).
+        ExposureClass::NoStaticPath,
     )?;
     control(
         "multi-file target root",

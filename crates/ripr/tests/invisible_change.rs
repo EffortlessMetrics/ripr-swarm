@@ -907,6 +907,97 @@ fn a_tuple_the_versions_build_differently_keeps_the_credit() -> Result<(), Strin
 }
 
 #[test]
+fn a_tuple_tail_predicate_reaches_the_returned_tuple() -> Result<(), String> {
+    // #16006 item 1: the bool component reaches the returned tuple the test
+    // compares, so propagation must not stay unknown once a separating input
+    // exists (`pair(0)`).
+    let findings = findings(
+        PAIR,
+        PAIR_OLD,
+        "use invisible::pair;\n\n#[test]\nfn five() {\n    assert_eq!(pair(5), (5, true));\n}\n\n#[test]\nfn zero() {\n    assert_eq!(pair(0), (0, true));\n}\n",
+    )?;
+    let predicate = of_family(&findings, "predicate")?;
+    assert_eq!(predicate.class, ExposureClass::Exposed, "{predicate:?}");
+    assert_ne!(
+        predicate.ripr.propagate.state,
+        ripr::domain::StageState::Unknown,
+        "{predicate:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tuple_tail_behind_an_early_return_is_credited_only_where_a_call_reaches_it()
+-> Result<(), String> {
+    // #16006 review: `pair(0)` passes the guard and separates `>` from `>=`
+    // in the tuple. `pair(-1)` leaves through the guard, and an expected value
+    // the test computes is no pin.
+    let lib = "pub fn pair(a: i32) -> (i32, bool) {\n    if a < 0 { return (a, false); }\n    (a, a >= 0)\n}\n\npub fn tail() {}\n";
+    let class = |asserts: &str| -> Result<ExposureClass, String> {
+        let found = findings_at(
+            lib,
+            3,
+            PAIR_OLD,
+            &format!(
+                "use invisible::pair;\n\nfn made() -> (i32, bool) {{\n    pair(0)\n}}\n\n#[test]\nfn pinned() {{\n{asserts}\n}}\n"
+            ),
+        )?;
+        Ok(of_family(&found, "predicate")?.class.clone())
+    };
+    assert_eq!(
+        class("    assert_eq!(pair(0), (0, true));")?,
+        ExposureClass::Exposed
+    );
+    for asserts in [
+        "    assert_eq!(pair(-1), (-1, false));",
+        "    assert_eq!(pair(5), (5, true));",
+        "    let _ = pair(0);\n    assert_eq!(pair(-1), (-1, false));",
+        "    assert_eq!(pair(0), made());",
+    ] {
+        assert_ne!(class(asserts)?, ExposureClass::Exposed, "{asserts}");
+    }
+    // The other exit may share the tuple's line, or the tuple's own `return`
+    // may be the conditional one: `pair(0)` never builds the tuple.
+    for (new, old) in [
+        (
+            "    if a <= 0 { return (a, true); } (a, a >= 0)",
+            "    if a <= 0 { return (a, true); } (a, a > 0)",
+        ),
+        (
+            "    if a > 0 { return (a, a >= 0); } (0, true)",
+            "    if a > 0 { return (a, a > 0); } (0, true)",
+        ),
+    ] {
+        let found = findings_at(
+            &format!("pub fn pair(a: i32) -> (i32, bool) {{\n{new}\n}}\n\npub fn tail() {{}}\n"),
+            2,
+            old,
+            "use invisible::pair;\n\n#[test]\nfn zero() {\n    assert_eq!(pair(0), (0, true));\n}\n",
+        )?;
+        let predicate = of_family(&found, "predicate")?;
+        assert_ne!(
+            predicate.class,
+            ExposureClass::Exposed,
+            "{new}: {predicate:?}"
+        );
+    }
+    let branch_return = "pub fn pair(a: i32, b: i32) -> (bool, i32) {\n    if b > 1 { return (a >= 0, b); }\n    (true, b)\n}\n\npub fn tail() {}\n";
+    let branch_findings = findings_at(
+        branch_return,
+        2,
+        "a > 0",
+        "use invisible::pair;\n\n#[test]\nfn reaches_branch() {\n    assert_eq!(pair(0, 3), (true, 3));\n}\n",
+    )?;
+    let branch_predicate = of_family(&branch_findings, "predicate")?;
+    assert_eq!(
+        branch_predicate.class,
+        ExposureClass::Exposed,
+        "{branch_predicate:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_equivalent_boundary_rewrite_is_not_sent_after_a_missing_input() -> Result<(), String> {
     // `if x > 50 { 50 } else { x }` and `if x >= 50 { 50 } else { x }` agree
     // at every input, so no test could separate them. Saying "no test input

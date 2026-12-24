@@ -342,6 +342,17 @@ Updated:
 ## Pending — typescript_local_registration (28)
 
 Reason:
+RIPR-SPEC-0122: no-static-path repair-start tail names inspection first
+
+Command:
+`cargo xtask goldens bless typescript_local_registration --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_local_registration (29)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:
