@@ -318,3 +318,41 @@ fn whitespace_inside_nested_templates_and_regex_literals_is_part_of_the_arm() ->
         )],
     )
 }
+
+/// #20260: on a one-line owner, the optional parameter's `?` (`proto?:`)
+/// comes before the conditional's. The collapse is still read, so a call
+/// that never passes `proto` keeps the gap, as on the multi-line form.
+#[test]
+fn a_one_line_owner_with_an_optional_parameter_still_reads_the_collapse() -> Result<(), String> {
+    let never_passes_proto: &[(&str, &str)] = &[("parse(\"b\")", "\"b\"")];
+    let passes_proto: &[(&str, &str)] = &[
+        ("parse(\"b\")", "\"b\""),
+        ("parse(\"b\", \"pre-\")", "\"pre-b\""),
+    ];
+    assert_rows(
+        "parse",
+        "export const parse = (input: string, proto?: string): string => input;\n",
+        (
+            1,
+            "export const parse = (input: string, proto?: string): string => proto ? proto + input : input;",
+        ),
+        &[
+            ("arrow", never_passes_proto, "weakly_exposed"),
+            ("arrow-passes-proto", passes_proto, "exposed"),
+        ],
+    )?;
+    // The returned expression of a one-line braced body is not read, so
+    // even a call that enters the removed arm is not credited there.
+    assert_rows(
+        "parse",
+        "export function parse(input: string, proto?: string): string { return input; }\n",
+        (
+            1,
+            "export function parse(input: string, proto?: string): string { return proto ? proto + input : input; }",
+        ),
+        &[
+            ("function", never_passes_proto, "weakly_exposed"),
+            ("function-passes-proto", passes_proto, "weakly_exposed"),
+        ],
+    )
+}

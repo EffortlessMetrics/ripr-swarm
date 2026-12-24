@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a one-line function with an optional parameter (`(input: string, proto?: string) => proto ? proto + input : input` becoming `=> input`) no longer reads `exposed` when no test passes `proto`. The reader took the parameter's `?` for the conditional's and found no collapse; a `?` followed by `:`, `)`, `,` or `=` is now read as an optional marker. A one-line braced body (`{ return ...; }`) reads `weakly_exposed` even when a test enters the removed arm, because its returned expression is not read (#20260).

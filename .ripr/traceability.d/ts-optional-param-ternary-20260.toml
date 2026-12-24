@@ -1,0 +1,6 @@
+# Registers the optional-parameter collapsed-conditional test (#20260) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_collapsed_ternary.rs::a_one_line_owner_with_an_optional_parameter_still_reads_the_collapse",
+]

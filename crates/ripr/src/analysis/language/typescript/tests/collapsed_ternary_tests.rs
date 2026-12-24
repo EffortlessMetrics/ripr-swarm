@@ -37,6 +37,32 @@ fn collapsed_ternary_reads_both_kept_arms_and_positions() {
             "return g(c, d);",
             Some(("a", false, "b")),
         ),
+        // #20260: an optional parameter's `?` is not the conditional's.
+        (
+            "export const parse = (input: string, proto?: string): string => proto ? proto + input : input;",
+            "export const parse = (input: string, proto?: string): string => input;",
+            Some(("proto", false, "proto + input")),
+        ),
+        (
+            "export function parse(input: string, proto?: string): string { return proto ? proto + input : input; }",
+            "export function parse(input: string, proto?: string): string { return input; }",
+            Some(("proto", false, "proto + input")),
+        ),
+        (
+            "const f = (a?, b? = 1) => a ? a : b;",
+            "const f = (a?, b? = 1) => b;",
+            Some(("a", false, "a")),
+        ),
+        (
+            "const f = (o: { a?: number }) => o.a ? 1 : 2;",
+            "const f = (o: { a?: number }) => 2;",
+            Some(("o.a", false, "1")),
+        ),
+        (
+            "export function f(a?: number): number { return a; }",
+            "export function f(a?: number): number { return 0; }",
+            None,
+        ),
         // A nested conditional in the consequent stays inside the arm.
         (
             "return a ? b ? 1 : 2 : 3;",
