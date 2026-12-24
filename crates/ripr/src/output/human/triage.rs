@@ -585,9 +585,16 @@ pub(crate) fn render_human_triage(
             // findings. #4320 review: the framing must also keep the
             // currentness distinction — `unresolved_subject` is the
             // explicit unknown, not base-side evidence.
-            out.push_str(&no_selection_safe_action_line(&triage.omitted));
+            out.push_str(&no_selection_safe_action_line(
+                &triage.omitted,
+                rerun_format_flags(output),
+            ));
             // #15617: a removal-only run also lists what was removed.
-            if let Some(rows) = removal_action::removal_only_rows(&output.root, &triage.omitted) {
+            if let Some(rows) = removal_action::removal_only_rows(
+                &output.root,
+                &triage.omitted,
+                rerun_format_flags(output),
+            ) {
                 out.push_str(&rows);
             }
         }
@@ -1098,7 +1105,10 @@ pub(crate) fn render_human_triage(
     } else {
         out.push_str("\nHidden:\n");
         if triage.selected.is_none() {
-            out.push_str(&no_selection_hidden_line(&triage.omitted));
+            out.push_str(&no_selection_hidden_line(
+                &triage.omitted,
+                rerun_format_flags(output),
+            ));
         } else {
             out.push_str(&selected_hidden_line(&triage.omitted));
         }
@@ -1233,8 +1243,21 @@ pub(crate) fn render_human_triage(
             ));
         }
     }
-    out.push_str("  Full evidence: rerun with --format human-full\n");
-    out.push_str("  Machine data: rerun with --format json\n\n");
+    let rerun = rerun_format_flags(output);
+    out.push_str(&format!("  Full evidence: rerun with {rerun} human-full\n"));
+    out.push_str(&format!("  Machine data: rerun with {rerun} json\n\n"));
+}
+
+/// The flags a "rerun with `--format`" hint names before the format value.
+/// A bare human check on a clean base branch analyzes the last commit
+/// (#13644), but no other format does, so the hint carries that base or the
+/// rerun reports an empty range (#20454). Any other run keeps its own flags.
+fn rerun_format_flags(output: &CheckOutput) -> &'static str {
+    if output.base.as_deref() == Some(crate::app::diff_source::LAST_COMMIT_BASE) {
+        "--base HEAD~1 --format"
+    } else {
+        "--format"
+    }
 }
 
 /// #4320: the `Hidden:` list names omitted findings so the reader can confirm
@@ -2253,16 +2276,16 @@ fn selected_hidden_line(omitted: &[&Finding]) -> String {
 }
 
 /// The `Hidden:` count line for a run where nothing was candidate-actionable.
-fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
+fn no_selection_hidden_line(omitted: &[&Finding], rerun: &str) -> String {
     let suffix = omitted_identity_suffix(omitted);
     match no_selection_mix(omitted) {
         NoSelectionMix::AllBaseSide => format!(
-            "  All {} finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence{}.\n",
+            "  All {} finding(s) are base-side evidence, not candidate edit targets — rerun with {rerun} human-full for the full evidence{}.\n",
             omitted.len(),
             suffix
         ),
         NoSelectionMix::AllUnresolved => format!(
-            "  All {} finding(s) have unresolved subject currentness — not established base-side or candidate edit targets; rerun with --format human-full for the full evidence{}.\n",
+            "  All {} finding(s) have unresolved subject currentness — not established base-side or candidate edit targets; rerun with {rerun} human-full for the full evidence{}.\n",
             omitted.len(),
             suffix
         ),
@@ -2270,7 +2293,7 @@ fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
             base_side,
             unresolved,
         } => format!(
-            "  None of the {} finding(s) is a candidate edit target ({} base-side, {} unresolved currentness) — rerun with --format human-full for the full evidence{}.\n",
+            "  None of the {} finding(s) is a candidate edit target ({} base-side, {} unresolved currentness) — rerun with {rerun} human-full for the full evidence{}.\n",
             omitted.len(),
             base_side,
             unresolved,
@@ -2280,19 +2303,22 @@ fn no_selection_hidden_line(omitted: &[&Finding]) -> String {
 }
 
 /// The safe-next-action line for a run where nothing was candidate-actionable.
-fn no_selection_safe_action_line(omitted: &[&Finding]) -> String {
-    if let Some(line) = removal_action::removal_only_safe_action_line(omitted) {
+fn no_selection_safe_action_line(omitted: &[&Finding], rerun: &str) -> String {
+    if let Some(line) = removal_action::removal_only_safe_action_line(omitted, rerun) {
         return line;
     }
     match no_selection_mix(omitted) {
-        NoSelectionMix::AllBaseSide => {
-            "  Safe next action: all findings are base-side evidence, not candidate edit targets; rerun with --format human-full to inspect the full evidence before treating this run as actionable\n".to_string()
-        }
-        NoSelectionMix::AllUnresolved => {
-            "  Safe next action: no finding is resolved to the candidate (subject currentness unresolved); rerun with --format human-full to inspect the full evidence before treating this run as actionable\n".to_string()
-        }
-        NoSelectionMix::Mixed { base_side, unresolved } => format!(
-            "  Safe next action: no finding is a candidate edit target ({} base-side, {} unresolved currentness); rerun with --format human-full to inspect the full evidence before treating this run as actionable\n",
+        NoSelectionMix::AllBaseSide => format!(
+            "  Safe next action: all findings are base-side evidence, not candidate edit targets; rerun with {rerun} human-full to inspect the full evidence before treating this run as actionable\n"
+        ),
+        NoSelectionMix::AllUnresolved => format!(
+            "  Safe next action: no finding is resolved to the candidate (subject currentness unresolved); rerun with {rerun} human-full to inspect the full evidence before treating this run as actionable\n"
+        ),
+        NoSelectionMix::Mixed {
+            base_side,
+            unresolved,
+        } => format!(
+            "  Safe next action: no finding is a candidate edit target ({} base-side, {} unresolved currentness); rerun with {rerun} human-full to inspect the full evidence before treating this run as actionable\n",
             base_side, unresolved
         ),
     }

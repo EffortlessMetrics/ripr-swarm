@@ -103,6 +103,10 @@ Hidden:                                    (only when N > 0)
   Machine data: rerun with --format json
 ```
 
+When the run analyzed `--base HEAD~1` (including the bare check's last-commit
+fallback, #13644), each `rerun with` hint reads
+`--base HEAD~1 --format <format>`, so the rerun reads the same commit (#20454).
+
 The Summary names how many findings were found and how many the reader's
 suppression policy removed (`N found, M suppressed by your settings`),
 disclosing the suppressed remainder; the word is never "shown" and never

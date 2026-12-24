@@ -563,7 +563,9 @@ parse label.
   feature-branch clone keeps the #7644 base hedge),
   `HEAD~1` exists, no tracked source edit or untracked source file is
   pending (tracked, untracked or ignored), and no scope, output directory or artifact was requested. Drill-in
-  commands then name `--base 'HEAD~1'`. Rationale (#13644): agents otherwise
+  commands then name `--base 'HEAD~1'`, and every `rerun with` format hint
+  reads `--base HEAD~1 --format ...`, because no other format rescopes
+  (#20454). Rationale (#13644): agents otherwise
   spend a dead-end call on "nothing in scope" before `--base HEAD~1`. Machine
   formats (JSON, SARIF, GitHub) keep the empty-range contract so CI runs on
   `main` are unchanged. When the retry fails or finds no changed file, the

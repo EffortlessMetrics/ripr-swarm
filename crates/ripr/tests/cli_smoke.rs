@@ -31555,6 +31555,32 @@ fn check_clean_base_branch_with_parent_analyzes_last_commit_in_human_only() -> R
         ));
     }
 
+    // #20454: only the bare human check rescopes, so each `rerun with` hint
+    // must carry the base itself. Follow every one as printed.
+    let reruns: Vec<Vec<&str>> = stdout
+        .lines()
+        .filter_map(|line| line.split_once("rerun with ").map(|(_, flags)| flags))
+        .map(|flags| flags.split_whitespace().take(4).collect())
+        .collect();
+    for format in ["human-full", "json"] {
+        let expected = ["--base", "HEAD~1", "--format", format];
+        if !reruns.iter().any(|flags| flags == &expected) {
+            return Err(format!(
+                "the {format} rerun hint must stay on the analyzed last-commit range; got:\n{stdout}"
+            ));
+        }
+        let mut args = vec!["check", "--root", root_str.as_str()];
+        args.extend(expected);
+        let rerun = run_ripr(&args);
+        assert_success(&rerun);
+        let rerun = String::from_utf8_lossy(&rerun.stdout);
+        if !rerun.contains("can_vote") {
+            return Err(format!(
+                "following the {format} hint must report the same change; got:\n{rerun}"
+            ));
+        }
+    }
+
     let json = run_ripr(&["check", "--root", &root_str, "--json"]);
     assert_success(&json);
     let value: serde_json::Value =
