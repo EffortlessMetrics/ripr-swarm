@@ -351,14 +351,25 @@ fn inherited_assertion_namespace_cannot_certify_the_tuple_arm() -> Result<(), St
             prefix.is_empty(),
             "{prefix:?}: {reading:?}"
         );
+        // Only the unreplaced assertion supplies an oracle; the refusal names
+        // the replacing definition.
         assert!(finding.related_tests.iter().any(|test| {
             test.file.ends_with("src/tuple_tests.rs")
                 && test.name == "exact_request_only_tuple_is_observed"
                 && test.oracle.as_deref().is_some_and(|oracle| {
                     oracle.contains("relation(true, false)")
                         && oracle.contains("\"request_identity_v2\"")
-                })
+                }) == prefix.is_empty()
         }));
+        assert_eq!(
+            finding
+                .evidence
+                .iter()
+                .any(|line| line.ends_with("defines a macro named `assert_eq`")),
+            !prefix.is_empty(),
+            "{prefix:?}: {:#?}",
+            finding.evidence
+        );
     }
     Ok(())
 }
