@@ -237,7 +237,20 @@ jobs:
               esac
               sha="$p1"
               ;;
-            merge_group) sha="$GROUP_BASE_SHA" ;;
+            merge_group)
+              # An unlanded queue predecessor is not a control source. Pin
+              # main and its relationship to the event base in one response.
+              [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              sha="$(gh api --method GET "repos/$REPOSITORY/compare/refs/heads/main...$GROUP_BASE_SHA?per_page=1" |
+                jq -ser --arg base "$GROUP_BASE_SHA" '
+                  select(length == 1) | .[0] |
+                  .base_commit.sha as $main | .merge_base_commit.sha as $anchor |
+                  select($main | type == "string" and test("^[0-9a-f]{40}$")) |
+                  select((.status == "ahead" and $anchor == $main and $main != $base) or
+                         (.status == "identical" and $anchor == $main and $main == $base) or
+                         (.status == "behind" and $anchor == $base and $main != $base)) |
+                  $anchor')" || { echo "::error::cannot bind queue admission to protected main"; exit 1; }
+              ;;
             push|workflow_dispatch) sha="$EVENT_SHA" ;;
             *) echo "::error::trusted admission source is undefined for this event"; exit 1 ;;
           esac
@@ -391,9 +404,8 @@ jobs:
           TIP_PR: ${{ steps.entry.outputs.pr }}
           TIP_REASON: ${{ steps.candidate.outputs.reason }}
           CONSTITUENTS: ${{ steps.entry.outputs.constituents }}
-          # #14932: the group chain is built on this commit, so every constituent
-          # is judged against the packet and declaration it was built on.
-          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          # All members use the same landed packet, declarations and executable bundle.
+          CONTROL_SHA: ${{ steps.trusted.outputs.sha }}
         run: |
           set -euo pipefail
           count="$(jq -r 'length' <<<"$CONSTITUENTS")"
@@ -401,7 +413,7 @@ jobs:
           # #15217: a verified relocation skips diff-scoped PR evidence, which
           # is sound only when the group composes nothing else.
           [ "$TIP_REASON" != mechanical_relocation_admitted ] || { echo "::error::a verified mechanical relocation qualifies alone; merge group has $count constituents"; exit 1; }
-          [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge group base sha is missing or invalid"; exit 1; }
+          [[ "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::protected control sha is missing or invalid"; exit 1; }
           action_root="$GITHUB_WORKSPACE/.admission-trusted/.github/actions/pr-candidate-admission"
           packet_path="policy/release-hard-cut-admission.json"
           tmp="$(mktemp -d)"
@@ -432,12 +444,12 @@ jobs:
             base_ref="$(jq -r '.base.ref // empty' "$current")"
             base_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/${base_ref}" --jq '.object.sha // empty')"
             [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::constituent PR #${c_pr} base sha unresolved"; exit 1; }
-            # #14932: pin the packet, declaration and base commit to the group
-            # base the chain was built on; base_sha above stays the live subject
+            # #14932: pin the packet and declaration to the control source.
+            # The base_sha above stays the live subject
             # for --base-sha and the during-run movement check only.
-            gh api "repos/${REPOSITORY}/git/commits/${GROUP_BASE_SHA}" > "$base_commit"
+            gh api "repos/${REPOSITORY}/git/commits/${CONTROL_SHA}" > "$base_commit"
             packet_err="$tmp/packet-err-${c_pr}"
-            if gh api "repos/${REPOSITORY}/contents/${packet_path}?ref=${GROUP_BASE_SHA}" > "$packet_meta" 2>"$packet_err"; then
+            if gh api "repos/${REPOSITORY}/contents/${packet_path}?ref=${CONTROL_SHA}" > "$packet_meta" 2>"$packet_err"; then
               jq -r '.content' "$packet_meta" | tr -d '\r\n' | base64 --decode > "$packet"
               packet_from_base=1
             elif grep -q 'HTTP 404' "$packet_err"; then
@@ -457,7 +469,7 @@ jobs:
               jq -r '.content' "$packet_meta" | tr -d '\r\n' | base64 --decode > "$proposed_packet" && proposed_args=(--proposed-packet "$proposed_packet") || rm -f "$proposed_packet"
             fi
             attrs_args=()
-            if gh api -H "Accept: application/vnd.github.raw" "repos/${REPOSITORY}/contents/.gitattributes?ref=${GROUP_BASE_SHA}" > "$attrs" 2>"$packet_err"; then
+            if gh api -H "Accept: application/vnd.github.raw" "repos/${REPOSITORY}/contents/.gitattributes?ref=${CONTROL_SHA}" > "$attrs" 2>"$packet_err"; then
               attrs_args=(--generated-attributes "$attrs")
             elif ! grep -q 'HTTP 404' "$packet_err"; then
               echo "::error::constituent PR #${c_pr} generated-path declaration read from the group base failed for a reason other than absence"
@@ -1415,6 +1427,7 @@ jobs:
           ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
           EVENT_NAME: ${{ github.event_name }}
           GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
         run: |
           set -euo pipefail
           # Bind live eligibility to initial admission, never a newly adopted H.
@@ -1526,6 +1539,18 @@ jobs:
               done < <(jq -r '.[] | "\(.pr)\t\(.head)\t\(.queue_entry)"' <<<"$CONSTITUENTS")
             else
               check_pr_eligibility "$PR_NUMBER" "$EXPECTED_HEAD" "$EXPECTED_QUEUE_ENTRY" || return
+            fi
+            # A queue entry can survive recomposition at the same PR head.
+            # Only the terminal check requires a positive live ref read.
+            if [ "$EVENT_NAME" = merge_group ]; then
+              why=queue_ref
+              [[ "$GROUP_HEAD_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{40}$ ]] &&
+                [ "${BASH_REMATCH[1]}" = "$PR_NUMBER" ] && [ "$GROUP_HEAD_REF" = "$GITHUB_REF" ] &&
+                [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$GROUP_HEAD_SHA" = "$GITHUB_SHA" ] || return 1
+              timeout --kill-after=1s 10s gh api "repos/$REPOSITORY/git/ref/${GROUP_HEAD_REF#refs/}" |
+                jq -se --arg ref "$GROUP_HEAD_REF" --arg sha "$GROUP_HEAD_SHA" '
+                  length == 1 and (.[0] | .ref == $ref and .object.type == "commit" and .object.sha == $sha)
+                ' >/dev/null || return 1
             fi
             why=same_head_succession
             read_succession

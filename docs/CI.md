@@ -284,9 +284,9 @@ request route.
 
 Source review disposition (#8157): a `merge-ready` request also needs a current-head
 source review attestation, read by `review_disposition.py` from the immutable trusted
-admission bundle (the PR base for pull requests, the group base for queue entries; the
-script is covered by the bundle hash check). The admission job refuses at request
-time; the Result job repeats the read before the eligibility recheck. A trusted
+admission bundle (the preview base for pull requests or a protected main ancestor
+for queue entries). The bundle hash check covers this script. The admission job refuses
+at request time and the Result job repeats the read before the eligibility recheck. A trusted
 (OWNER/MEMBER/COLLABORATOR) reviewer must post a native APPROVED, or a COMMENT whose
 first line is the readiness marker with an allowed tail; a trusted reviewer's later
 negative or `CHANGES_REQUESTED` review refuses. The marker line is the binding signal.
@@ -3715,14 +3715,21 @@ journeys themselves are re-checked by hand under the new runner
 before the update lands.
 
 The routed admission job checks out its executable bundle (the composite action
-wrapper and both admission interpreters) separately at the event's immutable
-PR base SHA, merge-group base SHA, or non-PR event SHA. The candidate checkout
-remains the input tree. The reserved `.admission-trusted` destination must be
+wrapper and admission interpreters) separately at the PR preview base SHA,
+the protected queue anchor, or the manual event SHA. For a queue group, the
+event base can itself be an unmerged predecessor. Admission compares that
+commit to main and pins the earlier of the two on the same chain. All members
+use this one accepted commit for admission code, the hard-cut packet and
+generated-path exemptions. Missing or divergent comparisons refuse admission.
+The final eligibility check also requires the exact native queue ref to still
+name the tested commit. An unavailable final read cannot authorize landing.
+
+The candidate checkout remains the input tree. The reserved `.admission-trusted` destination must be
 absent from that tree; before invoking either action mode the job verifies the
-trusted checkout's exact HEAD and all three executable file blobs. Missing or
+trusted checkout's exact HEAD and the executable bundle blobs. Missing or
 modified trusted bytes refuse admission without falling back to candidate code.
 Candidate `.gitattributes` declarations are still checked as data by the trusted
-interpreter, and generated exemptions still come only from the live base.
+interpreter, and generated exemptions come only from the pinned admission source.
 
 This bundle pin does not authenticate a candidate-edited caller or its supplied
 thresholds and parameters. It does not establish reviewed-head/merge-group
