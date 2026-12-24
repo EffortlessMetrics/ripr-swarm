@@ -24,6 +24,17 @@ jobs:
         with:
           fetch-depth: 0
 
+      # #16128: run 51675302595 ran out of disk while linking the instrumented
+      # test binaries (78 GB free at the start, 58 GB of instrumented build
+      # after 14 minutes, then "No space left on device"). Same removal as the
+      # test shards (#19809): preinstalled SDKs no step here uses. It only adds
+      # disk; the coverage command stays as it is, and a failed removal warns.
+      - name: Free runner disk for the coverage build
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#16128)"
+          df -h /
+
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: 1.100.0
