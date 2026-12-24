@@ -182,12 +182,13 @@ effective policy layer for the remaining merge-path controls:
 - require the native merge queue (squash, all entries green);
 - require the `Ripr Rust Small Result` status check.
 
-Live values differ from `.github/settings.yml` in these places, read on
-2026-12-24 with `gh api` from `repos/EffortlessMetrics/ripr-swarm` and
-`.../branches/main/protection`: merge commits are enabled for the repository,
-and classic protection has `strict` and `enforce_admins` off. The merge queue
-and required check above come from
-`.../rules/branches/main` on the same date.
+Among the merge-path settings, these live values differ from
+`.github/settings.yml`, read on 2026-12-24 with `gh api` from
+`repos/EffortlessMetrics/ripr-swarm` and `.../branches/main/protection`: merge
+commits are enabled for the repository, classic protection has `strict` and
+`enforce_admins` off, and it has a pull-request review rule requiring zero
+approvals where the file has none. The last three bullets above were read from
+`.../rules/branches/main` on 2026-12-24, not on the earlier verification date.
 
 The classic branch-protection API may report conversation resolution as
 disabled because it does not include the ruleset layer. Check both surfaces

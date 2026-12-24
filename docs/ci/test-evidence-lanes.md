@@ -25,8 +25,9 @@ runs here must be lean enough that running it often is obviously worthwhile.
 
 ### Default PR lane
 
-Runs on every PR synchronize event. It is blocking, bounded, and owned by the
-routed reusable Rust gate workflow.
+Runs when a PR is qualified in the merge queue (see
+[merge flow](../MERGE_FLOW.md)), not on each push. It is blocking, bounded, and
+owned by the routed reusable Rust gate workflow.
 
 ```text
 cargo fmt --check
@@ -48,34 +49,30 @@ Analytics, VS Code E2E, a duplicate MSRV build, or release packaging.
 
 ### Targeted PR lane
 
-Runs when the operator selects an additional evidence family:
+Extra evidence families are selected separately:
 
 ```text
-coverage label
-  + cargo llvm-cov --workspace --all-features
+full-ci label (read with merge-ready)
+  + VS Code E2E
+  + advisory reports and success artifacts
 
-full-ci label
-  + coverage
-  + all-feature Test Analytics/JUnit replay
-  + duplicate doc-test receipt for the analytics lane
-  + named MSRV proof
-  + VS Code compile/package/E2E
-  + Perl and release-surface proof
-
-release-check label
-  + Perl adapter proof
-  + package list
-  + publish dry-run
-  + release-readiness
+manual dispatch
+  coverage.yml        coverage report
+  test-analytics.yml  Test Analytics
+  future-clippy.yml   future-Clippy readiness
+  ci.yml              MSRV, Perl adapter checks, VS Code E2E
 ```
+
+The `coverage` and `release-check` labels start nothing.
 
 Mutation in a targeted lane should be scoped to the changed analyzer, gate, or
 classifier surface. It is not a full mutation matrix run.
 
 ### Main and manual advisory lane
 
-Pushes to `main` and explicit manual dispatches refresh the broader standing
-evidence without taxing every pull request:
+Manual dispatches (and, for source-of-truth and security, a schedule) refresh
+the broader standing evidence without taxing every pull request. Nothing here
+runs on a push to `main`:
 
 ```text
 coverage report
@@ -101,7 +98,8 @@ full fixture suite
 
 ### Release lane
 
-Runs on explicit release selection or manual dispatch of the CI workflow:
+Run locally, or from a callable `ci.yml` selection (no workflow calls it
+today). A plain manual dispatch skips the package steps:
 
 ```text
 default required lane
@@ -149,8 +147,7 @@ See `docs/ci/ripr-mutation-boundary.md` for the full boundary doctrine.
 
 See `docs/ci/lem-budgeting.md` for the Local Evidence Minutes planning unit and
 band definitions. The default PR lane targets the `medium` band. Release-surface
-lanes target the `release` band and require `full-ci` or `release-check` label
-acknowledgement.
+lanes target the `release` band.
 
 ## See also
 

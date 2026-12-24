@@ -10,7 +10,7 @@ vocabulary; the next section separates current wiring from target behavior.
 | Label | Effect |
 | --- | --- |
 | `full-ci` | Read at the `merge-ready` request: selects the VS Code extension e2e, runs the advisory reports and uploads success artifacts. It does not start the coverage, Test Analytics, future-Clippy or release-proof workflows. |
-| `release-check` | Target vocabulary; release-surface proof runs by manual dispatch of `ci.yml`. |
+| `release-check` | Target vocabulary; no label or plain manual dispatch runs release-surface proof. Run `cargo package -p ripr --list`, `cargo xtask publish-dry-run` and `cargo xtask release-readiness --version <version>` locally. |
 | `ci-budget-ack` | Acknowledges an over-budget forecast at the `large` band. Budget-neutral; does not run additional lanes. |
 | `vscode` | Runs the VS Code extension e2e lane under `merge-ready` on PRs that do not touch `editors/vscode/` but need it. Editor path changes select the lane without the label (#12122). |
 | `coverage` | Target vocabulary; coverage runs by manual dispatch. |
@@ -46,13 +46,18 @@ Current behavior: a label event runs only `routed-rust.yml`, and only the
 
 - `full-ci` and `vscode` are read at that request, so apply them before
   `merge-ready`. Both select the VS Code extension e2e; `full-ci` also runs the
-  advisory reports and uploads success artifacts. A PR that changes
+  advisory reports and uploads success artifacts. For an ordinary PR these jobs
+  run in the merge queue, not on the `merge-ready` request. A PR that changes
   `editors/vscode/**`, `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml` runs the
   e2e without a label (#12122, #12252).
-- `coverage`, `clippy-future`, `release-check`, `windows-ci` and `macos-ci`
-  start nothing. Run the matching workflow by manual dispatch (`coverage.yml`,
-  `future-clippy.yml`, `ci.yml`, `windows-advisory.yml`,
-  `macos-advisory.yml`). The Windows and macOS lanes also run on a schedule.
+- `coverage`, `clippy-future`, `windows-ci` and `macos-ci` start nothing. Run
+  the matching workflow by manual dispatch (`coverage.yml`,
+  `future-clippy.yml`, `windows-advisory.yml`, `macos-advisory.yml`). The
+  Windows and macOS lanes also run on a schedule.
+- `release-check` starts nothing, and a plain manual dispatch of `ci.yml` skips
+  the package list, publish dry-run and release-readiness steps. Those run only
+  from a callable selection that passes `subject_sha` with `run_release_proof`
+  true; no workflow calls `ci.yml` today. See [CI](../CI.md).
 - `ci-budget-ack` and `ripr-waive` remain documented policy vocabulary that is
   not yet wired to every target planner behavior; see
   [`current-state.md`](current-state.md).
