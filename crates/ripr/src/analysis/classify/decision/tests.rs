@@ -1594,6 +1594,7 @@ fn an_asserted_error_value_is_not_asked_for_again() {
         ("Err(E::Invalid(LIMIT))", false),
         ("Err(E::Invalid(N))", false),
         ("Err(E::Invalid(limit()))", false),
+        ("Err(E::Invalid(lim::MAX))", false),
         ("Err(E::Range { low, high: 2 })", false),
         ("Err(E::Range { low: 1, high: 2 })", true),
         ("Err(crate::error::E::Kind(Kind::Sign))", true),

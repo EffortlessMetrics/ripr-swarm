@@ -68,6 +68,8 @@ fn asserted_call_settles_on_owner(
 /// binds no local function, closure or import of that name, and the test's
 /// file imports no other item under it. A rename to that name anywhere in the
 /// index refuses too, since a re-export can carry it into the test.
+/// A glob import of another crate is not read: refusing every one would drop
+/// tests that only bring in a prelude.
 fn test_only_calls_the_name(context: &ProbeContext<'_>, row: &RelatedTest, name: &str) -> bool {
     let Some(facts) = context.index.files().get(&row.file) else {
         return false;

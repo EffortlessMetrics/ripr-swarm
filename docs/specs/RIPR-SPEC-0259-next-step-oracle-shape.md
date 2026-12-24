@@ -115,12 +115,16 @@ alone:
   look for a separating input only if it still passes. Undoing the whole diff
   would not settle it, since another added guard may return the same error.
   The expected value must read exactly as the changed one, up to spacing
-  outside literals, and may hold only literals, type and variant paths, and a
-  literal's own conversion (`"x".to_string()`): a binding, a constant or
-  another call can differ under one spelling. The other operand must be the
+  outside literals, and may hold only literals, type and variant paths,
+  constants of a named type (`u32::MAX`), and a literal's own conversion
+  (`"x".to_string()`): a binding, a free constant or another call can differ
+  under one spelling. The other operand must be the
   owner call alone, settled on the owner by the same check the `-> bool` step
   uses, in a test that binds nothing else to that name, in its body or through
-  its file's imports. A different payload or variant, `assert_ne!`, an adapted
+  its file's named imports; a glob import of another crate that exports the
+  same name is not read. Without a same-named function in the package, only a
+  call by the plain name is settled, so `demo::parse(..)` keeps the earlier
+  guidance. A different payload or variant, `assert_ne!`, an adapted
   call (`parse(s).or(..)`), a method call, another function, or a changed
   `Err(e)` keeps the earlier guidance. The class does not move.
 - When the strongest related oracle is not exact (broad error check, smoke

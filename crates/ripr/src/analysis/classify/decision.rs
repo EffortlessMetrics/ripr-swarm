@@ -668,10 +668,14 @@ fn written_value(text: &str) -> Option<String> {
     Some(super::one_line_call_text(text))
 }
 
+const PRIMITIVE_INTEGER_TYPES: [&str; 12] = [
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+];
+
 /// Whether the constructed `value` means the same in the owner and in a test:
 /// it holds only literals, type and variant paths, struct field names, and the
 /// conversions that turn a literal into an owned one. A binding (`n`), a bare
-/// constant (`LIMIT`, `N`) or any other call may differ under one spelling.
+/// constant (`LIMIT`, `N`, `lim::MAX`) or any other call may differ under one spelling.
 fn reads_the_same_everywhere(value: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(value);
     let mut rest = masked.as_str();
@@ -686,7 +690,12 @@ fn reads_the_same_everywhere(value: &str) -> bool {
         let settled = after.trim_start().starts_with(':')
             || word.starts_with(|ch: char| ch.is_ascii_digit())
             || matches!(word, "Err" | "Ok" | "Some" | "None" | "true" | "false")
-            || (gap == "::" && word.starts_with(|ch: char| ch.is_ascii_uppercase()))
+            // `lim::MAX` may name another module in the test; a name after a
+            // type (`E::Invalid`, `u32::MAX`) is that type's own.
+            || (gap == "::"
+                && word.starts_with(|ch: char| ch.is_ascii_uppercase())
+                && (before.starts_with(|ch: char| ch.is_ascii_uppercase())
+                    || PRIMITIVE_INTEGER_TYPES.contains(&before)))
             || (gap == "::" && before == "String" && word == "from")
             || (gap.ends_with('.') && matches!(word, "to_string" | "to_owned" | "into"));
         if !settled {
