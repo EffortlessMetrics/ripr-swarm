@@ -390,6 +390,7 @@ impl Block {
 /// Whether a block header opens a control statement's body.
 fn opens_control_block(masked_header: &str) -> bool {
     let header = masked_header.trim();
+    let (header, _) = unlabeled_head(header, header);
     [
         "if", "else", "for", "while", "do", "try", "catch", "finally", "switch",
     ]
@@ -482,6 +483,8 @@ impl PriorExits {
 
     /// What a call needs to get past the arm `header` opens, when `header`
     /// is a plain `if` directly in the function body.
+    /// A labeled `if` is not read: `break label` leaves its arm for the
+    /// statement after it, even when the arm ends in a `return`.
     fn arm(
         &self,
         stack: &[Block],
@@ -530,18 +533,22 @@ impl PriorExits {
 
 /// `d` for a block header `switch (d)` whose discriminant is one identifier.
 fn switch_discriminant(masked: &str, original: &str) -> Option<String> {
-    let body = masked.trim();
+    let lead = masked.len() - masked.trim_start().len();
+    let trimmed = masked.trim();
+    // The enclosing scan hands in same-span ASCII text; `.get` keeps a
+    // future mismatched caller from slicing out of bounds.
+    let original_trimmed = original.get(lead..lead + trimmed.len())?;
+    let (body, body_original) = unlabeled_head(trimmed, original_trimmed);
     let rest = body.strip_prefix("switch")?;
     if rest.starts_with(is_identifier_char) {
         return None;
     }
-    let lead = masked.len() - masked.trim_start().len();
     let open = body.find('(')?;
     let close = body.rfind(')')?;
     if !body["switch".len()..open].trim().is_empty() || !body[close + 1..].trim().is_empty() {
         return None;
     }
-    let name = original[lead + open + 1..lead + close].trim();
+    let name = body_original[open + 1..close].trim();
     (!name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(is_identifier_char))
@@ -637,6 +644,47 @@ fn starts_with_word(text: &str, word: &str) -> bool {
         .is_some_and(|rest| !rest.starts_with(is_identifier_char))
 }
 
+/// Control heads a statement label may precede (`out: if (vip) {`).
+const LABELED_HEADS: [&str; 6] = ["if", "for", "while", "do", "switch", "try"];
+
+/// The head after a leading `label:` in `masked`/`original` (the same span,
+/// so a byte cut in one indexes the other), when the label precedes a control
+/// head; otherwise the inputs unchanged. A label on anything else (a plain
+/// block, an expression) names no guard and keeps its text.
+fn unlabeled_head<'a>(masked: &'a str, original: &'a str) -> (&'a str, &'a str) {
+    if masked.len() != original.len() {
+        return (masked, original);
+    }
+    let name_len = masked
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
+        .count();
+    if name_len == 0 {
+        return (masked, original);
+    }
+    let Some(after_colon) = masked[name_len..]
+        .trim_start()
+        .strip_prefix(':')
+        .filter(|rest| !rest.starts_with(':'))
+    else {
+        return (masked, original);
+    };
+    let head = after_colon.trim_start();
+    if !LABELED_HEADS
+        .iter()
+        .any(|word| starts_with_word(head, word))
+    {
+        return (masked, original);
+    }
+    let cut = masked.len() - head.len();
+    // Callers hand in ASCII spans, so `cut` is a boundary in both; keep the
+    // invariant local so a future caller cannot slice mid-character.
+    if !original.is_char_boundary(cut) {
+        return (masked, original);
+    }
+    (head, &original[cut..])
+}
+
 fn contains_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(at, _)| {
         !text[..at].ends_with(is_identifier_char)
@@ -677,6 +725,9 @@ fn block_conditions(
     let lead = masked.len() - masked.trim_start().len();
     let body_masked = masked[lead..].trim_end();
     let body_original = &original[lead..lead + body_masked.len()];
+    // A label before the head (`out: if (vip) {`) names the statement, not
+    // a guard part (#20152 case 4).
+    let (body_masked, body_original) = unlabeled_head(body_masked, body_original);
     // Drop `keyword` and following whitespace from both spans.
     let mut m = body_masked;
     let mut o = body_original;
