@@ -49,7 +49,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_vitest_config_excluded_file/input --diff <cwd>/fixtures/typescript_vitest_config_excluded_file/diff.patch --mode fast probe:src_m.ts:typescript_preview:9a48fb9a
   ripr context --root <cwd>/fixtures/typescript_vitest_config_excluded_file/input --diff <cwd>/fixtures/typescript_vitest_config_excluded_file/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:9a48fb9a
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); whether a test notices this change is not established, so check it by hand as the Next step above says before adding or strengthening a test, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
