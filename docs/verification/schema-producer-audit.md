@@ -272,6 +272,7 @@ Authority rows without a `--live-replay` producer (integration-test authority on
 | --- | --- |
 | `schemas/ripr/agent-status.schema.json` | agent_status_json_conforms_at_every_stage_of_a_repair_loop in crates/ripr/tests/agent_s... |
 | `schemas/ripr/agent-receipt.schema.json` | issued_agent_receipts_conform_to_the_published_schema in crates/ripr/tests/agent_receip... |
+| `schemas/ripr/agent-verify.schema.json` | agent_verify_json_conforms_to_the_published_schema in crates/ripr/tests/agent_verify_js... |
 | `schemas/ripr/help.schema.json` | help_json_conforms_and_reaches_every_branch in crates/ripr/tests/help_json_schema.rs va... |
 | `schemas/ripr/rerun.schema.json` | rerun_json_conforms_for_every_selector_and_option in crates/ripr/tests/rerun_json_schem... |
 | `schemas/ripr/capabilities.schema.json` | capabilities_json_conforms_to_the_published_schema in crates/ripr/tests/capabilities_co... |
