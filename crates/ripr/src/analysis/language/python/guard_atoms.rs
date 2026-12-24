@@ -154,6 +154,37 @@ fn conjunction_holds(
     (!unreadable).then_some(true)
 }
 
+/// The literal a call row binds to a parameter, as the reader above sees it
+/// at `line`: a scalar, or the scalar elements of a container display.
+pub(super) enum RowSubject {
+    Scalar(String),
+    Sequence(Vec<String>),
+}
+
+/// `None` when the row does not bind `name` readably at `line`.
+pub(super) fn row_subject(
+    owner: &PythonOwner,
+    name: &str,
+    line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+) -> Option<RowSubject> {
+    let reader = Reader {
+        owner,
+        condition_line: line,
+        row,
+        constants,
+        owner_source,
+    };
+    if reader.stable(name)
+        && let Some(elements) = reader.elements(name)
+    {
+        return Some(RowSubject::Sequence(elements.clone()));
+    }
+    reader.scalar(name).map(RowSubject::Scalar)
+}
+
 struct Reader<'a> {
     owner: &'a PythonOwner,
     condition_line: usize,

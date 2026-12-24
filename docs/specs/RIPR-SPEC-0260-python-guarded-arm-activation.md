@@ -73,6 +73,25 @@ bind:
   under `grade(95)`). The walk stops at a less-indented line that is not a
   block header, and it never reads an exit nested in another block, so a
   `raise` inside a `try` body is not an exit for the code after that `try`.
+- Every statement form (#20142): the exits are read from the parsed module,
+  so a one-line `if X: return ...` reads as the two-line form does, and so
+  does an arm whose body leaves through a nested `if`/`else`, a `while X:`
+  body, or an `elif` arm below arms that all leave. A statement that leaves
+  on every input (`return`, `raise`, an `if`/`else` or `match` whose arms
+  all leave, `while True:` without `break`, a `for` over a non-empty literal
+  display, a `try` whose body and handlers all leave) means the changed line
+  runs under no input: the finding is `weakly_exposed`, says so, and names
+  no missing input. A `for` whose body leaves excludes every input not shown
+  to iterate nothing, with missing discriminator `not (len(xs) > 0)` for a
+  parameter `xs`; a `match` with a leaving `case` excludes every input not
+  shown to take none of those cases (literal, singleton, sequence, `_`,
+  capture, `|` and builtin class patterns are read). Unlike an unread `if`
+  condition, an undecided loop or `match` exit is not a proof that the line
+  runs: the finding is `weakly_exposed`, says no input is shown to get past
+  it, and names no missing input. A `try` body that only may raise, a
+  `with` body, and an exit nested deeper (a `return` under an `if` inside a
+  loop) are not read and keep the existing verdict, as does a run with no
+  readable call row.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -595,6 +614,12 @@ text is display only and never feeds a decision:
   `python_guard_body_loop_input` (`weakly_exposed`) and
   `python_guard_body_loop_negative_input` (`exposed`) pin the verdict pair end
   to end.
+
+- `analysis::language::python::guard_activation::earlier_exit_tests` (#20142)
+  covers each exit form with an input that takes it and one that gets past
+  it, exits every input takes, and undecided loop and `match` exits;
+  fixtures `python_earlier_loop_return_takes_the_input` (`weakly_exposed`)
+  and `python_earlier_loop_return_empty_input` (`exposed`) pin the pair.
 
 - `analysis::language::python::guard_activation::tests` covers condition
   reading, the `or`/`not` fail-open, rebound-parameter detection, and
