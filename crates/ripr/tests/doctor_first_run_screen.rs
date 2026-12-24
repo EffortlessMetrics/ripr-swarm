@@ -73,6 +73,12 @@ fn doctor(root: &Path) -> Result<Run, String> {
     run(env!("CARGO_BIN_EXE_ripr"), root, &["doctor"])
 }
 
+/// Doctor on exactly this directory: an explicit root is not widened to the
+/// enclosing repository top.
+fn doctor_at(root: &Path) -> Result<Run, String> {
+    run(env!("CARGO_BIN_EXE_ripr"), root, &["doctor", "--root", "."])
+}
+
 const RUST_CRATE: [(&str, &str); 2] = [
     (
         "Cargo.toml",
@@ -213,6 +219,31 @@ fn a_package_with_declared_dependencies_keeps_the_install_advice() -> Result<(),
 }
 
 #[test]
+fn a_pnpm_workspace_root_keeps_the_install_advice() -> Result<(), String> {
+    let mut files = vec![
+        ("package.json", "{\"name\":\"top\",\"version\":\"1.0.0\"}\n"),
+        ("pnpm-workspace.yaml", "packages:\n  - \"packages/*\"\n"),
+        ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
+    ];
+    files.extend(NODE_TEST_SOURCE);
+    let dir = committed_repo("pnpm-workspace", &files)?;
+    let report = doctor(&dir.0)?;
+    assert!(
+        report
+            .stdout
+            .contains("install dependencies with `pnpm install`"),
+        "{}",
+        report.stdout
+    );
+    assert!(
+        !report.stdout.contains("nothing to install"),
+        "{}",
+        report.stdout
+    );
+    Ok(())
+}
+
+#[test]
 fn a_member_package_under_a_parent_that_declares_dependencies_keeps_the_install_advice()
 -> Result<(), String> {
     let dir = committed_repo(
@@ -230,7 +261,7 @@ fn a_member_package_under_a_parent_that_declares_dependencies_keeps_the_install_
             ("packages/app/test.js", NODE_TEST_SOURCE[1].1),
         ],
     )?;
-    let report = doctor(&dir.0.join("packages/app"))?;
+    let report = doctor_at(&dir.0.join("packages/app"))?;
     assert!(
         report
             .stdout

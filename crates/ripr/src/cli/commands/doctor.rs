@@ -1840,9 +1840,10 @@ fn node_modules_runtime_probe(root: &Path) -> (output::doctor::DoctorStatus, Str
 /// `package.json` is readable, is not a workspace root and lists no entry
 /// under any dependency key, and the same holds for every `package.json`
 /// above it up to the repository top (a workspace member's runner is usually
-/// declared by a parent). Without a repository top only the root's own
-/// manifest is read. An unreadable or malformed manifest answers `false`,
-/// so the missing-`node_modules` line stays.
+/// declared by a parent). A `pnpm-workspace.yaml` on that path declares
+/// members outside `package.json`, so it answers `false`. Without a
+/// repository top every ancestor is read. An unreadable or malformed
+/// manifest answers `false`, so the missing-`node_modules` line stays.
 fn package_json_declares_no_dependencies(root: &Path) -> bool {
     if !package_manifest_declares_no_dependencies(&root.join("package.json")) {
         return false;
@@ -1850,16 +1851,17 @@ fn package_json_declares_no_dependencies(root: &Path) -> bool {
     let Ok(absolute) = std::path::absolute(root) else {
         return false;
     };
-    let Some(top) = absolute.ancestors().find(|dir| dir.join(".git").exists()) else {
-        return true;
-    };
+    let top = absolute.ancestors().find(|dir| dir.join(".git").exists());
     absolute
         .ancestors()
-        .skip(1)
-        .take_while(|dir| dir.starts_with(top))
-        .map(|dir| dir.join("package.json"))
-        .filter(|manifest| manifest.is_file())
-        .all(|manifest| package_manifest_declares_no_dependencies(&manifest))
+        .take_while(|dir| top.is_none_or(|top| dir.starts_with(top)))
+        .all(|dir| {
+            let manifest = dir.join("package.json");
+            !dir.join("pnpm-workspace.yaml").exists()
+                && (dir == absolute
+                    || !manifest.is_file()
+                    || package_manifest_declares_no_dependencies(&manifest))
+        })
 }
 
 fn package_manifest_declares_no_dependencies(manifest: &Path) -> bool {
