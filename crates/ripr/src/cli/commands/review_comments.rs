@@ -647,6 +647,10 @@ fn review_comments_with_admission(
         &artifacts,
         revision_budget,
     );
+    // #18667: `--base` and `--head` were read once, by the receipt. Every
+    // later stage uses these commits, never the revision names again.
+    let (pinned_base, pinned_head) = receipt.pinned_range(&options.base, &options.head);
+    let causal_subject = receipt.causal_subject().cloned();
     receipt.write_atomic(&receipt_path)?;
     receipt.phase("input_validation", "configuration");
     receipt.write_atomic(&receipt_path)?;
@@ -731,27 +735,31 @@ fn review_comments_with_admission(
             ledger.as_path()
         };
         let gap_ledger_path = output::pr_inline_comment_publish_plan::display_path(ledger_path);
+        let render_context = output::review_comments::ReviewCommentsRenderContext {
+            root: render_root,
+            base: &options.base,
+            head: &options.head,
+            mode: &input.mode,
+            config: &config,
+            suppression: None,
+        };
         let rendered_json =
-            output::review_comments::render_gap_record_review_comments_json_with_outcome(
-                render_root,
-                &options.base,
-                &options.head,
-                &input.mode,
+            output::review_comments::render_gap_record_review_comments_json_for_subject(
+                &render_context,
                 &gap_ledger_path,
                 &records,
                 ledger_outcome.as_ref(),
+                causal_subject.as_ref(),
             )
             .map_err(|error| {
                 record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
             })?;
-        let rendered_md = output::review_comments::render_gap_record_review_comments_markdown(
-            render_root,
-            &options.base,
-            &options.head,
-            &input.mode,
-            &gap_ledger_path,
-            &records,
-            ledger_outcome.as_ref(),
+        // The Markdown is drawn from the document just rendered, so both
+        // files carry the same canonical-delta binding.
+        let rendered_md = output::review_comments::render_review_comments_markdown_from_json(
+            &render_context,
+            &rendered_json,
+            false,
         );
         enforce_review_comments_deadline(
             &mut receipt,
@@ -834,7 +842,7 @@ fn review_comments_with_admission(
     receipt.phase("configuration", "diff_discovery");
     receipt.write_atomic(&receipt_path)?;
     let diff_text = analysis::cancellation::with_token(&cancellation, || {
-        load_diff(&input.root, &options.base, &options.head)
+        load_diff(&input.root, &pinned_base, &pinned_head)
     })
     .map_err(|error| {
         if error.is_git_invocation_timeout()
@@ -953,7 +961,7 @@ fn review_comments_with_admission(
     let changed_tests = analysis::cancellation::with_token(&cancellation, || {
         analysis::diff_test_changes(
             &input.root,
-            &options.head,
+            &pinned_head,
             &diff_text,
             &config,
             ceiling
@@ -1227,12 +1235,13 @@ fn review_comments_with_admission(
         config: &config,
         suppression: suppression.as_ref(),
     };
-    let rendered_json = output::review_comments::render_review_comments_json_with_scope(
+    let rendered_json = output::review_comments::render_review_comments_json_for_subject(
         &render_context,
         &working_set,
         &selection,
         &analysis_scope,
         analysis_outcome.as_ref(),
+        causal_subject.as_ref(),
     )
     .map_err(|error| {
         record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)

@@ -894,17 +894,36 @@ fn review_comments_writes_json_and_markdown_from_loaded_diff() -> Result<(), Str
     let out = root.join("target/ripr/review/comments.json");
     let root_arg = root.display().to_string();
     let out_arg = out.display().to_string();
+    let loaded_range = std::cell::RefCell::new(None);
     review_comments_with_diff_loader(
         &args(&[
             "--root", &root_arg, "--base", "HEAD~1", "--head", "HEAD", "--out", &out_arg,
         ]),
         |diff_root, base, head| {
             assert_eq!(diff_root, root.as_path());
-            assert_eq!(base, "HEAD~1");
-            assert_eq!(head, "HEAD");
+            loaded_range.replace(Some((base.to_string(), head.to_string())));
             Ok("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    if amount >= 10 { amount - 1 } else { amount }\n+    if amount > 10 { amount - 1 } else { amount }\n".to_string())
         },
     )?;
+
+    // #18667: the loader reads the commits the receipt resolved, not the
+    // revision names again. The fixture root may sit inside a checkout where
+    // both names resolve, or where one does not; then the names pass through.
+    let receipt_text = std::fs::read_to_string(out.with_file_name("run-receipt.json"))
+        .map_err(|err| format!("read run receipt: {err}"))?;
+    let receipt: serde_json::Value =
+        serde_json::from_str(&receipt_text).map_err(|err| format!("parse run receipt: {err}"))?;
+    let (loaded_base, loaded_head) = loaded_range.take().ok_or("the diff loader must run once")?;
+    let is_commit = |value: &str| value.len() >= 40 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    let receipt_base = receipt["base_sha"].as_str().ok_or("receipt base_sha")?;
+    let receipt_head = receipt["head_sha"].as_str().ok_or("receipt head_sha")?;
+    if is_commit(receipt_base) && is_commit(receipt_head) {
+        assert_eq!(loaded_base, receipt_base);
+        assert_eq!(loaded_head, receipt_head);
+    } else {
+        assert_eq!(loaded_base, "HEAD~1");
+        assert_eq!(loaded_head, "HEAD");
+    }
 
     let rendered_json =
         std::fs::read_to_string(&out).map_err(|err| format!("read review comments JSON: {err}"))?;
