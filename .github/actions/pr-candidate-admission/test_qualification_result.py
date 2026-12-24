@@ -142,6 +142,20 @@ def inventories(root, env, mutate=lambda doc: None):
             (1, "cargo test -p xtask --test windows", "windows")]
     ripr = [(1, "cargo test -p ripr --locked --offline --test portable_consumer_packet", "unix"),
             (5, "cargo test -p ripr --lib", "all"), (5, "cargo test -p ripr --test portable_consumer_packet", "all")]
+    native = {"rust-build-meta":{"target-directory":"/build","build-script-out-dirs":{"ripr":"out"}},
+              "rust-binaries":{}}
+    files = {}
+    for key, kind in [("ripr", "lib"), ("ripr::portable_consumer_packet", "test")]:
+        name = key.split("::")[-1]
+        native["rust-binaries"][key] = {"kind":kind, "binary-name":name,
+                                         "binary-path":"/deps/"+name, "package-id":"ripr"}
+        files["/deps/"+name] = {"sha256":"3"*64}
+    binaries = json.dumps(native).encode()
+    files["target/nextest/ci/prepared/binaries.json"] = {"sha256":digest(binaries)}
+    producer = json.dumps(dict(files=files, ripr_library_cfgs=[])).encode()
+    (policy / "binaries.json").write_bytes(binaries)
+    (policy / "producer.json").write_bytes(producer)
+    env["PRODUCER"] = digest(producer)
     def declarations(data):
         return digest(json.dumps(data, separators=(",", ":")).encode())
     for side, declared in (("gate", gate), ("ripr", ripr)):
@@ -192,10 +206,21 @@ class InventoryTests(unittest.TestCase):
                 self.check_pair(**overrides)
 
     def test_rehashed_mutations_still_refused(self):
-        for mutate in (lambda d: d["rows"].pop(), lambda d: d["rows"].reverse(),
+        def swap(doc):
+            one, two = doc["products"]
+            one["product"], two["product"] = two["product"], one["product"]
+
+        def reassign(doc):
+            for row in doc["products"]:
+                row["product"].update(package="foreign")
+
+        for mutate in (swap, reassign, lambda d: d["rows"].pop(), lambda d: d["rows"].reverse(),
                        lambda d: d["rows"][0].update(line=4), lambda d: d["context"].update(gate_count=1),
                        lambda d: d["rows"][0].update(selected=[]), lambda d: d.update(cargo="cargo 2"),
                        lambda d: d["rows"][0].update(selected=["other"]), lambda d: d["products"].pop(), lambda d: d["products"][0].update(target="unknown"),
+                       lambda d: d["products"][0]["product"].update(sha256="1"*64),
+                       lambda d: d["products"][0]["product"].update(executable="/deps/foreign"),
+                       lambda d: d["products"][0]["product"].update(build_script_out_dir="/foreign"),
                        lambda d: d["products"][1]["product"].update(library_cfgs=["ripr_lib_test_area"])):
             with self.assertRaises(ValueError):
                 self.check_pair(mutate)

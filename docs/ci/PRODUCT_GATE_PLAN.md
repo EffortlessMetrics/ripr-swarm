@@ -66,17 +66,11 @@ mechanical relocation requires an isolated composition. An unreadable
 history, missing build configuration or contradictory membership refuses
 allocation.
 
-After admission, the controller compiles the plan at the landed revision
-and verifies its bytes before publishing its identity and artifact ID.
-Result checks that exact artifact against the admission inputs, job outcomes
-and the complete Actions job listing for the current attempt. The accepted
-`qualification_result.py` reader requires every selected step to have
-completed successfully on the expected hosted job and checkout. For Rust
-it also requires the workspace preparation and both partition uploads.
-Result verifies the combined receipt against the unique upload IDs,
-producer, plan and attempt. The GitHub job name alone cannot establish
-the origin of a workflow. Independent publisher enforcement is tracked in
-#4834.
+Admission issues the checked plan from the landed controller. Result verifies
+the artifact ID, bytes and admission inputs. `qualification_result.py` checks
+the complete current-attempt Actions job listing for every selected step on
+the expected hosted job and checkout, including preparation and both uploads.
+Independent workflow publisher enforcement remains open in #4834.
 
 ## Current producer inventory
 
@@ -142,22 +136,13 @@ render green. A change to the nextest config, the workflow, or `Cargo.lock`
 changes the blob identities recorded in `run-context.txt`, so an older receipt
 cannot be read as evidence for the new inputs.
 
-Hosted sharded form (#10507, hash layout #12777). On the GitHub-hosted route the same row runs as
-two concurrent `cargo nextest run --workspace --profile ci --partition hash:N/2`
-readers in `rust-test-shards.yml`. One preparation supplies both readers
-with the captured Cargo and Nextest metadata. Each has isolated writable
-state at the original paths. The `rust-gates.yml` job runs in parallel
-with `test-shards: 2` and delegates its default workspace test step.
-The `if: inputs.test-shards == 1` condition keeps unpartitioned callers
-on their existing route.
-
-`rust-test-shards-verify` runs `xtask verify-test-shards --packed` using
-the prepared verifier. It checks each partition's successful exit, complete
-green JUnit and exact test list, then checks their disjoint union against
-the full native list. Both receipts must identify the same repository,
-checkout, run, attempt, profile, plan digest and producer. The protected
-route reads artifacts by current-attempt upload ID. A failed or missing
-reader or verifier requires fresh qualification. Each
+Hosted sharded form (#10507, hash layout #12777). With `test-shards: 2`,
+`rust-gates.yml` delegates this row to two isolated concurrent readers of one build
+in `rust-test-shards.yml`. Both run `cargo nextest run --workspace --profile ci --partition hash:N/2`.
+`rust-test-shards-verify` runs `xtask verify-test-shards --packed` on current-attempt
+uploads by ID. Both must match repository, checkout, run, attempt, profile,
+plan and producer. Each exit must be successful and each complete green JUnit
+must match its exact partition. Their disjoint union must equal the full list. Each
 shard retains its own `junit.xml` and `run-context.txt` (the context names the
 partition and the blob identities of this workflow too), and the verifier writes
 the combined `junit.xml` and `run-context.txt` plus `shards-summary.txt` under

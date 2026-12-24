@@ -879,54 +879,30 @@ and single-platform CI was the root cause enabling both.
   when both reports have valid coverage rows. Uploading
   the path with `if-no-files-found: ignore` is not admission.
 - **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`)
-  starts alongside the hosted `rust-gates.yml` job on the same condition.
-  Gates delegates its default workspace test run with `test-shards: 2`.
-  Admission issues the [qualification plan](ci/PRODUCT_GATE_PLAN.md#hosted-qualification-plan)
-  from the accepted controller. Result uses the plan artifact ID and the
-  native job listing for that attempt to check each required step.
-  The `Rust tests packed workspace` job builds the default products once and
-  runs two concurrent `--profile ci --partition hash:N/2` readers on one
-  worker. Each uses a private copy-on-write checkout at the original absolute
-  path, including `target` and Git state. Separate temporary directories and
-  three Nextest test threads per reader bound contention. A mount failure fails
-  the job. A failed merge-group reader stops its sibling, while PR and manual
-  runs retain both readers for diagnostics. The Perl library tests and the
-  Rust-only Clippy check remain separate obligations.
-
-  Preparation serializes the memory-heavy crates (#12719). Cargo first
-  prepares the workspace excluding xtask. A separate locked package build
-  freezes the CLI used by the SARIF, mixed-language, scoreboard and pilot
-  tests. Nextest then captures the workspace graph and binaries including
-  xtask. The job sets
-  `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`. For this
-  checkout only, `RIPR_PACKED_TESTS_ROOT` selects symbol stripping at link
-  time for RIPR integration tests on x86-64 GNU/Linux. The manifest and
-  native listing check bind the root. Library tests, the CLI and package
-  copies keep their usual link settings. Panic text and source locations
-  remain available. For named backtrace frames, rerun locally without the
-  opt-in. A cached
-  dependency never substitutes for executing tests. Only an already selected
-  manual main qualification can save `ripr-swarm-rust-shards`. The 45-minute
-  build and 90-minute job limits remain hang guards (#19632). The readers
-  share the 40-minute test step limit.
-
-  Before execution both readers list their partition from the same prepared
-  binaries. Reader one also lists the whole workspace. The separate
-  `rust-test-shards-verify` job consumes the producer's stripped `xtask` and
-  downloads both result artifacts by their current-attempt upload IDs.
-  `verify-test-shards --packed`
-  checks the supplied plan and producer digests, Cargo graph, compiler output
-  inventory, repository, checkout, run, attempt, profile, partition, native
-  commands and zero exit. It verifies the ordered input blobs against
-  `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and
-  `.github/workflows/rust-test-shards.yml` at that commit. Each complete JUnit
-  report must match its own list. The lists must be disjoint and their union
-  must equal the full list. A missing, stale or failed partition blocks
-  `Ripr Rust Small Result`. The combined artifact retains `junit.xml` and
-  `run-context.txt`. After successful verification and combined upload, the
-  workflow returns a `verified-v1` receipt binding all three upload IDs to the
-  checkout, run, attempt, plan and producer. Self-hosted execution keeps
-  its single command.
+  runs alongside `rust-gates.yml` with `test-shards: 2`. See the
+  [qualification plan](ci/PRODUCT_GATE_PLAN.md#hosted-qualification-plan)
+  and [producer and isolation checks](../tools/ci/README.md#required-linux-test-partitions).
+  The `Rust tests packed workspace` job prepares the workspace without xtask,
+  freezes a package-only CLI, then captures the full workspace including xtask.
+  It sets `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`. Only
+  selected manual main runs can save `ripr-swarm-rust-shards`. Build, shared
+  test step and job limits are 45, 40 and 90 minutes respectively (#19632).
+  Each concurrent reader lists and runs its own partition with three threads.
+  Reader one lists the full suite. On a separate runner, `rust-test-shards-verify`
+  uses the stripped producer xtask to verify both uploads. It checks the graph,
+  compiler outputs, native commands and Git blobs for `Cargo.lock`,
+  `.config/nextest.toml`, `rust-gates.yml` and `rust-test-shards.yml`.
+  After a successful combined upload its `verified-v1` receipt binds all three
+  upload IDs to checkout, run, attempt, plan and producer. A failed reader or
+  verifier blocks `Ripr Rust Small Result`. Perl and Rust-only Clippy run
+  separately. Self-hosted execution keeps its single command.
+  For this checkout, `RIPR_PACKED_TESTS_ROOT` selects symbol stripping at
+  link time for RIPR integration tests on x86-64 GNU/Linux. The manifest
+  and native listing check bind the root. Library tests, the CLI and package
+  copies keep their usual settings. Panic text and source locations remain
+  available. For named backtrace frames, rerun locally without the opt-in.
+  Result checks the gate and RIPR inventories and matches the latter to the
+  producer and binary manifests downloaded with it.
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical
