@@ -1347,6 +1347,108 @@ fn prepared_guide_help_cannot_cover_native_commands_or_change_owner_and_order() 
     assert!(!guide_help_handoff_is_closed(&changed));
 }
 
+const DISK_REMOVAL_STEP: &str = "Free runner disk beside the test build";
+const DISK_REMOVAL_CONFIRM_STEP: &str = "Confirm the runner disk removal finished";
+
+/// The unused-SDK removal (#19809) runs in the background so the build does not
+/// wait for it. That is only sound while one later step waits for it and
+/// reports it before the tests start, whatever the build's outcome.
+fn background_disk_removal_is_confirmed_before_tests(shards: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let Some(steps) = document["jobs"]["rust-test-shard"]["steps"].as_vec() else {
+        return false;
+    };
+    let location = |name| {
+        let found: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step["name"].as_str() == Some(name)).then_some(index))
+            .collect();
+        match found.as_slice() {
+            [position] => Some(*position),
+            _ => None,
+        }
+    };
+    let (Some(removal), Some(build), Some(confirm), Some(tests)) = (
+        location(DISK_REMOVAL_STEP),
+        location("Build the test binaries one memory-heavy crate at a time"),
+        location(DISK_REMOVAL_CONFIRM_STEP),
+        location("Required Rust tests (shard ${{ matrix.shard }} of 2)"),
+    ) else {
+        return false;
+    };
+    if !(removal < build && build < confirm && confirm < tests) {
+        return false;
+    }
+    let removal = &steps[removal];
+    let confirm = &steps[confirm];
+    let (Some(removal_run), Some(confirm_run)) = (removal["run"].as_str(), confirm["run"].as_str())
+    else {
+        return false;
+    };
+    let status = "\"$state/status\"";
+    removal["if"] == yaml_rust2::Yaml::BadValue
+        && removal_run.contains("state=\"$RUNNER_TEMP/ripr-free-disk\"")
+        && removal_run.contains("sudo rm -rf /usr/local/lib/android ")
+        && removal_run.contains("mv -- \"$state/status.new\" \"$state/status\"")
+        && removal_run.trim_end().ends_with("< /dev/null &")
+        && confirm["if"].as_str() == Some("${{ !cancelled() }}")
+        && confirm["continue-on-error"] == yaml_rust2::Yaml::BadValue
+        && confirm_run.contains("state=\"$RUNNER_TEMP/ripr-free-disk\"")
+        && confirm_run.contains(&format!("while [ ! -f {status} ]"))
+        && confirm_run.contains("::warning::")
+        && confirm_run.contains("df -h /")
+}
+
+#[test]
+fn background_disk_removal_keeps_its_wait_and_report_before_the_tests() -> Result<(), String> {
+    assert!(background_disk_removal_is_confirmed_before_tests(SHARDS));
+    let confirm = format!("      - name: {DISK_REMOVAL_CONFIRM_STEP}\n");
+    let (before, rest) = SHARDS
+        .split_once(&confirm)
+        .ok_or("the confirm step is missing")?;
+    let (body, after) = rest
+        .split_once("\n\n")
+        .ok_or("the confirm step has no end")?;
+    let step = format!("{confirm}{body}\n\n");
+    // No confirm step: the tests would race the removal.
+    let removed = format!("{before}{after}");
+    assert!(!background_disk_removal_is_confirmed_before_tests(&removed));
+    // Confirmed before the build: the wait would be back on the critical path.
+    let build = "      - name: Build the test binaries one memory-heavy crate at a time\n";
+    let early = removed.replacen(build, &format!("{step}{build}"), 1);
+    assert_ne!(early, removed, "control must move the confirm step");
+    assert!(!background_disk_removal_is_confirmed_before_tests(&early));
+    // Confirmed only after the tests.
+    let late = format!("{removed}\n{step}");
+    assert!(!background_disk_removal_is_confirmed_before_tests(&late));
+    for (from, to) in [
+        ("< /dev/null &\n", "< /dev/null\n"),
+        (
+            "if: ${{ !cancelled() }}\n        timeout-minutes: 6",
+            "timeout-minutes: 6",
+        ),
+        ("while [ ! -f \"$state/status\" ]", "while false"),
+        (
+            "name: Confirm the runner disk removal finished\n",
+            "name: Confirm the runner disk removal finished\n        continue-on-error: true\n",
+        ),
+    ] {
+        let changed = SHARDS.replacen(from, to, 1);
+        assert_ne!(changed, SHARDS, "control must change the workflow: {from}");
+        assert!(
+            !background_disk_removal_is_confirmed_before_tests(&changed),
+            "{from}"
+        );
+    }
+    Ok(())
+}
+
 const NATIVE_LIST_TOOL_CONFIG: &str = r#"[scripts.wrapper."@tool:ripr-ci:list-deadline"]
 command = { command-line = ["target/debug/xtask", "native-libtest", "nextest-list", "--"], relative-to = "workspace-root" }
 target-runner = "within-wrapper"
