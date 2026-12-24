@@ -3151,6 +3151,8 @@ mod unreachable_assertion_tests;
 mod wildcard_expected_tests;
 
 #[cfg(test)]
+mod and_short_circuit_tests;
+#[cfg(test)]
 mod arm_activation_tests;
 #[cfg(test)]
 mod enclosing_exit_tests;
