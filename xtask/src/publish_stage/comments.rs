@@ -221,6 +221,16 @@ fn attribute_is_doc_blind(attr: &ast::Attr) -> bool {
     else {
         return false;
     };
+    attribute_body_is_doc_blind(body)
+}
+
+/// Whether one attribute body (the text between `#[` and `]`, whitespace
+/// removed) cannot read doc comments.
+///
+/// `cfg_attr` is judged by what it applies: every attribute after its
+/// predicate must itself be doc-blind, so a conditional derive or attribute
+/// macro that reads docs keeps the item's docs.
+fn attribute_body_is_doc_blind(body: &str) -> bool {
     let name = body.split(['(', '=']).next().unwrap_or(body);
     if name == "derive" {
         return body
@@ -233,7 +243,45 @@ fn attribute_is_doc_blind(attr: &ast::Attr) -> bool {
                     .all(|name| DOC_BLIND_DERIVES.contains(&name))
             });
     }
+    if name == "cfg_attr" {
+        return body
+            .strip_prefix("cfg_attr(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .and_then(top_level_arguments)
+            .is_some_and(|arguments| {
+                arguments
+                    .iter()
+                    .skip(1)
+                    .all(|inner| attribute_body_is_doc_blind(inner))
+            });
+    }
     DOC_BLIND_ATTRIBUTES.contains(&name)
+}
+
+/// Split an argument list at its top-level commas, dropping an empty
+/// trailing argument. `None` when the brackets do not balance.
+fn top_level_arguments(list: &str) -> Option<Vec<&str>> {
+    let mut arguments = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, ch) in list.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => {
+                arguments.push(&list[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if start < list.len() {
+        arguments.push(&list[start..]);
+    }
+    Some(arguments)
 }
 
 #[cfg(test)]
@@ -303,5 +351,22 @@ mod tests {
     fn source_that_does_not_parse_is_refused() {
         let refused = blank_unpublished_comments("// note\nfn broken( {\n");
         assert!(matches!(refused, Err(e) if e.contains("does not parse")));
+    }
+
+    #[test]
+    fn a_conditional_attribute_is_judged_by_what_it_applies() -> Result<(), String> {
+        let kept = "/// read by the conditional derive\n#[cfg_attr(feature = \"cli\", derive(Parser))]\nstruct A;\n";
+        assert_eq!(blanked(kept)?, kept);
+        let kept_macro = "/// read by the conditional macro\n#[cfg_attr(test, allow(dead_code), describe)]\nfn b() {}\n";
+        assert_eq!(blanked(kept_macro)?, kept_macro);
+        let blind = "/// nothing reads this\n#[cfg_attr(test, allow(dead_code), derive(Debug, Clone))]\nstruct C;\n";
+        assert_eq!(
+            blanked(blind)?,
+            "\n#[cfg_attr(test, allow(dead_code), derive(Debug, Clone))]\nstruct C;\n"
+        );
+        let nested =
+            "/// read two levels down\n#[cfg_attr(a, cfg_attr(b, derive(Schema)))]\nstruct D;\n";
+        assert_eq!(blanked(nested)?, nested);
+        Ok(())
     }
 }
