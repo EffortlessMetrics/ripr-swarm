@@ -1,4 +1,6 @@
-use crate::domain::{ExposureClass, Finding, FlowSinkKind, LanguageId, ProbeFamily, RelatedTest};
+use crate::domain::{
+    ExposureClass, Finding, FlowSinkKind, LanguageId, OracleStrength, ProbeFamily, RelatedTest,
+};
 use ripr_contract::domain::language_capability::{
     CapabilityFamily, family_established_for_any_framework,
 };
@@ -466,7 +468,13 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             &repair_family,
             &missing_discriminator,
             &verify_command,
-            &repair_action,
+            if related_test.oracle_strength == OracleStrength::Unknown
+                && related_test.oracle.is_some()
+            {
+                ADD_ASSERTION
+            } else {
+                &repair_action
+            },
         ),
     };
     if let Some(exit) = early_exit {
@@ -732,6 +740,10 @@ fn current_test_evidence(test: &RelatedTest) -> String {
     )
 }
 
+/// The wording for a test whose shown assertion checks something else (its
+/// strength stays `unknown`): there is none of that kind to strengthen (#20254).
+const ADD_ASSERTION: &str = "add_assertion";
+
 fn recommended_test_shape(
     family: &ProbeFamily,
     missing_discriminator: &str,
@@ -739,7 +751,9 @@ fn recommended_test_shape(
     repair_action: &str,
 ) -> String {
     let framework = framework_label(verify_command);
-    let verb = if repair_action == "strengthen_existing_test" {
+    let verb = if repair_action == ADD_ASSERTION {
+        "Add a"
+    } else if repair_action == "strengthen_existing_test" {
         "Strengthen the existing"
     } else {
         "Add or strengthen a"
@@ -913,7 +927,8 @@ fn pytest_exception_assertion(missing_discriminator: &str) -> String {
     if let Some((exception, message)) = parse_exception_discriminator(missing_discriminator) {
         return format!("with pytest.raises({exception}, match={message:?}): ...");
     }
-    "with pytest.raises(<expected exception>): ...".to_string()
+    let exception = exception_type(missing_discriminator).unwrap_or("<expected exception>");
+    format!("with pytest.raises({exception}): ...")
 }
 
 fn split_equality_discriminator(value: &str) -> Option<(&str, &str)> {
@@ -927,7 +942,32 @@ fn unittest_exception_assertion(missing_discriminator: &str) -> String {
     if let Some((exception, message)) = parse_exception_discriminator(missing_discriminator) {
         return format!("with self.assertRaisesRegex({exception}, {message:?}): ...");
     }
-    "with self.assertRaises(<expected exception>): ...".to_string()
+    let exception = exception_type(missing_discriminator).unwrap_or("<expected exception>");
+    format!("with self.assertRaises({exception}): ...")
+}
+
+/// The exception class named by a `raises TypeError` discriminator that carries
+/// no message. Only a plain name that reads as an exception class is one the
+/// test can use: `raise err`, `raise NOT_FOUND` and `raise make_error(x)` name a
+/// value or a factory, and `raise ctx.Error` a scope the test may not have.
+fn exception_type(missing_discriminator: &str) -> Option<&str> {
+    let name = missing_discriminator.strip_prefix("raises ")?.trim();
+    let identifier = name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    let reads_as_exception = name
+        .trim_start_matches('_')
+        .starts_with(|ch: char| ch.is_uppercase())
+        && (["Error", "Exception", "Warning"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+            || matches!(
+                name,
+                "GeneratorExit"
+                    | "KeyboardInterrupt"
+                    | "StopAsyncIteration"
+                    | "StopIteration"
+                    | "SystemExit"
+            ));
+    (identifier && reads_as_exception).then_some(name)
 }
 
 fn parse_exception_discriminator(value: &str) -> Option<(&str, String)> {

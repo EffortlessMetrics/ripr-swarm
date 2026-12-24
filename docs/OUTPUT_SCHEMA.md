@@ -3166,7 +3166,10 @@ The evidence-first fields are additive in schema `0.2`:
   `cross_module_caller_call` or `route_helper_call` row, whose test calls a
   caller of the changed function, `oracle` and
   `oracle_kind` show the assertion on the caller's result while
-  `oracle_strength` stays `unknown`, #17855). It is an unknown, not an
+  `oracle_strength` stays `unknown`, #17855; a Python row whose test calls
+  the changed function but asserts only another kind of behavior, such as a
+  return value beside a changed `raise`, shows its strongest assertion the
+  same way, #20254). It is an unknown, not an
   established miss: only `assertion_not_observing` claims the assertion
   observes something else. Tests are listed
   even when they supply no oracle, so `related_tests_total` counts every

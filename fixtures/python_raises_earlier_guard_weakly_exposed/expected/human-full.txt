@@ -55,8 +55,7 @@ Repair placement
   suggested file: tests/test_lib.py
   suggested test: test_wrong_type
   pytest node: tests/test_lib.py::test_wrong_type
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_raises_earlier_guard_weakly_exposed/input && python -m pytest tests/test_lib.py::test_wrong_type)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_raises_earlier_guard_weakly_exposed/input && python -m pytest tests/test_lib.py::test_wrong_type) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_raises_earlier_guard_weakly_exposed/input --diff <cwd>/fixtures/python_raises_earlier_guard_weakly_exposed/diff.patch --mode fast probe:src_lib.py:python_preview:8b05c305

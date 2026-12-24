@@ -55,3 +55,14 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_family_selection_passed_over_card (6)
+
+Reason:
+RIPR-SPEC-0224: a test that asserts only another behavior shows that assertion ungraded, with a matching confidence cap and repair wording (#20254)
+
+Command:
+`cargo xtask goldens bless python_family_selection_passed_over_card --reason "..."`
+
+Updated:
+- `expected/human.txt`
