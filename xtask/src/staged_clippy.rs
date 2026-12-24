@@ -381,6 +381,18 @@ pub(crate) fn dep_info_sources(text: &str) -> BTreeSet<String> {
     files
 }
 
+/// Mark the start of a lib-test pass and return the mark's time. The mark is
+/// a file beside Cargo's output, so its time and a dependency file's come from
+/// the same clock; the process clock can run ahead of file times.
+pub(crate) fn pass_start(target_dir: &Path) -> Result<SystemTime, String> {
+    let mark = target_dir.join(".ripr-staged-clippy-pass");
+    std::fs::create_dir_all(target_dir)
+        .and_then(|()| std::fs::write(&mark, b""))
+        .and_then(|()| std::fs::metadata(&mark))
+        .and_then(|metadata| metadata.modified())
+        .map_err(|error| format!("{}: {error}", mark.display()))
+}
+
 /// The files the lib-test pass that started at `since` compiled: the one
 /// `ripr-*.d` in the target directory written since then that lists the
 /// library root.
@@ -427,7 +439,7 @@ pub(crate) fn compiled_since(
 
 /// The staged lint for this host, or `None` to lint `ripr` in one call: the
 /// host is not memory-constrained, the caller opted out, or something about
-/// the tree is not what staging was proven on. `None` is always sound.
+/// the tree is not the shape staging was checked on. `None` is always sound.
 pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
     let memory = crate::cargo_job_cap::host_memory_bytes()?;
     if memory >= crate::cargo_job_cap::LOW_MEMORY_BYTES

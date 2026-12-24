@@ -647,9 +647,9 @@ fn run_staged_ripr_clippy(
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
             root,
         );
-        let started = SystemTime::now();
+        let started = crate::staged_clippy::pass_start(&plan.target_dir);
         let outcome = status("cargo", &args);
-        let compiled = compiled_since(&plan.target_dir, started);
+        let compiled = started.and_then(|started| compiled_since(&plan.target_dir, started));
         let findings = match outcome {
             Ok(diagnostic) => {
                 record_diagnostic_pass(report, &command, diagnostic, root);
@@ -2913,6 +2913,140 @@ mod tests {
                 report.contains(RUST_ONLY_RIPR_CLIPPY_SKIPPED) == expect_skipped,
                 format!("{case}: report {report}"),
             )?;
+        }
+        Ok(())
+    }
+
+    /// RIPR-SPEC-0280 Rule 10 (#14201): with a staged plan the `ripr` lint is
+    /// the two other-target calls plus one lib-test pass per group. A usage
+    /// finding only one pass reports is dropped, one every compiling pass
+    /// reports fails the run, and a pass that cannot be judged fails it.
+    #[test]
+    fn staged_ripr_clippy_judges_lib_test_passes_together() -> Result<(), String> {
+        const SHARED: &str = "crates/ripr/src/lib.rs";
+        let dead = serde_json::json!({
+            "reason": "compiler-message",
+            "message": {
+                "level": "error",
+                "message": "function `helper` is never used",
+                "code": { "code": "dead_code" },
+                "rendered": "error: function `helper` is never used",
+                "spans": [{ "file_name": SHARED, "byte_start": 3, "byte_end": 9, "is_primary": true }],
+            },
+        })
+        .to_string();
+        // (case, pass outputs: None passes, Some(text) fails with that
+        //  output, whether each pass leaves its dependency file, expect Ok)
+        let cases: [(&str, [Option<&str>; 2], bool, bool); 6] = [
+            ("clean", [None, None], true, true),
+            ("one pass only", [Some(dead.as_str()), None], true, true),
+            (
+                "every pass",
+                [Some(dead.as_str()), Some(dead.as_str())],
+                true,
+                false,
+            ),
+            ("stopped pass", [Some("signal: 9"), None], true, false),
+            ("no file list", [Some(dead.as_str()), None], false, false),
+            ("clean without file lists", [None, None], false, true),
+        ];
+        for (case, outputs, write_dep_info, expect_ok) in cases {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/ripr\"]\nresolver = \"2\"\n",
+            )?;
+            fixture.write(
+                "crates/ripr/Cargo.toml",
+                "[package]\nname = \"ripr\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f() {}\n")?;
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let target_dir = root.with_extension("staged-target");
+            let deps = target_dir.join("debug").join("deps");
+            fs::create_dir_all(&deps).map_err(|error| error.to_string())?;
+            let plan = crate::staged_clippy::Plan {
+                groups: vec![vec!["lsp".to_string()], vec!["output".to_string()]],
+                target_dir: target_dir.clone(),
+            };
+            let pass_args = [
+                crate::staged_clippy::lib_test_pass_args(&root, &plan, 0),
+                crate::staged_clippy::lib_test_pass_args(&root, &plan, 1),
+            ];
+            let mut clippy_calls = Vec::new();
+            let result = run_composition_with(
+                root.clone(),
+                false,
+                Some(&plan),
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program != "cargo" || args.first().map(String::as_str) != Some("clippy") {
+                        return run_status(program, args);
+                    }
+                    clippy_calls.push(args.to_vec());
+                    let Some(pass) = pass_args.iter().position(|pass| pass.as_slice() == args)
+                    else {
+                        return run_status("git", &["--version".to_string()]);
+                    };
+                    if write_dep_info {
+                        fs::write(deps.join("ripr-0000.d"), format!("out.rmeta: {SHARED}\n"))
+                            .map_err(|error| {
+                                PrecommitError::new(
+                                    PrecommitFailureKind::Infrastructure,
+                                    error.to_string(),
+                                )
+                            })?;
+                    }
+                    match outputs[pass] {
+                        None => run_status("git", &["--version".to_string()]),
+                        Some(output) => Err(PrecommitError::new(
+                            PrecommitFailureKind::SourceOrPolicy,
+                            format!("cargo clippy failed with exit status: 101: {output}"),
+                        )),
+                    }
+                },
+            );
+            let _ = fs::remove_dir_all(&target_dir);
+            require(
+                result.is_ok() == expect_ok,
+                format!("{case}: result {result:?}"),
+            )?;
+            let [built, bin_tests] = crate::staged_clippy::other_target_args(&root);
+            let mut expected = vec![built, bin_tests];
+            expected.extend(pass_args.iter().cloned());
+            if expect_ok {
+                expected.push(rust_only_ripr_lib_clippy_args(&root));
+            }
+            require(
+                clippy_calls == expected,
+                format!("{case}: Clippy calls {clippy_calls:?}"),
+            )?;
+            require(
+                !clippy_calls.contains(&package_clippy_args(&root, "ripr")),
+                format!("{case}: the whole-unit call also ran"),
+            )?;
+            let report = fs::read_to_string(root.join(REPORT_JSON))
+                .map_err(|error| format!("{case}: read report: {error}"))?;
+            require(
+                report.contains("\"status\": \"pass\"") == expect_ok,
+                format!("{case}: report {report}"),
+            )?;
+            if !expect_ok {
+                let error = result.err().unwrap_or_default();
+                let names_finding = error.contains("function `helper` is never used");
+                let names_opt_out = error.contains(crate::staged_clippy::WHOLE_UNIT_VARIABLE);
+                require(
+                    names_finding == (case == "every pass") && names_opt_out != names_finding,
+                    format!("{case}: error {error}"),
+                )?;
+                require(
+                    report.contains(RUST_ONLY_RIPR_CLIPPY_SKIPPED),
+                    format!("{case}: report {report}"),
+                )?;
+            }
         }
         Ok(())
     }

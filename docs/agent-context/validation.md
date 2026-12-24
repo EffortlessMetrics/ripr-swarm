@@ -181,6 +181,16 @@ In a 4-core, 15 GB container, whole-workspace Clippy was stopped by the memory
 limit at the default job count and once at two jobs (#13705).
 `CARGO_INCREMENTAL=0` keeps `target/` from filling a small disk.
 
+On the same hosts `precommit` lints the `ripr` package in stages instead of
+one `clippy -p ripr --all-targets` call, whose lib-test unit reached 13.0 GB
+and was stopped in a 15 GB container (#14201). It lints every other target
+first, then the lib-test unit in four passes of about 10 to 10.6 GB that
+each hold a quarter of the gated test areas. Together the passes lint every
+file, and `dead_code`, `unused_imports` and `unused_macros` findings count
+only when every pass that compiled the file reports them, which is when the
+single-unit lint reports them. Set `RIPR_PRECOMMIT_WHOLE_CLIPPY=1` to run
+the single call instead (it needs the swap file below).
+
 ### Lib unit tests on a small host
 
 The `ripr` lib test target is one rustc unit that peaks near 14 GB, so a 15 GB

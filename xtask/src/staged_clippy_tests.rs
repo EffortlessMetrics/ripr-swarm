@@ -269,7 +269,7 @@ fn pass_output_is_read_from_cargo_json_lines_or_refused() -> Result<(), String> 
     let read = pass_findings(&[first, summary.clone(), warning, artifact].join("\n"))?;
     assert_eq!((read.usage.len(), read.hard.len()), (1, 0));
 
-    // A killed or summary-only pass names no error: it is not a clean pass.
+    // A stopped or summary-only pass names no error: it is not a clean pass.
     assert!(pass_findings("cargo clippy failed with signal: 9").is_err());
     assert!(pass_findings(&summary).is_err());
     assert!(pass_findings("{\"reason\":\"compiler-message\",\"message\":{").is_err());
@@ -315,7 +315,7 @@ fn the_pass_file_list_is_the_one_fresh_ripr_dependency_file() -> Result<(), Stri
     ));
     let deps = root.join("debug").join("deps");
     std::fs::create_dir_all(&deps).map_err(|error| error.to_string())?;
-    let before = SystemTime::now() - Duration::from_secs(5);
+    let before = super::pass_start(&root)?;
     let write = |name: &str, sources: &str| {
         std::fs::write(deps.join(name), format!("out.rmeta: {sources}\n"))
             .map_err(|error| error.to_string())
