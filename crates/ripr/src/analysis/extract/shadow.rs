@@ -172,14 +172,12 @@ pub(crate) fn fact_body_shadows_callee_at_line(
     let Some(line) = bindings.iter().map(|binding| binding.line).min() else {
         return false;
     };
-    if bindings
-        .iter()
-        .any(|binding| binding.shadow_after_offset > 0)
-    {
-        body_line > line
-    } else {
-        body_line >= line
-    }
+    // Without the call's offset, a call on the binding's own line may be
+    // the initializer (`let owner = owner(1);`) or come after the `;`
+    // (`{ let owner = |..| 7; owner(1) }`). Which one is unknown, so the
+    // binding's own line fails closed and the call reads as shadowed
+    // (#20192): a call here never earns credit by being guessed live.
+    body_line >= line
 }
 
 /// Byte offset in `body` of a direct `callee(` on `body_line`, preferring
@@ -210,7 +208,16 @@ pub(crate) fn direct_call_start_offset_in_body(
                             && before != ':'
                     }
                 };
-                if direct && (call_text.is_empty() || call_text.contains(&trimmed[at..])) {
+                // The captured call text may be the whole rest of the line
+                // or only the call itself, with more code after it on the
+                // same line (`owner(1, 2) }, 7);` inside a macro argument,
+                // #20192).
+                let rest = &trimmed[at..];
+                if direct
+                    && (call_text.is_empty()
+                        || call_text.contains(rest)
+                        || rest.starts_with(call_text))
+                {
                     return Some(line_start + at);
                 }
                 search = at + needle.len();

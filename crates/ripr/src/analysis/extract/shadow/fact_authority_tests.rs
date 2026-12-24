@@ -400,3 +400,43 @@ fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
         "negative control: a real match-arm binding must still shadow the whole body"
     );
 }
+
+#[test]
+fn an_unrecovered_call_offset_fails_closed_on_the_bindings_own_line() {
+    // #20192: `{ let owner = |..| 7; owner(1) }` on one line. Without the
+    // call's offset the line alone cannot tell the initializer from a call
+    // after the `;`, so the binding's own line reads as shadowed.
+    let bindings = vec![LetBindingFact {
+        line: 4,
+        name: "owner".to_string(),
+        shadow_after_offset: 40,
+    }];
+    assert!(!fact_body_shadows_callee_at_line(
+        &[],
+        &bindings,
+        "owner",
+        3
+    ));
+    assert!(fact_body_shadows_callee_at_line(&[], &bindings, "owner", 4));
+    assert!(fact_body_shadows_callee_at_line(&[], &bindings, "owner", 5));
+}
+
+#[test]
+fn a_call_with_more_code_after_it_on_its_line_recovers_its_offset() {
+    // #20192: the captured call text is only `owner(100, 100)`, while the
+    // line goes on with `}, 777);`.
+    let body = "{\n    assert_eq!({ let owner = |_: i32, _: i32| 777; owner(100, 100) }, 777);\n}";
+    let at = direct_call_start_offset_in_body(body, 1, "owner", "owner(100, 100)");
+    assert_eq!(at, body.find("owner(100"));
+    // The whole rest of the line as call text still matches, as before.
+    let rest = "owner(100, 100) }, 777);";
+    assert_eq!(
+        direct_call_start_offset_in_body(body, 1, "owner", rest),
+        body.find("owner(100")
+    );
+    // A call text that matches neither way is not recovered.
+    assert_eq!(
+        direct_call_start_offset_in_body(body, 1, "owner", "owner(5, 5)"),
+        None
+    );
+}
