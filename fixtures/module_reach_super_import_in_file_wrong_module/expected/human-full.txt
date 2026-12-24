@@ -26,7 +26,7 @@ Shared evidence and guidance
   E10 [findings 1, 2]: source assertion argument value 9 at line 21
   N1 [findings 1, 2]: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test
 
-Finding 1: WARNING ./src/lib.rs:2
+Finding 1: NOTE ./src/lib.rs:2
   id: probe:src_lib.rs:predicate:41e056ec
 Changed
   before: qty >= 10
@@ -37,7 +37,7 @@ Change type
   delta:  control (changes which code path runs)
   owner:  src/lib.rs::is_bulk
 Static exposure
-  infection_unknown (warning, confidence 0.66)
+  infection_unknown (note, confidence 0.66)
 Evidence
   shared evidence: E1, E2
   - propagation yes: Changed behavior appears to influence returned value: 10 <= qty
@@ -67,7 +67,7 @@ Drill in:
   ripr explain --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast probe:src_lib.rs:predicate:41e056ec
   ripr context --root <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/input --diff <cwd>/fixtures/module_reach_super_import_in_file_wrong_module/diff.patch --mode fast --at probe:src_lib.rs:predicate:41e056ec
 
-Finding 2: WARNING ./src/lib.rs:2
+Finding 2: NOTE ./src/lib.rs:2
   id: probe:src_lib.rs:return_value:cc17bcd3
 Changed
   before: qty >= 10
@@ -78,7 +78,7 @@ Change type
   delta:  value (changes a computed value)
   owner:  src/lib.rs::is_bulk
 Static exposure
-  infection_unknown (warning, confidence 0.66)
+  infection_unknown (note, confidence 0.66)
 Evidence
   shared evidence: E1, E2
   - propagation yes: Complete propagation witness reaches returned value: 10 <= qty
