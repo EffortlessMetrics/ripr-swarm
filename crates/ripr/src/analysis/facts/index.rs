@@ -248,6 +248,9 @@ pub struct RustIndex {
     /// fenced doc example from being registered (#14935). Rebuilt with the
     /// doctests on every registration pass.
     pub(super) refused_doctest_gate_atoms: BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// Named trybuild pass-selection limits (#6646). Rebuilt on every pass
+    /// registration; never serialized.
+    pub(crate) trybuild_pass_limitations: Vec<super::trybuild_pass::TrybuildPassLimitation>,
     pub(super) proptest_receipts:
         BTreeMap<(PathBuf, usize, String), super::proptest::ProptestReceipt>,
     /// Analysis-local failed verification, never part of raw FileFacts or a
