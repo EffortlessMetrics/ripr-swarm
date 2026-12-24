@@ -24,6 +24,7 @@ mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
 pub(crate) mod renamed_import;
+pub(crate) mod scoped_binding;
 mod tolerance_macro;
 mod top_level_loads;
 mod trybuild;
@@ -84,6 +85,7 @@ pub use adapter::{
 pub(crate) use generated_owner_macros::{
     ExpandedOwnerMacro, changed_owner_tail, expand_owner_macro_at,
     expand_owner_macro_with_invocation, generated_owner_invocation_start,
+    generated_owner_macro_template_span,
 };
 pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{
