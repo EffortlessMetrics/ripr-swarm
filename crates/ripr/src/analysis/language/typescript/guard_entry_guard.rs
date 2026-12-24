@@ -732,13 +732,29 @@ fn block_conditions(
             _ => {}
         }
     }
-    let Some(close) = close.filter(|close| m[close + 1..].trim().is_empty()) else {
+    let Some(close) = close else {
         return none;
     };
     let condition = strip_comments(o[1..close].trim()).trim().to_string();
     if condition.is_empty() {
         return none;
     }
+    // #20152: a braced `for...of` that is the one statement of a braceless
+    // `if` (`if (xs) for (const x of xs) { ... }`) needs both the `if`
+    // condition and the loop's length test. Any other trailing text after
+    // the `if` head is not read.
+    let rest_masked = m[close + 1..].trim();
+    let loop_head = if rest_masked.is_empty() {
+        None
+    } else {
+        match for_of_parameter(rest_masked) {
+            Some(iterated) => Some((
+                iterated.to_string(),
+                strip_comments(o[close + 1..].trim()).trim().to_string(),
+            )),
+            None => return none,
+        }
+    };
     let mut needs = if is_else { inherited } else { Vec::new() };
     let mut next = needs.clone();
     // Masked literals must not hide a preceding executable expression.
@@ -754,10 +770,19 @@ fn block_conditions(
     next.push(GuardCondition {
         text: condition,
         want: false,
-        entry_prefix,
+        entry_prefix: entry_prefix.clone(),
         early_exit: false,
         shown: None,
     });
+    if let Some((iterated, shown)) = loop_head {
+        needs.push(GuardCondition {
+            text: format!("{iterated}.length > 0"),
+            want: true,
+            entry_prefix,
+            early_exit: false,
+            shown: Some(shown),
+        });
+    }
     (needs, next)
 }
 

@@ -30,7 +30,7 @@ fn a_param_eq_return_discriminates_only_where_the_rebuilt_literals_are_equal() {
     ));
     // A unicode whitespace difference rebuilds away too.
     assert!(pin("sorensen_dice(\"a\u{00a0}b\", \"ab\")", "1.0"));
-    // Distinct literals take the live route: no evidence from this guard.
+    // Distinct literals do not take the changed guard: no evidence from it.
     assert!(!pin("sorensen_dice(\"a\", \"b\")", "1.0"));
     assert!(!pin("sorensen_dice(\"ab\", \"a c\")", "1.0"));
     // Neither version returns it.
@@ -49,8 +49,17 @@ fn a_param_eq_return_discriminates_only_where_the_rebuilt_literals_are_equal() {
         change.guard_float_returns("sorensen_dice", "sorensen_dice(\"a\", \"a\")"),
         Some((1.0, 0.99))
     );
+    // Distinct one-character literals take the unchanged length guard in both
+    // versions (#19534): one shared return, which no pin or tolerance tells
+    // apart.
     assert_eq!(
         change.guard_float_returns("sorensen_dice", "sorensen_dice(\"a\", \"b\")"),
+        Some((0.0, 0.0))
+    );
+    assert!(!pin("sorensen_dice(\"a\", \"b\")", "0.0"));
+    // Distinct longer literals reach the opaque tail: no evidence.
+    assert_eq!(
+        change.guard_float_returns("sorensen_dice", "sorensen_dice(\"ab\", \"ac\")"),
         None
     );
 }
