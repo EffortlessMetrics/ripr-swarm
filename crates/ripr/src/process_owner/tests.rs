@@ -1493,8 +1493,14 @@ fn descendant_observer_distinguishes_a_reaped_task_from_a_read_failure() -> Resu
         assert!(message.contains("descendant 42"), "{message}");
         assert!(message.contains(&failure(errno).to_string()), "{message}");
     }
-    assert!(linux_descendant_running(42, Ok(b"malformed".to_vec())).is_err());
-    assert!(linux_descendant_running(42, Ok(b"42 (sleep)".to_vec())).is_err());
+    assert_eq!(
+        linux_descendant_running(42, Ok(b"malformed".to_vec())),
+        Err("malformed process stat".to_string())
+    );
+    assert_eq!(
+        linux_descendant_running(42, Ok(b"42 (sleep)".to_vec())),
+        Err("malformed /proc/42/stat".to_string())
+    );
     for (state, live) in [
         ("R", true),
         ("S", true),
