@@ -170,9 +170,10 @@ list every case with its old and new value:
   baseline create` and `ripr zero status` write default and relative outputs
   under the workspace root, where 0.10 wrote them under the current directory.
   `ripr receipt write` prints JSON only with `--json`.
-- **Severity.** A finding whose test link ripr could not confirm is a GitHub
-  `notice` and a SARIF `note` instead of a warning, and GitHub annotation titles
-  now end in `(ripr <class>)` instead of reading `ripr <class>`. The generated
+- **Severity.** Some findings that ripr treats as possible rather than confirmed
+  gaps, such as one whose test link it could not confirm, are a GitHub `notice`
+  and a SARIF `note` instead of a warning. GitHub annotation titles now end
+  in `(ripr <class>)` instead of reading `ripr <class>`. The generated
   workflow uploads only findings ripr judged to be a gap to code scanning.
 - **Text.** Human output says "check" where it said "discriminator", and
   `ripr check -v` prints `mode = draft; scope = worktree`. Prefer `--format json`,
