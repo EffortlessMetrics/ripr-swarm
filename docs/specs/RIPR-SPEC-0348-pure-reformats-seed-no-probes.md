@@ -214,7 +214,7 @@ function's name; and a user of the private name that ripr does not read, such
 as a notebook, a script in a skipped directory (`build/`, `env/`), a test that
 looks a TypeScript name up by its text (`rewire`), another file that builds a
 Python name from parts or collects names by prefix, or a configured
-`jsxFactory` that the file also calls itself.
+`jsxFactory` that the file also uses itself.
 
 ### Rule 5: `Self` written for the implementing type's own name is neutral
 

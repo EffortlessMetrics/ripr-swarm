@@ -206,6 +206,8 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
         ),
         ("a string", "_old = 1\n__all__ = ['_old']\nx = _old\n"),
         ("an f-string", "_old = 1\nx = f'{_old=}'\n"),
+        ("an f-string after a word", "_old = 1\nx = f'v{_old=}'\n"),
+        ("a joined f-string", "_old = 1\nx = 'a' f'{_old=}' 'b'\n"),
         ("globals()", "_old = 1\nx = _old\ny = globals()\n"),
         (
             "a computed getattr",

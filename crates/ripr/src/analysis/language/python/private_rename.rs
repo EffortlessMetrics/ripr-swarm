@@ -202,7 +202,9 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
         for value in &joined.values {
             walk_expr(value, &mut |expr| match expr {
                 Expr::Constant(constant) => {
-                    printed |= matches!(&constant.value, Constant::Str(text) if spells(text, name));
+                    // `f"x{_x=}"` is the one text `x_x=`: no word boundary.
+                    printed |=
+                        matches!(&constant.value, Constant::Str(text) if text.contains(name));
                 }
                 Expr::Name(read) if read.id.as_str() == name => {
                     reads.insert(read.range.start());
