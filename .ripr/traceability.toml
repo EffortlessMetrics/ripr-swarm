@@ -21651,6 +21651,8 @@ tests = [
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_receiver_call_of_the_same_name_does_not_front_for_the_owner",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_real_conditional_owner_call_still_outranks_the_limit_refusal",
   "crates/ripr/tests/refusal_note_owner_identity.rs::a_spaced_or_module_qualified_owner_call_still_counts_as_the_owner",
+  "crates/ripr/tests/refusal_note_owner_identity.rs::a_namesake_only_refusal_supplies_neither_the_reason_nor_the_note",
+  "crates/ripr/tests/refusal_note_owner_identity.rs::a_conditional_owner_call_still_supplies_the_refused_context",
   "crates/ripr/tests/unpolled_future_limit.rs::a_dropped_unpolled_future_is_a_named_limit_not_reach",
   "crates/ripr/tests/unpolled_future_limit.rs::other_dropped_shapes_are_named_too",
   "crates/ripr/tests/unpolled_future_limit.rs::an_awaited_call_in_a_tokio_test_keeps_its_reading",

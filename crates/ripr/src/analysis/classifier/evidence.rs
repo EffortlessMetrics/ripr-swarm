@@ -5,15 +5,15 @@ use crate::analysis::classify::{
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, OwnerInputs, OwnerPinSyntax,
     OwnerReturnPin, ProbeContext, PropagationWitnessV1, RecordFieldLine, ReturnOracleAdmission,
     TransitiveReachIndex, WrapperEntryPairing, activation_and_boundary_input,
-    adaptor_tail_return_pairing_probe, assertion_compares_hand_built_field,
-    assertion_observes_collection_argument, assertion_observes_scope_end, assertion_out_parameter,
-    assertion_pins_pushed_collection_count, body_contains_owner_call, bool_field_assertion,
-    call_parameter_names, call_text_may_call_free_function, callee_is_unique,
-    chain_entry_pin_admits, chain_forwards_to_observed_hops,
-    chain_passes_effect_target_to_observed_hops, classify, confidence_score,
-    constructor_starts_empty, contains_as_whole_word, current_path_witness_with_operators,
-    diff_flow_sinks, direct_collection_mutation_receiver, error_path_arm_probe,
-    expected_operand_value, fallible_check_receipt, fallible_literal_witness,
+    adaptor_tail_return_pairing_probe, assertion_calls_only_a_free_function_namesake,
+    assertion_compares_hand_built_field, assertion_observes_collection_argument,
+    assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
+    body_contains_owner_call, bool_field_assertion, call_parameter_names,
+    call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
+    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
+    confidence_score, constructor_starts_empty, contains_as_whole_word,
+    current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
+    error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
@@ -3300,6 +3300,9 @@ impl ClassifiedProbeEvidence {
         // matter: the reveal is not fully established. See
         // `preferred_refusal_note` for which one.
         let owner_name = context.owner_fn.map_or("", |owner| owner.name.as_str());
+        let owner_is_free_function = context.owner_fn.is_some_and(|owner| {
+            owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+        });
         let is_limit = |refusal: &AssertionRefusal, test: &TestSummary| {
             super::super::classify::assertion_refusal_counts_as_analyzer_limit(
                 context, test, refusal,
@@ -3319,6 +3322,16 @@ impl ClassifiedProbeEvidence {
                 let mut crediting_owner_refusals: Vec<bool> = Vec::new();
                 for (test, reason) in &context.related_tests {
                     for assertion in &test.assertions {
+                        // #6929: an assertion on a namesake of a free owner
+                        // cannot stand for the changed function's oracle, so
+                        // its refusal is not the note to show.
+                        if assertion_calls_only_a_free_function_namesake(
+                            &assertion.text,
+                            owner_name,
+                            owner_is_free_function,
+                        ) {
+                            continue;
+                        }
                         let Some(refusal) = pin_syntax.equality_assertion_refusal(
                             context.probe,
                             context.owner_fn,
@@ -3443,6 +3456,15 @@ impl ClassifiedProbeEvidence {
                 .filter(|(_, reason)| credits(*reason))
                 .flat_map(|(test, _)| {
                     test.assertions.iter().filter_map(move |assertion| {
+                        // #6929: a namesake's refusal neither keeps nor
+                        // withholds the changed owner's gap.
+                        if assertion_calls_only_a_free_function_namesake(
+                            &assertion.text,
+                            owner_name,
+                            owner_is_free_function,
+                        ) {
+                            return None;
+                        }
                         pin_syntax
                             .equality_assertion_refusal(
                                 context.probe,

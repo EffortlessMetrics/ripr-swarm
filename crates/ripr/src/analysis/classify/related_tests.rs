@@ -12288,6 +12288,23 @@ pub(in crate::analysis) fn call_text_may_call_free_function(text: &str, name: &s
     free_function_call_start_in(&mask_comments_and_strings(text), name).is_some()
 }
 
+/// #6929: whether an assertion's text calls `name` only through spellings
+/// that cannot reach a free function of that name (`Other::parse(..)`,
+/// `value.parse(..)`). Such an assertion is about a namesake, so its refusal
+/// says nothing about the changed free function: it must neither supply the
+/// refused-context reason nor the "Not credited" note. Text that calls no
+/// `name` at all is not a namesake call and keeps its refusal.
+pub(in crate::analysis) fn assertion_calls_only_a_free_function_namesake(
+    text: &str,
+    name: &str,
+    owner_is_free_function: bool,
+) -> bool {
+    owner_is_free_function
+        && !name.is_empty()
+        && body_contains_owner_call(text, name)
+        && !call_text_may_call_free_function(text, name)
+}
+
 /// The suffix of a captured call's raw source text that starts at its first
 /// free-function call of `name`, so an argument reader cannot take the
 /// arguments of a same-line `Type::name(..)` instead (#6713). Masking keeps

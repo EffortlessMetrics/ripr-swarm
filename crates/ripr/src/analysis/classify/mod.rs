@@ -294,7 +294,8 @@ pub(in crate::analysis) use refusal_miss::{
     split_assertion_not_credited_misses,
 };
 pub(in crate::analysis) use related_tests::{
-    DependencyEdgeContext, RelatedTestCandidateIndex, assertion_pins_display_string,
+    DependencyEdgeContext, RelatedTestCandidateIndex,
+    assertion_calls_only_a_free_function_namesake, assertion_pins_display_string,
     body_contains_owner_call, call_text_may_call_free_function, changes_only_string_literals,
     companion_scope_admits, declared_dependent_package_calls_owner,
     find_related_tests_with_candidate_index, free_helper_call_resolves, impl_self_type_name,
