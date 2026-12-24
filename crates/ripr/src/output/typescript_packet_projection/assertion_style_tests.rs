@@ -183,6 +183,7 @@ fn an_observed_function_is_not_wrapped_again() {
         "(a, b = f(1)) => parse(a)",
         "function () { parse(-1); }",
         "async function run() { parse(-1); }",
+        "(() => parse(-1))",
     ] {
         let shape = format!("expect({function}).toThrow(TypeError)");
         for (style, spelled) in [
@@ -203,7 +204,13 @@ fn an_observed_function_is_not_wrapped_again() {
         assert_eq!(respell(&bare, Ava), format!("t.throws({function})"));
     }
     // A call that only takes or names a function still needs the wrapper.
-    for call in ["parse(x => x)", "functionOf(1)", "asyncParse(1)"] {
+    for call in [
+        "parse(x => x)",
+        "functionOf(1)",
+        "asyncParse(1)",
+        "(parse(x => x))",
+        "(() => f)()",
+    ] {
         let shape = format!("expect({call}).toThrow()");
         assert_eq!(respell(&shape, Ava), format!("t.throws(() => {call})"));
     }

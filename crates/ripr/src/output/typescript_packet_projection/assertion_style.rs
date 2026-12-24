@@ -186,9 +186,16 @@ fn throwing_function(value: &str) -> String {
 }
 
 /// Whether `text` is an arrow function (`() => f(x)`, `x => f(x)`, `async () =>
-/// f(x)`) or a `function` expression.
+/// f(x)`) or a `function` expression, in parentheses or not.
 fn is_function_expression(text: &str) -> bool {
-    let text = text.trim();
+    let mut text = text.trim();
+    while let Some(inner) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|inner| balanced(inner))
+    {
+        text = inner.trim();
+    }
     let text = text
         .strip_prefix("async")
         .filter(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
