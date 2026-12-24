@@ -36,3 +36,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_twin_collection_read_helper_built (4)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_twin_collection_read_helper_built --reason "..."`
+
+Updated:
+- `expected/human.txt`

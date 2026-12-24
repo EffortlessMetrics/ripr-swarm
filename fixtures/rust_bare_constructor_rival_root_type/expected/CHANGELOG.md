@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_bare_constructor_rival_root_type (3)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_bare_constructor_rival_root_type --reason "..."`
+
+Updated:
+- `expected/human.txt`

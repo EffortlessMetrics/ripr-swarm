@@ -1041,3 +1041,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_strong_oracle (50)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless typescript_strong_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

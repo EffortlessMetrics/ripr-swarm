@@ -373,3 +373,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_same_test_disconnected_effect_oracle (30)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_same_test_disconnected_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

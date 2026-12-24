@@ -70,3 +70,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_trait_impl_function_local_alias (7)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_trait_impl_function_local_alias --reason "..."`
+
+Updated:
+- `expected/human.txt`

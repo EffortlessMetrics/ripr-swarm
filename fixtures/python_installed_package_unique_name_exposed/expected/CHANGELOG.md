@@ -46,3 +46,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_installed_package_unique_name_exposed (5)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless python_installed_package_unique_name_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`

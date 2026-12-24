@@ -385,3 +385,14 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_local_owner_stand_ins (32)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless python_local_owner_stand_ins --reason "..."`
+
+Updated:
+- `expected/human.txt`

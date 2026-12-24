@@ -235,3 +235,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — proximity_unrelated_oracle_not_credited (21)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless proximity_unrelated_oracle_not_credited --reason "..."`
+
+Updated:
+- `expected/human.txt`

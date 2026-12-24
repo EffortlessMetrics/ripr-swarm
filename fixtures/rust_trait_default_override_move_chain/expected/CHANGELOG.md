@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_trait_default_override_move_chain (3)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_trait_default_override_move_chain --reason "..."`
+
+Updated:
+- `expected/human.txt`

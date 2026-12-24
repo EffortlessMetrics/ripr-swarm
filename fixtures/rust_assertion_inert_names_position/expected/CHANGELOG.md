@@ -56,3 +56,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_assertion_inert_names_position (6)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_assertion_inert_names_position --reason "..."`
+
+Updated:
+- `expected/human.txt`

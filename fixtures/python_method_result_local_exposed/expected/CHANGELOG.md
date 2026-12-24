@@ -36,3 +36,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_method_result_local_exposed (4)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless python_method_result_local_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`

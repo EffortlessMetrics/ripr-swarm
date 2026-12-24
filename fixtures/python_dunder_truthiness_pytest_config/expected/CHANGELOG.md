@@ -245,3 +245,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_dunder_truthiness_pytest_config (21)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_pytest_config --reason "..."`
+
+Updated:
+- `expected/human.txt`

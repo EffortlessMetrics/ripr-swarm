@@ -34,3 +34,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_generic_instantiation_sibling_receiver (4)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_generic_instantiation_sibling_receiver --reason "..."`
+
+Updated:
+- `expected/human.txt`

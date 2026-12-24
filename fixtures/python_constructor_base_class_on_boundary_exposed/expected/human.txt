@@ -34,7 +34,7 @@ Start here:
   Changed behavior: if self.retries <= 0:
   Check (observed, advisory): Related Python test reaches `__init__` with an `exact_error_variant`
     oracle. Static evidence suggests the changed behavior is observed under an exact-value check
-  Observing test not singled out: the exposed verdict rests on related-test evidence, but the retained rows do not say which test observes the change (3 matched before the display limit).
+  Observing test not singled out: the exposed verdict rests on related-test evidence, but the retained rows do not say which test observes the change (3 matched).
   Next step — Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion yes
     - reach yes: 3 related Python test(s) found for owner `__init__`

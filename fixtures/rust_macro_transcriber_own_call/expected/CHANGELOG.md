@@ -296,3 +296,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_macro_transcriber_own_call (25)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_macro_transcriber_own_call --reason "..."`
+
+Updated:
+- `expected/human.txt`

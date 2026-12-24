@@ -206,3 +206,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_dunder_truthiness_cross_file_unicode (18)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_cross_file_unicode --reason "..."`
+
+Updated:
+- `expected/human.txt`
