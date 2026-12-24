@@ -1507,6 +1507,9 @@ pub(crate) fn dogfood_gate_adoption_scenarios() -> Vec<DogfoodGateScenario> {
 pub(crate) fn dogfood_gate_adoption_run(
     scenario: &DogfoodGateScenario,
 ) -> Result<DogfoodGateRun, String> {
+    if let Some(binary) = crate::test_binary::packed_ripr_binary()? {
+        return dogfood_gate_adoption_run_with_binary(scenario, &binary);
+    }
     // Direct test callers must refresh the binary so gate receipts cannot
     // validate a stale artifact left by an earlier build.
     run("cargo", &["build", "-p", "ripr"])?;
@@ -2641,6 +2644,10 @@ pub(crate) const REPORT_PACKET_INDEX_PINNED_GENERATED_AT: &str = "unix_ms:0";
 /// than calling a renderer in-process: the report builders and renderers are
 /// `pub(crate)` to `ripr` and are not reachable from `xtask` at all.
 fn dogfood_ripr_binary() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(binary) = crate::test_binary::packed_ripr_binary()? {
+        return Ok(binary.into());
+    }
     static BINARY: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     BINARY
         .get_or_init(|| {

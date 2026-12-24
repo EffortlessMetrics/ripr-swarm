@@ -11,8 +11,15 @@ use std::path::{Path, PathBuf};
 /// Packed readers have no local build fallback. Require the CLI selected
 /// from the producer's Cargo messages and recheck its bytes at the point of use.
 pub(crate) fn packed_ripr_binary() -> Result<Option<String>, String> {
-    if std::env::var_os("RIPR_PACKED_TEST_PARTITION").is_none() {
+    let partition = std::env::var("RIPR_PACKED_TEST_PARTITION");
+    if partition == Err(std::env::VarError::NotPresent)
+        && std::env::var_os("RIPR_PACKED_CLI_SHA256").is_none()
+        && std::env::var_os("RIPR_PACKED_PARTITION_TMP").is_none()
+    {
         return Ok(None);
+    }
+    if !matches!(partition.as_deref(), Ok("1" | "2")) {
+        return Err("invalid packed partition".into());
     }
     let path =
         std::env::var_os("RIPR_TEST_BINARY").ok_or("packed reader has no RIPR_TEST_BINARY")?;
