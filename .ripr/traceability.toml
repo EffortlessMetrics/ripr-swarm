@@ -23870,7 +23870,7 @@ tests = [
   "crates/ripr/tests/self_type_respelling.rs::a_bare_value_path_needs_the_struct_that_owns_the_name",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_call_added_to_a_rewrapped_chain_keeps_only_its_line",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::neighbouring_statements_are_compared_one_by_one",
-  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_removed_call_keeps_the_line_it_was_cut_from",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_removed_call_leaves_its_statement_whole",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::an_edit_in_a_wrapped_match_arm_keeps_the_arm_head",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::an_edit_that_seeds_nothing_itself_leaves_its_statement_whole",

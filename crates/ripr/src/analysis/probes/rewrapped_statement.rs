@@ -18,9 +18,9 @@
 //!   of them; otherwise the block is compared as one run of tokens;
 //! - only the tokens before the first and after the last difference count as
 //!   shared, so a line between two edits keeps its probe;
-//! - a changed line is left that the seeding loop reads. A deletion leaves
-//!   no changed token on the new side, so the line it was cut from stays. An
-//!   edit in an attribute or a `use`, or only on `} else {` or closers,
+//! - the edit is not a pure deletion. That leaves no changed token on the
+//!   new side, so its statement keeps every line;
+//! - a changed line is left that the seeding loop reads. An edit in an attribute or a `use`, or only on `} else {` or closers,
 //!   seeds nothing itself, so its whole block is left as it was;
 //! - it is not the `=>` line of the match arm that holds the edit: that line
 //!   carries the arm's finding (RIPR-SPEC-0122);
@@ -142,7 +142,7 @@ fn edited_lines(
         .take_while(|(new, old)| same(new, old))
         .count();
     let mut new_edit = shared_start..new.len() - shared_end;
-    let mut old_edit = shared_start..old.len() - shared_end;
+    let old_edit = shared_start..old.len() - shared_end;
     let (kept_new, kept_old);
     let inert = |tokens: &[Token]| tokens.iter().any(|token| token.inert);
     if inert(&new[new_edit.clone()]) || inert(&old[old_edit.clone()]) {
@@ -156,17 +156,10 @@ fn edited_lines(
             kept_new = all_lines(&new[new_edit]);
             kept_old = BTreeSet::new();
         }
-        (true, false) => {
-            old_edit = on_fewest_lines(old, old_edit);
-            kept_old = all_lines(&old[old_edit.clone()]);
-            // Tokens before the deletion are shared from the start, so the
-            // deletion's start is also the new side's cut.
-            kept_new = new
-                .get(old_edit.start)
-                .or(new.last())
-                .map(|token| token.lines.clone().collect())
-                .unwrap_or_default();
-        }
+        // Nothing on the new side marks a removed call, and with the old
+        // chain on one line equal neighbours (`.b(..).c(..)`) leave its place
+        // open, so naming one line could name a call that did not change.
+        (true, false) => return Some((all_lines(new), all_lines(old))),
         (false, false) => {
             kept_new = all_lines(&new[new_edit]);
             kept_old = all_lines(&old[old_edit]);
@@ -203,7 +196,7 @@ fn all_lines(tokens: &[Token]) -> BTreeSet<usize> {
         .collect()
 }
 
-/// An insertion into (or deletion from) otherwise equal tokens can be read
+/// An insertion into otherwise equal tokens can be read
 /// at several places when the tokens around it repeat: `.b().c()` holds the
 /// added `.b()` or the added `b().`. Of those equal readings, the one that
 /// touches the fewest lines, and among them the first.

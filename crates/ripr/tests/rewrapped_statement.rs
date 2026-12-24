@@ -197,6 +197,20 @@ fn a_rewrapped_edit_keeps_a_finding() -> Result<(), String> {
         let found = findings(&before, &after, TEST)?;
         assert!(!found.is_empty(), "no finding for:\n{after}");
     }
+    // A call removed while its chain is split: the removed call is named, not
+    // only a neighbour that did not change.
+    let count = |chain: &str| {
+        format!("pub fn squash(v: &[i32]) -> usize {{\n    let n = v{chain};\n    n\n}}\n")
+    };
+    let removed = findings(
+        &count(".iter().filter(|x| **x > 0).map(|x| x + 1).count()"),
+        &count("\n        .iter()\n        .filter(|x| **x > 0)\n        .count()"),
+        "#[test]\nfn t() {\n    assert_eq!(squash(&[3, -1, 2]), 2);\n}\n",
+    )?;
+    assert!(
+        removed.iter().any(|one| one.contains(" weakly_exposed ")),
+        "{removed:?}"
+    );
     // The old line holds two statements and only the second changed: its weak
     // finding stays beside the new line's.
     let shared = findings(
