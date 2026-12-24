@@ -5729,6 +5729,13 @@ Two readings close them. Both only downgrade.
   not depend on what the changed text is, so it also covers a `return_value`
   change whose `before` text condition 1 cannot place.
 
+The second reading also takes a path-qualified call (`app::cut(100)`, plain
+identifier segments only), which read `exposed` where the imported `cut(100)`
+read `weakly_exposed` (#20204): `if true` changed to `if price >= 100` under
+`assert_eq!(app::cut(100), 1)` passes on both versions. The path itself is not
+resolved, so such a call is only read as agreeing. One at which the versions
+differ is left unread and grants nothing.
+
 A one-line owner (`fn double(&self) -> u64 { self.base * 3 }`) changes its
 own first line, so the second reading has no established base side for it;
 the first still reads a `return_value` probe there. An equivalent rewrite
