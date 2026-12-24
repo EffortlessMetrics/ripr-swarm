@@ -579,7 +579,6 @@
     "analysis_scope": {
       "type": "object",
       "additionalProperties": false,
-      "dependentRequired": { "diff_review_file_counts": ["excluded_languages"] },
       "required": [
         "scope",
         "run_status",
