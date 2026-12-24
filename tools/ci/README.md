@@ -1,49 +1,27 @@
 # Required Linux test partitions
 
-`packed-nextest.py produce` records the Cargo metadata and test compilation
-requested by pinned Nextest. It binds the checkout, attempt, qualification
-plan, Cargo settings, native libraries, compiler artifacts and file contents
-to the SHA-256 output `producer`. It requires all ripr library tests and the
-default-feature CLI. `verify-product` rechecks that product against
-`PACKED_PRODUCER` without compiling. Each `read` does the same before
-listing or running the prepared binaries. A mismatch fails the job.
+`packed-nextest.py produce` records the pinned Nextest Cargo graph, compiler
+outputs, native libraries and digests under `producer`. It binds the plan,
+checkout, attempt and build settings. Every `read` and `verify-product` verifies
+the complete default product against `PACKED_PRODUCER` without compilation.
 
-The package selector runs once with
-`cargo build --locked -p ripr --bin ripr --message-format=json-render-diagnostics`.
-Workspace members can change dependency features under the same CLI path.
-Before Nextest restores that path, the producer freezes the package bytes
-and records their digest, Cargo units, arguments, status and elapsed time.
-The two scoreboard tests, SARIF schema, mixed-language evidence and pilot
-checks consume the frozen copy. The standalone package harness still owns
-its build. All assertions run in their original tests.
+Workspace features can change the CLI at the same path. Before Nextest restores
+it, the producer freezes the distinct `cargo build --locked -p ripr --bin ripr`
+product with Cargo units, digest, command, exit and duration. SARIF, mixed-language,
+pilot and both scoreboard tests use this copy. The standalone harness builds its own.
 
-`run-packed-partitions.sh parallel` runs two logical partitions. On hosted
-Ubuntu only the mount setup uses sudo. Each private PID and mount namespace
-overlays the checkout at its original path, then drops elevated privileges
-and capabilities before entering the reader. Test writes to the checkout,
-including absolute build-time paths, stay in that reader's overlay.
-This isolates workspace writes between ordinary tests. Both readers run as
-the same user and must be treated as candidate code. The parent stages
-separate receipts outside the checkout, reaps children and cleans its
-scratch directory. Queue failures terminate the sibling. Other events
-retain both readers' diagnostics. No multi-gigabyte product archive is
-uploaded or copied between machines.
+`run-packed-partitions.sh parallel` overlays the original checkout path inside two
+private mount and PID namespaces. Hosted sudo sets up the mounts. Both readers
+run as the same unprivileged user with no capabilities. The overlays isolate
+workspace writes, including absolute paths. Treat both readers as candidate code.
+The parent retains separate receipts, reaps both children and removes scratch.
+A queue failure stops the sibling. Other events collect both diagnostics.
+The build stays on one runner.
 
-For a runner capability check, use a fresh checkout on an isolated Linux
-runner with the standard Actions environment and no credentials. From the
-checkout root run the following commands.
-
-```sh
-mkdir -p target
-bash tools/ci/run-packed-partitions.sh probe
-```
-
-The probe uses the production launcher. Each reader must see its own write
-through the absolute workspace path while the other reader is active.
-It checks the unprivileged UID, zero effective capabilities and Linux
-`NoNewPrivs`. Neither write may survive on the base checkout and scratch
-cleanup must succeed. This check exercises no Rust build, test selection,
-cancellation or aggregate verification. Those require separate native runs.
+To check the launcher on a fresh credential-free Linux runner with the Actions
+environment, create `target` and run `bash tools/ci/run-packed-partitions.sh probe`.
+It checks concurrent isolated writes, UID, capabilities, NoNewPrivs and cleanup.
+Build, test coverage, cancellation and verification need separate proof.
 
 ## Shard verifier executable transport
 
@@ -59,14 +37,10 @@ highest canonical positive attempt at or below its current attempt, then
 re-reads that artifact by exact ID. Ambiguous, future, expired or malformed
 candidates refuse; a bad newest candidate never falls back to an older one.
 
-For packed runs, the verifier also downloads both partition archives by
-their distinct IDs from the producer job. The launcher checks each ID
-against the exact repository, run, source, attempt and partition name.
-The verifier must succeed with all four combined files present. After the
-combined upload succeeds the workflow returns `verified-v1` with the
-repository, checkout SHA, run, attempt, plan digest, producer digest,
-partition IDs and combined report ID. A skipped or failed verifier cannot
-issue this receipt.
+For packed runs the launcher checks both distinct partition IDs against
+the repository, run, checkout, attempt and names. After verification of
+all four combined files and a successful upload, `verified-v1` binds this
+identity, plan and producer digests and all three report IDs.
 
 The ZIP is downloaded by that ID and checked against GitHub's SHA-256 digest.
 Its only members must be regular `xtask` and `identity.json` files. The producer

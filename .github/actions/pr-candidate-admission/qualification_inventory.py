@@ -106,7 +106,10 @@ def verify(ledger, directory, env):
     for side, declared in rows.items():
         path = directory / f"file-policy-native-{side}.json"
         require(path.is_file() and not path.is_symlink(), "missing native policy inventory")
-        raw = path.read_bytes()
+        limit = 64 * 1024 * 1024
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        require(len(raw) <= limit, "oversized native policy inventory")
         receipt = json.loads(env[side.upper() + "_RECEIPT"], object_pairs_hook=unique)
         doc = json.loads(raw, object_pairs_hook=unique)
         expected = dict(shared, side=side, producer="" if side == "gate" else env["PRODUCER"],
