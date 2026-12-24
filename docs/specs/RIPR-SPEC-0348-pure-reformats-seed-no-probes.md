@@ -224,8 +224,10 @@ and reads both files with the syntax parser:
   differences. A one-element tuple's comma is, and so is one inside a macro;
 - every line that holds a changed token keeps its probe. A deletion leaves
   no changed token on the new side, so the new line that now follows the cut
-  keeps its probe too, beside the removed line. When the changed tokens sit
-  only on lines of closers, the statement's first line is kept as well;
+  keeps its probe too, beside the removed line;
+- when the changed tokens sit only on lines that seed nothing themselves
+  (`} else {`, a line of closers), or in an attribute or a `use`, the
+  statement is left as it was, so the edit cannot lose its last finding;
 - a statement with a line inside a position-observing, token-observing or
   custom macro is left as it was.
 
@@ -325,7 +327,8 @@ all match is a pure re-wrap.
   `neighbouring_statements_are_compared_one_by_one` (example 10),
   `a_removed_call_keeps_the_line_it_was_cut_from` (example 11),
   `a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is`,
-  `an_edit_on_a_line_of_closers_keeps_a_line_that_can_be_probed`,
+  `an_edit_that_seeds_nothing_itself_leaves_its_statement_whole`,
+  `a_long_run_of_equal_tokens_is_cut_once`,
   `what_the_parser_cannot_settle_stays_probed`.
 - `crates/ripr/tests/rewrapped_statement.rs` (Rule 6, real Git fixtures):
   `a_rewrapped_edit_reports_what_the_already_wrapped_edit_reports` (example

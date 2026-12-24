@@ -182,6 +182,15 @@ fn a_rewrapped_edit_never_loses_its_last_finding() -> Result<(), String> {
             "pub fn squash(a: &str) -> Option<String> {\n    let out = a.strip_prefix('x').map(str::to_string);\n    out\n}\n".to_string(),
             "pub fn squash(a: &str) -> Option<String> {\n    let out = Some(\n        a.strip_prefix('x').map(str::to_string)?,\n    );\n    out\n}\n".to_string(),
         ),
+        // The changed tokens sit on a line that seeds nothing by itself.
+        (
+            "pub fn squash(a: &str) -> String {\n    let mut n = String::new();\n    if a.is_empty() { n.push('a'); } { n.push('b'); }\n    n\n}\n".to_string(),
+            "pub fn squash(a: &str) -> String {\n    let mut n = String::new();\n    if a.is_empty() {\n        n.push('a');\n    } else {\n        n.push('b');\n    }\n    n\n}\n".to_string(),
+        ),
+        (
+            "pub fn squash(a: &str) -> String {\n    let mut n = String::new();\n    n.push_str(a);\n    n\n}\n".to_string(),
+            "pub fn squash(a: &str) -> String {\n    let mut n = String::new();\n    #[cfg(any())]\n    n.push_str(\n        a,\n    );\n    n\n}\n".to_string(),
+        ),
     ];
     for (before, after) in edits {
         assert_ne!(before, after);

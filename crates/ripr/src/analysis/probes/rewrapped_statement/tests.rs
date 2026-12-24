@@ -36,13 +36,27 @@ fn one_block(old: &str, new: &str) -> ChangedFile {
 
 /// The added and removed lines of the block that still seed a probe.
 fn kept(old: &str, new: &str) -> (Vec<usize>, Vec<usize>) {
-    kept_beside(old, new, &|_| false)
+    kept_beside(old, new, &|_| false, &|_| false)
 }
 
-fn kept_beside(old: &str, new: &str, opaque: &dyn Fn(usize) -> bool) -> (Vec<usize>, Vec<usize>) {
-    let changed = one_block(old, new);
+fn kept_beside(
+    old: &str,
+    new: &str,
+    opaque_new: &dyn Fn(usize) -> bool,
+    opaque_old: &dyn Fn(usize) -> bool,
+) -> (Vec<usize>, Vec<usize>) {
+    kept_in(&one_block(old, new), old, new, opaque_new, opaque_old)
+}
+
+fn kept_in(
+    changed: &ChangedFile,
+    old: &str,
+    new: &str,
+    opaque_new: &dyn Fn(usize) -> bool,
+    opaque_old: &dyn Fn(usize) -> bool,
+) -> (Vec<usize>, Vec<usize>) {
     assert!(!changed.added_lines.is_empty() && !changed.removed_lines.is_empty());
-    let unchanged = unchanged_statement_lines(&changed, new, old, opaque, &|_| false);
+    let unchanged = unchanged_statement_lines(changed, new, old, opaque_new, opaque_old);
     let left = |lines: &[ChangedLine], gone: &std::collections::BTreeSet<usize>| {
         lines
             .iter()
@@ -105,12 +119,51 @@ fn a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is() {
     assert!(added.contains(&3), "{added:?}");
 }
 
+/// The changed tokens sit only on lines the seeding loop skips, so leaving
+/// out the rest of the statement would hide the edit.
 #[test]
-fn an_edit_on_a_line_of_closers_keeps_a_line_that_can_be_probed() {
-    let old = "fn f(a: u8) -> u8 {\n    g(a, 1)\n}\n";
-    let new = "fn f(a: u8) -> u8 {\n    g(\n        a,\n        1,\n    );\n}\n";
-    let (added, _) = kept(old, new);
-    assert!(added.contains(&2) && added.contains(&5), "{added:?}");
+fn an_edit_that_seeds_nothing_itself_leaves_its_statement_whole() {
+    for (old, new) in [
+        // A `;` on a line of closers.
+        ("g(a, 1)", "g(\n        a,\n        1,\n    );"),
+        // `else` added before an unconditional block.
+        (
+            "if a > 0 { n += 1; } { n += 2; }",
+            "if a > 0 {\n        n += 1;\n    } else {\n        n += 2;\n    }",
+        ),
+        // An attribute added, and one changed.
+        (
+            "g(a, b);",
+            "#[cfg(any())]\n    g(\n        a,\n        b,\n    );",
+        ),
+        (
+            "#[cfg(feature = \"a\")] g(a, b);",
+            "#[cfg(\n        feature = \"b\"\n    )]\n    g(a, b);",
+        ),
+        // An import inside the body.
+        (
+            "use m::A as B; B",
+            "use m::{\n        C as B,\n    };\n    B",
+        ),
+    ] {
+        let old = format!("fn f() {{\n    {old}\n}}\n");
+        let new = format!("fn f() {{\n    {new}\n}}\n");
+        let changed = one_block(&old, &new);
+        let all = changed.added_lines.iter().map(|line| line.line);
+        let (added, removed) = kept(&old, &new);
+        assert_eq!(added, all.collect::<Vec<_>>(), "{new}");
+        assert_eq!(removed, vec![2], "{new}");
+    }
+}
+
+#[test]
+fn a_long_run_of_equal_tokens_is_cut_once() {
+    // Reading every line of every window would take minutes here.
+    let half = "0, ".repeat(20_000);
+    let old = format!("fn f() {{\n    let v = [{half}{half}0];\n}}\n");
+    let new = format!("fn f() {{\n    let v = [{half}\n        0];\n}}\n");
+    let (added, removed) = kept(&old, &new);
+    assert_eq!((added.len(), removed.len()), (1, 1));
 }
 
 #[test]
@@ -118,11 +171,37 @@ fn what_the_parser_cannot_settle_stays_probed() {
     let new = "fn f(a: &str) -> String {\n    let out: String = a\n        .chars()\n        .filter(|x| ok(x))\n        .flat_map(lower)\n        .collect();\n    out\n}\n";
     // A macro that reads tokens or position sits on one of the lines.
     let all = (vec![2, 3, 4, 5, 6], vec![2]);
-    assert_eq!(kept_beside(ONE_LINE, new, &|line| line == 3), all);
+    assert_eq!(
+        kept_beside(ONE_LINE, new, &|line| line == 3, &|_| false),
+        all
+    );
+    assert_eq!(
+        kept_beside(ONE_LINE, new, &|_| false, &|line| line == 2),
+        all
+    );
     // Either file fails to parse.
     let broken = format!("{new}fn (\n");
     let old_broken = format!("{ONE_LINE}fn (\n");
-    assert_eq!(kept(&old_broken, &broken), all);
+    assert_eq!(
+        kept_in(
+            &one_block(ONE_LINE, new),
+            &old_broken,
+            new,
+            &|_| false,
+            &|_| false
+        ),
+        all
+    );
+    assert_eq!(
+        kept_in(
+            &one_block(ONE_LINE, new),
+            ONE_LINE,
+            &broken,
+            &|_| false,
+            &|_| false
+        ),
+        all
+    );
     // Outside a function body.
     let old = "const A: [u8; 2] = [1, 2];\nfn f() {}\n";
     let new = "const A: [u8; 3] = [\n    1,\n    2,\n    3,\n];\nfn f() {}\n";

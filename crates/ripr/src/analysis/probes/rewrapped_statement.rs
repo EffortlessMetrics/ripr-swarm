@@ -18,9 +18,10 @@
 //!   of them; otherwise the block is compared as one run of tokens;
 //! - only the tokens before the first and after the last difference count as
 //!   shared, so a line between two edits keeps its probe;
-//! - the statement keeps at least one line that names an edit. A deletion
-//!   leaves no changed token on the new side, so the line it was cut from
-//!   stays;
+//! - a changed line is left that the seeding loop reads. A deletion leaves
+//!   no changed token on the new side, so the line it was cut from stays. An
+//!   edit that sits only on `} else {`, on closers, or in an attribute or a
+//!   `use` seeds nothing itself, so its statement is left as it was;
 //! - no line of the statement sits in a macro that can read tokens or source
 //!   position.
 
@@ -127,7 +128,11 @@ fn narrow_statement(
     }
     let mut new_edit = shared_start..new.len() - shared_end;
     let mut old_edit = shared_start..old.len() - shared_end;
-    let (mut kept_new, kept_old);
+    let (kept_new, kept_old);
+    let inert = |tokens: &[Token]| tokens.iter().any(|token| token.inert);
+    if inert(&new[new_edit.clone()]) || inert(&old[old_edit.clone()]) {
+        return;
+    }
     match (new_edit.is_empty(), old_edit.is_empty()) {
         // The same tokens: a pure rewrap (trailing commas included).
         (true, true) => {
@@ -158,18 +163,9 @@ fn narrow_statement(
     }
     if !kept_new
         .iter()
-        .any(|&line| new_side.line(line).is_some_and(names_an_edit))
+        .any(|&line| new_side.line(line).is_some_and(seeds_a_probe))
     {
-        // The edit sits on a line of closers, which can seed nothing. Keep
-        // the statement's first line too so the edit stays visible.
-        let Some(first) = new
-            .iter()
-            .map(|token| *token.lines.start())
-            .find(|&line| new_side.line(line).is_some_and(names_an_edit))
-        else {
-            return;
-        };
-        kept_new.insert(first);
+        return;
     }
     result.added.extend(
         all_lines(new)
@@ -183,8 +179,14 @@ fn narrow_statement(
     );
 }
 
-fn names_an_edit(text: &str) -> bool {
-    super::diff::names_an_edit(text.trim())
+/// Whether the seeding loop reads `text` as more than structure: not a line
+/// of closers, not `} else {`, and not one it skips (an attribute, a comment,
+/// an import).
+fn seeds_a_probe(text: &str) -> bool {
+    let text = text.trim();
+    super::diff::names_an_edit(text)
+        && !super::classify::is_structural_delimiter_line(text)
+        && !super::classify::should_ignore_changed_line(text)
 }
 
 fn all_lines(tokens: &[Token]) -> BTreeSet<usize> {
@@ -201,26 +203,32 @@ fn all_lines(tokens: &[Token]) -> BTreeSet<usize> {
 fn on_fewest_lines(tokens: &[Token], edit: Range<usize>) -> Range<usize> {
     let same =
         |a: usize, b: usize| tokens[a].kind == tokens[b].kind && tokens[a].text == tokens[b].text;
+    // Tokens are in source order, so a window spans the lines from its first
+    // token to its last; reading only those keeps a long run of equal tokens
+    // linear.
+    let span = |edit: &Range<usize>| {
+        let last = &tokens[edit.end - 1].lines;
+        last.end() - tokens[edit.start].lines.start()
+    };
     let mut candidate = edit.clone();
     let mut best = edit;
-    let mut best_lines = all_lines(&tokens[best.clone()]).len();
     while candidate.start > 0 && same(candidate.start - 1, candidate.end - 1) {
         candidate = candidate.start - 1..candidate.end - 1;
-        let lines = all_lines(&tokens[candidate.clone()]).len();
-        if lines <= best_lines {
+        if span(&candidate) <= span(&best) {
             best = candidate.clone();
-            best_lines = lines;
         }
     }
     best
 }
 
-/// One code token: its kind and text, and the 1-based lines it spans.
+/// One code token: its kind and text, the 1-based lines it spans, and
+/// whether it belongs to an attribute or a `use`, which seed no probe.
 #[derive(Clone, Debug)]
 struct Token {
     kind: SyntaxKind,
     text: String,
     lines: RangeInclusive<usize>,
+    inert: bool,
 }
 
 struct Side<'a> {
@@ -348,6 +356,9 @@ impl<'a> Side<'a> {
                     kind: token.kind(),
                     text: token.text().to_string(),
                     lines: first..=last.max(first),
+                    inert: token
+                        .parent_ancestors()
+                        .any(|node| matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::USE)),
                 }
             })
             .collect()
