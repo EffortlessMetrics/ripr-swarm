@@ -561,6 +561,7 @@ fn boundary_evidence_from_test_calls(
     });
     // Calls an earlier condition keeps from the changed one (#20517).
     let mut unreached: Vec<CallRow> = Vec::new();
+    let mut boundary_is_reachable = true;
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
         // A changed `!=` comparison reads its old operands against the same
         // call arguments, so a rebound old operand is as unplaceable as a
@@ -596,18 +597,22 @@ fn boundary_evidence_from_test_calls(
                 if !split_off_boundary
                     && let Some(reach) = after_guards::split(
                         (line_text, old_line_text),
+                        (operand, other),
                         owner,
                         source,
                         &rows,
                         &constants,
                         related_candidates,
                     )
+                    // A call no row reads may still get there.
+                    && !(gaps && reach.reaching.is_empty())
                 {
+                    boundary_is_reachable = reach.boundary_is_reachable;
                     if reach.reaching.is_empty() {
                         return Some(PythonBoundaryEvidence {
                             activation: BoundaryActivation::Missing,
                             observed_calls: Default::default(),
-                            discriminator: discriminator.filter(|_| !gaps),
+                            discriminator: discriminator.filter(|_| boundary_is_reachable),
                             observed_values: Vec::new(),
                             reason: format!(
                                 "no strong related test call to `{}` gets to the changed boundary of `{condition}`: an earlier condition decides the result for every input the tests pass",
@@ -1003,7 +1008,7 @@ fn boundary_evidence_from_test_calls(
             } else {
                 BoundaryActivation::Missing
             },
-            discriminator: (observed || !(unread || unplaced_operand))
+            discriminator: (observed || (boundary_is_reachable && !(unread || unplaced_operand)))
                 .then(|| format!("{} == {}", moved.variable, moved.separating_bound())),
             observed_values,
             reason,
@@ -1172,7 +1177,8 @@ fn boundary_evidence_from_test_calls(
         return Some(PythonBoundaryEvidence {
             activation: BoundaryActivation::Missing,
             observed_calls: Default::default(),
-            discriminator: Some(format!("{} == {}", step.variable, step.value)),
+            discriminator: boundary_is_reachable
+                .then(|| format!("{} == {}", step.variable, step.value)),
             observed_values,
             reason: format!(
                 "A strong related test call places {left} equal to {right}, but none places {variable} equal to {value}, where the shifted bound `{shifted}` differs; {observed_lists}",
@@ -1198,11 +1204,12 @@ fn boundary_evidence_from_test_calls(
             (static_operand(operand, &constants).is_none() && values.is_empty())
                 .then(|| operand.to_owned())
         });
-    let discriminator = if observed || (unresolved_operand.is_none() && !unplaced_call) {
-        discriminator
-    } else {
-        None
-    };
+    let discriminator =
+        if observed || (boundary_is_reachable && unresolved_operand.is_none() && !unplaced_call) {
+            discriminator
+        } else {
+            None
+        };
     let reason = if observed_new {
         format!("A strong related test call places {left} equal to {right}")
     } else if let Some((old_left, old_right)) = &old_equality_operands

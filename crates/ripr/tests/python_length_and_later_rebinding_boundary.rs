@@ -672,6 +672,7 @@ fn clamp(guards: &str, floor: &str, ceil: &str) -> String {
 }
 
 const GUARDS: &str = "    import math\n\n    if value is None:\n        return None\n    if not math.isfinite(value):\n        return \"nan\"\n";
+const TWO: &str = "    if value == 2:\n        return \"two\"\n";
 const FLOOR: [&str; 2] = [
     "floor is not None and value < floor",
     "floor is not None and value <= floor",
@@ -722,38 +723,44 @@ fn a_boundary_input_that_passes_the_guards_above_is_credited() -> Result<(), Str
 
 #[test]
 fn an_input_off_the_boundary_or_kept_from_it_is_a_named_gap() -> Result<(), String> {
+    // The last column is the input to add. No name is given where the calls
+    // read would not get to the comparison with it.
     for (name, found, bound) in [
         (
             "above the floor",
             floor_edit(GUARDS, &asserts(&[("3, floor=2", "3")]))?,
-            "value == floor",
+            Some("value == floor"),
         ),
         (
             "above the ceiling",
             ceil_edit(&asserts(&[("6, ceil=5", ">5")]))?,
-            "value == ceil",
+            Some("value == ceil"),
         ),
         (
             "the arm above takes it",
             ceil_edit(&asserts(&[("5, floor=6, ceil=5", "<6")]))?,
-            "value == ceil",
+            None,
         ),
         (
             "a guard returns at the bound",
-            floor_edit(
-                "    if value == 2:\n        return \"two\"\n",
-                &asserts(&[("2, floor=2", "two")]),
-            )?,
-            "value == floor",
+            floor_edit(TWO, &asserts(&[("2, floor=2", "two")]))?,
+            None,
+        ),
+        (
+            "a guard would return at the bound",
+            floor_edit(TWO, &asserts(&[("3, floor=2", "3")]))?,
+            None,
         ),
     ] {
         assert_eq!(class(&found), "weakly_exposed", "{name}");
-        assert!(
-            missing(&found).contains(bound),
-            "{name}: {}",
-            missing(&found)
-        );
+        let named = found["activation"]["missing_discriminators"][0]["value"].as_str();
+        assert_eq!(named, bound, "{name}: {found}");
     }
+    // A call the reader cannot read may get there, so nothing says none does.
+    let some_unread = format!("def test_none():\n    assert pick(None) is None\n\n\n{UNREAD}");
+    let found = floor_edit(GUARDS, &some_unread)?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(!missing(&found).contains("gets to"), "{}", missing(&found));
     Ok(())
 }
 
@@ -848,5 +855,19 @@ fn another_operand_or_an_equal_result_is_no_witness() -> Result<(), String> {
             missing(&found)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn an_operator_call_keeps_its_verdict_below_a_guard() -> Result<(), String> {
+    // `Box() + 5` is no call the reader has a row for.
+    let source = "class Box:\n    def __add__(self, size):\n        if size is None:\n            return False\n        if size >= 5:\n            size = 5\n            return True\n        return False\n\n\ndef pick():\n    return None\n";
+    let found = finding(
+        source,
+        "        if size > 5:",
+        "        if size >= 5:",
+        "from size import Box\n\n\ndef test_add():\n    assert (Box() + 5) is True\n",
+    )?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     Ok(())
 }

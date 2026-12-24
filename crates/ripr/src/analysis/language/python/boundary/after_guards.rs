@@ -15,9 +15,8 @@
 //! known result that lets the call through; a call for which an earlier `if`
 //! holds must leave there. Without one such call the "rebound" answer stays.
 
-use super::CallRow;
-use super::canonical_decimal;
 use super::guarded_rebinding::owner_function;
+use super::{Binding, CallRow, canonical_decimal, resolve_gate_operand};
 use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::approx_band::parse_expression;
 use crate::analysis::language::python::guard_activation::compare_literal_values;
@@ -41,12 +40,18 @@ pub(super) struct Reach {
     /// Calls whose way to the changed condition is not known. They are no
     /// witnesses, and one of them may already sit on the boundary.
     pub(super) unknown: Vec<CallRow>,
+    /// One of the calls would get to the comparison with its sides equal, so
+    /// that input can be named as the missing one. A guard may send exactly
+    /// that input away.
+    pub(super) boundary_is_reachable: bool,
 }
 
 /// Splits `rows`, or None when the shape is not read or no call is known to
-/// get to the changed condition while some call may.
+/// get to the changed condition while some call may. `operand` is the rebound
+/// parameter and `other` the side it is compared with.
 pub(super) fn split(
     (line_text, old_line_text): (&str, Option<&str>),
+    (operand, other): (&str, &str),
     owner: &PythonOwner,
     owner_source: &str,
     rows: &[CallRow],
@@ -55,7 +60,7 @@ pub(super) fn split(
 ) -> Option<Reach> {
     let old = conjuncts(old_line_text?)?;
     let new = conjuncts(line_text)?;
-    let edited = edited_comparison(&old, &new)?;
+    let (edited, same_sides) = edited_comparison(&old, &new)?;
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), owner_source) else {
         return None;
     };
@@ -76,6 +81,7 @@ pub(super) fn split(
         reaching: Vec::new(),
         unreached: Vec::new(),
         unknown: Vec::new(),
+        boundary_is_reachable: false,
     };
     for row in rows {
         let calls = match reads.gets_to(&place, edited, row) {
@@ -84,8 +90,21 @@ pub(super) fn split(
             None => &mut reach.unknown,
         };
         calls.push(row.clone());
+        reach.boundary_is_reachable |= same_sides
+            && resolve_gate_operand(other, row, constants).is_some_and(|value| {
+                let mut placed = row.clone();
+                placed.bindings.insert(
+                    operand.to_string(),
+                    Binding {
+                        value,
+                        from_default: false,
+                    },
+                );
+                reads.gets_to(&place, edited, &placed) == Some(true)
+            });
     }
-    (!reach.reaching.is_empty() || reach.unknown.is_empty()).then_some(reach)
+    let decided = !reach.unreached.is_empty() && reach.unknown.is_empty();
+    (!reach.reaching.is_empty() || decided).then_some(reach)
 }
 
 /// One part of a header as written, and for a single comparison its two sides
@@ -154,7 +173,8 @@ fn and_operands(condition: &Expr) -> Vec<&Expr> {
 /// The place, among the operands, of the one comparison the edit changed. An
 /// edit that keeps the operands has to change the result where they are equal:
 /// `n == 5` -> `n >= 5` does not, so an input there says nothing about it.
-fn edited_comparison(old: &[Conjunct], new: &[Conjunct]) -> Option<usize> {
+/// Also whether the edit keeps the operands.
+fn edited_comparison(old: &[Conjunct], new: &[Conjunct]) -> Option<(usize, bool)> {
     if old.len() != new.len() {
         return None;
     }
@@ -169,7 +189,7 @@ fn edited_comparison(old: &[Conjunct], new: &[Conjunct]) -> Option<usize> {
     if changed.next().is_some() || (old_sides == new_sides && old_holds == new_holds) {
         return None;
     }
-    index.checked_sub(1)
+    Some((index.checked_sub(1)?, old_sides == new_sides))
 }
 
 /// The changed condition in the parsed owner.
