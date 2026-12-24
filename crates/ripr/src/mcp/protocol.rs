@@ -542,8 +542,12 @@ fn brief_text(document: &Value) -> String {
         } else {
             format!("false:{}", text(item, "repair_ineligibility"))
         };
+        // #20431: rows sharing a canonical id carry their own address.
+        let member = item.get("finding_id").map_or_else(String::new, |_| {
+            format!(" finding_id={}", text(item, "finding_id"))
+        });
         lines.push(format!(
-            "{} {}:{} {} repair_ready={}",
+            "{} {}:{} {} repair_ready={}{member}",
             text(item, "class"),
             text(item, "file"),
             line,
@@ -652,6 +656,28 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
         identity(item.get("canonical_id")),
         identity(document.get("snapshot_id")),
     ));
+    // #20431: a text-only reader must see that the id named several items.
+    if let Some(members) = document
+        .pointer("/shared_id/members")
+        .and_then(Value::as_array)
+    {
+        let listed = members
+            .iter()
+            .map(|member| {
+                format!(
+                    "{} (line {})",
+                    identity(member.get("finding_id")),
+                    number(member.get("line"))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!(
+            "shared canonical_id: {} items, this is {}; read one by finding id: {listed}",
+            number(document.pointer("/shared_id/canonical_gap_group_size")),
+            identity(document.pointer("/shared_id/served_finding_id")),
+        ));
+    }
     let changed = item.get("changed_behavior");
     // #15420: the brief pairs the old condition with the new one when the
     // producer read it; `before` (the whole old line) stays in the full JSON.
@@ -2176,6 +2202,7 @@ fn gap_output_schema() -> Value {
                         },
                         "required": ["related_tests_total"]
                     },
+                    "shared_id": { "type": "object" },
                     "claim_boundary": { "type": "string" },
                     "limitations": {
                         "type": "array",

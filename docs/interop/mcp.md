@@ -121,6 +121,12 @@ most 20 entries beside its exact `*_total`. It is the re-check signal after a
 test edit: an unchanged class with a static limitation is expected while that
 limitation holds, and an identical snapshot means no evidence changed. It
 compares static readings only and says nothing about whether a test fails.
+Items that share a canonical id are compared one by one (see [Shared
+canonical ids](#shared-canonical-ids)): removing one of two lists that id in
+`removed` once while the other counts as kept, an `added` member of a shared
+id is its `finding_id`, and `class_changed`, `related_tests_changed` and
+`unchanged_with_static_limitation` entries for a shared id also carry the
+member's `finding_id`.
 The first refresh of a session and a failed refresh omit it. `ripr_get_gap` bounds
 `discriminator_availability.observed_values` to 12 entries (those at or just
 after a related test's line first) and reports `observed_values_total` and
@@ -266,6 +272,27 @@ every status, list, gap, limitation and card document:
 A request-side conditional read (a client-supplied seen digest answered with a
 minimal "unchanged" document) and a narrower status payload remain open design
 choices tracked on #13328; neither is implied by this policy.
+
+## Shared canonical ids
+
+Two findings can have one `canonical_id`, for example the same changed text
+twice in one function. `canonical_id` means the same here as in `ripr check`
+and in receipts, so it names both. Only for such a group:
+
+- every list and snapshot row also carries `finding_id` and
+  `canonical_gap_group_size` (the check JSON field), and the list adds one
+  `limitations` line saying so;
+- `finding_id` is the row's address: `ripr_get_gap`, `ripr_get_top_limitation`,
+  `ripr_get_repair_card`, `ripr_prepare_repair` and their resources accept it
+  and serve that item, and the links and next actions of that item use it;
+- a `ripr_get_gap` (or `ripr://gap/{canonical_id}`) read by the shared id
+  serves the first item and adds `shared_id`: `canonical_id`,
+  `canonical_gap_group_size`, `served_finding_id`, `members` (`finding_id` and
+  `line`, at most 20) and `next`. The other single-item tools serve the first
+  item without that block, and name it in `finding_id` where they name one.
+
+A finding id is valid for the snapshot that listed it: a source edit can
+renumber its `.2` suffix, so read the list again after a refresh.
 
 ## Top limitation
 

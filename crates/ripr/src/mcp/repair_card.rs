@@ -112,7 +112,9 @@ pub(crate) struct SnapshotCardProducers {
 #[derive(Clone, Debug)]
 pub(crate) struct SeamCardBinding {
     /// The snapshot canonical item id this seam's readiness gap names.
-    pub(crate) item_canonical_id: String,
+    /// The item's finding id: unique where a canonical id can be shared by
+    /// several items, each bound to its own seam (#20431).
+    pub(crate) item_finding_id: String,
     pub(crate) seam: ClassifiedSeam,
     /// The bounded dirty-state probe over the files this card's evidence
     /// binds, observed while the committing attempt ran.
@@ -418,7 +420,7 @@ pub(crate) fn bind_snapshot_card_producers(
                 })?;
         for ((entry, item), currentness) in bound_pairs.into_iter().zip(currentness) {
             bindings.push(SeamCardBinding {
-                item_canonical_id: item.canonical_id.clone(),
+                item_finding_id: item.finding_id.clone(),
                 seam: entry.clone(),
                 currentness,
             });
@@ -477,10 +479,10 @@ pub(super) fn prepared_test_goal(snapshot: &Snapshot, item: &GapItem) -> Value {
         let binding = producers
             .bindings
             .iter()
-            .find(|binding| binding.item_canonical_id == item.canonical_id)?;
+            .find(|binding| binding.item_finding_id == item.finding_id)?;
         let entry = &binding.seam;
         let rebound = item_bound_by_seam(snapshot, entry, &producers.candidate_seams)?;
-        if rebound.canonical_id != item.canonical_id {
+        if rebound.finding_id != item.finding_id {
             return None;
         }
         let readiness = repair_packet_eligibility(entry).readiness;
@@ -508,12 +510,12 @@ fn retain_unambiguous_item_bindings(bindings: &mut Vec<SeamCardBinding>) {
     let mut claims = std::collections::HashMap::new();
     for binding in bindings.iter() {
         *claims
-            .entry(binding.item_canonical_id.clone())
+            .entry(binding.item_finding_id.clone())
             .or_insert(0_usize) += 1;
     }
     bindings.retain(|binding| {
         claims
-            .get(&binding.item_canonical_id)
+            .get(&binding.item_finding_id)
             .is_some_and(|count| *count == 1)
     });
 }
@@ -806,7 +808,7 @@ impl WorkspaceSession {
         let Some(binding) = producers
             .bindings
             .iter()
-            .find(|binding| binding.item_canonical_id == item.canonical_id)
+            .find(|binding| binding.item_finding_id == item.finding_id)
         else {
             return Err(unbound_item_refusal(item, producers));
         };
@@ -830,7 +832,7 @@ impl WorkspaceSession {
         // owner's item, so the read fails closed exactly like an unbound item
         // instead of projecting a mis-attributed card.
         let rebound = item_bound_by_seam(snapshot, entry, &producers.candidate_seams);
-        if rebound.is_none_or(|bound| bound.canonical_id != item.canonical_id) {
+        if rebound.is_none_or(|bound| bound.finding_id != item.finding_id) {
             return Err(AttemptFailure::new(
                 CODE_SEAM_NOT_FOUND,
                 format!(
@@ -962,7 +964,8 @@ impl WorkspaceSession {
         // The CLI strings stay verbatim; `mcp_detail_routes` adds the MCP
         // tool carrying the finding-level detail, and a not-ready card
         // carries the finding's `missing`/`recommended_next_step`.
-        let mcp_detail_routes = mcp_detail_routes(&card_value, &item_canonical_id);
+        let item_address = item.address().to_string();
+        let mcp_detail_routes = mcp_detail_routes(&card_value, &item_address);
         let finding_guidance =
             card_is_not_ready(&card_value).then(|| super::gaps::finding_guidance(item));
         // A ready card's own next action is a CLI command, and every
@@ -972,7 +975,7 @@ impl WorkspaceSession {
         let repair_route = (!card_is_not_ready(&card_value)).then(|| {
             json!({
                 "tool": "ripr_prepare_repair",
-                "arguments": { "canonical_id": item_canonical_id },
+                "arguments": { "canonical_id": item_address },
             })
         });
         let mut document = json!({
@@ -992,7 +995,7 @@ impl WorkspaceSession {
             "limitations": [CARD_LIMITATIONS],
             "links": {
                 "snapshot": format!("ripr://snapshot/{snapshot_id}"),
-                "gap": format!("ripr://gap/{item_canonical_id}"),
+                "gap": format!("ripr://gap/{item_address}"),
                 "repair_attempt": durable_attempt,
                 "receipt": receipt,
             },

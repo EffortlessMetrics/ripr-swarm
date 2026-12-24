@@ -243,9 +243,9 @@ fn session_with_finding_and_binding(
     })
 }
 
-fn binding_for(entry: &ClassifiedSeam, item_canonical_id: &str) -> SeamCardBinding {
+fn binding_for(entry: &ClassifiedSeam, item_finding_id: &str) -> SeamCardBinding {
     SeamCardBinding {
-        item_canonical_id: item_canonical_id.to_string(),
+        item_finding_id: item_finding_id.to_string(),
         seam: entry.clone(),
         currentness: RepairCardSnapshotCurrentness::Current,
     }
@@ -1459,7 +1459,7 @@ fn retain_unambiguous_item_bindings_drops_shared_items() -> Result<(), String> {
             bindings.len()
         ));
     }
-    if bindings[0].item_canonical_id != "gap:single" {
+    if bindings[0].item_finding_id != "gap:single" {
         return Err("the singleton claim must survive".to_string());
     }
     Ok(())

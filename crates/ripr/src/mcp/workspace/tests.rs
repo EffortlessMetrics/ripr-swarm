@@ -4728,12 +4728,14 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
         class: class.to_string(),
         related_tests_total: related,
         static_limitation: limit.map(str::to_string),
+        line: 1,
+        finding_id: String::new(),
     };
     let digest = |id: &str, base: Option<&str>, items: Vec<(String, ItemDigest)>| SnapshotDigest {
         snapshot_id: id.to_string(),
         base: base.map(str::to_string),
         source: RefreshSource::Committed,
-        items: items.into_iter().collect(),
+        items: items.into_iter().map(|(id, item)| (id, vec![item])).collect(),
     };
     let before = vec![
         ("gone".to_string(), item("weakly_exposed", Some(1), None)),
@@ -4792,4 +4794,70 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
         "{cross}"
     );
     Ok(())
+}
+
+/// #20431: members of one shared canonical id are counted one by one. Pairing
+/// prefers equal facts over an equal line, so a moved line is not read as a
+/// class change, and a changed member keeps its line's partner.
+#[test]
+fn since_previous_counts_each_member_of_a_shared_id() {
+    let member = |finding: &str, line: u64, class: &str| ItemDigest {
+        class: class.to_string(),
+        related_tests_total: Some(1),
+        static_limitation: None,
+        line,
+        finding_id: finding.to_string(),
+    };
+    let digest = |snapshot: &str, members: Vec<ItemDigest>| SnapshotDigest {
+        snapshot_id: snapshot.to_string(),
+        base: None,
+        source: RefreshSource::Committed,
+        items: [("shared".to_string(), members)].into_iter().collect(),
+    };
+    let two = digest(
+        "a",
+        vec![
+            member("f", 3, "weakly_exposed"),
+            member("f.2", 6, "exposed"),
+        ],
+    );
+
+    let same = since_previous_digests(&two, &two);
+    assert_eq!(same["unchanged"], 2, "{same}");
+    assert_eq!(same["added_total"], 0, "{same}");
+    assert_eq!(same["removed_total"], 0, "{same}");
+
+    // The first goes away and the survivor takes its finding id.
+    let one = digest("b", vec![member("f", 6, "exposed")]);
+    let removed = since_previous_digests(&two, &one);
+    assert_eq!(removed["removed"], json!(["shared"]), "{removed}");
+    assert_eq!(removed["class_changed_total"], 0, "{removed}");
+    assert_eq!(removed["unchanged"], 1, "{removed}");
+    let added = since_previous_digests(&one, &two);
+    assert_eq!(added["added"], json!(["f"]), "{added}");
+    assert_eq!(added["unchanged"], 1, "{added}");
+
+    // Both lines move down: facts pair them, not the reused line number.
+    let moved = digest(
+        "c",
+        vec![
+            member("f", 6, "weakly_exposed"),
+            member("f.2", 9, "exposed"),
+        ],
+    );
+    let shifted = since_previous_digests(&two, &moved);
+    assert_eq!(shifted["class_changed_total"], 0, "{shifted}");
+    assert_eq!(shifted["unchanged"], 2, "{shifted}");
+
+    let improved = digest(
+        "d",
+        vec![member("f", 3, "exposed"), member("f.2", 6, "exposed")],
+    );
+    let changed = since_previous_digests(&two, &improved);
+    assert_eq!(
+        changed["class_changed"],
+        json!([{ "canonical_id": "shared", "finding_id": "f", "before": "weakly_exposed", "after": "exposed" }]),
+        "{changed}"
+    );
+    assert_eq!(changed["unchanged"], 1, "{changed}");
 }

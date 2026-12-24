@@ -801,6 +801,9 @@ impl Snapshot {
                 )
             })?;
         items.sort_by(|left, right| left.canonical_id.cmp(&right.canonical_id));
+        gaps::mark_shared_ids(&mut items).map_err(|error| {
+            AttemptFailure::new(CODE_ANALYSIS_FAILED, error, "retry with ripr_refresh")
+        })?;
 
         let scope = ScopeFacts::from_output(output);
         let snapshot_id = snapshot_identity(
@@ -1111,8 +1114,9 @@ pub(crate) struct WorkspaceSession {
 }
 
 /// The per-item facts a re-check compares (#18063): class, related-test count
-/// and the producer static limitation, keyed by canonical id. Kept instead of
-/// the whole previous snapshot so the session holds one snapshot's evidence.
+/// and the producer static limitation, grouped by canonical id (#20431: one id
+/// can name several items). Kept instead of the whole previous snapshot so the
+/// session holds one snapshot's evidence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SnapshotDigest {
     pub(crate) snapshot_id: String,
@@ -1120,7 +1124,7 @@ pub(crate) struct SnapshotDigest {
     /// subject, not a re-check) and the capture source, reported beside it.
     pub(crate) base: Option<String>,
     pub(crate) source: RefreshSource,
-    pub(crate) items: std::collections::BTreeMap<String, ItemDigest>,
+    pub(crate) items: std::collections::BTreeMap<String, Vec<ItemDigest>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -1128,25 +1132,62 @@ pub(crate) struct ItemDigest {
     pub(crate) class: String,
     pub(crate) related_tests_total: Option<u64>,
     pub(crate) static_limitation: Option<String>,
+    /// Pairs and addresses the members of a shared id; neither is a compared
+    /// fact, since an edit elsewhere moves lines and finding id ordinals.
+    pub(crate) line: u64,
+    pub(crate) finding_id: String,
+}
+
+impl ItemDigest {
+    fn same_facts(&self, other: &Self) -> bool {
+        self.class == other.class
+            && self.related_tests_total == other.related_tests_total
+            && self.static_limitation == other.static_limitation
+    }
+}
+
+/// Pair the previous and current members of one canonical id: same facts on
+/// the same line first, then same facts on a moved line, then the same line
+/// with changed facts, then whatever remains in order. Returns each current
+/// member's previous one; unpaired members were added or removed.
+fn pair_members<'a>(before: &'a [ItemDigest], now: &[ItemDigest]) -> Vec<Option<&'a ItemDigest>> {
+    let passes: [fn(&ItemDigest, &ItemDigest) -> bool; 4] = [
+        |before, now| before.same_facts(now) && before.line == now.line,
+        |before, now| before.same_facts(now),
+        |before, now| before.line == now.line,
+        |_, _| true,
+    ];
+    let mut free = before.iter().map(Some).collect::<Vec<_>>();
+    let mut paired = vec![None; now.len()];
+    for matches in passes {
+        for (item, slot) in now.iter().zip(paired.iter_mut()) {
+            if slot.is_none() {
+                *slot = free
+                    .iter_mut()
+                    .find(|candidate| candidate.is_some_and(|before| matches(before, item)))
+                    .and_then(Option::take);
+            }
+        }
+    }
+    paired
 }
 
 impl SnapshotDigest {
     pub(crate) fn of(snapshot: &Snapshot) -> Self {
-        let items = snapshot
-            .items
-            .iter()
-            .map(|item| {
-                let core = &item.evidence_core;
-                (
-                    item.canonical_id.clone(),
-                    ItemDigest {
-                        class: item.class.clone(),
-                        related_tests_total: core["related_tests_total"].as_u64(),
-                        static_limitation: core["static_limitation"].as_str().map(str::to_string),
-                    },
-                )
-            })
-            .collect();
+        let mut items = std::collections::BTreeMap::<String, Vec<ItemDigest>>::new();
+        for item in &snapshot.items {
+            let core = &item.evidence_core;
+            items
+                .entry(item.canonical_id.clone())
+                .or_default()
+                .push(ItemDigest {
+                    class: item.class.clone(),
+                    related_tests_total: core["related_tests_total"].as_u64(),
+                    static_limitation: core["static_limitation"].as_str().map(str::to_string),
+                    line: item.line(),
+                    finding_id: item.finding_id.clone(),
+                });
+        }
         Self {
             snapshot_id: snapshot.snapshot_id.clone(),
             base: snapshot.base.clone(),
@@ -1178,38 +1219,65 @@ fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Va
     let mut related_changed = Vec::new();
     let mut unchanged = 0_usize;
     let mut unchanged_limited = Vec::new();
-    for (id, item) in &now.items {
-        match previous.items.get(id) {
-            None => added.push(json!(id)),
-            Some(before) => {
-                if before.class != item.class {
-                    class_changed.push(json!({
+    let mut removed_from_group = false;
+    for (id, members) in &now.items {
+        let before_members = previous.items.get(id).map_or(&[][..], Vec::as_slice);
+        // A shared id cannot say which member moved, so an entry also names
+        // the finding id that reads it now (#20431).
+        let shared = members.len() > 1;
+        let entry = |item: &ItemDigest, mut entry: Value| {
+            if shared {
+                entry["finding_id"] = json!(item.finding_id);
+            }
+            entry
+        };
+        let paired = pair_members(before_members, members);
+        for (item, before) in members.iter().zip(&paired) {
+            let Some(before) = before else {
+                added.push(json!(if shared { &item.finding_id } else { id }));
+                continue;
+            };
+            if before.class != item.class {
+                class_changed.push(entry(
+                    item,
+                    json!({
                         "canonical_id": id,
                         "before": before.class,
                         "after": item.class,
-                    }));
-                } else {
-                    unchanged += 1;
-                    if let Some(limit) = &item.static_limitation {
-                        unchanged_limited.push(json!({
+                    }),
+                ));
+            } else {
+                unchanged += 1;
+                if let Some(limit) = &item.static_limitation {
+                    unchanged_limited.push(entry(
+                        item,
+                        json!({
                             "canonical_id": id,
                             "static_limitation": limit,
-                        }));
-                    }
+                        }),
+                    ));
                 }
-                if before.related_tests_total != item.related_tests_total {
-                    related_changed.push(json!({
+            }
+            if before.related_tests_total != item.related_tests_total {
+                related_changed.push(entry(
+                    item,
+                    json!({
                         "canonical_id": id,
                         "before": before.related_tests_total,
                         "after": item.related_tests_total,
-                    }));
-                }
+                    }),
+                ));
             }
         }
-    }
-    for id in previous.items.keys() {
-        if !now.items.contains_key(id) {
+        let kept = paired.iter().flatten().count();
+        for _ in kept..before_members.len() {
             removed.push(json!(id));
+            removed_from_group = true;
+        }
+    }
+    for (id, members) in &previous.items {
+        if !now.items.contains_key(id) {
+            removed.extend(members.iter().map(|_| json!(id)));
         }
     }
     let capped = |mut list: Vec<Value>| {
@@ -1241,6 +1309,11 @@ fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Va
     let (class_changed, class_changed_total) = capped(class_changed);
     let (related_changed, related_changed_total) = capped(related_changed);
     let (unchanged_limited, unchanged_limited_total) = capped(unchanged_limited);
+    let mut note = note.to_string();
+    // #20431: a removed id can still list items when several shared it.
+    if removed_from_group {
+        note.push_str(". A removed id that is still listed was shared by several items: each entry is one of them gone");
+    }
     json!({
         "previous_snapshot_id": previous.snapshot_id,
         "previous_base": previous.base,
@@ -1765,6 +1838,14 @@ impl WorkspaceSession {
         if scope.proof_harness_only > 0 {
             document["proof_harness_only"] = json!(scope.proof_harness_only);
         }
+        // #20431: say how to address rows that share a canonical_id.
+        if snapshot.items.iter().any(GapItem::is_id_shared)
+            && let Some(limitations) = document["limitations"].as_array_mut()
+        {
+            limitations.push(json!(
+                "rows with canonical_gap_group_size share a canonical_id: pass a row's finding_id to ripr_get_gap to read that row"
+            ));
+        }
         // Additive (#14138): findings `ripr check` withholds for an owner
         // opt-out are not items; disclose their count and reason. Absent when
         // zero. `total`, `selected` and `items` count served items only.
@@ -1796,10 +1877,21 @@ impl WorkspaceSession {
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
         mark_stale_after_failure(&mut document, self);
+        // #20431: a read by a shared canonical id serves the first member and
+        // names the group, so the others are not silently dropped.
+        if item.is_id_shared() && canonical_id == item.canonical_id {
+            document["shared_id"] = gaps::shared_id_disclosure(
+                item,
+                snapshot
+                    .items
+                    .iter()
+                    .filter(|member| member.canonical_id == item.canonical_id),
+            );
+        }
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
         if let Some(attempt_id) =
-            self.live_repair_attempt(&snapshot.snapshot_id, &item.canonical_id)
+            self.live_repair_attempt(&snapshot.snapshot_id, item.address())
             && let Some(links) = document
                 .pointer_mut("/item/links")
                 .and_then(Value::as_object_mut)

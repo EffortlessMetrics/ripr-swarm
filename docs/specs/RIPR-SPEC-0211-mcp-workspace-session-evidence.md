@@ -284,7 +284,11 @@ official SDK transport:
     replaces an earlier snapshot in the same session; the first refresh and
     a failed one omit it. The server keeps only a per-item digest of the
     replaced snapshot (canonical id, class, related-test count, static
-    limitation), never its evidence. The block names the previous snapshot
+    limitation, and the line and finding id that pair and address the members
+    of a shared canonical id, #20431), never its evidence. Items sharing a
+    canonical id are compared one by one: each member that went away is one
+    `removed` entry, an added member is listed by finding id, and the other
+    lists' entries for a shared id also carry `finding_id`. The block names the previous snapshot
     id, base and source, `comparable` (false when the previous snapshot
     analyzed another base; a committed-then-worktree pair over one base is
     comparable, since the worktree capture adds saved edits to the same base
