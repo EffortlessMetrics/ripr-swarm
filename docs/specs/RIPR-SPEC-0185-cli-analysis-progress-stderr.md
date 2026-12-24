@@ -185,8 +185,10 @@ second stage vocabulary.
    identical stdout.
 4. `--diff` pointing at a missing file exits non-zero, prints the real error,
    projects no `failed` line (the path is input the user can fix, #9922), and
-   never `completed`. An unresolvable base, unusable root, or invalid config
-   or suppression policy behaves the same, as does a `ripr context` or
+   never `completed`. An unusable `--diff` (a malformed, combined or
+   conflict-marked diff, exit 2 with `unsupported_input`), an unresolvable
+   base, unusable root, or invalid config or suppression policy behaves the
+   same, as does a `ripr context` or
    `ripr explain` selector miss (#9244, #13239); genuine internal failures
    still project `ripr progress: failed`.
 5. A TTY run that finishes under 250ms emits no stage spray.
@@ -248,6 +250,7 @@ second stage vocabulary.
 - `crates/ripr/tests/cli_progress.rs::check_progress_failure_emits_failed_not_completed`
 - `crates/ripr/tests/cli_progress.rs::check_quiet_failure_keeps_errors_and_drops_progress`
 - `crates/ripr/tests/cli_progress.rs::check_unwritable_artifact_projects_failed_not_completed`
+- `crates/ripr/tests/cli_progress.rs::check_unusable_diff_prints_error_without_a_failed_progress_line`
 - `crates/ripr/tests/cli_progress.rs::check_help_does_not_spray_progress`
 - `crates/ripr/src/cli/commands/pilot_tests.rs::pilot_progress_run_emits_stage_heartbeat_and_cancelled_on_timeout`
 - `crates/ripr/src/cli/commands/pilot_tests.rs::pilot_progress_stream_absent_when_quiet_or_sink_removed`
