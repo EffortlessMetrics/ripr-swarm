@@ -40,7 +40,11 @@
 //! literals, locals and parameters, operators over integer and bool literals
 //! and parameters, `&&`/`||`, references, casts, tuples, arrays, ranges,
 //! plain blocks and control flow, and path calls to same-file functions whose
-//! own bodies stay in that subset and never reach the owner. Anything else (a
+//! own bodies stay in that subset and never reach the owner. #20277 adds two
+//! members: a `starts_with`, `ends_with`, `contains` or `is_empty` call on a
+//! `&str` parameter with only char or string literal arguments, and an `Ok`,
+//! `Err`, `Some` or same-file tuple-variant constructor whose value a `return`
+//! moves out at once. Anything else (a
 //! mention of the owner, a method call, a macro, a field access, an index, a
 //! `?`, a struct literal, any other path or operator) keeps the row when the
 //! call can reach it. A local is a name a pattern binds that no item or
