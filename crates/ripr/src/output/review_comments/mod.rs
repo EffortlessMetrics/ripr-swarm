@@ -540,6 +540,7 @@ pub(crate) fn render_review_comments_markdown(
         mode,
         config,
         suppression: None,
+        check_findings: &[],
     };
     render_review_comments_markdown_with_scope(
         &context,
