@@ -232,8 +232,17 @@ an `and` chain (split outside quotes and brackets) may be:
   operand when every operand before it was read. An operand the reader
   cannot read ends the read with no answer: it may hold, and it may raise
   before a later operand runs. A condition holding a call other than the
-  two call-shaped forms, a walrus, a conditional expression or an `or`
-  inside brackets is not read.
+  two call-shaped forms, a walrus or a conditional expression is not read,
+  and neither is one with an `or` inside brackets other than the grouped
+  operand of the next entry;
+- a parenthesized operand, and `not` over a comparison, a parenthesized
+  operand or another `not` (#17965). `(a > 5 or b > 5)` standing as one
+  operand is read as its own condition by the rules here, and `not` reverses
+  an operand that was read: `shipping_label(None, False)` never enters
+  `if not (weight is None or express):`, and `grade(9)` never enters
+  `if not a > 5:`. An operand that was not read stays unread under `not`.
+  The parentheses must enclose the whole operand and hold one expression: a
+  tuple, an empty pair, a generator expression and a lambda are not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a

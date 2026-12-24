@@ -72,14 +72,24 @@ pub(super) fn guard_condition_holds(
     // this split does not reach; such a condition is refused whole. So is one
     // holding a call or walrus, which can change what a later operand reads.
     let disjuncts = split_top_level(condition, " or ");
-    if disjuncts.len() < 2
-        || disjuncts.iter().any(|disjunct| {
-            keyword_outside_quotes(disjunct, "or")
-                || split_top_level(disjunct, " and ")
-                    .iter()
-                    .any(|conjunct| conjunct_can_rebind(conjunct))
-        })
-    {
+    if disjuncts.len() < 2 {
+        // Every `or` sits inside a bracketed operand, so the condition is a
+        // conjunction whose grouped operands are read on their own (#17965).
+        return conjunction_holds(
+            owner,
+            condition,
+            condition_line,
+            row,
+            constants,
+            owner_source,
+        );
+    }
+    if disjuncts.iter().any(|disjunct| {
+        keyword_outside_quotes(disjunct, "or")
+            || split_top_level(disjunct, " and ")
+                .iter()
+                .any(|conjunct| conjunct_can_rebind(conjunct))
+    }) {
         return None;
     }
     for disjunct in disjuncts {
@@ -129,6 +139,7 @@ fn conjunction_holds(
         let conjunct = conjunct.trim();
         // Plain comparisons keep the existing reader unchanged.
         reader.atom(conjunct).is_none()
+            && whole_group(conjunct).is_none()
             && !conjunct.starts_with("not ")
             && !keyword_outside_quotes(conjunct, "not")
     }) {
@@ -166,7 +177,24 @@ impl Reader<'_> {
     /// One `and` conjunct: an atom, `not` over an atom, or a plain comparison.
     fn conjunct(&self, text: &str) -> Option<bool> {
         if let Some(inner) = text.strip_prefix("not ") {
-            return self.atom(inner.trim())?.map(|value| !value);
+            let inner = inner.trim();
+            if let Some(value) = self.atom(inner) {
+                return value.map(|value| !value);
+            }
+            // `not` binds looser than a comparison and tighter than `and` /
+            // `or`, so what follows it in one conjunct is a single operand: a
+            // comparison, a group or another `not` (#17965).
+            return self.conjunct(inner).map(|value| !value);
+        }
+        if let Some(inner) = whole_group(text) {
+            return guard_condition_holds(
+                self.owner,
+                inner,
+                self.condition_line,
+                self.row,
+                self.constants,
+                self.owner_source,
+            );
         }
         if let Some(value) = self.atom(text) {
             return value;
@@ -582,6 +610,51 @@ fn literal_display(text: &str) -> Option<Vec<String>> {
         return None;
     }
     literal_elements(text)
+}
+
+/// The inside of `text` when one pair of parentheses encloses all of it and
+/// the pair groups a single expression: `(a or b)`, not `(a) or (b)`, a tuple,
+/// an empty pair, a generator expression or a lambda.
+fn whole_group(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix('(')?.strip_suffix(')')?;
+    let bytes = inner.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut depth = 0usize;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(active) = quote {
+            if byte == b'\\' {
+                index += 2;
+                continue;
+            }
+            if byte == active {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'\'' | b'"' => quote = Some(byte),
+            b'(' | b'[' | b'{' => depth += 1,
+            // The opening parenthesis closed before the end of the text.
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            b',' if depth == 0 => return None,
+            _ => {}
+        }
+        index += 1;
+    }
+    let inner = inner.trim();
+    if quote.is_some()
+        || depth != 0
+        || inner.is_empty()
+        || ["for", "lambda", "await", "yield"]
+            .iter()
+            .any(|keyword| keyword_outside_quotes(inner, keyword))
+    {
+        return None;
+    }
+    Some(inner)
 }
 
 /// Splits `text` at every top-level occurrence of `separator`, outside quotes

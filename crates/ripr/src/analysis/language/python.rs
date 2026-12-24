@@ -3095,6 +3095,8 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 #[cfg(test)]
 mod loop_entry_tests;
+#[cfg(test)]
+mod negated_guard_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;
