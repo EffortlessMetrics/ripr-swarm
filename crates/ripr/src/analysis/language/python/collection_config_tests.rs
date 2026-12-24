@@ -906,7 +906,7 @@ fn environment_default_rejects_an_explicitly_configured_pytest_plugin() -> Resul
         return Err("expected one pytest test".to_owned());
     };
     candidate.constant_rebinding.builtin_monkeypatch = true;
-    apply_collection_config(&mut tests, &root);
+    apply_collection_config(&mut tests, &HashMap::new(), &root);
     assert!(!tests[0].constant_rebinding.builtin_monkeypatch);
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
