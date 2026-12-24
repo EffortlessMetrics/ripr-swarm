@@ -591,3 +591,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_path_diagnostic_neutral (45)
+
+Reason:
+RIPR-SPEC-0122: default human digest names the error-variant and adapter advice in plain words (#11619)
+
+Command:
+`cargo xtask goldens bless error_path_diagnostic_neutral --reason "..."`
+
+Updated:
+- `expected/human.txt`

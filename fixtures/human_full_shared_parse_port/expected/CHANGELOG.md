@@ -524,3 +524,14 @@ Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
 - `expected/library-human-lines.json` (hand-edited: not covered by goldens bless; the limited `Ok(_)` arm now prints the limit, its detail and its next step, and no gap id)
+
+## Pending — human_full_shared_parse_port (42)
+
+Reason:
+RIPR-SPEC-0122: default human digest names the error-variant and adapter advice in plain words (#11619)
+
+Command:
+`cargo xtask goldens bless human_full_shared_parse_port --reason "..."`
+
+Updated:
+- `expected/human.txt`

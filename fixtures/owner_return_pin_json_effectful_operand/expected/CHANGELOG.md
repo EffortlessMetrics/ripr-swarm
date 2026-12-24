@@ -365,3 +365,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_json_effectful_operand (31)
+
+Reason:
+RIPR-SPEC-0122: default human digest names the error-variant and adapter advice in plain words (#11619)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_effectful_operand --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -4727,6 +4727,32 @@ fn default_text_plain_words_cover_only_the_two_fixed_forms() {
         super::evidence_lines::plain_default_missing("No strong discriminator was detected"),
         "No strong assertion was detected"
     );
+    // #11619: the error-path entry and the TypeScript and Python adapter
+    // advice say what a test asserts on the default screen.
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "No exact error variant discriminator was detected"
+        ),
+        "No assertion of the exact error variant was detected"
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "replace or augment the truthiness check with an exact-value assertion for the changed discriminator before routing"
+        ),
+        "replace or augment the truthiness check with an exact-value assertion for the changed value before routing"
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "cannot inspect the helper body or determine whether it already observes the changed discriminator."
+        ),
+        "cannot inspect the helper body or determine whether it already checks the changed value."
+    );
+    assert_eq!(
+        super::evidence_lines::plain_default_missing(
+            "cannot prove whether the generated cases include the changed discriminator."
+        ),
+        "cannot prove whether the generated cases include the changed value."
+    );
     assert_eq!(
         super::evidence_lines::plain_default_missing("Missing check value: 100"),
         "Missing check value: 100",

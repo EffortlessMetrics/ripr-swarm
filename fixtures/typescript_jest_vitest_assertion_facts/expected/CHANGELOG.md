@@ -1015,3 +1015,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_jest_vitest_assertion_facts (54)
+
+Reason:
+RIPR-SPEC-0122: default human digest names the error-variant and adapter advice in plain words (#11619)
+
+Command:
+`cargo xtask goldens bless typescript_jest_vitest_assertion_facts --reason "..."`
+
+Updated:
+- `expected/human.txt`
