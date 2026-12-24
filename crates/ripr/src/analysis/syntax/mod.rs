@@ -24,6 +24,7 @@ mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
 pub(crate) mod renamed_import;
+pub(crate) mod scoped_binding;
 mod tolerance_macro;
 mod top_level_loads;
 mod trybuild;
