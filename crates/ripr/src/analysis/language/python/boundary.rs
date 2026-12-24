@@ -2657,8 +2657,17 @@ fn candidate_call_rows(
                                 })
                             })
                         });
+                        // A list the test also names elsewhere (`v.pop()`) may
+                        // not keep the row's item count (#20255).
+                        let measured: Vec<(String, String)> = case_arguments
+                            .iter()
+                            .filter(|(_, argname)| {
+                                length_boundary::named_once(&candidate.test.body_text, argname)
+                            })
+                            .cloned()
+                            .collect();
                         rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
-                            parametrize_case_row(
+                            let mut row = parametrize_case_row(
                                 &candidate.test.file,
                                 line,
                                 &text,
@@ -2666,7 +2675,15 @@ fn candidate_call_rows(
                                 (&elements, &dict_keys, &lengths),
                                 &case_arguments,
                                 (index, case),
-                            )
+                            );
+                            for (parameter, argname) in &measured {
+                                row.lengths.extend(
+                                    case.get(argname)
+                                        .and_then(|value| length_boundary::display_length(value))
+                                        .map(|length| (parameter.clone(), length)),
+                                );
+                            }
+                            row
                         }));
                     }
                     _ => rows.extend(binding_sets.into_iter().map(|bindings| CallRow {
@@ -3032,7 +3049,6 @@ fn parametrize_case_row(
     let mut bindings = bindings.clone();
     let mut elements = elements.clone();
     let mut dict_keys = dict_keys.clone();
-    let mut lengths = lengths.clone();
     let mut shown = Vec::new();
     for (parameter, argname) in case_arguments {
         let Some(value) = case.get(argname) else {
@@ -3044,9 +3060,6 @@ fn parametrize_case_row(
         }
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(parameter.clone(), keys);
-        }
-        if let Some(length) = length_boundary::display_length(value) {
-            lengths.insert(parameter.clone(), length);
         }
         // A row spelled `1024 * 1024` binds the value it computes
         // (`integer_expression.rs`).
@@ -3073,7 +3086,7 @@ fn parametrize_case_row(
         bindings,
         elements,
         dict_keys,
-        lengths,
+        lengths: lengths.clone(),
     }
 }
 

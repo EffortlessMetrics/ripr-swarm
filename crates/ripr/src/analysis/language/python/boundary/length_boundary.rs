@@ -30,7 +30,8 @@
 use super::guarded_rebinding::owner_function;
 use super::{
     BoundaryActivation, CallRow, ObservedCalls, PythonBoundaryEvidence, discarded_call,
-    predicate_condition, setup_side, strong_owner_call_rows_detail, unrebound_constants,
+    predicate_condition, setup_side, strong_owner_call_rows_detail, test_body_after_header,
+    unrebound_constants,
 };
 use crate::analysis::language::python::approx_band::parse_expression;
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
@@ -61,6 +62,16 @@ pub(super) fn display_length(text: &str) -> Option<usize> {
         _ => return None,
     };
     (!items.iter().any(|item| matches!(item, Expr::Starred(_)))).then_some(items.len())
+}
+
+/// Whether the test body, below its header, names `name` exactly once.
+pub(super) fn named_once(test_text: &str, name: &str) -> bool {
+    test_body_after_header(test_text).is_some_and(|body| {
+        body.split(|ch: char| !is_python_identifier_char(ch))
+            .filter(|word| *word == name)
+            .count()
+            == 1
+    })
 }
 
 /// `len(name) <op> bound`, read with the length on the left.
@@ -115,15 +126,6 @@ impl LengthTest {
             CmpOp::GtE => length >= self.bound,
             _ => return None,
         })
-    }
-
-    /// The length nearest the bound for which the comparison holds.
-    fn nearest_true(&self) -> Option<usize> {
-        match self.op {
-            CmpOp::Gt => self.bound.checked_add(1),
-            CmpOp::Lt => self.bound.checked_sub(1),
-            _ => Some(self.bound),
-        }
     }
 }
 
@@ -196,6 +198,9 @@ struct LengthGuard {
     /// Each condition on the way to the changed one, and the result it must
     /// have for a call to get there.
     earlier: Vec<(Earlier, bool)>,
+    /// An expression above the condition may raise (`int(x)`, `xs[5]`), so a
+    /// test that expects an exception may never get to the condition.
+    may_raise_first: bool,
 }
 
 /// The condition text of a line that is exactly one `if` / `elif` header.
@@ -309,6 +314,7 @@ impl LengthGuard {
             new,
             old,
             earlier,
+            may_raise_first: may_raise_before(function, usize::from(condition.range().start())),
         })
     }
 
@@ -323,31 +329,60 @@ impl LengthGuard {
         self.reached(length) && old.holds(length) != self.new.holds(length)
     }
 
-    /// The lengths a test still has to pass, given the `seen` ones.
-    fn missing(&self, seen: &[usize]) -> Option<usize> {
+    /// The lengths beside every bound the conditions name, nearest the new
+    /// bound first: the results can change only there, so an input any length
+    /// gives is given by one of these.
+    fn candidates(&self) -> Vec<usize> {
+        let mut lengths = vec![0, 1];
+        let bounds =
+            [&self.new]
+                .into_iter()
+                .chain(&self.old)
+                .chain(
+                    self.earlier
+                        .iter()
+                        .filter_map(|(earlier, _)| match earlier {
+                            Earlier::Compared(test) => Some(test),
+                            Earlier::NonEmpty | Earlier::Empty => None,
+                        }),
+                );
+        for test in bounds {
+            lengths.extend(test.bound.checked_sub(1));
+            lengths.push(test.bound);
+            lengths.extend(test.bound.checked_add(1));
+        }
+        lengths.sort_unstable_by_key(|length| (length.abs_diff(self.new.bound), *length));
+        lengths.dedup();
+        lengths
+    }
+
+    /// What the calls passing the `seen` lengths establish.
+    fn read_calls(&self, seen: &[usize]) -> Reading {
+        let candidates = self.candidates();
+        let entered =
+            |length: &usize| self.reached(*length) && self.new.holds(*length) == Some(true);
         match &self.old {
             Some(old) => {
                 if seen.iter().any(|length| self.splits(old, *length)) {
-                    return None;
+                    return Reading::Witnessed;
                 }
-                [old.bound, self.new.bound]
+                candidates
                     .into_iter()
-                    .flat_map(|bound| [Some(bound), bound.checked_add(1), bound.checked_sub(1)])
-                    .flatten()
                     .find(|length| self.splits(old, *length))
+                    .map_or(Reading::Nothing, Reading::Lacks)
             }
-            None => [Some(self.new.bound), self.new.nearest_true()]
-                .into_iter()
-                .flatten()
-                .filter(|needed| self.reached(*needed))
-                .find(|needed| {
-                    !seen.iter().any(|length| {
-                        self.reached(*length)
-                            && (length == needed
-                                || (*needed != self.new.bound
-                                    && self.new.holds(*length) == Some(true)))
-                    })
-                }),
+            None => {
+                let Some(enters) = candidates.into_iter().find(entered) else {
+                    return Reading::Nothing;
+                };
+                if self.reached(self.new.bound) && !seen.contains(&self.new.bound) {
+                    Reading::Lacks(self.new.bound)
+                } else if !seen.iter().any(entered) {
+                    Reading::Lacks(enters)
+                } else {
+                    Reading::Witnessed
+                }
+            }
         }
     }
 
@@ -360,6 +395,17 @@ impl LengthGuard {
             }
         }
     }
+}
+
+/// What the readable lengths say about the changed condition.
+enum Reading {
+    /// The tests pass every length the condition needs.
+    Witnessed,
+    /// No call passes this length, and one that did would get there.
+    Lacks(usize),
+    /// No length reaches the condition and tells the versions apart (a
+    /// rewrite such as `> 5` -> `>= 6`, or an arm nothing can enter).
+    Nothing,
 }
 
 /// The condition of the `if` / `elif` whose header is `line`, reached through
@@ -406,6 +452,46 @@ fn condition_on_line<'a>(
         }
     }
     None
+}
+
+/// Whether an expression that starts before `start` is anything but a name, a
+/// constant, a comparison, a truth test, `len`, or a `str` copy of the items.
+fn may_raise_before(function: &ast::StmtFunctionDef, start: usize) -> bool {
+    let mut may_raise = false;
+    visit_exprs_in_statements(&function.body, &mut |expr| {
+        if usize::from(expr.range().start()) >= start {
+            return;
+        }
+        may_raise |= match expr {
+            Expr::Name(_)
+            | Expr::Constant(_)
+            | Expr::Compare(_)
+            | Expr::BoolOp(_)
+            | Expr::UnaryOp(_)
+            | Expr::ListComp(_) => false,
+            Expr::Call(call) => !matches!(call.func.as_ref(), Expr::Name(name)
+                if matches!(name.id.as_str(), "len" | "list" | "tuple" | "str")),
+            _ => true,
+        };
+    });
+    may_raise
+}
+
+/// Whether the test that makes the call names an exception check or handler
+/// anywhere (`pytest.raises`, `assertRaises`, `suppress`, `except`).
+fn expects_an_exception(row: &CallRow, related_candidates: &[PythonRelatedCandidate<'_>]) -> bool {
+    related_candidates
+        .iter()
+        .map(|candidate| candidate.test)
+        .filter(|test| {
+            test.file == row.file
+                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+        })
+        .any(|test| {
+            ["raises", "Raises", "suppress", "except"]
+                .iter()
+                .any(|word| test.body_text.contains(word))
+        })
 }
 
 /// Whether a statement at any depth can end the call.
@@ -576,7 +662,12 @@ pub(super) fn evidence(
         .rows
         .iter()
         .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
-        .map(|row| (row, row_length(row, &guard.parameter)))
+        .map(|row| {
+            let length = row_length(row, &guard.parameter).filter(|_| {
+                !(guard.may_raise_first && expects_an_exception(row, related_candidates))
+            });
+            (row, length)
+        })
         .collect();
     let mut seen: Vec<usize> = rows.iter().filter_map(|(_, length)| *length).collect();
     seen.sort_unstable();
@@ -585,12 +676,11 @@ pub(super) fn evidence(
         return None;
     }
     let operand = format!("len({})", guard.parameter);
-    let missing = guard.missing(&seen);
-    // An edit no length separates (`> 5` -> `>= 6`), or one no length can
-    // reach, is not something this reading can credit or name an input for.
-    if missing.is_none() && !seen.iter().any(|length| guard.is_witness(*length)) {
-        return None;
-    }
+    let missing = match guard.read_calls(&seen) {
+        Reading::Witnessed => None,
+        Reading::Lacks(length) => Some(length),
+        Reading::Nothing => return None,
+    };
     let mut call_counts = BTreeMap::new();
     for row in &detail.rows {
         if row.expansion.is_none_or(|case| case.first) {

@@ -199,7 +199,7 @@ fn a_length_both_versions_treat_alike_is_a_named_gap() -> Result<(), String> {
             "if len(xs) < 5:",
             FIVE,
             "small",
-            "len(xs) == 6",
+            "len(xs) == 4",
         ),
     ] {
         let found = edited(&[], before, after, &asserts(&[(argument, result)]))?;
@@ -373,6 +373,52 @@ fn an_added_length_arm_needs_the_bound_and_an_input_that_enters_it() -> Result<(
         let found = added(&asserts(&[(argument, result)]))?;
         assert_eq!(class(&found), "weakly_exposed", "{argument}");
         assert!(missing(&found).contains(needed), "{}", missing(&found));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_earlier_arm_moves_the_length_that_enters_an_added_one() -> Result<(), String> {
+    // Six items take the earlier arm, so the nearest input for the new one is
+    // seven: the bound alone still never runs it.
+    let source = "def pick(xs):\n    if len(xs) == 6:\n        return \"six\"\n    elif len(xs) > 5:\n        return \"big\"\n    return \"small\"\n";
+    let added = |tests: &str| finding(source, "", "    elif len(xs) > 5:", tests);
+    let found = added(&asserts(&[(FIVE, "small"), (SIX, "six")]))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("len(xs) == 7"),
+        "{}",
+        missing(&found)
+    );
+    let found = added(&(asserts(&[(FIVE, "small"), ("[1, 2, 3, 4, 5, 6, 7]", "big")]) + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+#[test]
+fn a_call_that_may_raise_or_pass_another_length_is_no_witness() -> Result<(), String> {
+    let raises = |argument: &str| {
+        format!(
+            "def test_raises():\n    with pytest.raises(ValueError):\n        pick({argument})\n\n\n"
+        )
+    };
+    // `int(x)` raises before the condition, on both versions.
+    let found = edited(
+        &["ys = [int(x) for x in xs]"],
+        "if len(ys) > 5:",
+        "if len(ys) >= 5:",
+        &(raises("[\"a\", \"b\", \"c\", \"d\", \"e\"]") + &asserts(&[("[1]", "small")]) + UNREAD),
+    )?;
+    assert_eq!(class(&found), "weakly_exposed");
+    // The test shortens the row's list before it passes it.
+    let row = |body: &str| {
+        format!(
+            "@pytest.mark.parametrize(\"value\", [[1, 2, 3, 4, 5]])\ndef test_row(value):\n{body}    assert pick(value) == \"big\"\n\n\n"
+        )
+    };
+    for (body, expected) in [("", "exposed"), ("    value.pop()\n", "weakly_exposed")] {
+        let found = edited(&[], OLD, NEW, &(row(body) + UNREAD))?;
+        assert_eq!(class(&found), expected, "{body:?}: {}", missing(&found));
     }
     Ok(())
 }

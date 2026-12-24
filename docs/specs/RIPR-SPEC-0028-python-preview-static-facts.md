@@ -2042,7 +2042,9 @@ an integer literal is placed by the number of items each strong call passes
 statement of the owner body to a same-length copy of one: a comprehension with
 one loop and no filter, `list(p)`, `tuple(p)` or `sorted(p)`. The call's
 argument must be a list or tuple display without a starred item, or a plain
-string literal. Every mention of the name up to the condition must be `len`,
+string literal. A parametrize row's list counts only when the test body names
+its argname once. Where an expression above the condition may raise, a call in
+a test that expects or handles an exception is not read. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
 truth test, so nothing the owner does can change the length first. Only `if`
 arms may enclose the condition. Each enclosing arm, each earlier arm of its
@@ -2053,8 +2055,8 @@ condition, an `else` or nested arm, an `assert`, a loop that returns) or that
 yields is not read. On a changed line,
 whose old condition must have the same shape over the same name, a call is a
 witness when the two comparisons give its length different results. An added
-condition needs both the length at the bound and one for which the condition
-holds: the bound alone may never run the new arm. The first length still
+condition needs the length at the bound, unless an earlier arm takes it, and one
+that enters the new arm: the bound alone may never run it. The first length still
 missing is named (`len(items) == 5`) unless a strong call passes an input the
 reader cannot see, or code outside the tests names the owner. Any other shape
 keeps the existing reading.
