@@ -95,6 +95,9 @@ const PLAIN_PHRASES: &[(&str, &str)] = &[
 /// digest and the Hidden list print a `missing` entry.
 const STRONG_DISCRIMINATOR_ENTRY: &str = "No strong discriminator was detected";
 const STRONG_ASSERTION_ENTRY: &str = "No strong assertion was detected";
+/// The classifier's fixed entry for a changed error value no assertion was
+/// tied to. JSON `missing` and `human-full` keep it byte-for-byte.
+const ERROR_DISCRIMINATOR_ENTRY: &str = "No exact error variant discriminator was detected";
 
 pub(crate) fn plain_default_missing(text: &str) -> String {
     text.replace(STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY)
@@ -147,11 +150,12 @@ pub(crate) fn plain_default_missing_for(finding: &crate::domain::Finding, text: 
                 .iter()
                 .any(|phrase| step.contains(phrase))
         });
-    if exact_assertion_present && text.contains(STRONG_DISCRIMINATOR_ENTRY) {
-        return text.replace(
-            STRONG_DISCRIMINATOR_ENTRY,
-            "No assertion was tied to the changed value",
-        );
+    if exact_assertion_present {
+        for entry in [STRONG_DISCRIMINATOR_ENTRY, ERROR_DISCRIMINATOR_ENTRY] {
+            if text.contains(entry) {
+                return text.replace(entry, "No assertion was tied to the changed value");
+            }
+        }
     }
     plain_default_missing(text)
 }

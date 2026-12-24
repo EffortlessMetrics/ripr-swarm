@@ -378,3 +378,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_json_alternate_return (32)
+
+Reason:
+RIPR-SPEC-0259: the next step and missing line no longer ask for an assertion the test already makes (#15274)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_alternate_return --reason "..."`
+
+Updated:
+- `expected/human.txt`

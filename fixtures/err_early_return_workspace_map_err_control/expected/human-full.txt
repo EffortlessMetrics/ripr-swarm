@@ -24,6 +24,7 @@ Shared evidence and guidance
   E8 [findings 2, 3]: source assertion argument value 0 at line 5
   E9 [findings 2, 3]: source enum variant value AmountError::Negative at line 5
   E10 [findings 2, 3]: source function argument value text = "-1" at line 5
+  N1 [findings 2, 3]: The related test `a_leading_minus_is_refused_at_zero` already asserts an exact value, `Err(AmountError::Negative(0))`, which this line returns, but ripr could not confirm that this line, not another path through `parse_amount`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it
 
 Finding 1: WARNING ./src/lib.rs:16
   id: probe:src_lib.rs:predicate:e99cf1f0
@@ -78,7 +79,7 @@ Evidence
 Weakness
   - No exact error variant discriminator was detected
 Next step
-  - Assert the exact error variant or payload instead of only is_err()
+  shared guidance: N1
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/err_early_return_workspace_map_err_control/input --diff <cwd>/fixtures/err_early_return_workspace_map_err_control/diff.patch --mode fast probe:src_lib.rs:error_path:7a992e1d
@@ -101,7 +102,7 @@ Evidence
 Weakness
   - No strong discriminator was detected
 Next step
-  - Add a test input that reaches the changed error path and assert the exact error variant it returns
+  shared guidance: N1
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/err_early_return_workspace_map_err_control/input --diff <cwd>/fixtures/err_early_return_workspace_map_err_control/diff.patch --mode fast probe:src_lib.rs:return_value:396422e4

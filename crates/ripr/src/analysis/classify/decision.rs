@@ -604,6 +604,107 @@ pub(in crate::analysis) fn exact_oracle_gap_next_step(
     ))
 }
 
+/// #15274: guidance for a `weakly_exposed` changed `Err(Type::Variant ..)`
+/// when a related test already asserts exactly that value on a direct call of
+/// the owner. The error-path template then asks for the assertion the test
+/// already makes. What ripr did not establish is that the changed exit, not
+/// another exit of the owner, returned the value at the test's input, and the
+/// test itself settles that when it runs without this one line's change: the
+/// rest of the diff may hold another guard that returns the same error, or the
+/// variant itself. Wording only: the class and the row's strength are
+/// unchanged.
+///
+/// The value must match as written, so an expected value that only shares the
+/// variant, or a payload computed in the owner, keeps the template.
+pub(in crate::analysis) fn asserted_error_next_step(
+    probe: &Probe,
+    class: &ExposureClass,
+    related: &[RelatedTest],
+    owner: &FunctionSummary,
+    asserted_call_is_owner: &dyn Fn(&RelatedTest, &[String]) -> bool,
+) -> Option<String> {
+    if *class != ExposureClass::WeaklyExposed
+        || !matches!(
+            probe.family,
+            ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+        )
+    {
+        return None;
+    }
+    super::exact_error_variant(&probe.expression)?;
+    let changed = probe.expression.trim().trim_end_matches(';').trim_end();
+    let changed = changed.strip_prefix("return ").unwrap_or(changed).trim();
+    let test = related.iter().find(|test| {
+        test.is_contributing()
+            && test.oracle_strength == OracleStrength::Strong
+            && test
+                .relation_reason
+                .is_some_and(|reason| reason.establishes_reach(true))
+            && test
+                .oracle
+                .as_deref()
+                .and_then(|oracle| asserted_owner_call(oracle, &owner.name, changed))
+                .is_some_and(|qualifier| asserted_call_is_owner(test, &qualifier))
+    })?;
+    Some(format!(
+        "The related test `{}` already asserts an exact value, `{}`, which this line returns, but ripr could not confirm that this line, not another path through `{}`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
+        test.name,
+        super::one_line_call_text(changed),
+        owner.name,
+    ))
+}
+
+/// The path qualifier of the owner call when `text` is
+/// `assert_eq!(owner(..), expected)`, in either order and with an optional
+/// message, and `expected` is written exactly like `value` up to spacing. A
+/// method call is not read, since its receiver may be another type.
+fn asserted_owner_call(text: &str, owner: &str, value: &str) -> Option<Vec<String>> {
+    let text = text.trim().trim_end_matches(';').trim_end();
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let start = "assert_eq!(".len();
+    let arguments = masked.strip_prefix("assert_eq!(")?.strip_suffix(')')?;
+    let first = top_level_comma(arguments)?;
+    let rest = &arguments[first + 1..];
+    let second = first + 1 + top_level_comma(rest).unwrap_or(rest.len());
+    let left = start..start + first;
+    let right = start + first + 1..start + second;
+    // Literals are compared as written, so the raw text is read here.
+    let expects = |span: &std::ops::Range<usize>| {
+        text.get(span.clone()).is_some_and(|operand| {
+            super::one_line_call_text(operand) == super::one_line_call_text(value)
+        })
+    };
+    let call = |span: &std::ops::Range<usize>| whole_path_call(&masked[span.clone()], owner);
+    match (expects(&left), expects(&right)) {
+        (false, true) => call(&left),
+        (true, false) => call(&right),
+        _ => None,
+    }
+}
+
+/// The path segments before `owner` when the masked `operand` is exactly one
+/// call of `owner` through an optional plain path.
+fn whole_path_call(operand: &str, owner: &str) -> Option<Vec<String>> {
+    let operand = operand.trim();
+    let open = operand.find('(')?;
+    let mut segments: Vec<String> = operand[..open]
+        .trim_end()
+        .split("::")
+        .map(|segment| segment.trim().to_string())
+        .collect();
+    let readable = segments.pop().as_deref() == Some(owner)
+        && segments.iter().all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .chars()
+                    .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        })
+        // The call's own parenthesis closes the operand, so
+        // `owner(a) && other` or `owner(a).not()` is not this shape.
+        && matching_close(operand, open) == Some(operand.len() - 1);
+    readable.then_some(segments)
+}
+
 /// #13037 review: guidance for a `weakly_exposed` finding whose strongest
 /// contributing rows all compare a value with its own copy
 /// (`assert_eq!(b.0, b.0.clone())`). The family template ("strengthen the
@@ -884,23 +985,7 @@ fn asserted_bool_owner_call(text: &str, owner: &str) -> Option<Vec<String>> {
     let condition = condition
         .strip_prefix('!')
         .map_or(condition, str::trim_start);
-    let call_open = condition.find('(')?;
-    let mut segments: Vec<String> = condition[..call_open]
-        .trim_end()
-        .split("::")
-        .map(|segment| segment.trim().to_string())
-        .collect();
-    let readable = segments.pop().as_deref() == Some(owner)
-        && segments.iter().all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .chars()
-                    .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-        })
-        // The call's own parenthesis closes the condition, so
-        // `owner(a) && other` or `owner(a).not()` is not this shape.
-        && matching_close(condition, call_open) == Some(condition.len() - 1);
-    readable.then_some(segments)
+    whole_path_call(condition, owner)
 }
 
 /// The offset of the bracket closing the one at `open` in `text`.

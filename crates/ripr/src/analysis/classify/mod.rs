@@ -154,7 +154,7 @@ pub(in crate::analysis) use const_flow::{
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
 pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
 pub(in crate::analysis) use decision::{
-    WRAPPER_ERROR_BINDING_NEXT_STEP, bool_owner_exact_result_next_step,
+    WRAPPER_ERROR_BINDING_NEXT_STEP, asserted_error_next_step, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,
     exact_oracle_gap_next_step, is_unsafe_obligation, missing_evidence, recommended_next_step,
     recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
@@ -244,7 +244,7 @@ pub(in crate::analysis) use owner_pin::{
     owner_builds_declared_error_variant, owner_file_keeps_integer_names,
     owner_uses_rebound_integer_name, pin_scope_needs, returned_closure_pin_required,
     targeted_free_call_reaches_owner, targeted_name_is_alias, targeted_type_name_is_unresolved,
-    trait_impl_self_type_names,
+    trait_impl_self_type_names, whole_word_offsets,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,

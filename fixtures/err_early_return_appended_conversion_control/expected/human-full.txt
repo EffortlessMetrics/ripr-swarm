@@ -24,7 +24,8 @@ Shared evidence and guidance
   E8 [findings 2, 3, 4, 5]: source assertion argument value 0 at line 5
   E9 [findings 2, 3, 4, 5]: source enum variant value AmountError::Negative at line 5
   E10 [findings 2, 3, 4, 5]: source function argument value text = "-1" at line 5
-  N1 [findings 4, 5]: Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling
+  N1 [findings 2, 3]: The related test `a_leading_minus_is_refused_at_zero` already asserts an exact value, `Err(AmountError::Negative(0))`, which this line returns, but ripr could not confirm that this line, not another path through `parse_amount`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it
+  N2 [findings 4, 5]: Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling
 
 Finding 1: WARNING ./src/lib.rs:8
   id: probe:src_lib.rs:predicate:e99cf1f0
@@ -79,7 +80,7 @@ Evidence
 Weakness
   - No exact error variant discriminator was detected
 Next step
-  - Assert the exact error variant or payload instead of only is_err()
+  shared guidance: N1
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast probe:src_lib.rs:error_path:7a992e1d
@@ -102,7 +103,7 @@ Evidence
 Weakness
   - No strong discriminator was detected
 Next step
-  - Add a test input that reaches the changed error path and assert the exact error variant it returns
+  shared guidance: N1
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast probe:src_lib.rs:return_value:396422e4
@@ -136,7 +137,7 @@ Limitation detail
   analyzer route: analysis/wrapper-error-binding
   non-claim: named analyzer limitation only; ripr does not confirm coverage or prescribe a repair test
 Next step
-  shared guidance: N1
+  shared guidance: N2
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast probe:src_lib.rs:error_path:d16c7ff6
@@ -170,7 +171,7 @@ Limitation detail
   analyzer route: analysis/wrapper-error-binding
   non-claim: named analyzer limitation only; ripr does not confirm coverage or prescribe a repair test
 Next step
-  shared guidance: N1
+  shared guidance: N2
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/err_early_return_appended_conversion_control/input --diff <cwd>/fixtures/err_early_return_appended_conversion_control/diff.patch --mode fast probe:src_lib.rs:return_value:f2753287

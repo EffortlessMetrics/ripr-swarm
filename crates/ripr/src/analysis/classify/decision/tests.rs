@@ -1528,3 +1528,64 @@ fn bool_owner_step_needs_the_asserted_call_to_be_the_owner() {
         None
     );
 }
+
+// #15274: a test that already asserts the changed error as written has no
+// stronger assertion to write; the step says how that test settles it.
+#[test]
+fn an_asserted_error_value_is_not_asked_for_again() {
+    let step = |oracle: &str, expression: &str| {
+        let row = RelatedTest {
+            oracle: Some(oracle.to_string()),
+            ..related_test(
+                "minus_is_refused",
+                OracleKind::ExactErrorVariant,
+                OracleStrength::Strong,
+            )
+        };
+        asserted_error_next_step(
+            &probe(ProbeFamily::ErrorPath, expression),
+            &ExposureClass::WeaklyExposed,
+            &[row],
+            &FunctionSummary {
+                name: "parse".to_string(),
+                ..bool_owner("fn parse(s: &str) -> bool")
+            },
+            &|_, qualifier| qualifier.first().is_none_or(|first| first == "demo"),
+        )
+    };
+    let changed = "return Err(E::Invalid(0))";
+    for oracle in [
+        "assert_eq!(parse(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(Err(E::Invalid(0)), demo::parse(\"-1\"), \"refused\")",
+        "assert_eq!(\n    parse(\"-1\"),\n    Err(E::Invalid(0)),\n);",
+    ] {
+        let step = step(oracle, changed).unwrap_or_default();
+        assert!(
+            step.contains("`minus_is_refused` already asserts an exact value"),
+            "{oracle}: {step}"
+        );
+        assert!(step.contains("Undo only this line's change"), "{step}");
+        assert!(!step.contains("is_err"), "{step}");
+    }
+    for oracle in [
+        "assert_eq!(parse(\"-1\"), Err(E::Invalid(1)));",
+        "assert_eq!(parse(\"-1\"), Err(E::Other));",
+        "assert_ne!(parse(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(scan(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(parse(\"-1\").or(retry()), Err(E::Invalid(0)));",
+        "assert!(parse(\"-1\").is_err());",
+        // A call the resolver does not settle on the owner, or cannot read.
+        "assert_eq!(other::parse(\"-1\"), Err(E::Invalid(0)));",
+        "assert_eq!(W.parse(\"-1\"), Err(E::Invalid(0)));",
+    ] {
+        assert_eq!(step(oracle, changed), None, "{oracle}");
+    }
+    // A construction over several lines is named on one.
+    let spread = "return Err(\n            E::Invalid(0),\n        );";
+    assert!(
+        step("assert_eq!(parse(\"-1\"), Err(E::Invalid(0)));", spread)
+            .is_some_and(|step| step.contains("value, `Err(E::Invalid(0))`,"))
+    );
+    let bare = "assert_eq!(parse(\"-1\"), Err(E::Invalid(n)));";
+    assert_eq!(step(bare, "return Err(e)"), None);
+}

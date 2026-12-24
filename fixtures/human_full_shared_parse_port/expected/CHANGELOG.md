@@ -524,3 +524,14 @@ Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
 - `expected/library-human-lines.json` (hand-edited: not covered by goldens bless; the limited `Ok(_)` arm now prints the limit, its detail and its next step, and no gap id)
+
+## Pending — human_full_shared_parse_port (42)
+
+Reason:
+RIPR-SPEC-0259: the next step and missing line no longer ask for an assertion the test already makes (#15274)
+
+Command:
+`cargo xtask goldens bless human_full_shared_parse_port --reason "..."`
+
+Updated:
+- `expected/human.txt`

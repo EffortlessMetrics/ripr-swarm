@@ -550,3 +550,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_path_operand_error_lexeme (42)
+
+Reason:
+RIPR-SPEC-0259: the next step and missing line no longer ask for an assertion the test already makes (#15274)
+
+Command:
+`cargo xtask goldens bless error_path_operand_error_lexeme --reason "..."`
+
+Updated:
+- `expected/human.txt`

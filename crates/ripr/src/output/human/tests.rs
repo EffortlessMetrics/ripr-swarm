@@ -4704,6 +4704,20 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
         "{digest}"
     );
 
+    // #15274: the changed-error entry contradicts such a step the same way.
+    finding.missing = vec!["No exact error variant discriminator was detected".to_string()];
+    let error = super::sections::render_finding_digest_with_config(
+        &finding,
+        &crate::config::RiprConfig::default(),
+        Path::new("."),
+    );
+    assert!(
+        error.contains("No assertion was tied to the changed value")
+            && !error.contains("No exact error variant"),
+        "{error}"
+    );
+
+    finding.missing = vec!["No strong discriminator was detected".to_string()];
     finding.recommended_next_step = Some("Add a boundary test.".to_string());
     let plain = super::sections::render_finding_digest_with_config(
         &finding,

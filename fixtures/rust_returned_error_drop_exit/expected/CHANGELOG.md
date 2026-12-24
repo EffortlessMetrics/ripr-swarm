@@ -437,3 +437,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_returned_error_drop_exit (35)
+
+Reason:
+RIPR-SPEC-0259: the next step and missing line no longer ask for an assertion the test already makes (#15274)
+
+Command:
+`cargo xtask goldens bless rust_returned_error_drop_exit --reason "..."`
+
+Updated:
+- `expected/human.txt`

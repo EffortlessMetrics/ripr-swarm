@@ -236,8 +236,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "Assert the exact error variant or payload instead of only is_err().",
-      "suggested_next_action": "Assert the exact error variant or payload instead of only is_err().",
+      "recommended_next_step": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
+      "suggested_next_action": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
       "language": "rust",
       "source_currentness": "candidate_current"
     },
@@ -347,8 +347,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "Add a test input that reaches the changed error path and assert the exact error variant it returns.",
-      "suggested_next_action": "Add a test input that reaches the changed error path and assert the exact error variant it returns.",
+      "recommended_next_step": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
+      "suggested_next_action": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
       "language": "rust",
       "source_currentness": "candidate_current"
     },

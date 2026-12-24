@@ -8,7 +8,8 @@ Created: 2026-10-13
 
 Linked issues: [#7393](https://github.com/EffortlessMetrics/ripr-swarm/issues/7393),
 [#13037](https://github.com/EffortlessMetrics/ripr-swarm/issues/13037),
-[#15149](https://github.com/EffortlessMetrics/ripr-swarm/issues/15149).
+[#15149](https://github.com/EffortlessMetrics/ripr-swarm/issues/15149),
+[#15274](https://github.com/EffortlessMetrics/ripr-swarm/issues/15274).
 
 Support-tier impact: None
 
@@ -104,6 +105,21 @@ alone:
   `build_finding` annotates each row's miss before selecting the step, so
   this eligibility reads the same final rows the JSON/human projections
   render.
+- Changed errors already asserted as written (#15274). A `weakly_exposed`
+  `error_path` or `return_value` finding on a changed `Err(Type::Variant ..)`
+  whose eligible, strong related row is `assert_eq!(owner(..), <the changed
+  value>)`, in either operand order and with an optional message, has no
+  sharper assertion to write. The step names that test, says ripr could not
+  confirm that the changed line rather than another path returned the value,
+  and says how to settle it: undo only this line's change, run the test, and
+  look for a separating input only if it still passes. Undoing the whole diff
+  would not settle it, since another added guard may return the same error.
+  The expected value must read exactly as the changed one up to spacing, and
+  the other operand must be the owner call alone, settled on the owner by the
+  same check the `-> bool` step uses, in a test that binds nothing else to
+  that name. A different payload or variant, `assert_ne!`, an adapted call
+  (`parse(s).or(..)`), a method call, another function, or a changed `Err(e)`
+  keeps the earlier guidance. The class does not move.
 - When the strongest related oracle is not exact (broad error check, smoke
   assertion, unreadable shape), or no related test row exists, the existing
   family template stands unchanged; that advice is honest for those shapes.
