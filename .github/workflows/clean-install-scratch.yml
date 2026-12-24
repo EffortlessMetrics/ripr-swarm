@@ -19,10 +19,11 @@ env:
   # Rehearsal archives/packages are walked only once the rehearsal finishes.
   WALK_REHEARSAL: "false"
   # Set to "true" once REHEARSAL_RUN has its manifest artifact.
-  BIND_MANIFEST: "false"
+  BIND_MANIFEST: "true"
 
 jobs:
   git-route:
+    if: false # phase 1, done in run 51667802023
     # QUICKSTART "Development build": the verbatim cargo install --git line,
     # then the how-to, the two language examples and a newcomer walk.
     name: git install (${{ matrix.os }})
@@ -103,6 +104,7 @@ jobs:
             ${{ runner.temp }}/ps-walk-*
 
   package:
+    if: false # phase 1, done in run 51667802023
     name: publish-dry-run (packaged crates)
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -128,6 +130,7 @@ jobs:
           if-no-files-found: error
 
   crate-route:
+    if: false # phase 1, done in run 51667802023
     name: packaged crate install (${{ matrix.os }})
     needs: package
     runs-on: ${{ matrix.os }}
@@ -178,7 +181,7 @@ jobs:
             ${{ runner.temp }}/ps-walk-*
 
   archive-route:
-    if: false # phase 2
+    if: false # waits for the rehearsal
     # QUICKSTART prebuilt snippets, verbatim except the version and the base
     # URL, which point at the rehearsal's archives served on loopback.
     name: archive snippet (${{ matrix.os }})
@@ -253,7 +256,7 @@ jobs:
             ${{ runner.temp }}/ps-walk-*
 
   pkg-route:
-    if: false # phase 2
+    if: false # waits for the rehearsal
     # The rehearsal's PyPI wheel and npm packages, installed offline the way a
     # user would, then the same walk.
     name: ${{ matrix.channel }} (${{ matrix.os }})
@@ -323,6 +326,7 @@ jobs:
             ${{ runner.temp }}/ps-walk-*
 
   vsix:
+    if: false # waits for the rehearsal
     # Mirrors publish-extension.yml's package job (npm ci --ignore-scripts,
     # compile, package, vscode-verify-vsix). With REHEARSAL_RUN set, it binds
     # the rehearsal's server manifest digest into the descriptor first.
@@ -386,6 +390,7 @@ jobs:
           if-no-files-found: error
 
   vsix-install:
+    if: false # waits for the rehearsal
     name: VSIX install (${{ matrix.os }})
     needs: vsix
     runs-on: ${{ matrix.os }}
@@ -425,3 +430,155 @@ jobs:
           })().catch((e) => { console.error(e); process.exit(1); });
           EOF
           node install.js "$vsix"
+
+  closure-linux:
+    # #4621 rehearsal: ELF closure and symbol floors of the rehearsal's Linux
+    # payloads, then the fixture inside a stock glibc 2.34 userspace.
+    name: closure (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/clean-install-scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ripr-server-qualification-${{ matrix.target }}
+          path: ${{ runner.temp }}/raw
+          run-id: ${{ env.REHEARSAL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Inspect the ELF payload
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"; find raw -type f | sort
+          a=$(find raw -name 'ripr-server-*.tar.gz' | head -n1)
+          echo "archive $(basename "$a") sha256 $(sha256sum "$a" | cut -d' ' -f1)"
+          mkdir x && tar xzf "$a" -C x
+          bin=$(find x -type f -name ripr | head -n1); chmod +x "$bin"; cp "$bin" ./ripr
+          echo "binary sha256 $(sha256sum ripr | cut -d' ' -f1) size $(stat -c %s ripr)"
+          file ripr
+          readelf -hW ripr | grep -E 'Class|Machine|Type'
+          readelf -lW ripr | grep -i 'interpreter' || echo "no interpreter"
+          echo "--- dynamic"; readelf -dW ripr | grep -E 'NEEDED|RPATH|RUNPATH' || true
+          readelf -dW ripr | grep -qE 'RPATH|RUNPATH' && echo "rpath=present" || echo "rpath=none"
+          echo "--- symbol version floors"
+          objdump -T ripr | grep -oE '(GLIBC|GCC|GLIBCXX|CXXABI)_[0-9.]+' | sort -uV > versions.txt
+          for f in GLIBC GCC GLIBCXX CXXABI; do echo "max_$f=$(grep "^${f}_" versions.txt | tail -n1 || true)"; done
+      - name: Fixture inside stock Amazon Linux 2023 (glibc 2.34)
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$RUNNER_TEMP/ripr:/opt/ripr:ro" -v "$PWD/.github/clean-install-scratch:/s:ro" amazonlinux:2023 bash -c '
+            set -euo pipefail
+            cat /etc/system-release; ldd --version | head -n1
+            command -v ripr && exit 1 || echo "no ambient ripr"
+            echo "--- resolved objects"; ldd /opt/ripr
+            ldd /opt/ripr | grep -q "not found" && exit 1
+            dnf -y -q install git-core > /dev/null
+            bash /s/closure-fixture.sh /opt/ripr'
+      - name: Too-old userspace must refuse (Amazon Linux 2, glibc 2.26)
+        run: |
+          set -uo pipefail
+          out=$(docker run --rm -v "$RUNNER_TEMP/ripr:/opt/ripr:ro" amazonlinux:2 bash -c 'ldd --version | head -n1; /opt/ripr --version' 2>&1); rc=$?
+          echo "$out"; echo "old_glibc_exit=$rc"
+          [ "$rc" != 0 ] && echo "$out" | grep -q 'GLIBC_2\.[0-9]*.* not found'
+
+  closure-macos:
+    # #4622 rehearsal: Mach-O deployment target, dylib closure, rpaths.
+    name: closure (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, target: x86_64-apple-darwin, arch: x86_64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, arch: arm64 }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/clean-install-scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ripr-server-qualification-${{ matrix.target }}
+          path: ${{ runner.temp }}/raw
+          run-id: ${{ env.REHEARSAL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Inspect the Mach-O payload and run the fixture
+        env:
+          WANT_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          sw_vers; uname -m
+          command -v ripr && exit 1 || echo "no ambient ripr"
+          cd "$RUNNER_TEMP"; find raw -type f | sort
+          a=$(find raw -name 'ripr-server-*.tar.gz' | head -n1)
+          echo "archive $(basename "$a") sha256 $(shasum -a 256 "$a" | cut -d' ' -f1)"
+          mkdir x && tar xzf "$a" -C x
+          bin=$(find x -type f -name ripr | head -n1); chmod +x "$bin"
+          echo "binary sha256 $(shasum -a 256 "$bin" | cut -d' ' -f1) size $(stat -f %z "$bin")"
+          file "$bin"; archs=$(lipo -archs "$bin"); echo "archs=$archs"; [ "$archs" = "$WANT_ARCH" ]
+          echo "--- minimum OS"; otool -l "$bin" | grep -A5 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' | grep -E 'cmd|minos|version|sdk|platform'
+          echo "--- dylibs"; otool -L "$bin"
+          otool -L "$bin" | tail -n +2 | grep -vE '^\s*(/usr/lib/|/System/Library/)' && { echo "non-system dylib"; exit 1; } || echo "dylibs=system only"
+          echo "rpaths=$(otool -l "$bin" | grep -c LC_RPATH || true)"
+          codesign -dv "$bin" 2>&1 | head -n 4 || true
+          bash "$GITHUB_WORKSPACE/.github/clean-install-scratch/closure-fixture.sh" "$PWD/$bin"
+
+  closure-windows:
+    # #4623 rehearsal: PE machine, subsystem, imported DLLs, native execution
+    # from a path with spaces, nonzero exit propagation.
+    name: closure (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/clean-install-scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ripr-server-qualification-x86_64-pc-windows-msvc
+          path: ${{ runner.temp }}/raw
+          run-id: ${{ env.REHEARSAL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Inspect the PE payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Get-Command ripr -ErrorAction SilentlyContinue) { throw 'ambient ripr on PATH' } else { 'no ambient ripr' }
+          Set-Location $env:RUNNER_TEMP
+          Get-ChildItem raw -Recurse -File | ForEach-Object FullName
+          $zip = Get-ChildItem raw -Recurse -Filter 'ripr-server-*.zip' | Select-Object -First 1
+          "archive $($zip.Name) sha256 $((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower())"
+          $dest = Join-Path $env:RUNNER_TEMP 'path with spaces'
+          Expand-Archive $zip.FullName -DestinationPath $dest
+          $exe = Get-ChildItem $dest -Recurse -Filter ripr.exe | Select-Object -First 1
+          "binary sha256 $((Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()) size $($exe.Length)"
+          "RIPR_EXE=$($exe.FullName)" | Out-File -Append $env:GITHUB_ENV
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          "dumpbin $dumpbin"
+          '--- headers'; & $dumpbin /nologo /headers $exe.FullName | Select-String -Pattern 'machine \(|subsystem|DLL characteristics|linker version|image version|operating system version'
+          '--- dependents'; $deps = & $dumpbin /nologo /dependents $exe.FullName; $deps | Select-String -Pattern '\.dll'
+          $names = $deps | Select-String -Pattern '^\s+(\S+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value.ToLower() }
+          $crt = $names | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt)' }
+          "crt_or_ucrt_imports=$($crt -join ',')"
+          foreach ($n in $names) { $sys = Join-Path $env:WINDIR "System32\$n"; if ($n -notmatch '^api-ms-' -and -not (Test-Path $sys)) { "not in System32: $n" } }
+      - name: Fixture from a path with spaces
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/clean-install-scratch/closure-fixture.sh "$(cygpath -u "$RIPR_EXE")"
+      - name: Exit code reaches PowerShell
+        shell: pwsh
+        run: |
+          & $env:RIPR_EXE --version; if ($LASTEXITCODE -ne 0) { throw "version exit $LASTEXITCODE" }
+          & $env:RIPR_EXE check --no-such-flag 2>$null; "bad_flag_exit=$LASTEXITCODE"; if ($LASTEXITCODE -eq 0) { throw 'bad flag exited 0' }
