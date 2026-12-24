@@ -982,7 +982,14 @@ fn observed_discriminator_values(
     // row at all: the compound reading below (#9637) would read the
     // comparison without its guards and credit rows that miss them.
     // #20206: no call of the owner makes this `||` comparison decide.
-    if super::disjunction_boundary::boundary_no_call_decides(probe, owner, index).is_some() {
+    if super::disjunction_boundary::boundary_no_call_decides(
+        probe,
+        owner,
+        index,
+        workspace_complete,
+    )
+    .is_some()
+    {
         return Vec::new();
     }
     if let Some(guarded) = guarded_comparison(probe, owner) {
@@ -4562,9 +4569,12 @@ fn missing_boundary_discriminator(
     let Some(guarded) = guarded_comparison(probe, owner) else {
         // #20206: a `||` comparison no call of the owner makes decide is
         // unresolved, never an actionable missing discriminator.
-        if let Some(reason) =
-            super::disjunction_boundary::boundary_no_call_decides(probe, owner, index)
-        {
+        if let Some(reason) = super::disjunction_boundary::boundary_no_call_decides(
+            probe,
+            owner,
+            index,
+            workspace_complete,
+        ) {
             *unresolved = Some(reason);
             return None;
         }

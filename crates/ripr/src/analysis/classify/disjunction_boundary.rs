@@ -9,9 +9,11 @@
 //! guard false while sitting on the boundary. Anything it cannot read that
 //! way keeps the reading the condition had without it.
 //!
-//! "Every call" means every call in the files the analysis indexed. A file
-//! the workspace walk leaves out by configuration or by its generated
-//! marker is outside every reading, this one included.
+//! "Every call" means every call in the files the analysis indexed, and the
+//! reading runs only on a complete workspace index. A file the workspace
+//! walk leaves out (a configured exclusion, a generated marker, an ignored
+//! directory such as `fixtures`, a symlink) is outside every reading, this
+//! one included.
 
 use super::super::rust_index::{FunctionSummary, RustIndex};
 use crate::domain::Probe;
@@ -113,7 +115,13 @@ pub(in crate::analysis) fn boundary_no_call_decides(
     probe: &Probe,
     owner: &FunctionSummary,
     index: &RustIndex,
+    workspace_complete: bool,
 ) -> Option<String> {
+    // "No call decides" is a claim about every call: a narrowed index
+    // cannot make it.
+    if !workspace_complete {
+        return None;
+    }
     let new = parse(probe.expression.trim())?;
     let old = parse(probe.before.as_deref()?.trim())?;
     // Only the operator moved, between the strict and the inclusive form of
@@ -129,6 +137,10 @@ pub(in crate::analysis) fn boundary_no_call_decides(
     let parameters = super::activation::function_parameters(owner);
     let (compared, boundary) = new.compared(&parameters)?;
     let boundary_value = decimal(boundary)?;
+    let largest = largest_value(owner, compared)?;
+    if boundary_value > largest {
+        return None;
+    }
     let position = |name: &str| parameters.iter().position(|parameter| parameter == name);
     let compared_at = position(compared)?;
     let guards = new
@@ -146,9 +158,9 @@ pub(in crate::analysis) fn boundary_no_call_decides(
     }
     let mut definitions = 0usize;
     let mut calls = 0usize;
-    for file in index.files().values() {
+    for (path, file) in index.files().iter() {
         let source: &str = &file.data().source;
-        if reads_code_outside_the_index(source, index) {
+        if reads_code_outside_the_index(path, source, index) {
             return None;
         }
         for (start, _) in source.match_indices(owner.name.as_str()) {
@@ -157,6 +169,10 @@ pub(in crate::analysis) fn boundary_no_call_decides(
                 || after.chars().next().is_some_and(is_word)
             {
                 continue;
+            }
+            // A macro defined beside a call may rewrite the call's tokens.
+            if source.contains("macro_rules") {
+                return None;
             }
             if source[..start].trim_end().ends_with("fn")
                 && source[..start].ends_with(char::is_whitespace)
@@ -192,7 +208,9 @@ pub(in crate::analysis) fn boundary_no_call_decides(
             if arguments.len() != parameters.len() {
                 return None;
             }
-            let fed = decimal(arguments[compared_at])?;
+            // A literal past the parameter's type wraps under
+            // `allow(overflowing_literals)`.
+            let fed = decimal(arguments[compared_at]).filter(|fed| *fed <= largest)?;
             let mut decides = fed == boundary_value;
             for (at, negated) in &guards {
                 // An operand `flag` is false for `false`; `!flag` for `true`.
@@ -239,44 +257,75 @@ fn is_plain_import(line: &str) -> bool {
         })
 }
 
-/// Whether `source` pulls in code the index may not hold: an `include`
-/// family macro, a `#[path]` module, or a `mod name;` with no indexed
-/// `name.rs` or `name/mod.rs` (the workspace walk skips some directories).
-fn reads_code_outside_the_index(source: &str, index: &RustIndex) -> bool {
+/// Whether `source` pulls in code the index may not hold: the word
+/// `include` (the macro family, under any alias), a `path` attribute, or a
+/// `mod` that is neither inline nor a `mod name;` whose file, looked up
+/// beside the declaring file, is indexed (the workspace walk skips some
+/// directories).
+fn reads_code_outside_the_index(path: &std::path::Path, source: &str, index: &RustIndex) -> bool {
     let word_before = |at: usize| source[..at].chars().next_back().is_some_and(is_word);
-    let includes = ["include", "include_str", "include_bytes"]
-        .iter()
-        .any(|name| {
-            source.match_indices(name).any(|(at, _)| {
-                !word_before(at) && source[at + name.len()..].trim_start().starts_with('!')
-            })
-        });
-    if includes || source.contains("path") && source.contains("#") && attribute_path(source) {
+    let includes = source
+        .match_indices("include")
+        .any(|(at, _)| !word_before(at));
+    if includes || attribute_path(source) {
         return true;
     }
+    let directory = path.parent().unwrap_or(std::path::Path::new(""));
+    let own = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
     source.match_indices("mod").any(|(at, _)| {
         let rest = &source[at + 3..];
-        if word_before(at) || !rest.starts_with(char::is_whitespace) {
+        if word_before(at) || rest.chars().next().is_some_and(is_word) {
             return false;
         }
         let rest = rest.trim_start();
         let name: &str = &rest[..rest.find(|ch: char| !is_word(ch)).unwrap_or(rest.len())];
-        if name.is_empty() || !rest[name.len()..].trim_start().starts_with(';') {
+        let after = rest[name.len()..].trim_start();
+        if name.is_empty() || !is_identifier(name) {
+            return true;
+        }
+        if after.starts_with('{') {
             return false;
         }
-        !index.files().iter().any(|(path, _)| {
-            let stem = |path: &std::path::Path| {
-                path.file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .map(str::to_owned)
-            };
-            if path.file_name().is_some_and(|file| file == "mod.rs") {
-                path.parent().and_then(stem).as_deref() == Some(name)
-            } else {
-                stem(path).as_deref() == Some(name)
-            }
-        })
+        if !after.starts_with(';') {
+            return true;
+        }
+        ![
+            directory.join(format!("{name}.rs")),
+            directory.join(name).join("mod.rs"),
+            directory.join(own).join(format!("{name}.rs")),
+            directory.join(own).join(name).join("mod.rs"),
+        ]
+        .iter()
+        .any(|candidate| index.files().get(candidate).is_some())
     })
+}
+
+/// The largest value every caller's literal for `parameter` must fit, from
+/// the integer type the signature gives it.
+fn largest_value(owner: &FunctionSummary, parameter: &str) -> Option<u128> {
+    let signature = owner.body.split('{').next()?;
+    let declared = signature.match_indices(parameter).find_map(|(at, _)| {
+        let before_is_word = signature[..at].chars().next_back().is_some_and(is_word);
+        let rest = signature[at + parameter.len()..].trim_start();
+        (!before_is_word).then(|| rest.strip_prefix(':')).flatten()
+    })?;
+    let declared = declared.trim_start();
+    let kind = &declared[..declared
+        .find(|ch: char| !is_word(ch))
+        .unwrap_or(declared.len())];
+    match kind {
+        "u8" => Some(u128::from(u8::MAX)),
+        "i8" => Some(i8::MAX.unsigned_abs().into()),
+        "u16" => Some(u128::from(u16::MAX)),
+        "i16" => Some(i16::MAX.unsigned_abs().into()),
+        "u32" | "i32" | "u64" | "i64" | "u128" | "i128" | "usize" | "isize" => {
+            Some(i32::MAX.unsigned_abs().into())
+        }
+        _ => None,
+    }
 }
 
 /// A `path` attribute, however it is spaced (`#[path = ..]`, `# [ path`,
