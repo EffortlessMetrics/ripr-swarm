@@ -1,0 +1,269 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+use super::*;
+
+fn selection(source: &str) -> Option<Selection> {
+    config_selection(Path::new("vitest.config.ts"), source)
+}
+
+fn sources(files: &[(&str, &str)]) -> HashMap<PathBuf, String> {
+    files
+        .iter()
+        .map(|(file, source)| (PathBuf::from(file), (*source).to_string()))
+        .collect()
+}
+
+const TEST_SOURCE: &str = "import { it, expect } from \"vitest\";\nit(\"p\", () => {});\n";
+
+fn unselected(files: &[(&str, &str)], test: &str) -> Option<&'static str> {
+    // No manifest is read: the root does not exist on disk.
+    VitestConfigSelection::default().unselected(
+        Path::new("/ripr-no-such-root"),
+        Path::new(test),
+        &sources(files),
+    )
+}
+
+#[test]
+fn a_literal_config_is_read_and_anything_else_is_refused() {
+    let read = selection(
+        "import { defineConfig } from \"vitest/config\";\nexport default defineConfig({ test: { include: [\"unit/**/*.{test,spec}.ts\"], exclude: [\"unit/slow/**\"] } });\n",
+    );
+    assert_eq!(
+        read,
+        Some(Selection {
+            include: Some(vec![
+                "unit/**/*.test.ts".to_string(),
+                "unit/**/*.spec.ts".to_string()
+            ]),
+            exclude: vec!["unit/slow/**".to_string()],
+        })
+    );
+    assert_eq!(
+        selection("export default { test: { globals: true } };\n"),
+        Some(Selection {
+            include: None,
+            exclude: Vec::new()
+        })
+    );
+    assert_eq!(
+        selection("export default { plugins: [] };\n"),
+        Some(Selection {
+            include: None,
+            exclude: Vec::new()
+        })
+    );
+    for refused in [
+        // composed or computed
+        "import base from \"./base\";\nexport default { ...base, test: { exclude: [\"a.test.ts\"] } };\n",
+        "export default { test: { ...shared, exclude: [\"a.test.ts\"] } };\n",
+        "import { mergeConfig } from \"vitest/config\";\nexport default mergeConfig({}, { test: { exclude: [\"a.test.ts\"] } });\n",
+        "export default { extends: \"./base.ts\", test: { exclude: [\"a.test.ts\"] } };\n",
+        "const exclude = [\"a.test.ts\"];\nexport default { test: { exclude } };\n",
+        "export default { test: { exclude: [pattern] } };\n",
+        "export default { test: { exclude: [`a.test.ts`] } };\n",
+        "export default { test: { [\"exclude\"]: [\"a.test.ts\"] } };\n",
+        "export default { test: { exclude: [\"a.test.ts\"], exclude: [] } };\n",
+        "export default { test: shared };\n",
+        "export default defineConfig(() => ({ test: { exclude: [\"a.test.ts\"] } }));\n",
+        "export default defineProject({ test: { exclude: [\"a.test.ts\"] } });\n",
+        "export default function config() {}\n",
+        // a moved base or another set of files
+        "export default { root: \"app\", test: { exclude: [\"a.test.ts\"] } };\n",
+        "export default { test: { root: \"app\", exclude: [\"a.test.ts\"] } };\n",
+        "export default { test: { dir: \"unit\", exclude: [\"a.test.ts\"] } };\n",
+        "export default { test: { projects: [\"packages/*\"], exclude: [\"a.test.ts\"] } };\n",
+        "export default { test: { workspace: [\"packages/*\"], exclude: [\"a.test.ts\"] } };\n",
+        "export default { test: { includeSource: [\"src/**\"], exclude: [\"a.test.ts\"] } };\n",
+        "export default { test: { typecheck: {}, exclude: [\"a.test.ts\"] } };\n",
+        // patterns outside the exact dialect
+        "export default { test: { exclude: [\"!a.test.ts\"] } };\n",
+        "export default { test: { exclude: [\"**/*.{test,spec}.ts\"] } };\n",
+        "export default { test: { exclude: [\"a**b/x.ts\"] } };\n",
+        "export default { test: { exclude: [\"../a.test.ts\"] } };\n",
+        "export default { test: { exclude: [\"/abs/a.test.ts\"] } };\n",
+        "export default { test: { exclude: [\"test/\"] } };\n",
+        "export default { test: { include: [\"!a.test.ts\"] } };\n",
+        "export default { test: { include: [\"**/+(a|b).test.ts\"] } };\n",
+        "export default { test: { include: \"a.test.ts\" } };\n",
+        // a statement that may change the export
+        "const config = { test: { exclude: [\"a.test.ts\"] } };\nexport default config;\n",
+        "export default { test: { exclude: [\"a.test.ts\"] } };\nprocess.env.X = \"1\";\n",
+        "export default { test: { exclude: [\"a.test.ts\"] }",
+    ] {
+        assert_eq!(selection(refused), None, "{refused}");
+    }
+}
+
+#[test]
+fn a_file_is_selected_by_include_minus_exclude() {
+    let default = Selection {
+        include: None,
+        exclude: vec!["test/m.test.ts".to_string(), "**/slow/**".to_string()],
+    };
+    for (file, selected) in [
+        ("test/m.test.ts", false),
+        ("test/n.test.ts", true),
+        ("pkg/test/m.test.ts", true),
+        ("test/slow/n.test.ts", false),
+        ("test/n.spec.tsx", true),
+        ("test/n.test.mjs", true),
+        ("test/n.test.cts", true),
+        // Vitest's default include does not name these.
+        ("test/n.ts", false),
+        ("test/test.ts", false),
+        ("test/n.test.json", false),
+        ("test/n.tests.ts", false),
+        ("__tests__/n.js", false),
+    ] {
+        assert_eq!(selects(&default, file), selected, "{file}");
+    }
+    let listed = Selection {
+        include: Some(vec!["unit/**/*.test.ts".to_string()]),
+        exclude: Vec::new(),
+    };
+    for (file, selected) in [
+        ("unit/a.test.ts", true),
+        ("unit/deep/er/a.test.ts", true),
+        ("test/a.test.ts", false),
+        ("unit/a.spec.ts", false),
+    ] {
+        assert_eq!(selects(&listed, file), selected, "{file}");
+    }
+}
+
+#[test]
+fn only_one_bounded_config_above_the_file_withdraws_it() {
+    let exclude = "export default { test: { exclude: [\"test/m.test.ts\"] } };\n";
+    let one = [
+        ("vitest.config.ts", exclude),
+        ("test/m.test.ts", TEST_SOURCE),
+        ("test/n.test.ts", TEST_SOURCE),
+    ];
+    assert_eq!(unselected(&one, "test/m.test.ts"), Some(NOT_SELECTED));
+    // The control: a file the config runs.
+    assert_eq!(unselected(&one, "test/n.test.ts"), None);
+    // No config at all: nothing is known about the run.
+    assert_eq!(unselected(&[("test/m.ts", TEST_SOURCE)], "test/m.ts"), None);
+    // A config in a package directory is relative to that directory.
+    let nested = [
+        ("packages/a/vitest.config.ts", exclude),
+        ("packages/a/test/m.test.ts", TEST_SOURCE),
+        ("packages/b/test/m.test.ts", TEST_SOURCE),
+        ("test/m.test.ts", TEST_SOURCE),
+    ];
+    assert_eq!(
+        unselected(&nested, "packages/a/test/m.test.ts"),
+        Some(NOT_SELECTED)
+    );
+    assert_eq!(unselected(&nested, "packages/b/test/m.test.ts"), None);
+    assert_eq!(unselected(&nested, "test/m.test.ts"), None);
+    // `vitest.config.*` wins over `vite.config.*` beside it; alone, the
+    // `vite.config.*` is the config.
+    let both = [
+        ("vitest.config.ts", "export default { test: {} };\n"),
+        ("vite.config.ts", exclude),
+        ("test/m.test.ts", TEST_SOURCE),
+    ];
+    assert_eq!(unselected(&both, "test/m.test.ts"), None);
+    let vite = [
+        ("vite.config.mjs", exclude),
+        ("test/m.test.ts", TEST_SOURCE),
+    ];
+    assert_eq!(unselected(&vite, "test/m.test.ts"), Some(NOT_SELECTED));
+
+    for (why, extra) in [
+        ("a config above the nearest one", ("../never", "")),
+        (
+            "a second vitest config beside it",
+            ("vitest.config.mts", exclude),
+        ),
+        (
+            "a workspace file",
+            ("vitest.workspace.ts", "export default [];\n"),
+        ),
+        (
+            "a config a command may name",
+            ("vitest.e2e.config.ts", exclude),
+        ),
+        (
+            "a config a command may name",
+            ("e2e/vitest.config.e2e.ts", exclude),
+        ),
+        (
+            "another file loads the test file",
+            ("test/all.test.ts", "import \"./m.test\";\n"),
+        ),
+    ] {
+        if extra.0 == "../never" {
+            let stacked = [
+                ("vitest.config.ts", "export default { test: {} };\n"),
+                ("packages/a/vitest.config.ts", exclude),
+                ("packages/a/test/m.test.ts", TEST_SOURCE),
+            ];
+            assert_eq!(
+                unselected(&stacked, "packages/a/test/m.test.ts"),
+                None,
+                "{why}"
+            );
+            continue;
+        }
+        let mut files = one.to_vec();
+        files.push(extra);
+        assert_eq!(unselected(&files, "test/m.test.ts"), None, "{why}");
+    }
+    // A dot directory is not weighed.
+    let dotted = [
+        (
+            "vitest.config.ts",
+            "export default { test: { exclude: [\".x/m.test.ts\"] } };\n",
+        ),
+        (".x/m.test.ts", TEST_SOURCE),
+    ];
+    assert_eq!(unselected(&dotted, ".x/m.test.ts"), None);
+    // An unreadable config gives no opinion, even on the default include.
+    let unreadable = [
+        ("vitest.config.ts", "export default makeConfig();\n"),
+        ("test/m.ts", TEST_SOURCE),
+    ];
+    assert_eq!(unselected(&unreadable, "test/m.ts"), None);
+    // A readable config without `include` runs Vitest's default names only.
+    let plain = [
+        (
+            "vitest.config.ts",
+            "export default { test: { globals: true } };\n",
+        ),
+        ("test/m.ts", TEST_SOURCE),
+        ("test/m.test.ts", TEST_SOURCE),
+    ];
+    assert_eq!(unselected(&plain, "test/m.ts"), Some(NOT_SELECTED));
+    assert_eq!(unselected(&plain, "test/m.test.ts"), None);
+}
+
+#[test]
+fn only_plain_vitest_scripts_leave_the_config_in_charge() {
+    for plain in [
+        "{}",
+        "{\"scripts\":{}}",
+        "{\"scripts\":{\"test\":\"vitest run\",\"lint\":\"eslint .\"}}",
+        "{\"scripts\":{\"test\":\"vitest\",\"watch\":\"vitest watch --ui\"}}",
+        "{\"scripts\":{\"test\":\"tsc --noEmit && vitest run --coverage\"}}",
+    ] {
+        assert!(manifest_scripts_are_plain(plain), "{plain}");
+    }
+    for other in [
+        "{\"scripts\":{\"test\":\"vitest run test/m.test.ts\"}}",
+        "{\"scripts\":{\"test\":\"vitest run\",\"e2e\":\"vitest run --config e2e.config.ts\"}}",
+        "{\"scripts\":{\"test\":\"vitest --root app\"}}",
+        "{\"scripts\":{\"test\":\"vitest --dir test\"}}",
+        "{\"scripts\":{\"test\":\"vitest --project unit\"}}",
+        "{\"scripts\":{\"test\":\"npx vitest run\"}}",
+        "{\"scripts\":{\"test\":\"CI=1 vitest run\"}}",
+        "{\"scripts\":{\"test\":\"vitest run; vitest run other\"}}",
+        "{\"scripts\":{\"test\":\"vitest run || vitest run other\"}}",
+        "{\"scripts\":{\"test\":[\"vitest\"]}}",
+        "{\"scripts\":\"vitest\"}",
+        "{\"scripts\":",
+    ] {
+        assert!(!manifest_scripts_are_plain(other), "{other}");
+    }
+}

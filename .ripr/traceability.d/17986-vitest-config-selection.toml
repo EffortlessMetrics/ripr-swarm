@@ -1,0 +1,23 @@
+# Registers the Vitest config selection reading (#17986) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::a_file_the_config_leaves_out_earns_no_credit",
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::a_file_the_config_runs_keeps_its_credit",
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::a_config_or_command_this_rule_does_not_read_keeps_the_reading",
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::a_selected_smoke_test_does_not_lend_the_excluded_assertion",
+]
+fixtures = [
+  "fixtures/typescript_vitest_config_excluded_file",
+  "fixtures/typescript_vitest_config_selected_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/vitest_config_selection.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_vitest_config_excluded_file",
+  "fixtures/typescript_vitest_config_selected_control",
+]

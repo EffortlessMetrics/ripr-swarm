@@ -1,0 +1,467 @@
+//! #17986: a Vitest test file the project's Vitest config leaves out does
+//! not run, so its assertions cannot notice a change.
+//!
+//! `discovery::is_test_file` recognizes test files by convention. Vitest
+//! runs the files its `test.include` patterns match (by default
+//! `**/*.{test,spec}.?(c|m)[jt]s?(x)`) minus those its `test.exclude`
+//! patterns match, relative to the config's directory. A file outside that
+//! selection is indexed for reach but its tests earn no credit.
+//!
+//! Bounded and withdraw-on-proof only. Only a file that imports `vitest` is
+//! weighed (the caller checks the parsed imports). The file keeps its
+//! reading unless all of this holds:
+//!
+//! - the nearest directory at or above the file that holds a
+//!   `vitest.config.*` or `vite.config.*` holds exactly one config Vitest
+//!   would read there (one `vitest.config.*`, or, without one, one
+//!   `vite.config.*`), and no directory above it holds another;
+//! - no other workspace file is named like a second Vitest setup
+//!   (`vitest.workspace.*`, `vitest.e2e.config.ts`, ...);
+//! - the config's default export is an object literal, or one
+//!   `defineConfig(..)` call around an object literal, whose `test` value
+//!   is an object literal. A spread, a computed or repeated key, `extends`,
+//!   a root-level `root`, a `mergeConfig` anywhere, or `root`, `dir`,
+//!   `projects`, `workspace`, `includeSource` or `typecheck` inside `test`
+//!   refuses the config;
+//! - `include` and `exclude`, when present, are arrays of plain string
+//!   literals. A pattern is read only in the dialect `path_glob_matches`
+//!   reads exactly as Vitest does: literal characters, `*`, `?`, and `**`
+//!   as a whole segment, relative, without `!`. An `include` pattern may
+//!   also use the brace and extglob groups `expand_pattern` expands, whose
+//!   union only widens what is included;
+//! - every `package.json` between the file and the analysis root runs
+//!   `vitest` only in a plain form (`vitest`, `vitest run`, `vitest watch`
+//!   and a few flags that select no files). A file filter, `--config`,
+//!   `--root`, `--dir` or `--project` may run what the config leaves out;
+//! - no path segment of the file starts with `.` (runners differ there);
+//! - no other workspace file names the file in a relative module specifier
+//!   (a selected file that loads it runs its tests).
+//!
+//! Then the file is withdrawn when an `exclude` pattern matches it, or when
+//! no `include` pattern (the configured ones, else Vitest's default) does.
+
+use super::bounded_read::{config_regular_file_present, read_config_capped};
+use super::parse::parse_on_worker;
+use super::paths::normalized_path;
+use super::setup_file_mocks::parent_dir;
+use super::source_type_for;
+use crate::analysis::path_glob::path_glob_matches;
+use oxc_ast::ast::{
+    Argument, ArrayExpressionElement, ExportDefaultDeclarationKind, Expression, ObjectExpression,
+    ObjectPropertyKind, PropertyKind, Statement,
+};
+use oxc_parser::Parser;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// The condition text a test of an unselected file is indexed under.
+pub(crate) const NOT_SELECTED: &str = "the Vitest config does not select this file";
+
+const CONFIG_EXTENSIONS: [&str; 6] = ["ts", "mts", "cts", "js", "mjs", "cjs"];
+/// Keys of the `test` object that move the root, add other projects, or add
+/// files to the run by another route.
+const REFUSED_TEST_KEYS: [&str; 6] = [
+    "root",
+    "dir",
+    "projects",
+    "workspace",
+    "includeSource",
+    "typecheck",
+];
+/// Root-level keys that move the base or compose another config.
+const REFUSED_ROOT_KEYS: [&str; 2] = ["root", "extends"];
+/// Words after `vitest` in a script that select no files.
+const PLAIN_SCRIPT_WORDS: [&str; 9] = [
+    "run",
+    "watch",
+    "dev",
+    "--run",
+    "--watch",
+    "--coverage",
+    "--silent",
+    "--ui",
+    "--passWithNoTests",
+];
+
+/// What a readable config selects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Selection {
+    /// `test.include`, expanded to plain globs; `None` for Vitest's default.
+    include: Option<Vec<String>>,
+    /// `test.exclude`; empty when the config has none.
+    exclude: Vec<String>,
+}
+
+/// Per-analysis reader: one config parse and one manifest read per directory.
+#[derive(Default)]
+pub(crate) struct VitestConfigSelection {
+    /// Config directory (workspace-relative) and what its config selects;
+    /// `None` when the workspace's Vitest setup cannot be bounded.
+    configs: Option<Vec<(String, Option<Selection>)>>,
+    scripts: HashMap<PathBuf, bool>,
+}
+
+impl VitestConfigSelection {
+    /// The withdrawal condition for the tests of `relative`
+    /// (workspace-relative test file), when the one Vitest config above it
+    /// provably leaves the file out.
+    pub(crate) fn unselected(
+        &mut self,
+        root: &Path,
+        relative: &Path,
+        sources: &HashMap<PathBuf, String>,
+    ) -> Option<&'static str> {
+        let normalized = normalized_path(relative);
+        if normalized
+            .split('/')
+            .any(|segment| segment.starts_with('.'))
+        {
+            return None;
+        }
+        let configs = self
+            .configs
+            .get_or_insert_with(|| config_directories(sources).unwrap_or_default());
+        // The nearest config directory at or above the file; none above it.
+        let mut above = configs
+            .iter()
+            .filter(|(directory, _)| directory_holds(directory, &normalized));
+        let (directory, selection) = above.next()?;
+        if above.next().is_some() {
+            return None;
+        }
+        let selection = selection.as_ref()?;
+        let in_root = if directory.is_empty() {
+            normalized.as_str()
+        } else {
+            normalized.get(directory.len() + 1..)?
+        };
+        if selects(selection, in_root) {
+            return None;
+        }
+        let mut manifest_directory = parent_dir(&normalized).to_string();
+        loop {
+            let plain = *self
+                .scripts
+                .entry(root.join(&manifest_directory))
+                .or_insert_with_key(|directory| scripts_are_plain(root, directory));
+            if !plain {
+                return None;
+            }
+            if manifest_directory.is_empty() {
+                break;
+            }
+            manifest_directory = parent_dir(&manifest_directory).to_string();
+        }
+        (!super::node_test_selection::loaded_by_another_file(&normalized, sources))
+            .then_some(NOT_SELECTED)
+    }
+}
+
+/// The limitation text for a test withdrawn by this pass.
+pub(crate) fn why_not_actionable(file: &Path, condition: &str) -> Option<String> {
+    condition.contains(NOT_SELECTED).then(|| {
+        format!(
+            "the recognized test file `{}` is outside what the project's Vitest config runs, so its tests do not run; they are indexed for reach but their assertions earn no credit",
+            normalized_path(file),
+        )
+    })
+}
+
+fn directory_holds(directory: &str, file: &str) -> bool {
+    directory.is_empty()
+        || file
+            .strip_prefix(directory)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether the config runs the file at `in_root` (relative to its directory).
+pub(super) fn selects(selection: &Selection, in_root: &str) -> bool {
+    if selection
+        .exclude
+        .iter()
+        .any(|pattern| path_glob_matches(pattern, in_root))
+    {
+        return false;
+    }
+    match &selection.include {
+        Some(include) => include
+            .iter()
+            .any(|pattern| path_glob_matches(pattern, in_root)),
+        None => default_include_matches(in_root),
+    }
+}
+
+/// Vitest's default include, `**/*.{test,spec}.?(c|m)[jt]s?(x)`.
+fn default_include_matches(in_root: &str) -> bool {
+    let name = in_root.rsplit('/').next().unwrap_or(in_root);
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let extension = extension.strip_suffix('x').unwrap_or(extension);
+    let extension = extension
+        .strip_prefix(['c', 'm'])
+        .filter(|rest| rest.len() == 2)
+        .unwrap_or(extension);
+    matches!(extension, "js" | "ts")
+        && stem
+            .rsplit_once('.')
+            .is_some_and(|(base, kind)| !base.is_empty() && matches!(kind, "test" | "spec"))
+}
+
+/// Every directory that holds a Vitest config, with what that config
+/// selects. `None` when a workspace file is named like a second Vitest
+/// setup, so no config can be trusted to bound the run.
+fn config_directories(
+    sources: &HashMap<PathBuf, String>,
+) -> Option<Vec<(String, Option<Selection>)>> {
+    // directory -> (vitest configs, vite configs)
+    let mut found: HashMap<String, (Vec<&PathBuf>, Vec<&PathBuf>)> = HashMap::new();
+    for file in sources.keys() {
+        let normalized = normalized_path(file);
+        let name = normalized.rsplit('/').next().unwrap_or(&normalized);
+        let directory = parent_dir(&normalized).to_string();
+        match config_kind(name) {
+            Some(ConfigKind::Vitest) => found.entry(directory).or_default().0.push(file),
+            Some(ConfigKind::Vite) => found.entry(directory).or_default().1.push(file),
+            Some(ConfigKind::Other) => return None,
+            None => {}
+        }
+    }
+    let mut directories: Vec<(String, Option<Selection>)> = found
+        .into_iter()
+        .map(|(directory, (vitest, vite))| {
+            let config = match (vitest.as_slice(), vite.as_slice()) {
+                ([one], _) | ([], [one]) => Some(*one),
+                _ => None,
+            };
+            let selection = config.and_then(|file| {
+                sources
+                    .get(file)
+                    .and_then(|source| config_selection(file, source))
+            });
+            (directory, selection)
+        })
+        .collect();
+    directories.sort_by(|left, right| left.0.cmp(&right.0));
+    Some(directories)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfigKind {
+    Vitest,
+    Vite,
+    /// A file named for Vitest that is not the one config it reads by
+    /// default: a workspace file, or a config some command names.
+    Other,
+}
+
+fn config_kind(name: &str) -> Option<ConfigKind> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    let module = CONFIG_EXTENSIONS.contains(&extension);
+    match stem {
+        "vitest.config" if module => Some(ConfigKind::Vitest),
+        "vite.config" if module => Some(ConfigKind::Vite),
+        _ if (stem.starts_with("vitest.") || stem.starts_with("vite."))
+            && (module || extension == "json") =>
+        {
+            Some(ConfigKind::Other)
+        }
+        _ => None,
+    }
+}
+
+/// What a config source selects; `None` when it cannot be read exactly.
+pub(super) fn config_selection(file: &Path, source: &str) -> Option<Selection> {
+    if source.contains("mergeConfig") {
+        return None;
+    }
+    let file = file.to_path_buf();
+    parse_on_worker(&file, source, |file, source, allocator| {
+        let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !ret.errors.is_empty() {
+            return None;
+        }
+        let mut exported: Option<&Expression<'_>> = None;
+        for statement in &ret.program.body {
+            match statement {
+                Statement::ImportDeclaration(_) => {}
+                Statement::ExportDefaultDeclaration(declaration) if exported.is_none() => {
+                    if matches!(
+                        declaration.declaration,
+                        ExportDefaultDeclarationKind::FunctionDeclaration(_)
+                            | ExportDefaultDeclarationKind::ClassDeclaration(_)
+                    ) {
+                        return None;
+                    }
+                    exported = Some(declaration.declaration.as_expression()?);
+                }
+                // Any other statement may change what the export means.
+                _ => return None,
+            }
+        }
+        let object = match exported?.get_inner_expression() {
+            Expression::ObjectExpression(object) => object,
+            Expression::CallExpression(call) => {
+                let Expression::Identifier(callee) = &call.callee else {
+                    return None;
+                };
+                let [Argument::ObjectExpression(object)] = call.arguments.as_slice() else {
+                    return None;
+                };
+                if callee.name != "defineConfig" || call.optional {
+                    return None;
+                }
+                object
+            }
+            _ => return None,
+        };
+        let test = plain_property(object, "test", &REFUSED_ROOT_KEYS)?;
+        let Some(Expression::ObjectExpression(test)) = test.map(Expression::get_inner_expression)
+        else {
+            // No `test` key: Vitest's defaults, nothing this pass withdraws
+            // on beyond the default include.
+            return test.is_none().then(|| Selection {
+                include: None,
+                exclude: Vec::new(),
+            });
+        };
+        let include = match plain_property(test, "include", &REFUSED_TEST_KEYS)? {
+            Some(value) => Some(include_patterns(value)?),
+            None => None,
+        };
+        let exclude = match plain_property(test, "exclude", &REFUSED_TEST_KEYS)? {
+            Some(value) => exclude_patterns(value)?,
+            None => Vec::new(),
+        };
+        Some(Selection { include, exclude })
+    })
+    .ok()
+    .flatten()
+}
+
+/// The value of `key` in `object`: `Some(None)` when absent. `None` when the
+/// object has a spread, a computed key, an accessor or method, a refused
+/// key, or `key` twice.
+fn plain_property<'b, 'a>(
+    object: &'b ObjectExpression<'a>,
+    key: &str,
+    refused: &[&str],
+) -> Option<Option<&'b Expression<'a>>> {
+    let mut value = None;
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        if property.computed {
+            return None;
+        }
+        let name = property.key.static_name()?;
+        if refused.contains(&name.as_ref()) {
+            return None;
+        }
+        if name != key {
+            continue;
+        }
+        if property.kind != PropertyKind::Init
+            || property.shorthand
+            || property.method
+            || value.is_some()
+        {
+            return None;
+        }
+        value = Some(&property.value);
+    }
+    Some(value)
+}
+
+fn literal_strings(value: &Expression<'_>) -> Option<Vec<String>> {
+    let Expression::ArrayExpression(array) = value.get_inner_expression() else {
+        return None;
+    };
+    array
+        .elements
+        .iter()
+        .map(|element| match element {
+            ArrayExpressionElement::StringLiteral(literal) => Some(literal.value.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `exclude` entries, each one read exactly or not at all.
+fn exclude_patterns(value: &Expression<'_>) -> Option<Vec<String>> {
+    let patterns = literal_strings(value)?;
+    patterns
+        .iter()
+        .all(|pattern| is_plain_glob(pattern))
+        .then_some(patterns)
+}
+
+/// `include` entries expanded to plain globs. The expansion may only widen
+/// the match, which keeps "matches no include pattern" true.
+fn include_patterns(value: &Expression<'_>) -> Option<Vec<String>> {
+    let mut expanded = Vec::new();
+    for pattern in literal_strings(value)? {
+        if pattern.starts_with('!') {
+            return None;
+        }
+        expanded.extend(super::runner_test_include::expand_pattern(&pattern)?);
+    }
+    expanded
+        .iter()
+        .all(|pattern| is_plain_glob(pattern))
+        .then_some(expanded)
+}
+
+/// A relative glob `path_glob_matches` reads the way Vitest's matcher does.
+fn is_plain_glob(pattern: &str) -> bool {
+    !pattern.is_empty()
+        && !pattern.starts_with('/')
+        && !pattern.ends_with('/')
+        && pattern.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && (segment == "**" || !segment.contains("**"))
+                && segment.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || "_-.*?".contains(character)
+                })
+        })
+}
+
+/// Whether the manifest in `directory` (if any) runs Vitest only in forms
+/// that select no files of their own.
+fn scripts_are_plain(workspace_root: &Path, directory: &Path) -> bool {
+    let manifest = directory.join("package.json");
+    let Ok(text) = read_config_capped(workspace_root, &manifest) else {
+        return !config_regular_file_present(workspace_root, &manifest);
+    };
+    manifest_scripts_are_plain(&text)
+}
+
+pub(super) fn manifest_scripts_are_plain(text: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    let Some(scripts) = value.get("scripts") else {
+        return true;
+    };
+    let Some(scripts) = scripts.as_object() else {
+        return false;
+    };
+    scripts.values().all(|command| {
+        command.as_str().is_some_and(|command| {
+            !command.contains("vitest")
+                || command.split("&&").all(|part| {
+                    let mut words = part.split_whitespace();
+                    match words.next() {
+                        Some("vitest") => words.all(|word| PLAIN_SCRIPT_WORDS.contains(&word)),
+                        _ => !part.contains("vitest"),
+                    }
+                })
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests;
