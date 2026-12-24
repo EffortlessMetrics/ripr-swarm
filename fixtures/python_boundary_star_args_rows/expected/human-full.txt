@@ -40,22 +40,51 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `clamp`
-  - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
+  - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
   - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: if floor is not None and value <= floor: (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
   - related test tests/test_clamp.py:14 test_clamp uses strong exact value oracle: assert clamp(*args) == expected
+  - source function argument value floor = 0.01 at line 15
+  - source function argument value floor = 1 at line 15
+  - source function argument value value = 0.0001 at line 15
+  - source function argument value value = 1 at line 15
+  - source function argument value value = 5 at line 15
 
 Weakness
-  - A strong Python oracle reaches `clamp`, but static evidence does not place a related test input at the changed predicate boundary. no strong related test call to `clamp` binds a literal argument, and some pass inputs in a form static evidence cannot read (a `*args` unpack, a test local, a parametrize row naming a value), so no call is established to reach the changed boundary of `floor is not None and value <= floor`
+  - A strong Python oracle reaches `clamp`, but static evidence does not place a related test input at the changed predicate boundary `value == floor`. No strong related test call places value equal to floor; observed value values: 0.0001, 1, 5; observed floor values: 0.01, 1, None
 
-Repair placement
+Next step
+  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `value == floor`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:fmt/clamp.py:clamp:predicate_boundary:predicate:floor_is_not_none_and_value<=floor
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: clamp
+  changed behavior: predicate_boundary changed at fmt/clamp.py:2: `if floor is not None and value <= floor:`
+  current test evidence: tests/test_clamp.py:14 test_clamp currently has oracle_strength=strong, oracle_kind=exact_value: assert clamp(*args) == expected
+  missing discriminator: value == floor
+  recommended test shape: Strengthen the existing pytest boundary assertion for `value == floor`. Keep the equality case as the minimum repair; optional pytest parameterization can add `floor - 1`, `floor`, and `floor + 1` rows when expected values are clear.
+  suggested assertion: Assert the owner result or effect at `value == floor` first. Optional pytest shape: @pytest.mark.parametrize("value, expected", [(floor - 1, ...), (floor, ...), (floor + 1, ...)]); fill expected values from domain behavior only.
   suggested file: tests/test_clamp.py
   suggested test: test_clamp
   pytest node: tests/test_clamp.py::test_clamp
   verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_star_args_rows/input && python -m pytest tests/test_clamp.py::test_clamp)
   verify confidence: high
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+    - Stop before adding parametrized below/above rows if their expected values are not clear; keep only the equality-boundary assertion.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_boundary_star_args_rows/input --diff <cwd>/fixtures/python_boundary_star_args_rows/diff.patch --mode fast probe:fmt_clamp.py:python_preview:29734882

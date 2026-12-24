@@ -349,7 +349,29 @@ pub(super) fn python_boundary_evidence(
             owner.qualified_name, condition
         );
     }
+    // Reading a table row passed as `f(*args)` (#20516) places inputs; it is
+    // no reason to trust an oracle when no input could be placed after all.
+    if evidence.activation == BoundaryActivation::Unresolved
+        && passes_table_rows(owner, related_candidates, focus)
+    {
+        evidence.activation = BoundaryActivation::UnreadInput;
+        evidence.discriminator = None;
+    }
     Some(evidence)
+}
+
+/// Whether a strong related test calls the owner with a parametrize row as
+/// its whole argument list.
+fn passes_table_rows(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let constants = unrebound_constants(owner, related_candidates);
+    strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false)
+        .rows
+        .iter()
+        .any(|row| row.expansion.is_some_and(|case| case.whole_argument_list))
 }
 
 fn boundary_evidence_from_test_calls(
@@ -2367,6 +2389,8 @@ pub(super) struct Binding {
 pub(super) struct CaseExpansion {
     first: bool,
     statement_len: usize,
+    /// The case spells the call's whole argument list (`f(*args)`, #20516).
+    whole_argument_list: bool,
 }
 
 /// One analyzable call to the owner from a strong related test.
@@ -2651,6 +2675,7 @@ fn candidate_call_rows(
                             expansion: Some(CaseExpansion {
                                 first: index == 0,
                                 statement_len: text.len(),
+                                whole_argument_list: true,
                             }),
                             file: candidate.test.file.clone(),
                             line,
@@ -3174,6 +3199,7 @@ fn parametrize_case_row(
         expansion: Some(CaseExpansion {
             first: index == 0,
             statement_len: text.len(),
+            whole_argument_list: false,
         }),
         file: file.to_path_buf(),
         line,

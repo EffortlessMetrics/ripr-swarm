@@ -634,3 +634,30 @@ fn a_table_that_never_enters_the_changed_arm_does_not_credit_it() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn a_table_whose_boundary_stays_unplaced_fails_closed() -> Result<(), String> {
+    // Neither owner lets a row's item stand for the value it compares: both
+    // versions return the same for every row.
+    for (name, source, rows) in [
+        (
+            "changed first",
+            "def pick(size):\n    size = size + 5\n    if size >= 5:\n        return \"big\"\n    return \"small\"\n",
+            "([5], \"big\")",
+        ),
+        (
+            "called again",
+            "def pick(size):\n    if size >= 5:\n        return \"big\"\n    if size < -20:\n        return pick(size + 20)\n    return \"small\"\n",
+            "([4], \"small\")",
+        ),
+    ] {
+        let found = finding(
+            source,
+            "    if size > 5:",
+            "    if size >= 5:",
+            &table(rows, ""),
+        )?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    Ok(())
+}

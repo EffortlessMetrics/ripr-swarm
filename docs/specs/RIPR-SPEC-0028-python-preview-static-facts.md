@@ -2038,6 +2038,9 @@ written-out call per case (#20516): the items of the case's list or tuple
 display bind in order as arguments. The items are module-scope text, so a test
 local gives them no value. The test body must name the argname only there; a
 case with a starred item or any other value leaves that call unread.
+Where such rows still leave the boundary unplaced (a parameter the owner
+changes first, an owner that calls itself), the finding fails closed like one
+with an unread input.
 When no strong related call binds a literal
 argument, static evidence cannot see the activating input either way. If a
 strong related test does make a recognized owner call but passes its inputs in
