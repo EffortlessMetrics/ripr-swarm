@@ -249,9 +249,11 @@ fn supervised_test_selection_remains_mandatory() {
             "          printf '%s\\n' '{}'\n",
             REQUIRED_TEST_COMMAND.trim()
         ),
-        REQUIRED_TEST_COMMAND.replace("sh 1", "sh 2"),
+        REQUIRED_TEST_COMMAND.replace("parallel", "1"),
+        REQUIRED_TEST_COMMAND.replace("parallel", "2"),
+        REQUIRED_TEST_COMMAND.replace("parallel", "probe"),
         REQUIRED_TEST_COMMAND.replace("bash ", "echo "),
-        REQUIRED_TEST_COMMAND.replace("sh 1", "sh 1 || true"),
+        REQUIRED_TEST_COMMAND.replace("parallel", "parallel || true"),
     ] {
         let changed = SHARDS.replace(REQUIRED_TEST_COMMAND, &command);
         assert_ne!(changed, SHARDS);
