@@ -1104,7 +1104,9 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                         fold_nested_owner_call(actual, &owner.name, &current_fold),
                         fold_nested_owner_call(actual, &owner.name, &baseline_fold),
                     ) {
-                        (Some(Folded::Scalar(Value::Bool(_))), _) if bool_operand_range.is_none() => {
+                        (Some(Folded::Scalar(Value::Bool(_))), _)
+                            if bool_operand_range.is_none() =>
+                        {
                             false
                         }
                         (Some(changed), Some(unchanged)) => changed == unchanged,
