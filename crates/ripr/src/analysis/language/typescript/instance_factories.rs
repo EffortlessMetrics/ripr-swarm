@@ -157,6 +157,7 @@ pub(crate) fn assign_instance_factories(
                     cross_module: None,
                     closure: false,
                     commonjs_whole: false,
+                    exported_class: None,
                 });
             }
         }
@@ -178,6 +179,7 @@ pub(crate) fn assign_instance_factories(
                 cross_module: None,
                 closure: false,
                 commonjs_whole: false,
+                exported_class: None,
             });
         }
         statics.sort();
@@ -555,7 +557,14 @@ fn record_export(exports: &mut BTreeMap<String, BTreeSet<String>>, local: &str, 
 }
 
 /// Record a function declaration; returns its name when it is a qualifying
-/// factory (overload signatures carry no body and never qualify).
+/// factory.
+///
+/// An overload signature (`export function ok<T>(value: T): Ok<T>` with no
+/// body) is type-only: it declares no binding of its own and never runs, so
+/// it neither qualifies nor counts as a second declaration of the name. The
+/// one implementation that follows the signatures is the function every call
+/// runs, and it is judged alone. An ambient `declare function` has no body
+/// either and so never qualifies.
 fn collect_function<'a>(
     func: &'a Function<'a>,
     text: &str,
@@ -564,6 +573,9 @@ fn collect_function<'a>(
     declared_counts: &mut BTreeMap<&'a str, usize>,
 ) -> Option<&'a str> {
     let name = func.id.as_ref()?.name.as_str();
+    if func.body.is_none() && !func.declare {
+        return None;
+    }
     *declared_counts.entry(name).or_default() += 1;
     let class_name = function_factory_class(func, text, wanted)
         // A reassigned function declaration is some other value at the call.
