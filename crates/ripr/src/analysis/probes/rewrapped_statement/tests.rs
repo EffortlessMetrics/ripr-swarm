@@ -96,6 +96,35 @@ fn a_removed_call_keeps_the_line_it_was_cut_from() {
     assert_eq!(kept(old, new), (vec![3], vec![2]));
 }
 
+/// The `pattern =>` line carries the finding of an arm whose body moved to
+/// its own lines (RIPR-SPEC-0122). An edited pattern, and an arm that only
+/// moved, keep no more than before.
+#[test]
+fn an_edited_arm_body_on_its_own_line_keeps_the_arm_head() {
+    let arms = |arms: &str| {
+        format!("fn f(x: i32) -> i32 {{\n    match x {{\n{arms}        _ => 0,\n    }}\n}}\n")
+    };
+    let old = arms("        0 => 10,\n");
+    assert_eq!(
+        kept(&old, &arms("        0 =>\n            20,\n")),
+        (vec![3, 4], vec![3])
+    );
+    assert_eq!(
+        kept(&old, &arms("        1 =>\n            10,\n")),
+        (vec![3], vec![3])
+    );
+    assert_eq!(
+        kept(&old, &arms("        0 =>\n            10,\n")),
+        (vec![], vec![])
+    );
+    // Only the arm that holds the edit, however far down its body.
+    let old = arms("        0 => a(),\n        1 => b().c(),\n");
+    let new = arms(
+        "        0 =>\n            a(),\n        1 =>\n            b()\n                .d()\n                .c(),\n",
+    );
+    assert_eq!(kept(&old, &new), (vec![5, 7], vec![]));
+}
+
 #[test]
 fn neighbouring_statements_are_compared_one_by_one() {
     let old = "fn f(a: &str, b: &str) {\n    let a = a.chars().rev().count();\n    let b = b.chars().rev().count();\n    use_both(a, b);\n}\n";

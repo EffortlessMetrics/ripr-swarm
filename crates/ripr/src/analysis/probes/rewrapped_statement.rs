@@ -22,12 +22,15 @@
 //!   no changed token on the new side, so the line it was cut from stays. An
 //!   edit in an attribute or a `use`, or only on `} else {` or closers,
 //!   seeds nothing itself, so its whole block is left as it was;
+//! - it is not the `pattern =>` line of a match arm whose body starts on a
+//!   later line and holds the edit: that line carries the arm's finding
+//!   (RIPR-SPEC-0122);
 //! - no line of the statement sits in a macro that can read tokens or source
 //!   position.
 
 use crate::analysis::diff::ChangedFile;
 use crate::analysis::syntax::parse_clean_source_file;
-use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken, ast};
 use std::collections::BTreeSet;
 use std::ops::{Range, RangeInclusive};
 
@@ -170,10 +173,18 @@ fn edited_lines(
             kept_old = all_lines(&old[old_edit]);
         }
     }
-    kept_new
+    if !kept_new
         .iter()
         .any(|&line| new_side.line(line).is_some_and(seeds_a_probe))
-        .then_some((kept_new, kept_old))
+    {
+        return None;
+    }
+    let arm_heads = new
+        .iter()
+        .filter(|token| token.lines.clone().any(|line| kept_new.contains(&line)))
+        .filter_map(|token| token.arm_head)
+        .collect::<BTreeSet<_>>();
+    Some((&kept_new | &arm_heads, kept_old))
 }
 
 /// Whether the seeding loop reads `text` as more than structure: not a line
@@ -226,6 +237,9 @@ struct Token {
     text: String,
     lines: RangeInclusive<usize>,
     inert: bool,
+    /// The line of the `=>` whose arm body holds this token, when that body
+    /// starts on a later line.
+    arm_head: Option<usize>,
 }
 
 struct Side<'a> {
@@ -356,9 +370,19 @@ impl<'a> Side<'a> {
                     inert: token
                         .parent_ancestors()
                         .any(|node| matches!(node.kind(), SyntaxKind::ATTR | SyntaxKind::USE)),
+                    arm_head: self.arm_head(token),
                 }
             })
             .collect()
+    }
+
+    /// See [`Token::arm_head`]; the innermost arm around `token` decides.
+    fn arm_head(&self, token: &SyntaxToken) -> Option<usize> {
+        let arm = token.parent_ancestors().find_map(ast::MatchArm::cast)?;
+        let body = arm.expr()?.syntax().text_range();
+        let head = self.line_at(usize::from(arm.fat_arrow_token()?.text_range().start()));
+        (body.contains_range(token.text_range()) && head < self.line_at(usize::from(body.start())))
+            .then_some(head)
     }
 }
 

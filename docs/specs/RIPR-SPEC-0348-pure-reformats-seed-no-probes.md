@@ -226,6 +226,9 @@ and reads both files with the syntax parser:
 - every line that holds a changed token keeps its probe. A deletion leaves
   no changed token on the new side, so the new line that now follows the cut
   keeps its probe too, beside the removed line;
+- when the edit sits in a match arm's body that starts on a later line than
+  the arm's `=>`, the line with that `=>` keeps its probe too: it carries the
+  arm's finding and its `after:` row (RIPR-SPEC-0122);
 - a line shared by two statements is left out only when neither changed on
   it;
 - when a changed token sits in an attribute or a `use`, or the changed tokens
@@ -330,6 +333,7 @@ all match is a pure re-wrap.
   `a_call_added_to_a_rewrapped_chain_keeps_only_its_line` and
   `neighbouring_statements_are_compared_one_by_one` (example 10),
   `a_removed_call_keeps_the_line_it_was_cut_from` (example 11),
+  `an_edited_arm_body_on_its_own_line_keeps_the_arm_head`,
   `a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is`,
   `an_edit_that_seeds_nothing_itself_leaves_its_statement_whole`,
   `a_line_two_statements_share_is_kept_when_either_changed`,
