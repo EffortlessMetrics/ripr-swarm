@@ -37,8 +37,8 @@
 //! old text exists to replace. The narrow matcher below drops, from the
 //! actual output of a `human.txt` surface only, a line that starts with the
 //! exact label and directly follows the exact block header; the result must
-//! then match the expected golden under the rules above. A golden that
-//! already carries the line is compared exactly first, so its values stay
+//! then match the expected golden under the rules above. The rule never
+//! applies to a golden that already carries the line, so its values stay
 //! pinned, and the same line anywhere else is still drift. Limit: for a
 //! golden that does not carry the line yet, the rule accepts any text after
 //! the label, a missing line, and a line on a stub that should have none, so
@@ -286,7 +286,9 @@ pub(super) fn matches_after_migration(surface: &str, expected: &str, actual: &st
 }
 
 /// Whether `actual` matches once the inserted lines are dropped from it:
-/// exactly, or through the other tables. `human.txt` only.
+/// exactly, or through the other tables. `human.txt` only, and only for a
+/// golden that does not carry an inserted line itself: one that does pins it,
+/// so a duplicate or an extra labelled line beside the pinned one is drift.
 fn matches_without_inserted_lines(
     migrations: &[WordingMigration],
     line_migrations: &[LineMigration],
@@ -295,7 +297,7 @@ fn matches_without_inserted_lines(
     expected: &str,
     actual: &str,
 ) -> bool {
-    if surface != "human.txt" {
+    if surface != "human.txt" || drop_inserted_lines_with(inserted, expected).is_some() {
         return false;
     }
     let Some(without) = drop_inserted_lines_with(inserted, actual) else {
@@ -513,6 +515,16 @@ mod tests {
         let moved = pinned.replace("n = 10", "n = 11");
         assert!(!inserted(pinned, &moved, "human.txt"));
         assert!(!inserted(pinned, old, "human.txt"));
+        // So is a second labelled line beside the pinned one, whichever
+        // value it carries.
+        for extra in ["n = 10", "n = 999"] {
+            let doubled = pinned.replace(
+                "Write a test for it:\n",
+                &format!("Write a test for it:\n  Inputs from the changed code: {extra}\n"),
+            );
+            assert!(!inserted(pinned, &doubled, "human.txt"), "{doubled}");
+            assert!(!matches_after_migration("human.txt", pinned, &doubled));
+        }
         // An entry that names no issue never applies.
         let unnamed = &[InsertedLineMigration {
             issue: 0,

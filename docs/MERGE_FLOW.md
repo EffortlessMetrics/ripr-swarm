@@ -419,11 +419,12 @@ exact reviewed head immediately before issuing it:
    A wording PR that only adds a per-fixture line no old text can stand for
    uses an inserted-line rule (`INSERTED_LINE_MIGRATIONS`, #20283): the exact
    label that opens the new line and the exact line it must directly follow,
-   on `human.txt` only. A golden that already carries the line is compared
-   exactly, so blessed fixtures keep pinning its values. Unlike the rules
+   on `human.txt` only. It never applies to a golden that already carries
+   the line, so blessed fixtures keep pinning its values. Unlike the rules
    above it does hide drift in the inserted line itself for goldens not yet
-   re-blessed (any text after the label, or no line), so the wording PR
-   blesses a representative set and the sweep follows promptly.
+   re-blessed (any text after the label, no line, or a line where there
+   should be none), so the wording PR blesses a representative set and the
+   sweep follows promptly.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
