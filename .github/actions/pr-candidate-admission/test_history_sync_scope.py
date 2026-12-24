@@ -486,6 +486,7 @@ printf 'preview_ready\n'
         # controls measure command order and failure propagation only.
         job = self.source.split('  admission-policy:\n', 1)[1]
         job = re.split(r'\n  [a-z][a-z0-9-]*:\n', job, maxsplit=1)[0]
+        self.assertNotIn('rust-cache@', job.lower())
         self.assertNotIn('continue-on-error:', job)
         commands = []
         for step in job.split('\n      - ')[1:]:
