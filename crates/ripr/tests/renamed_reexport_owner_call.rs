@@ -24,6 +24,11 @@ const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ 
 /// The class of the one finding on line 2 of `src/lib.rs`, given the rest
 /// of the library after `price` and the body of `tests/y.rs`.
 fn class(lib_rest: &str, y: &str) -> Result<String, String> {
+    finding(lib_rest, y).map(|(class, _)| class)
+}
+
+/// The class of that finding and the names of its related tests.
+fn finding(lib_rest: &str, y: &str) -> Result<(String, Vec<String>), String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
         "ripr-renamed-reexport-{}-{}",
@@ -59,15 +64,23 @@ fn class(lib_rest: &str, y: &str) -> Result<String, String> {
     })?;
     let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
         .map_err(|error| error.to_string())?;
-    let classes: Vec<String> = json["findings"]
+    let findings: Vec<(String, Vec<String>)> = json["findings"]
         .as_array()
         .ok_or("missing findings")?
         .iter()
         .filter(|finding| finding["probe"]["line"].as_u64() == Some(2))
-        .filter_map(|finding| finding["classification"].as_str().map(str::to_string))
+        .filter_map(|finding| {
+            let class = finding["classification"].as_str()?.to_string();
+            let related = finding["related_tests"]
+                .as_array()?
+                .iter()
+                .filter_map(|test| test["name"].as_str().map(str::to_string))
+                .collect();
+            Some((class, related))
+        })
         .collect();
-    match classes.as_slice() {
-        [class] => Ok(class.clone()),
+    match findings.as_slice() {
+        [found] => Ok(found.clone()),
         other => Err(format!(
             "premise: one finding on line 2, got {other:?}: {json}"
         )),
@@ -108,11 +121,15 @@ fn a_cost_the_reexport_does_not_provably_bind_earns_no_credit() -> Result<(), St
         "pub fn cost(q: u32, r: u32) -> u32 {\n    q * r - 2\n}\n",
         // A re-export that may be compiled out.
         "#[cfg(test)]\npub use price as cost;\npub fn cost(q: u32, r: u32) -> u32 {\n    q * r - 2\n}\n",
+        // A group under another module renames that module's `price`.
+        "pub use other::{price as cost};\npub mod other {\n    pub fn price(q: u32, r: u32) -> u32 {\n        q * r - 2\n    }\n}\n",
     ] {
-        let class = class(lib_rest, Y_COST)?;
-        if class == "exposed" {
+        // `tests/x.rs` alone may read `exposed` once `price` has a namesake
+        // elsewhere, so check that `z`, which calls `cost`, is not related.
+        let (class, related) = finding(lib_rest, Y_COST)?;
+        if related.iter().any(|name| name == "z") {
             return Err(format!(
-                "{lib_rest}: `cost` is not provably `price`; got {class}"
+                "{lib_rest}: `cost` is not provably `price`; got {class} with {related:?}"
             ));
         }
     }

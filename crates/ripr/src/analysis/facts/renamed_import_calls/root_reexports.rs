@@ -84,26 +84,46 @@ pub(super) fn root_reexport_renames(source: &str) -> BTreeMap<String, String> {
 }
 
 /// The leaves of a `use` tree as (bound name, renamed root function). The
-/// function is `Some` only for a single-tree `price as cost`,
-/// `self::price as cost` or `crate::price as cost`. `false` for a glob.
+/// function is `Some` only for `price as cost`, `self::price as cost` or
+/// `crate::price as cost`, counting any `{..}` group prefix, so
+/// `other::{price as cost}` names no root function. `false` for a glob.
 fn use_leaves(tree: &ast::UseTree, out: &mut Vec<(String, Option<String>)>) -> bool {
+    tree_leaves(tree, &[], false, out)
+}
+
+fn tree_leaves(
+    tree: &ast::UseTree,
+    prefix: &[String],
+    anchored: bool,
+    out: &mut Vec<(String, Option<String>)>,
+) -> bool {
     if tree.star_token().is_some() {
         return false;
     }
-    if let Some(list) = tree.use_tree_list() {
-        return list.use_trees().all(|inner| use_leaves(&inner, out));
+    let mut full = prefix.to_vec();
+    // `::demo::..` names an external crate, never the root.
+    let mut anchored = anchored || (tree.path().is_none() && tree.coloncolon_token().is_some());
+    if let Some(path) = tree.path() {
+        anchored |= path
+            .first_segment()
+            .is_some_and(|segment| segment.coloncolon_token().is_some());
+        for segment in path.segments() {
+            let Some(name) = segment.name_ref() else {
+                return false;
+            };
+            full.push(name.text().trim_start_matches("r#").to_string());
+        }
     }
-    let Some(path) = tree.path() else {
-        return false;
-    };
-    let segments: Vec<String> = path
-        .syntax()
-        .text()
-        .to_string()
-        .split("::")
-        .map(|segment| segment.trim().to_string())
-        .collect();
-    let Some(last) = segments.last() else {
+    if let Some(list) = tree.use_tree_list() {
+        return list
+            .use_trees()
+            .all(|inner| tree_leaves(&inner, &full, anchored, out));
+    }
+    // `{self}` binds the group's own last name.
+    if full.last().is_some_and(|last| last == "self") && full.len() > 1 {
+        full.pop();
+    }
+    let Some(last) = full.last().cloned() else {
         return false;
     };
     match tree.rename() {
@@ -112,14 +132,15 @@ fn use_leaves(tree: &ast::UseTree, out: &mut Vec<(String, Option<String>)>) -> b
                 // `as _` binds nothing.
                 return true;
             };
-            let original = match segments.as_slice() {
+            let original = match full.as_slice() {
+                _ if anchored => None,
                 [original] => Some(original.clone()),
                 [first, original] if first == "self" || first == "crate" => Some(original.clone()),
                 _ => None,
             };
             out.push((name.text().trim_start_matches("r#").to_string(), original));
         }
-        None => out.push((last.trim_start_matches("r#").to_string(), None)),
+        None => out.push((last, None)),
     }
     true
 }
