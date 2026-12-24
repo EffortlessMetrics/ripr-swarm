@@ -1418,8 +1418,9 @@ fn assertion_observes_boundary_owner_call(
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
         && assertion_activation_marks_boundary_call(activation, test, assertion, &boundary_call);
+    // #20375: an owner that compares the field with a parameter has arguments;
+    // the reader has already set them against the stored value.
     let receiver_boundary = lists.len() == 1
-        && lists[0].is_empty()
         && owner_call_sites(&assertion.text, owner).len() == 1
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1

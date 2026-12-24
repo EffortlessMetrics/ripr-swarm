@@ -105,15 +105,15 @@ pub(in crate::analysis) use activation::{
     assigned_field_read_confirms, assigned_field_seed_is_visible, assigned_field_weak_read_start,
     call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,
     chain_row_transfer_stop, changed_comparison_conjunct, comparison_operands,
-    computed_input_parameters, function_parameters as whole_signature_parameters,
-    guarded_boundary_argument_on_boundary, guarded_boundary_argument_resolved,
-    guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
-    moved_threshold_boundary_probe, owner_plain_written_value, owner_receiver_borrow,
-    owner_writes_field_only_at_probe, predicate_line_bool_guards, pushed_collection_compared_whole,
-    pushed_literal_path, reached_test_views, reached_view_of, repo_seam_arm_direct_selections,
-    repo_seam_arm_selected, repo_seam_enclosing_arms_selected, repo_seam_enclosing_if_unentered,
-    repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, returned_comparison_view,
-    signature_parameters, test_binds_owner_type,
+    computed_input_parameters, drop_receivers_built_by_changed_code,
+    function_parameters as whole_signature_parameters, guarded_boundary_argument_on_boundary,
+    guarded_boundary_argument_resolved, guarded_boundary_row_reaches, literal_operand_value,
+    local_boundary, macro_names_rebound, moved_threshold_boundary_probe, owner_plain_written_value,
+    owner_receiver_borrow, owner_writes_field_only_at_probe, predicate_line_bool_guards,
+    pushed_collection_compared_whole, pushed_literal_path, reached_test_views, reached_view_of,
+    repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
+    repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
+    returned_comparison_view, signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use activation::{
     mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,
@@ -154,7 +154,7 @@ pub(in crate::analysis) use const_flow::{
     module_scopes, shares_module_scope,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
-pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
+pub(in crate::analysis) use context::{CodeChange, ProbeContext, owner_import_crate_names};
 pub(in crate::analysis) use decision::{
     WRAPPER_ERROR_BINDING_NEXT_STEP, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,

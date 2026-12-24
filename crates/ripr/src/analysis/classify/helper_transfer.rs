@@ -64,7 +64,8 @@ mod receiver_shape_tests;
 mod receiver_value;
 pub(in crate::analysis) use receiver_value::single_tuple_field_type;
 pub(in crate::analysis::classify) use receiver_value::{
-    integer_max, is_receiver_cell, project_receiver_field, receiver_cell_value,
+    ReceiverOrigins, RecordType, integer_literal, integer_max, is_integer_type, is_receiver_cell,
+    project_receiver_field, receiver_cell_value,
 };
 mod selected_inherent_call;
 pub(in crate::analysis) use field_projection::{FieldProjectionReceipt, field_projection_receipt};
@@ -2335,44 +2336,61 @@ fn ufcs_first_argument(masked: &str, open: usize) -> Option<&str> {
     None
 }
 
-/// #17810: the tuple field `field` (a bare index such as `0`) each receiver of
-/// `entry` on the call line `line` was constructed with, read through the one
-/// receiver-value authority ([`receiver_cell_value`]).
+/// The receiver of the one `.<entry>(` call on `line`, and the text of that
+/// call's arguments (#17810, #20375).
 ///
-/// Whole-line fail closed: `None` unless every `.<entry>(` on the line has a
-/// receiver the test built as the entry's own impl type
-/// ([`receivers_are_entry_type`]) AND a constructor shape the authority reads
-/// exactly (`Type(<int>)`, or `Type::ctor(<int>)` for a unique `const fn`
-/// whose whole body is `Type(<product of its parameters>)`). A receiver that
-/// is a binding, a field, a chained call or an unreadable constructor refuses
-/// the line, so one readable call never vouches for an unreadable sibling.
-pub(in crate::analysis::classify) fn receiver_field_values_at_entry_calls(
+/// `None` unless the receiver is a value the test built as the entry's own impl
+/// type ([`receivers_are_entry_type`]). A receiver the test binds by one
+/// immutable `let` in its own block reads as the value it was bound to: with no
+/// `mut` and only plain integers read out of it, nothing can change it before
+/// the call.
+pub(in crate::analysis::classify) fn entry_receiver_and_arguments(
     index: &RustIndex,
     test: &crate::analysis::facts::TestSummary,
     entry: &FunctionSummary,
     line: &str,
-    field: &str,
-    binding: &dyn Fn(&str) -> Option<String>,
-) -> Option<Vec<String>> {
+    let_bound: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, Vec<String>)> {
     if !receivers_are_entry_type(index, test, entry, line) {
         return None;
     }
     let masked = crate::analysis::extract::mask_comments_and_strings(line);
     let needle = format!(".{}(", entry.name);
-    let mut values = Vec::new();
-    for (dot, _) in masked.match_indices(&needle) {
-        let receiver = receiver_expression(&masked, dot)?;
-        // #19131: `receivers_are_entry_type` above established each receiver's
-        // type through the owner-pin reader, in this test's file.
-        let cell = receiver_value::receiver_cell_value_typed_in(
-            &receiver,
-            index,
-            binding,
-            Some(&test.file),
-        )?;
-        values.push(project_receiver_field(&cell, field)?);
+    let mut dots = masked.match_indices(&needle).map(|(dot, _)| dot);
+    let dot = dots.next()?;
+    if dots.next().is_some() || masked.len() != line.len() {
+        return None;
     }
-    (!values.is_empty()).then_some(values)
+    let receiver = receiver_expression(&masked, dot)?;
+    // The masked text blanks string literals; the raw text keeps them.
+    let end = masked[..dot].trim_end().len();
+    let receiver = line.get(end - receiver.len()..end)?;
+    let arguments = split_call_arguments_text(line.get(dot + 1..)?, &entry.name)?;
+    let receiver = if is_identifier(receiver) {
+        let_bound(receiver)?
+    } else {
+        receiver.to_string()
+    };
+    Some((receiver, arguments))
+}
+
+/// The tuple field `field` (a bare index such as `0`) that `receiver` was
+/// constructed with, read through the one receiver-value authority
+/// ([`receiver_cell_value`]): `Type(<int>)`, or `Type::ctor(<int>)` for a
+/// unique `const fn` whose whole body is `Type(<product of its parameters>)`.
+///
+/// #19131: [`entry_receiver_and_arguments`] established the receiver's type
+/// through the owner-pin reader, in this test's file.
+pub(in crate::analysis::classify) fn receiver_tuple_field(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    receiver: &str,
+    field: &str,
+    binding: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let cell =
+        receiver_value::receiver_cell_value_typed_in(receiver, index, binding, Some(&test.file))?;
+    project_receiver_field(&cell, field)
 }
 
 /// The receiver expression ending at the `.` at `dot`: an identifier, or a

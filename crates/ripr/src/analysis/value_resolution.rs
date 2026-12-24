@@ -854,6 +854,36 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
     extract_let_bindings(body).remove(ident)
 }
 
+/// The initializer of the one immutable `let IDENT = ..;` a test body binds
+/// `ident` with, under the same single-binding rule as
+/// [`test_let_bound_literal`]. `None` when the statement carries an attribute
+/// (a `cfg` may drop it) or no initializer.
+pub(crate) fn test_let_initializer(body: &str, ident: &str) -> Option<String> {
+    use ra_ap_syntax::ast::{HasAttrs, HasName};
+    use ra_ap_syntax::{AstNode, ast};
+    if !test_has_one_immutable_let_before(body, ident, body.len()) {
+        return None;
+    }
+    let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
+    let mut bound = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|statement| {
+            matches!(statement.pat(), Some(ast::Pat::IdentPat(pattern))
+                if pattern.name().is_some_and(|name| name.text() == ident))
+        });
+    let statement = bound.next()?;
+    if bound.next().is_some()
+        || statement.attrs().next().is_some()
+        || statement.let_else().is_some()
+    {
+        return None;
+    }
+    Some(statement.initializer()?.syntax().text().to_string())
+}
+
 /// Start offsets of a `let` keyword followed by whitespace in masked source.
 pub(crate) fn let_keyword_offsets(source: &str) -> impl Iterator<Item = usize> + '_ {
     source.match_indices("let").filter_map(|(at, keyword)| {
@@ -902,6 +932,62 @@ pub(crate) fn test_has_one_immutable_let_before(body: &str, ident: &str, at: usi
     crate::analysis::syntax::fn_name_binding_count_before(&source, ident, at) == Some(1)
         && non_simple_let_shadowing_lines(&cleaned, ident, 0).is_empty()
         && !lexical_rebind
+        && !inner_block_imports(&source, ident)
+}
+
+/// Whether a `use` in a block inside the function may bring in another item
+/// called `ident`, which hides an outer `let` there:
+/// `let n = 2; { use limits::n; owner(n) }` (#20375). Only a block that also
+/// mentions the name matters. A `use` in the function's own block cannot hide
+/// it: a `let` hides the items of its own block.
+fn inner_block_imports(source: &str, ident: &str) -> bool {
+    use ra_ap_syntax::ast::HasName;
+    use ra_ap_syntax::{AstNode, ast};
+    if !source.contains("use") {
+        return false;
+    }
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .filter(|item| {
+            let mut blocks = item.syntax().ancestors().filter_map(ast::BlockExpr::cast);
+            let Some(block) = blocks.next() else {
+                return false;
+            };
+            blocks.next().is_some()
+                && block
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| {
+                        !token
+                            .parent_ancestors()
+                            .any(|node| ast::Use::can_cast(node.kind()))
+                    })
+                    .any(|token| {
+                        token.text().trim_start_matches("r#") == ident.trim_start_matches("r#")
+                    })
+        })
+        .flat_map(|item| item.syntax().descendants().filter_map(ast::UseTree::cast))
+        .any(|tree| {
+            let name = match tree.rename() {
+                Some(rename) => rename.name().map(|name| name.text().to_string()),
+                None => tree
+                    .path()
+                    .and_then(|path| path.segment())
+                    .and_then(|segment| segment.name_ref())
+                    .map(|name| name.text().to_string()),
+            };
+            tree.star_token().is_some()
+                || name.is_some_and(|name| {
+                    name.trim_start_matches("r#") == ident.trim_start_matches("r#")
+                })
+        })
 }
 
 /// What one source file says about a named constant, for consumers that

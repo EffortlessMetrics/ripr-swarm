@@ -688,6 +688,9 @@ fn classify_with_owner(
             .map(|line| line.new_side_line)
             .collect()
     });
+    context.owner_file_code_change = changed_file
+        .zip(owner_fn)
+        .map(|(changed, owner)| owner_file_code_change(changed, owner, probe.location.line));
     // Only a diff that changes the owner beyond the probe's line reads it.
     context.owner_old_body = changed_file
         .zip(owner_fn)
@@ -1498,6 +1501,42 @@ fn owner_sole_change(
     // The counterpart must be this very removed line, not one elsewhere in
     // the file with the same text (#14786 review).
     (added.new_side_line == line && std::ptr::eq(paired, removed)).then(|| removed.text.clone())
+}
+
+/// #20375: the lines of the owner's file the diff adds, or removes at, without
+/// blank lines and `//` lines, and the old text of `line` when it replaces the
+/// one such line the diff changes inside the owner.
+fn owner_file_code_change(
+    changed: &crate::analysis::diff::ChangedFile,
+    owner: &crate::analysis::rust_index::FunctionSummary,
+    line: usize,
+) -> super::classify::CodeChange {
+    let code = |changed: &&crate::analysis::diff::ChangedLine| {
+        let text = changed.text.trim();
+        let comment = text.starts_with("//") && !text.contains("/*") && !text.contains("*/");
+        !text.is_empty() && !comment
+    };
+    let inside = |changed: &&crate::analysis::diff::ChangedLine| {
+        (owner.start_line..=owner.end_line).contains(&changed.new_side_line)
+    };
+    let mut added = changed.added_lines.iter().filter(code).filter(inside);
+    let mut removed = changed.removed_lines.iter().filter(code).filter(inside);
+    let owner_old_line = match (added.next(), added.next(), removed.next(), removed.next()) {
+        (Some(added), None, Some(removed), None) if added.new_side_line == line => {
+            Some(removed.text.clone())
+        }
+        _ => None,
+    };
+    super::classify::CodeChange {
+        owner_old_line,
+        lines: changed
+            .added_lines
+            .iter()
+            .chain(&changed.removed_lines)
+            .filter(code)
+            .map(|line| line.new_side_line)
+            .collect(),
+    }
 }
 
 /// #19190: `owner`'s text before the diff, as far as the closed field reader

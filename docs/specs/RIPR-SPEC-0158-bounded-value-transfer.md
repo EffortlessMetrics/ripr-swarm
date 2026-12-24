@@ -492,6 +492,42 @@ foreign import, a rename, an alias and a same-named item in the test's module
 chain. So that one file's own import does not decline the read. An import in any
 other file, and a second declaration of the name anywhere, still do.
 
+#### Named fields, `let` receivers and parameter operands (#20375)
+
+The same whole-body comparison is read in three more spellings, always against
+the pre-edit comparison of the same two operands:
+
+- The field may be a named one, `self.limit`. The struct is declared at top
+  level in the owner's own file, without generics, and is the only item of its
+  name in the workspace. The field has a builtin integer type. The receiver is
+  a literal of the struct, or a call of the type's only inherent function of
+  that name whose whole body is such a literal, `Self { limit, used: 0 }`. The
+  field is given an integer literal or a constructor parameter. Every other
+  field and argument is a literal, `None`, a parameter or a name the test binds
+  once to a literal, so building the receiver cannot panic. A `..base`, a computed or clamped field, a statement
+  in the constructor, and an attribute that could rewrite or drop the item
+  (`cfg`, an attribute macro) decline.
+- The receiver may be a name that the test's own block binds once, with
+  `let quota = Quota::new(10);`. A `mut` binding, a second binding of the name
+  (an import in an inner block that mentions it may be one), a pattern, and an attribute on the
+  statement decline.
+- The other operand may be one of the owner's integer parameters,
+  `n > self.limit`. The call's argument at that position is the boundary. Every
+  argument of the call is an integer literal, or a name the test binds once to
+  one. The receiver may be borrowed with `&`, not with `&mut`.
+
+The stored value and the boundary are the ones the new code has. So a row (the
+tuple-field ones above included) is read only when the comparison is the only
+thing the diff changes in the owner, and the diff changes neither the struct's
+declaration, nor the constructor the test names, nor a constant the owner or
+that constructor names, in the owner's file. Otherwise the old answer is
+unknown. Blank lines and `//` lines count as no change, and a derive on the
+struct or another associated function changes none of these.
+
+Imports of the struct's name in other files do not decline the named-field
+read: the struct sits beside the owner, and the owner-pin receiver reader has
+established that the test's receiver has that type.
+
 ## Required Evidence
 
 - The complete retained `authored-tokens` subject's six Rust sources,

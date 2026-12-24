@@ -820,16 +820,25 @@ fn receiver_constructor_boundary_facts(
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Vec<ValueFact> {
-    fn is_index(text: &str) -> Option<&str> {
-        text.strip_prefix("self.")
-            .filter(|field| !field.is_empty() && field.chars().all(|ch| ch.is_ascii_digit()))
-    }
-    let (field, boundary) = match (is_index(left.trim()), is_index(right.trim())) {
+    let stored_field = |text: &str| {
+        text.trim()
+            .strip_prefix("self.")
+            .filter(|field| {
+                !field.is_empty()
+                    && field
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            })
+            .map(str::to_string)
+    };
+    let (field, boundary) = match (stored_field(left), stored_field(right)) {
         (Some(field), None) => (field, right.trim()),
         (None, Some(field)) => (field, left.trim()),
         _ => return Vec::new(),
     };
-    let Some(boundary_value) = receiver_boundary_value(owner, boundary, index) else {
+    let field = field.as_str();
+    let tuple_field = field.chars().all(|ch| ch.is_ascii_digit());
+    let Some(boundary) = ReceiverBoundary::read(owner, boundary, index) else {
         return Vec::new();
     };
     // The comparison is the owner's whole body: no earlier branch, return or
@@ -867,26 +876,32 @@ fn receiver_constructor_boundary_facts(
     let equality = inner.contains("==");
     match old_holds {
         Some(old_holds) if old_holds == holds_at_boundary => return Vec::new(),
-        None if !equality => return Vec::new(),
+        None if !equality || !tuple_field || boundary.is_parameter() => return Vec::new(),
         _ => {}
     }
     let plain_self = signature_parameter_texts(owner)
         .first()
         .is_some_and(|first| matches!(first.trim(), "self" | "&self"));
-    if !owner.item.has_self_param
-        || !plain_self
-        || !matches!(
-            owner.item.container,
-            crate::analysis::facts::FunctionContainer::Inherent { .. }
-        )
-    {
+    if !owner.item.has_self_param || !plain_self {
         return Vec::new();
     }
+    let crate::analysis::facts::FunctionContainer::Inherent { self_ty } = &owner.item.container
+    else {
+        return Vec::new();
+    };
+    let record = if tuple_field {
+        None
+    } else {
+        match super::helper_transfer::RecordType::read(index, &owner.file, self_ty, field) {
+            Some(record) => Some(record),
+            None => return Vec::new(),
+        }
+    };
     let mut facts = Vec::new();
     for test in related_tests {
         let binding = |name: &str| {
             crate::analysis::value_resolution::test_let_bound_literal(&test.body, name)
-                .filter(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
+                .and_then(|value| super::helper_transfer::integer_literal(&value))
                 .filter(|_| let_governs_every_use(&test.body, name))
         };
         for call in test.body_calls() {
@@ -901,12 +916,25 @@ fn receiver_constructor_boundary_facts(
             if owner_calls_on_line != 1 {
                 continue;
             }
-            let Some(values) = super::helper_transfer::receiver_field_values_at_entry_calls(
-                index, test, owner, &call.text, field, &binding,
+            let let_bound = |name: &str| {
+                crate::analysis::value_resolution::test_let_initializer(&test.body, name)
+                    .filter(|_| let_governs_every_use(&test.body, name))
+            };
+            let Some((receiver, arguments)) = super::helper_transfer::entry_receiver_and_arguments(
+                index, test, owner, &call.text, &let_bound,
             ) else {
                 continue;
             };
-            if values.contains(&boundary_value) {
+            let stored = match &record {
+                Some(record) => record.stored_value(&receiver, &binding),
+                None => super::helper_transfer::receiver_tuple_field(
+                    index, test, &receiver, field, &binding,
+                ),
+            };
+            let Some(boundary_value) = boundary.value_at(&arguments, &binding) else {
+                continue;
+            };
+            if stored.as_ref() == Some(&boundary_value) {
                 facts.push(ValueFact {
                     file: Some(test.file.clone()),
                     line: call.line,
@@ -918,6 +946,73 @@ fn receiver_constructor_boundary_facts(
         }
     }
     facts
+}
+
+/// Drops the rows of [`receiver_constructor_boundary_facts`] when the diff also
+/// changes something else the old answer depended on (#20375).
+///
+/// Those rows hold the value and the boundary the new code has. The old
+/// comparison ran on the value the old code stored, behind whatever the old
+/// owner did first. So the rows stay only when the comparison is the one line of
+/// code the diff changes in the owner, with the same signature before it, and
+/// no other changed line of code declares the type, the constructor the test
+/// calls or a constant either one reads. A comparison with no old text has no
+/// old side.
+pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    change: Option<&super::CodeChange>,
+    index: &crate::analysis::rust_index::RustIndex,
+    activation: &mut ActivationEvidence,
+) {
+    let built = |fact: &ValueFact| fact.text.contains(RECEIVER_CONSTRUCTOR_MARKER);
+    let (Some(owner), Some(_)) = (owner_fn, &probe.before) else {
+        return;
+    };
+    if !activation.observed_values.iter().any(built) {
+        return;
+    }
+    // On a one-line owner the replaced line also holds the signature. The
+    // owner's text starts at `fn`, the removed line at its visibility.
+    let before_body = |line: &str| {
+        line.rsplit_once('{').map(|(head, _)| {
+            head.split_once("fn ")
+                .map_or(head, |(_, signature)| signature)
+                .trim()
+                .to_string()
+        })
+    };
+    let only_comparison_changed = |old: &str| {
+        probe
+            .location
+            .line
+            .checked_sub(owner.start_line)
+            .and_then(|offset| owner.body.lines().nth(offset))
+            .is_some_and(|new| before_body(old) == before_body(new))
+    };
+    let known = change
+        .filter(|change| {
+            change
+                .owner_old_line
+                .as_deref()
+                .is_some_and(only_comparison_changed)
+        })
+        .zip(super::helper_transfer::ReceiverOrigins::read(index, owner));
+    let tests = index.tests();
+    activation.observed_values.retain(|fact| {
+        !built(fact)
+            || known.as_ref().is_some_and(|(change, origins)| {
+                tests
+                    .iter()
+                    .find(|test| {
+                        fact.file.as_ref() == Some(&test.file)
+                            && (test.start_line..=test.end_line).contains(&fact.line)
+                    })
+                    .is_some_and(|test| {
+                        !origins.changed_for(&owner.body, &test.body, &change.lines)
+                    })
+            })
+    });
 }
 
 /// Whether `text` is exactly one comparison of the two compacted operands, in
@@ -938,6 +1033,59 @@ fn comparison_holds_at_equality(text: &str, left: &str, right: &str) -> Option<b
         text == format!("{left}{operator}{right}") || text == format!("{right}{operator}{left}")
     })
     .map(|(_, holds)| holds)
+}
+
+/// The operand a receiver's field is compared with.
+enum ReceiverBoundary {
+    /// A literal or a constant, the same for every call.
+    Value(String),
+    /// #20375: the owner's own integer parameter at this argument position.
+    Parameter(usize),
+}
+
+impl ReceiverBoundary {
+    fn read(
+        owner: &FunctionSummary,
+        operand: &str,
+        index: &crate::analysis::rust_index::RustIndex,
+    ) -> Option<Self> {
+        let parameter = signature_parameter_texts(owner)
+            .iter()
+            .skip(1)
+            .position(|parameter| {
+                parameter.split_once(':').is_some_and(|(name, declared)| {
+                    name.trim() == operand
+                        && super::helper_transfer::is_integer_type(declared.trim())
+                })
+            });
+        match parameter {
+            Some(position) => Some(Self::Parameter(position)),
+            None => receiver_boundary_value(owner, operand, index).map(Self::Value),
+        }
+    }
+
+    fn is_parameter(&self) -> bool {
+        matches!(self, Self::Parameter(_))
+    }
+
+    /// The boundary at a call with these arguments: every argument is an
+    /// integer literal, or a name `binding` reads as one.
+    fn value_at(
+        &self,
+        arguments: &[String],
+        binding: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        let values = arguments
+            .iter()
+            .map(|argument| {
+                super::helper_transfer::integer_literal(argument).or_else(|| binding(argument))
+            })
+            .collect::<Option<Vec<String>>>()?;
+        match self {
+            Self::Value(value) => Some(value.clone()),
+            Self::Parameter(position) => values.get(*position).cloned(),
+        }
+    }
 }
 
 /// The decimal value of a receiver-field comparison's other operand (#9637):
@@ -3697,6 +3845,13 @@ fn missing_discriminator_facts(
     unresolved_boundary: &mut Option<String>,
 ) -> Vec<MissingDiscriminatorFact> {
     let mut missing = Vec::new();
+    // #20375: a receiver the test built on the boundary is such a call. The
+    // reader below sees only arguments, so it cannot know.
+    let built_on_boundary = |fact: &MissingDiscriminatorFact| {
+        observed_values.iter().any(|observed| {
+            observed.value == fact.value && observed.text.contains(RECEIVER_CONSTRUCTOR_MARKER)
+        })
+    };
     if matches!(probe.family, ProbeFamily::Predicate)
         && let Some(fact) = missing_boundary_discriminator(
             probe,
@@ -3708,6 +3863,7 @@ fn missing_discriminator_facts(
             workspace_complete,
             unresolved_boundary,
         )
+        && !built_on_boundary(&fact)
     {
         missing.push(fact);
     }
@@ -3727,6 +3883,7 @@ fn missing_discriminator_facts(
             &mut returned_unresolved,
         )
         && returned_unresolved.is_none()
+        && !built_on_boundary(&fact)
         && !owner_fn.is_some_and(|owner| {
             observed_input_separates_threshold_move(view, owner, related_tests)
         })

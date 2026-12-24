@@ -589,7 +589,7 @@ fn an_integration_test_on_its_own_or_a_renamed_type_is_not_exposed() -> Result<(
     Ok(())
 }
 
-/// #20424: `source` holds the owner's comparison as `{cmp}`; the diff changes
+/// #20375: `source` holds the owner's comparison as `{cmp}`; the diff changes
 /// it from `before` to `after`, and `body` is the integration test's body.
 fn field_class(source: &str, before: &str, after: &str, body: &str) -> Result<String, String> {
     let changed = source.replace("{cmp}", after);
@@ -612,6 +612,64 @@ fn field_class(source: &str, before: &str, after: &str, body: &str) -> Result<St
         .ok_or_else(|| format!("no classification: {finding}"))
 }
 
+/// A two-field type whose owner compares with a parameter; `extra` goes into
+/// the `impl` block.
+fn quota(extra: &str) -> String {
+    format!(
+        "#[derive(Default)]\npub struct Quota {{\n    pub used: u64,\n    pub limit: u64,\n}}\nimpl Quota {{\n{extra}\n    pub fn over(&self, n: u64) -> bool {{\n        {{cmp}}\n    }}\n}}\n"
+    )
+}
+
+const PLAIN_NEW: &str =
+    "    pub fn new(limit: u64) -> Self {\n        Self { limit, used: 0 }\n    }";
+
+fn quota_class(extra: &str, body: &str) -> Result<String, String> {
+    field_class(&quota(extra), "n > self.limit", "n >= self.limit", body)
+}
+
+#[test]
+fn a_named_field_receiver_on_the_boundary_exposes_the_comparison() -> Result<(), String> {
+    for (extra, body) in [
+        ("", "assert!(!Quota { used: 1, limit: 2 }.over(2));"),
+        (
+            "",
+            "let quota = Quota { used: 1, limit: 2 };\n    assert_eq!(quota.over(2), false);",
+        ),
+        (
+            PLAIN_NEW,
+            "let quota = Quota::new(1_000);\n    assert!(!quota.over(1000));",
+        ),
+        (PLAIN_NEW, "assert!(!Quota::new(2).over(2u64));"),
+    ] {
+        assert_eq!(quota_class(extra, body)?, "exposed", "{body}");
+    }
+    let with_text = "pub struct Quota {\n    pub name: &'static str,\n    limit: usize,\n}\nimpl Quota {\n    pub fn new(name: &'static str, limit: usize) -> Quota {\n        Quota { name, limit }\n    }\n    pub fn full(&self) -> bool {\n        {cmp}\n    }\n}\n";
+    assert_eq!(
+        field_class(
+            with_text,
+            "self.limit > 10",
+            "self.limit >= 10",
+            "let quota = Quota::new(\"a\", 10);\n    assert!(!quota.full());"
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tuple_field_receiver_reads_a_let_and_a_parameter() -> Result<(), String> {
+    let source = "pub struct Size(pub u64);\nimpl Size {\n    pub fn over(&self, n: u64) -> bool {\n        {cmp}\n    }\n}\n";
+    let class = |body: &str| field_class(source, "self.0 > n", "self.0 >= n", body);
+    assert_eq!(class("assert!(!Size(10).over(10));")?, "exposed");
+    assert_eq!(
+        class("let size = Size(10);\n    assert!(!size.over(10));")?,
+        "exposed"
+    );
+    // The field's index is not the boundary.
+    assert_ne!(class("assert!(Size(10).over(0));")?, "exposed");
+    Ok(())
+}
+
 #[test]
 fn a_tuple_index_is_not_the_boundary_value() -> Result<(), String> {
     // #20424: `n = 1` equals the index of `pair.1`, whose value is 9. The test
@@ -623,6 +681,272 @@ fn a_tuple_index_is_not_the_boundary_value() -> Result<(), String> {
             "n > pair.1",
             "n >= pair.1",
             "assert!(!over((3, 9), 1));"
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_named_field_receiver_beside_the_boundary_is_not_exposed() -> Result<(), String> {
+    // `cargo test` passes on both versions of each.
+    for body in [
+        "let quota = Quota { used: 1, limit: 2 };\n    assert!(quota.over(3));\n    assert!(!quota.over(1));",
+        // The other field holds the argument's value.
+        "let quota = Quota { used: 2, limit: 7 };\n    assert!(!quota.over(2));",
+        "let mut quota = Quota { used: 1, limit: 2 };\n    quota.limit = 9;\n    assert!(!quota.over(2));",
+        "let quota = Quota { used: 1, limit: 2 };\n    let quota = Quota { limit: 9, ..quota };\n    assert!(!quota.over(2));",
+        "let quota = Quota { used: 1, limit: 9 };\n    {\n        let quota = Quota { used: 1, limit: 2 };\n        let _ = quota.over(5);\n    }\n    assert!(!quota.over(2));",
+        "#[cfg(any())]\n    let quota = Quota { used: 1, limit: 2 };\n    #[cfg(all())]\n    let quota = Quota { used: 1, limit: 9 };\n    assert!(!quota.over(2));",
+    ] {
+        assert_ne!(quota_class("", body)?, "exposed", "{body}");
+    }
+    // Both versions answer alike on the boundary.
+    assert_ne!(
+        field_class(
+            &quota(""),
+            "n >= self.limit",
+            "n == self.limit",
+            "let quota = Quota { used: 1, limit: 2 };\n    assert!(quota.over(2));"
+        )?,
+        "exposed"
+    );
+    // The edit moves the comparison to another field, which holds the same value.
+    assert_ne!(
+        field_class(
+            &quota(""),
+            "n == self.used",
+            "n == self.limit",
+            "let quota = Quota { used: 2, limit: 2 };\n    assert!(quota.over(2));"
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_receiver_whose_construction_is_not_plain_is_not_read() -> Result<(), String> {
+    for (extra, body) in [
+        // Stores something other than its argument.
+        (
+            "    pub fn new(limit: u64) -> Self {\n        Self { limit: limit.max(5), used: 0 }\n    }",
+            "assert!(!Quota::new(2).over(2));",
+        ),
+        (
+            "    pub fn new(used: u64) -> Self {\n        Self { limit: 9, used }\n    }",
+            "assert!(!Quota::new(2).over(2));",
+        ),
+        // Panics before the call, on both versions.
+        (
+            "    pub fn new(limit: u64) -> Self {\n        assert!(limit > 5);\n        Self { limit, used: 0 }\n    }",
+            "assert!(!Quota::new(2).over(2));",
+        ),
+        (
+            "",
+            "assert!(!Quota { used: None.unwrap(), limit: 2 }.over(2));",
+        ),
+        // Another constructor may be the one compiled.
+        (
+            "    #[cfg(any())]\n    pub fn new(limit: u64) -> Self {\n        Self { limit, used: 0 }\n    }",
+            "assert!(!Quota::new(2).over(2));",
+        ),
+        (
+            "",
+            "assert!(!Quota { limit: 0, ..Quota::default() }.over(0));",
+        ),
+    ] {
+        assert_ne!(quota_class(extra, body)?, "exposed", "{extra} {body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_import_in_an_inner_block_hides_the_bound_value() -> Result<(), String> {
+    let source = format!(
+        "{}#[allow(non_upper_case_globals)]\npub mod limits {{\n    pub const quota: super::Quota = super::Quota {{ used: 1, limit: 9 }};\n    pub const n: u64 = 9;\n}}\n",
+        quota("")
+    );
+    for (inner, exposed) in [
+        (
+            "use receiver_boundary::limits::quota;\n        assert!(!quota.over(2));",
+            false,
+        ),
+        (
+            "use receiver_boundary::limits::n;\n        assert!(quota.over(n));",
+            false,
+        ),
+        (
+            "use receiver_boundary::limits::*;\n        assert!(quota.over(n));",
+            false,
+        ),
+        (
+            // The import's block does not mention either name.
+            "{\n            use receiver_boundary::limits::*;\n        }\n        assert!(!quota.over(n));",
+            true,
+        ),
+        (
+            "use std::fmt::Debug;\n        assert!(!quota.over(n));",
+            true,
+        ),
+    ] {
+        let body = format!(
+            "let quota = Quota {{ used: 1, limit: 2 }};\n    let n = 2;\n    let _ = quota.over(0);\n    {{\n        {inner}\n    }}"
+        );
+        let class = field_class(&source, "n > self.limit", "n >= self.limit", &body)?;
+        assert_eq!(class == "exposed", exposed, "{inner}: {class}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_constructor_changed_in_the_same_diff_is_not_read() -> Result<(), String> {
+    // The old constructor stores 1, so the test passes before and after.
+    let source = "pub struct Quota {\n    pub used: u64,\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn new(limit: u64) -> Self {\n        Self { used: 0, limit }\n    }\n    pub fn over(&self, n: u64) -> bool {\n        n >= self.limit\n    }\n}\n";
+    let operator = "@@ -10 +10 @@\n-        n > self.limit\n+        n >= self.limit\n";
+    let constructor =
+        "@@ -7 +7 @@\n-        Self { used: limit, limit: 1 }\n+        Self { used: 0, limit }\n";
+    let header = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n";
+    let test =
+        "use receiver_boundary::*;\n\n#[test]\nfn t() {\n    assert!(Quota::new(2).over(2));\n}\n";
+    for (hunks, exposed) in [
+        (operator.to_string(), true),
+        (format!("{constructor}{operator}"), false),
+    ] {
+        let finding = predicate_finding_with(source, &format!("{header}{hunks}"), Some(test))?;
+        assert_eq!(finding["classification"] == "exposed", exposed, "{finding}");
+    }
+    Ok(())
+}
+
+/// The predicate finding's class for the changed source `new` under the diff
+/// `hunks`, with `test` as the body of an integration test.
+fn rewritten_class(new: &str, hunks: &[&str], test: &str) -> Result<String, String> {
+    let header = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n";
+    let test = format!("use receiver_boundary::*;\n\n#[test]\nfn t() {{\n    {test}\n}}\n");
+    let finding = predicate_finding_with(new, &format!("{header}{}", hunks.concat()), Some(&test))?;
+    Ok(finding["classification"].as_str().unwrap_or("").to_string())
+}
+
+#[test]
+fn a_constant_moved_with_the_operator_is_not_read() -> Result<(), String> {
+    // `10 > 9` and `10 >= 10`: the test passes before and after.
+    for (declaration, field, built) in [
+        (
+            "pub struct Quota {\n    pub limit: u64,\n}\n",
+            "limit",
+            "Quota { limit: 10 }",
+        ),
+        ("pub struct Quota(\n    pub u64,\n);\n", "0", "Quota(10)"),
+    ] {
+        let source = format!(
+            "pub const CAP: u64 = 10;\n{declaration}impl Quota {{\n    pub fn over(&self) -> bool {{\n        self.{field} >= CAP\n    }}\n}}\n"
+        );
+        let operator =
+            format!("@@ -7 +7 @@\n-        self.{field} > CAP\n+        self.{field} >= CAP\n");
+        let constant = "@@ -1 +1 @@\n-pub const CAP: u64 = 9;\n+pub const CAP: u64 = 10;\n";
+        let test = format!("assert!({built}.over());");
+        assert_eq!(rewritten_class(&source, &[&operator], &test)?, "exposed");
+        assert_ne!(
+            rewritten_class(&source, &[constant, &operator], &test)?,
+            "exposed"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_owner_the_diff_changes_elsewhere_is_not_read() -> Result<(), String> {
+    let source = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self, m: u64, n: u64) -> bool {\n        n >= self.limit\n    }\n}\n";
+    let operator = "@@ -6 +6 @@\n-        n > self.limit\n+        n >= self.limit\n";
+    let early = "@@ -6,4 +6 @@\n-        if n == 2 {\n-            return true;\n-        }\n-        n > self.limit\n+        n >= self.limit\n";
+    let swapped = "@@ -5,2 +5,2 @@\n-    pub fn over(&self, n: u64, m: u64) -> bool {\n-        n > self.limit\n+    pub fn over(&self, m: u64, n: u64) -> bool {\n+        n >= self.limit\n";
+    let test = "assert!(Quota { limit: 2 }.over(3, 2));";
+    assert_eq!(rewritten_class(source, &[operator], test)?, "exposed");
+    assert_ne!(rewritten_class(source, &[early], test)?, "exposed");
+    assert_ne!(rewritten_class(source, &[swapped], test)?, "exposed");
+
+    let one_line = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self, m: u64, n: u64) -> bool { n >= self.limit }\n}\n";
+    let hunk = |parameters: &str| {
+        format!(
+            "@@ -5 +5 @@\n-    pub fn over(&self, {parameters}) -> bool {{ n > self.limit }}\n+    pub fn over(&self, m: u64, n: u64) -> bool {{ n >= self.limit }}\n"
+        )
+    };
+    assert_eq!(
+        rewritten_class(one_line, &[&hunk("m: u64, n: u64")], test)?,
+        "exposed"
+    );
+    assert_ne!(
+        rewritten_class(one_line, &[&hunk("n: u64, m: u64")], test)?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_change_that_stores_nothing_new_keeps_the_receiver() -> Result<(), String> {
+    let test = "assert!(Quota(10).over());";
+    for (above, inside) in [
+        ("/// A quota.\n", ""),
+        ("#[derive(Debug)]\n", ""),
+        ("", "    pub fn name() -> &'static str { \"q\" }\n"),
+        ("", "    pub fn doubled(n: u64) -> Self { Quota(n * 2) }\n"),
+    ] {
+        let source = format!(
+            "{above}pub struct Quota(pub u64);\nimpl Quota {{\n{inside}    pub fn over(&self) -> bool {{\n        self.0 >= 10\n    }}\n}}\n"
+        );
+        let added = if above.is_empty() {
+            format!("@@ -2,0 +3 @@\n+{inside}")
+        } else {
+            format!("@@ -0,0 +1 @@\n+{above}")
+        };
+        let operator = "@@ -4 +5 @@\n-        self.0 > 10\n+        self.0 >= 10\n";
+        assert_eq!(
+            rewritten_class(&source, &[&added, operator], test)?,
+            "exposed",
+            "{source}"
+        );
+    }
+    let source = "pub struct Quota(\n    // count\n    pub u64,\n);\nimpl Quota {\n    pub fn over(&self) -> bool {\n        // at or above\n\n        self.0 >= 10\n    }\n}\n";
+    let field = "@@ -1,0 +2 @@\n+    // count\n";
+    let owner =
+        "@@ -6 +7,3 @@\n-        self.0 > 10\n+        // at or above\n+\n+        self.0 >= 10\n";
+    assert_eq!(rewritten_class(source, &[field, owner], test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_struct_that_may_not_be_the_plain_one_is_not_read() -> Result<(), String> {
+    let plain = "pub struct Quota {\n    pub limit: u64,\n}\n";
+    let owner = "impl Quota {\n    pub fn over(&self, n: u64) -> bool {\n        {cmp}\n    }\n}\n";
+    let class = |declaration: &str, body: &str| {
+        field_class(
+            &format!("{declaration}{owner}"),
+            "n > self.limit",
+            "n >= self.limit",
+            body,
+        )
+    };
+    let body = "assert!(!Quota { limit: 2 }.over(2));";
+    assert_eq!(class(plain, body)?, "exposed");
+    for declaration in [
+        // An attribute macro could rewrite the fields.
+        format!("#[rewritten]\n{plain}"),
+        // Either struct may be the compiled one.
+        format!("#[cfg(any())]\n{plain}#[cfg(all())]\n{plain}"),
+        // A macro may declare another one of the name.
+        format!("macro_rules! named {{ ($name:ident) => {{ struct $name; }}; }}\n{plain}"),
+        format!("{plain}pub mod other {{ pub struct Quota {{ pub limit: u64 }} }}\n"),
+        "pub struct Quota {\n    #[rewritten]\n    pub limit: u64,\n}\n".to_string(),
+    ] {
+        assert_ne!(class(&declaration, body)?, "exposed", "{declaration}");
+    }
+    // A float has no integer boundary.
+    assert_ne!(
+        field_class(
+            "pub struct Quota {\n    pub limit: f64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        {cmp}\n    }\n}\n",
+            "self.limit > 2.0",
+            "self.limit >= 2.0",
+            "assert!(!Quota { limit: 2.0 }.over());",
         )?,
         "exposed"
     );

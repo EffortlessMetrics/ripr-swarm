@@ -4,6 +4,16 @@ use super::helper_transfer::HelperChain;
 use super::reveal::FileUseStatements;
 use crate::domain::{Probe, RelationReason};
 
+/// The lines of code a diff changes in the owner's file: blank lines and `//`
+/// lines are left out.
+pub(in crate::analysis) struct CodeChange {
+    /// The old text of the probe's line, when that line replaces one line and
+    /// is the only one the diff changes in the owner.
+    pub owner_old_line: Option<String>,
+    /// The new-side lines the diff adds, or removes at.
+    pub lines: Vec<usize>,
+}
+
 pub(in crate::analysis) struct ProbeContext<'a> {
     pub propagation_origin: Option<&'a crate::analysis::diff::ChangedLine>,
     pub whole_function_arm: Option<crate::analysis::probes::WholeFunctionArm>,
@@ -117,6 +127,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// #20375: what the diff changes in the probe's file besides blank lines
+    /// and comment lines. `None` when the diff is not at hand.
+    pub owner_file_code_change: Option<CodeChange>,
     /// #19190: the owner's text before the diff up to the probe's line, rebuilt
     /// by putting each added line there back to the removed line it replaces;
     /// later lines keep their new text. `None` when the diff is not at hand,
@@ -194,6 +207,7 @@ impl<'a> ProbeContext<'a> {
             owner_sole_change: None,
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
+            owner_file_code_change: None,
             owner_old_body: None,
             owner_suffix_unchanged: false,
             byte_peek_change: None,
