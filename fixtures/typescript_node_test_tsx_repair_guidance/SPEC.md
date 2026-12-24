@@ -17,8 +17,11 @@ is `test/clamp.test.tsx`, asserting with `node:assert`. The changed predicate
 
 ## Then
 
-Node runs `.ts` test files by stripping types but never loads `.tsx` or `.jsx`
-(`ERR_UNKNOWN_FILE_EXTENSION`), so `node --test test/clamp.test.tsx` cannot run.
+Node runs `.ts` test files by stripping types but has no loader for `.tsx` or
+JSX: in this ES module package `node --test test/clamp.test.tsx` fails with
+`ERR_UNKNOWN_FILE_EXTENSION`. (A CommonJS `.jsx` holding plain JavaScript does
+run; ripr does not read the package mode or syntax here, so it withholds the
+command for every `.tsx`/`.jsx` file rather than print one that may fail.)
 No verify command is printed, the repair packet is not ready, the finding
 carries `typescript_package_limitation: node_test_extension_unloadable`, and the
 card's reason names the file and the missing loader.

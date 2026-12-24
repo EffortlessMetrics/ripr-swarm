@@ -21,29 +21,57 @@ fn node_assert_spells_the_value_and_throw_shapes() {
 }
 
 #[test]
-fn node_assert_throw_keeps_only_arguments_it_reads_as_expectations() {
-    // A string second argument is `assert.throws`' failure message, so
-    // forwarding Jest's substring would check only that something throws.
+fn node_test_context_spells_through_t_assert() {
+    // node:test has no `t.is`; its context exposes node:assert as `t.assert`.
+    assert_eq!(
+        respell("expect(clamp(10)).toBe(expected)", NodeTestContext),
+        "t.assert.strictEqual(clamp(10), expected)"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow(RangeError)", NodeTestContext),
+        "t.assert.throws(() => parse(x), RangeError)"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow()", NodeTestContext),
+        "t.assert.throws(() => parse(x))"
+    );
+}
+
+#[test]
+fn a_pinned_throw_message_stays_a_matcher_in_node_assert() {
+    // A string second argument to `assert.throws` is the failure message and
+    // would accept any thrown error; the pin must be an object matcher.
+    assert_eq!(
+        respell("expect(f(x)).toThrow('boom')", NodeAssert),
+        "assert.throws(() => f(x), { message: 'boom' })"
+    );
+    assert_eq!(
+        respell("expect(f(x)).toThrow(\"it's bad\")", NodeTestContext),
+        "t.assert.throws(() => f(x), { message: \"it's bad\" })"
+    );
+    // A RegExp or an error class is already a valid matcher.
+    assert_eq!(
+        respell("expect(f(x)).toThrow(/boom/)", NodeAssert),
+        "assert.throws(() => f(x), /boom/)"
+    );
+    assert_eq!(
+        respell("expect(f(x)).toThrow(errors.ParseError)", NodeTestContext),
+        "t.assert.throws(() => f(x), errors.ParseError)"
+    );
+}
+
+#[test]
+fn node_assert_throw_leaves_an_argument_that_may_be_a_message() {
+    // Either may be a string at run time, which `assert.throws` would read as
+    // the failure message and so accept any thrown error.
     for style in [NodeAssert, NodeTestContext] {
         for kept in [
-            "expect(parse(x)).toThrow('bad input')",
-            "expect(parse(x)).toThrow(\"bad input\")",
-            "expect(parse(x)).toThrow(expectedError)",
+            "expect(f(x)).toThrow('a' + b)",
+            "expect(f(x)).toThrow(expectedError)",
         ] {
             assert_eq!(respell(kept, style), kept, "{style:?} {kept}");
         }
     }
-    assert_eq!(
-        respell("expect(parse(x)).toThrow(/bad input/)", NodeAssert),
-        "assert.throws(() => parse(x), /bad input/)"
-    );
-    assert_eq!(
-        respell(
-            "expect(parse(x)).toThrow(errors.ParseError)",
-            NodeTestContext
-        ),
-        "t.assert.throws(() => parse(x), errors.ParseError)"
-    );
 }
 
 #[test]
@@ -115,34 +143,27 @@ fn the_related_assertion_names_its_style() {
     );
     assert_eq!(style_of_assertion("assert(ok(1))"), Some(NodeAssert));
     assert_eq!(style_of_assertion("t.is(clamp(20), 10)"), Some(Ava));
-    assert_eq!(style_of_assertion("expect(x).to.equal(1)"), Some(Chai));
-    assert_eq!(style_of_assertion("expect(x).not.to.equal(1)"), Some(Chai));
-    assert_eq!(style_of_assertion("expect(x).toBe(1)"), Some(Matcher));
-    assert_eq!(style_of_assertion("strictEqual(x, 1)"), None);
-}
-
-#[test]
-fn a_node_test_context_assert_is_not_ava() {
-    // #17407: `node:test` names its `TestContext` `t` as well.
     assert_eq!(
         style_of_assertion("t.assert.strictEqual(clamp(1), 1)"),
         Some(NodeTestContext)
     );
-    // AVA's callable `t.assert(value)`, its other `t.*` and a
-    // `t.assertion`-like name stay AVA.
+    assert_eq!(
+        style_of_assertion("t.assert.deepEqual(a, b)"),
+        Some(NodeTestContext)
+    );
+    // AVA's truthy `t.assert(value)` is a call, not node:test's context object.
     assert_eq!(style_of_assertion("t.assert(ok(1))"), Some(Ava));
-    assert_eq!(style_of_assertion("t.is(clamp(1), 1)"), Some(Ava));
-    assert_eq!(style_of_assertion("t.assertSomething(x)"), Some(Ava));
+    assert_eq!(style_of_assertion("expect(x).to.equal(1)"), Some(Chai));
+    assert_eq!(style_of_assertion("expect(x).not.to.equal(1)"), Some(Chai));
+    assert_eq!(style_of_assertion("expect(x).toBe(1)"), Some(Matcher));
+    // A leading `await` or `return` keeps the matcher spelling.
     assert_eq!(
-        respell("expect(clamp(10)).toBe(expected)", NodeTestContext),
-        "t.assert.strictEqual(clamp(10), expected)"
+        style_of_assertion("await expect(p).rejects.toThrow()"),
+        Some(Matcher)
     );
     assert_eq!(
-        respell("expect(parse(x)).toThrow(RangeError)", NodeTestContext),
-        "t.assert.throws(() => parse(x), RangeError)"
+        style_of_assertion("return expect(x).toBe(1)"),
+        Some(Matcher)
     );
-    assert_eq!(
-        respell("expect(parse(x)).toThrow()", NodeTestContext),
-        "t.assert.throws(() => parse(x))"
-    );
+    assert_eq!(style_of_assertion("strictEqual(x, 1)"), None);
 }

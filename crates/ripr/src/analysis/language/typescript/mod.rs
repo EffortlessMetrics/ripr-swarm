@@ -45,9 +45,18 @@ pub(crate) use oxc_span::{GetSpan, SourceType};
 pub(crate) use relation_index::RelationIndex;
 pub(crate) use std::path::{Path, PathBuf};
 
+// New modules: declare a helper as a child of the module that uses it
+// (`mod spy;` in `mock_payload_guard.rs`, file `mock_payload_guard/spy.rs`)
+// and a module's unit tests as its own `#[cfg(test)] mod tests;`. Insertions
+// here from independent PRs keep landing in the same alphabetical gap and the
+// merge queue ejects one of them (#19099). Add a line here only for a module
+// several siblings import through this file.
 mod actionability;
 #[cfg(test)]
 mod actionability_proptest_tests;
+mod added_alternative_guard;
+#[cfg(test)]
+mod added_alternative_guard_tests;
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -62,8 +71,11 @@ mod assertion_library_tests;
 mod assertion_selection;
 #[cfg(test)]
 mod assertion_selection_tests;
+mod assigned_field_return;
 mod boundary_arm_guard;
 mod boundary_input;
+#[cfg(test)]
+mod boundary_input_one_line_tests;
 #[cfg(test)]
 mod boundary_input_tests;
 #[cfg(test)]
@@ -71,6 +83,7 @@ mod boundary_label_tests;
 mod boundary_selection;
 mod bounded_read;
 mod bun_bridge;
+mod call_argument_field;
 mod call_lexer;
 mod call_removal_guard;
 #[cfg(test)]
@@ -82,24 +95,37 @@ mod changed_return;
 mod class_entries;
 mod class_heritage;
 mod classifier;
+mod clause_witness;
+#[cfg(test)]
+mod clause_witness_tests;
+mod collapsed_observation_guard;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
 mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
+mod computed_module_loads;
+mod constructor_message;
 mod custom_matcher_guard;
 mod declaration_bindings;
 mod decorated_entries;
 mod deleted_lines;
 #[cfg(test)]
 mod deleted_lines_tests;
+mod destructured_result;
+mod direct_comparison;
 mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
+mod dropped_term_reach;
 mod effect_owner_result;
+mod effect_target;
 mod enum_member_guard;
+mod environment_gate;
+mod equal_partial_expected;
 mod error_payload_guard;
+mod exact_actual_guard;
 mod export_equals;
 mod export_value_alias;
 mod extraction_cache;
@@ -108,30 +134,41 @@ mod fact_store;
 mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
+mod named_object_calls;
+mod passed_closure_guard;
 mod push_argument_guard;
+mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 #[cfg(test)]
 mod comment_whitespace_only_tests;
+mod exported_class_members;
 #[cfg(test)]
 mod fact_prefetch_tests;
 #[cfg(test)]
 mod fact_store_tests;
 mod field_update_guard;
 mod fixture_receivers;
+mod focused_registration;
 #[cfg(test)]
 mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
+mod getter_query_guard;
+mod guard_decided_guard;
+#[cfg(test)]
+mod guard_decided_guard_tests;
 mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
 mod helper_inline_tests;
 mod hook_owner_guard;
+mod hook_require;
 #[cfg(test)]
 mod identifier_write_scale_tests;
+mod ignored_emit;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
@@ -139,6 +176,7 @@ mod inline_new_receiver;
 mod inline_require;
 #[cfg(test)]
 mod inline_require_tests;
+mod instance_assign_guard;
 mod instance_class_guard;
 mod instance_factories;
 mod join_separator;
@@ -149,11 +187,14 @@ mod literal_arm_return_guard;
 mod literal_eval;
 mod literal_mask;
 mod literal_matcher_guard;
+mod loaded_module_prototype_writes;
 mod local_constant;
 #[cfg(test)]
 mod local_constant_tests;
+mod local_initializer;
 mod lookup_table_guard;
 mod loop_bound_guard;
+mod loose_literal_guard;
 mod match_object_guard;
 #[cfg(test)]
 mod method_receiver_witness_tests;
@@ -162,14 +203,25 @@ mod mock_payload_guard;
 mod mock_scope;
 mod module_class_nodes;
 mod module_entries;
+mod module_load_reach;
 mod module_value_reads;
+mod namespace_functions;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
+mod nest_testing_module;
 mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;
+mod node_test_selection;
 mod nullish_chain_guard;
+mod object_member_replacement;
 mod object_rows;
+mod offpath_mocks;
+mod omitted_default_flow;
+#[cfg(test)]
+#[path = "tests/omitted_default_flow_tests.rs"]
+mod omitted_default_flow_tests;
+mod prototype_write_guard;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
@@ -180,6 +232,14 @@ mod owners;
 mod package;
 #[cfg(test)]
 mod predicate_activation_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6435-projection-slice: command and LSP consumers follow in #6367"
+    )
+)]
+mod project_facts;
 mod prototype_methods;
 #[cfg(test)]
 mod prototype_methods_tests;
@@ -198,9 +258,11 @@ mod conditional_assertion_tests;
 mod loop_count_credit;
 mod loop_count_guard;
 mod loop_rows;
+mod module_siblings;
 mod parse;
 mod paths;
 mod probe_shape;
+mod rebound_export_names;
 #[cfg(test)]
 mod rejection_equality_tests;
 mod related_tests;
@@ -211,20 +273,31 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
+mod row_discriminator;
+#[cfg(test)]
+mod row_discriminator_tests;
+mod row_evidence;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
+mod runner_test_exclude;
 mod runner_test_include;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
 mod setup_file_mocks;
 mod shadow_index;
 mod spread_override_guard;
+mod static_class_receivers;
 mod static_limit;
+mod static_method_imports;
 mod static_require_binding;
 mod switch_return_witness;
+mod symbol_key_clone_guard;
+#[cfg(test)]
+mod symbol_key_clone_guard_tests;
 mod table_loop_rows;
 mod table_rows;
 mod ternary_arm_guard;
@@ -238,7 +311,11 @@ mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
 mod boolean_pin_guard;
+mod boolean_projection_guard;
+#[cfg(test)]
+mod boolean_projection_guard_tests;
 mod close_to_guard;
+mod default_parameter_witness;
 mod implementation_tables;
 #[cfg(test)]
 mod issue16244_masker_tests;
@@ -251,6 +328,7 @@ mod issue7813_alias_member_tests;
 #[cfg(test)]
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
+mod registration_tables;
 mod rethrow_wrapper;
 mod returned_value_witness;
 #[cfg(test)]
@@ -272,6 +350,7 @@ mod workspace_packages;
 // submodule's `use super::*;` resolves, and so that `tests.rs` which
 // uses `use super::*;` can access all items.
 pub(crate) use actionability::*;
+pub(crate) use added_alternative_guard::*;
 pub(crate) use admission::{
     RegistrationNames, TypeScriptAdmissionContext, TypeScriptAssertionAdmission,
 };
@@ -281,6 +360,7 @@ pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
 pub(crate) use boolean_pin_guard::*;
+pub(crate) use boolean_projection_guard::*;
 pub(crate) use boundary_arm_guard::*;
 pub(crate) use boundary_input::*;
 pub(crate) use boundary_selection::{
@@ -301,6 +381,8 @@ pub(crate) use decorated_entries::*;
 pub(crate) use discovery::*;
 pub(crate) use dropped_operand_guard::*;
 pub(crate) use dropped_term_guard::*;
+pub(crate) use dropped_term_reach::*;
+pub(crate) use equal_partial_expected::*;
 pub(crate) use error_payload_guard::*;
 pub(crate) use field_update_guard::*;
 pub(crate) use instance_class_guard::*;
@@ -309,6 +391,7 @@ pub(crate) use literal_arm_return_guard::*;
 pub(crate) use literal_matcher_guard::*;
 pub(crate) use lookup_table_guard::*;
 pub(crate) use loop_bound_guard::*;
+pub(crate) use loose_literal_guard::*;
 pub(crate) use match_object_guard::*;
 pub(crate) use mock_payload_guard::*;
 pub(crate) use module_entries::*;
@@ -328,6 +411,7 @@ pub(crate) use row_miss::*;
 pub(crate) use spread_override_guard::*;
 pub(crate) use static_limit::*;
 use suite_factory::SuiteFactoryExpansion;
+pub(crate) use symbol_key_clone_guard::*;
 
 /// One file's facts waiting for the end-of-phase-1 flush to the fact store.
 struct PendingFactStore {
@@ -352,6 +436,9 @@ impl PendingFactStore {
         }
     }
 }
+pub(crate) use collapsed_observation_guard::{
+    TypeScriptChangedReturnLiteral, ts_changed_return_literal,
+};
 pub(crate) use table_loop_rows::*;
 pub(crate) use table_rows::*;
 pub(crate) use ternary_arm_guard::*;
@@ -408,6 +495,14 @@ fn source_type_for_extension(path: &Path) -> SourceType {
 /// `MAX_CROSS_MODULE_ENTRIES` of them call it, keyed by owner identity (#13592).
 type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 
+/// Per-run reach facts a changed owner's line context reads: the fan-in
+/// limit (#13592) and the modules a computed load may reach (#18359).
+#[derive(Clone, Copy)]
+struct OwnerReachLimits<'r> {
+    fan_in_limited: &'r FanInLimitedOwners,
+    computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+}
+
 /// The per-owner line context every changed-line pass (added and deleted)
 /// shares, carrying the owner's fan-in limit so no pass can drop it (#13592).
 fn changed_owner_line_context<'a>(
@@ -416,19 +511,44 @@ fn changed_owner_line_context<'a>(
     workspace_root: &Path,
     reexport_index: &related_tests::ReExportIndex,
     relation_index: &relation_index::RelationIndex,
-    alias_map: Option<&TsAliasMap>,
-    fan_in_limited: &FanInLimitedOwners,
+    reach_limits: OwnerReachLimits<'_>,
+    module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
 ) -> OwnerLineContext<'a> {
+    let OwnerReachLimits {
+        fan_in_limited,
+        computed_load_reach,
+    } = reach_limits;
     let mut context = owner_line_context(
         owner,
         all_tests,
         Some(workspace_root),
         reexport_index,
         relation_index,
-        alias_map,
+        module_graph.alias_map,
     );
     context.cross_module_fan_in_limited =
         fan_in_limited.contains(&(owner.file.clone(), owner.name.clone(), owner.start_line));
+    // The classifier reads it only when no test relates the owner: the
+    // disclosure replaces a `no_static_path` and nothing else.
+    if !computed_load_reach.is_empty() {
+        context.computed_module_load = computed_load_reach
+            .importer_of(
+                owner,
+                reexport_index,
+                module_graph.alias_map,
+                Some(workspace_root),
+            )
+            .map(|(load, module)| {
+                classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
+            });
+    }
+    // #17574: a mock of a module off the owner's path does not limit it.
+    context.mock_paths = offpath_mocks::retain_owner_path_mocks(
+        owner,
+        &context.related_candidates,
+        &context.mock_paths,
+        module_graph,
+    );
     context
 }
 
@@ -689,10 +809,20 @@ impl TypeScriptAdapter {
         // Phase 1: discover and index every accepted file in the workspace
         // so we can find related tests for any owner regardless of whether
         // the test file itself changed in this diff.
-        let workspace_scan = collect_workspace_typescript_files_with_handwritten(
+        let changed_sources: Vec<&Path> = changed_files
+            .iter()
+            .map(|changed| changed.path.as_path())
+            .filter(|path| {
+                TypeScriptAdapter.accepts_path(path)
+                    && !typescript_adapter_excludes_path(path, handwritten, excluded_file_patterns)
+            })
+            .collect();
+        let workspace_scan = visit_workspace_with_changed_paths(
             &options.root,
+            ts_workspace_file_limit(),
             handwritten,
             excluded_file_patterns,
+            &changed_sources,
         );
         let mut workspace_files = workspace_scan.files;
         if workspace_scan.truncated {
@@ -700,16 +830,9 @@ impl TypeScriptAdapter {
             // names, which would leave that change with no owner and no
             // finding at all. The diff is the authority for what changed, so
             // every accepted changed source joins the partial set.
-            for changed in changed_files {
-                if TypeScriptAdapter.accepts_path(&changed.path)
-                    && !typescript_adapter_excludes_path(
-                        &changed.path,
-                        handwritten,
-                        excluded_file_patterns,
-                    )
-                    && !workspace_files.contains(&changed.path)
-                {
-                    workspace_files.push(changed.path.clone());
+            for path in changed_sources {
+                if !workspace_files.iter().any(|file| file == path) {
+                    workspace_files.push(path.to_path_buf());
                 }
             }
             workspace_files.sort();
@@ -720,6 +843,7 @@ impl TypeScriptAdapter {
             .collect::<Vec<_>>();
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
+        let mut node_test_lines = std::collections::HashMap::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
         let mut extraction_gaps: Vec<TypeScriptTestExtractionGap> = Vec::new();
@@ -730,6 +854,7 @@ impl TypeScriptAdapter {
         // Tests registered under an unevaluated `if` (#10438): indexed for
         // reach, never credited; one gap per test file.
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
+        let mut node_test_selection = node_test_selection::NodeTestSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -750,17 +875,36 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        // #17556: a file named like a test (`src/scripts/test.js`) that a
+        // readable Jest config excludes is production code, so its edits are
+        // probed.
+        let runner_excluded = runner_test_exclude::jest_excluded_name_only_tests(
+            &options.root,
+            &workspace_files,
+            &source_cache,
+        );
         // #17394: files a runner config's include patterns name are tests too,
         // so the code they call is not read as having no test path.
+        // The convention predicate here honours those Jest exclusions, so an
+        // excluded production file cannot seed a re-run test (#17404).
         let runner_tests = runner_test_include::runner_included_test_files(
             &workspace_files,
             &source_cache,
-            is_test_file,
+            |path: &Path| {
+                is_test_file(path)
+                    && (runner_excluded.is_empty()
+                        || !runner_excluded.contains(&normalized_path(path)))
+            },
         );
         let is_test = |path: &Path| {
-            is_test_file(path)
+            (is_test_file(path)
+                && (runner_excluded.is_empty()
+                    || !runner_excluded.contains(&normalized_path(path))))
                 || (!runner_tests.is_empty() && runner_tests.contains(&normalized_path(path)))
         };
+        // Changed files skipped as tests only by name whose source shows no
+        // test shape: when they hold every changed line, say so (#17556).
+        let mut name_only_test_skips: Vec<PathBuf> = Vec::new();
         // Normalized-key view of the cache so Phase 2 can look a changed
         // file's source up regardless of path-separator spelling (the
         // `parse_limit_for_file` convention).
@@ -1130,6 +1274,28 @@ impl TypeScriptAdapter {
                 if let Some(gap) = conditional_credit_gap {
                     conditional_credit_gaps.push(gap);
                 }
+                // #17986: tests of a file the package's `node --test` script
+                // does not select do not run; they keep their reach and lose
+                // their credit, like a conditionally registered test.
+                let loads_node_test = tests.iter().any(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "node:test")
+                });
+                if loads_node_test
+                    && let Some(condition) =
+                        node_test_selection.unselected(&options.root, relative, &source_cache)
+                {
+                    for test in &mut tests {
+                        if test.conditional_registration.is_none() {
+                            test.conditional_registration = Some(condition.to_string());
+                        }
+                        // The same cap a guarded registration gets: reach
+                        // stays, no assertion can credit an oracle.
+                        test.assertions.clear();
+                        test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
+                    }
+                }
                 // One gap per guarded test, so a finding is marked partial only
                 // by the guarded tests it actually relates to (review on #10456).
                 for test in tests
@@ -1145,6 +1311,10 @@ impl TypeScriptAdapter {
                 }
                 if let Some(local) = &facts.export_facts.plain_require_local {
                     plain_require_locals.insert(relative.clone(), local.clone());
+                }
+                let registrations = node_test_registration_lines(relative, source, &tests);
+                if !registrations.is_empty() {
+                    node_test_lines.insert(relative.clone(), registrations);
                 }
                 all_tests.extend(tests);
             } else {
@@ -1187,12 +1357,13 @@ impl TypeScriptAdapter {
         // (RIPR-SPEC-0095). The index enables crediting tests that reach the owner
         // through `export { N } from` / `export * from` barrel chains.
         // Sources come from the Phase-1 cache so each file is read once per run.
-        let reexport_index = ReExportIndex::build_with_known_facts(
+        let mut reexport_index = ReExportIndex::build_with_known_facts(
             &workspace_files,
             &source_cache,
             &options.root,
             alias_map_ref,
-            is_test_file,
+            // #17705: a runner-included test is not a barrel either.
+            is_test,
             &export_facts_by_file,
         );
 
@@ -1201,6 +1372,15 @@ impl TypeScriptAdapter {
         setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
+            &source_cache,
+            &mut all_tests,
+        );
+        reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
+
+        // A prototype member a loaded module replaces on a class it imports
+        // is replaced for every test of the loading file, exactly like a
+        // replacement in the test's own file (#18873).
+        loaded_module_prototype_writes::apply_loaded_module_prototype_writes(
             &source_cache,
             &mut all_tests,
         );
@@ -1246,12 +1426,45 @@ impl TypeScriptAdapter {
             Some(&options.root),
         );
 
+        // #18359: a test that loads modules by a computed path may reach any
+        // module under its directory, so an owner one of them imports reads
+        // unknown instead of `no_static_path`. Sorted for a stable report.
+        let computed_load_reach = {
+            let mut sources: Vec<(&PathBuf, &str)> = source_cache
+                .iter()
+                .map(|(file, source)| (file, source.as_str()))
+                .collect();
+            sources.sort_by(|left, right| left.0.cmp(right.0));
+            computed_module_loads::ComputedLoadReach::build(
+                sources
+                    .iter()
+                    .copied()
+                    .filter(|(file, _)| is_test_file(file)),
+                // Fixture modules under a `test/` directory count as test
+                // files by path; a loader reaches them all the same.
+                sources.iter().copied(),
+            )
+        };
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the
         // re-export index's import identity, and bounded like the
         // same-module caller chain. An owner past the fan-in limit gets none
         // and its finding discloses the limit.
+        // #17574: the import graph a related test's module mock is checked
+        // against before it limits a changed owner.
+        let module_graph = offpath_mocks::ModuleGraphInputs {
+            workspace_files: &workspace_files,
+            sources: &source_cache,
+            alias_map: alias_map_ref,
+            workspace_root: Some(&options.root),
+            // Only tsconfig `paths` are modelled. A bundler or runner alias
+            // (`@data` -> src/store.ts) can name any module, so its presence
+            // makes every unresolved bare specifier unknown (#18253 review).
+            aliases_modeled: options.resolve_tsconfig_paths
+                && alias_load_gap.is_none()
+                && !gap_reach::has_hidden_resolution(&options.root, alias_map_ref),
+        };
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
             if owner.class_name.is_none()
@@ -1296,6 +1509,14 @@ impl TypeScriptAdapter {
 
         // Phase 2: for each accepted changed file, classify each changed
         // line that falls inside an owner.
+        let named_object_sites = named_object_calls::collect(
+            &source_cache,
+            &changed_paths,
+            &reexport_index,
+            alias_map_ref,
+            &options.root,
+            &is_test,
+        );
         let mut findings: Vec<Finding> = Vec::new();
         // Enum-member findings carry no probe owner, but their id was minted
         // over an `Enum::Member` identity; collision ranking needs it (#10349).
@@ -1316,6 +1537,11 @@ impl TypeScriptAdapter {
         // not reachable by TypeScript imports, so it keeps the workspace-wide
         // partial-extraction disclosure (#10436).
         let mut cross_language_consumed = false;
+        // #18053: changed test files, and whether any other accepted file
+        // changed (production, declaration, or excluded/generated). Only an
+        // all-test change is named as evidence only.
+        let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut any_non_evidence_file = false;
         for changed in changed_files {
             for added in &changed.added_lines {
                 if let Some(finding) = bun_cross_language_finding_for_changed_rust_line(
@@ -1341,6 +1567,7 @@ impl TypeScriptAdapter {
                     excluded_file_patterns,
                 )
             {
+                any_non_evidence_file |= TypeScriptAdapter.accepts_path(&changed.path);
                 continue;
             }
             changed_count += 1;
@@ -1352,8 +1579,21 @@ impl TypeScriptAdapter {
             // operates on production owners. Test file edits are still
             // counted in the file tally.
             if is_test(&changed.path) {
+                if runner_test_exclude::is_name_only_runtime_test_file(&changed.path)
+                    && source_by_normalized
+                        .get(&normalized_path(&changed.path))
+                        .is_some_and(|source| !runner_test_exclude::looks_like_test_source(source))
+                {
+                    // #17556: read as a test by its name alone, so it may be
+                    // production code; it is never vouched for as test-only.
+                    name_only_test_skips.push(changed.path.clone());
+                    any_non_evidence_file = true;
+                    continue;
+                }
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            any_non_evidence_file = true;
             // Declaration files are counted but never probed: they are
             // type-only and have no runtime behavior a test could observe.
             if is_typescript_declaration_file(&changed.path) {
@@ -1689,12 +1929,20 @@ impl TypeScriptAdapter {
                                 &options.root,
                                 &reexport_index,
                                 &relation_index,
-                                alias_map_ref,
-                                &cross_module_fan_in_limited,
+                                OwnerReachLimits {
+                                    fan_in_limited: &cross_module_fan_in_limited,
+                                    computed_load_reach: &computed_load_reach,
+                                },
+                                &module_graph,
                             );
                             context.single_line_replacement = matches!(
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
+                            );
+                            context.named_object_sites = named_object_calls::sites_for(
+                                &named_object_sites,
+                                owner,
+                                &all_tests,
                             );
                             context
                                 .removed_throw_candidates
@@ -1794,22 +2042,21 @@ impl TypeScriptAdapter {
                     // code for the no-related-test case (#7646).
                     let inferred_cmd = match verify_discovery {
                         Some(discovery) => best_test.as_ref().and_then(|(file, line)| {
-                            verify_command_for_test_file(discovery, file, *line, &options.root)
+                            verify_command_for_test_file(discovery, file, || {
+                                node_test_lines
+                                    .get(file)
+                                    .is_some_and(|lines| lines.contains(line))
+                            })
                         }),
                         None => None,
                     };
-                    // #17346: `node --test` cannot load a `.tsx`/`.jsx` file,
-                    // so no command is printed; say why instead of leaving the
-                    // gap unexplained.
+                    // #17346: ripr cannot confirm that a bare `node --test`
+                    // loads a `.tsx`/`.jsx` file, so no command is printed;
+                    // say why instead of leaving the gap unexplained.
                     let extension_blocked = inferred_cmd.is_none()
                         && verify_discovery.is_some_and(|discovery| {
-                            best_test.as_ref().is_some_and(|(file, line)| {
-                                package::node_test_extension_blocks_verify(
-                                    discovery,
-                                    file,
-                                    *line,
-                                    &options.root,
-                                )
+                            best_test.as_ref().is_some_and(|(file, _)| {
+                                package::node_test_extension_blocks_verify(discovery, file)
                             })
                         });
                     if let Some(cmd) = inferred_cmd {
@@ -1840,7 +2087,7 @@ impl TypeScriptAdapter {
                         // place of the generic packet-contract reason.
                         const GENERIC: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
                         let reason = format!(
-                            "why_not_actionable: `node --test` cannot load `{}`: Node does not run `.tsx` or `.jsx` files without a loader, so no verify command is printed",
+                            "why_not_actionable: no verify command is printed for `{}`: a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check",
                             best_test
                                 .as_ref()
                                 .map(|(file, _)| file.to_string_lossy().replace('\\', "/"))
@@ -1937,9 +2184,14 @@ impl TypeScriptAdapter {
                             &options.root,
                             &reexport_index,
                             &relation_index,
-                            alias_map_ref,
-                            &cross_module_fan_in_limited,
+                            OwnerReachLimits {
+                                fan_in_limited: &cross_module_fan_in_limited,
+                                computed_load_reach: &computed_load_reach,
+                            },
+                            &module_graph,
                         );
+                        context.named_object_sites =
+                            named_object_calls::sites_for(&named_object_sites, owner, &all_tests);
                         context
                             .removed_throw_candidates
                             .clone_from(&removed_throw_candidates);
@@ -2117,9 +2369,21 @@ impl TypeScriptAdapter {
         } else {
             Vec::new()
         };
+        // #17987: sites the collector withheld (an environment condition, an
+        // empty loop) are named apart from the sites that keep their credit.
+        let (consulted_credit_gaps, withheld_assertion_gaps) =
+            environment_gate::split_withheld_sites(consulted_credit_gaps);
         let consulted_credit_gaps: Vec<&TypeScriptConditionalCreditGap> =
             consulted_credit_gaps.iter().collect();
         if let Some(limitation) = conditional_assertion_credit_summary(&consulted_credit_gaps)? {
+            limitations.push(limitation);
+        }
+        let withheld_assertion_gaps: Vec<&TypeScriptConditionalCreditGap> =
+            withheld_assertion_gaps.iter().collect();
+        if let Some(limitation) = conditional_gap_summary(
+            &withheld_assertion_gaps,
+            ConditionalGapKind::AssertionWithheld,
+        )? {
             limitations.push(limitation);
         }
         let consulted_registration_gaps: Vec<&TypeScriptConditionalCreditGap> =
@@ -2151,7 +2415,7 @@ impl TypeScriptAdapter {
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
                         AnalysisRecoveryKind::Retry,
-                        "Re-run analysis after the adapter learns to extract the disclosed owner shape.",
+                        static_limit::owner_extraction_partial_recovery(gap.shape),
                     )?,
                 )
                 .with_path(gap.file.to_string_lossy())?
@@ -2162,6 +2426,30 @@ impl TypeScriptAdapter {
                 ))?,
             );
         }
+        // #17556: a changed file read as a test only by its name, with no
+        // test shape in its source, may be production code that no readable
+        // runner config excludes; its lines were not probed. Disclose it
+        // whatever else the diff probed: gating on other files having been
+        // entered let a comment-only edit elsewhere hide it (Devin on
+        // #18252).
+        for file in &name_only_test_skips {
+            limitations.push(
+                AnalysisLimitation::new(
+                    AnalysisLimitationKind::LanguageScopeUnsupported,
+                    AnalysisStage::LanguageAdapter,
+                    AnalysisRecovery::new(
+                        AnalysisRecoveryKind::Retry,
+                        "Rename the file, or set a literal Jest testMatch that excludes it, then re-run the analysis.",
+                    )?,
+                )
+                .with_path(normalized_path(file))?
+                .with_affected_items(1)?
+                .with_detail(
+                    "typescript_name_only_test_classification: the file was read as a test by its name alone and its source shows no test call; no readable runner config excludes it, so its changed lines were not probed",
+                )?,
+            );
+        }
+
         // Capped-read bounds are named limitations, never silent skips. The
         // recovery names the env knobs so operators can raise the bounds.
         // The disclosure itself is bounded (#5022): a stable-sorted sample
@@ -2233,7 +2521,7 @@ impl TypeScriptAdapter {
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
                         AnalysisRecoveryKind::IncreaseConfiguredLimit,
-                        "Raise RIPR_TS_MAX_WORKSPACE_FILES, then re-run the analysis.",
+                        crate::analysis_outcome::TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY,
                     )?,
                 )
                 .with_detail(format!(
@@ -2294,6 +2582,18 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        if !any_non_evidence_file {
+            let kinds = [format!("test: {}", evidence_only_files.len())];
+            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
+                &crate::analysis::evidence_only::EvidenceOnlyWording {
+                    language: "TypeScript/JavaScript",
+                    every_file_is: "is a test file",
+                    files_are: "are test files",
+                },
+                &evidence_only_files,
+                &kinds,
+            )?);
+        }
         Ok(LanguageDiffResult {
             value_origins: Default::default(),
             findings,
@@ -2360,7 +2660,7 @@ fn test_extraction_partial_summary(
 ) -> Result<Option<AnalysisLimitation>, String> {
     let recovery = || {
         AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
+            AnalysisRecoveryKind::InspectUnindexedTests,
             TEST_EXTRACTION_PARTIAL_RECOVERY,
         )
     };
@@ -2453,6 +2753,9 @@ enum ConditionalGapKind {
     /// A test registration sits under the condition and earns no credit
     /// (#10438).
     Registration,
+    /// An assertion sits under an environment condition or an empty loop and
+    /// earns no credit (#17987).
+    AssertionWithheld,
 }
 
 impl ConditionalGapKind {
@@ -2460,6 +2763,7 @@ impl ConditionalGapKind {
         match self {
             Self::AssertionCredit => "typescript_conditional_assertion_credit",
             Self::Registration => "typescript_conditional_registration",
+            Self::AssertionWithheld => "typescript_conditional_assertion_withheld",
         }
     }
 
@@ -2469,6 +2773,9 @@ impl ConditionalGapKind {
                 "credit assertions under conditions static analysis cannot evaluate"
             }
             Self::Registration => "register tests under conditions static analysis cannot evaluate",
+            Self::AssertionWithheld => {
+                "hold assertions under an environment condition or an empty loop, which earn no credit"
+            }
         }
     }
 
@@ -2476,6 +2783,7 @@ impl ConditionalGapKind {
         match self {
             Self::AssertionCredit => conditional_assertion_credit_limitation(gap),
             Self::Registration => conditional_registration_limitation(gap),
+            Self::AssertionWithheld => conditional_assertion_withheld_limitation(gap),
         }
     }
 }

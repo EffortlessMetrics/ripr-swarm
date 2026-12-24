@@ -18,8 +18,8 @@ pub(super) enum AssertionStyle {
     Matcher,
     /// `node:assert`: `assert.strictEqual(x, y)`.
     NodeAssert,
-    /// `node:test`'s test-context assert (Node 22.2+):
-    /// `t.assert.strictEqual(x, y)`. Its `t` has no AVA `t.is` (#17407).
+    /// `node:test`'s test-context assertions (Node 22.2+), reached through
+    /// the callback's context: `t.assert.strictEqual(x, y)` (#17407).
     NodeTestContext,
     /// AVA: `t.is(x, y)`.
     Ava,
@@ -46,13 +46,19 @@ pub(super) fn assertion_style(finding: &Finding, oracle: Option<&str>) -> Assert
 }
 
 fn style_of_assertion(text: &str) -> Option<AssertionStyle> {
-    let text = text.trim_start();
+    let mut text = text.trim_start();
+    // `await expect(p).rejects.toThrow()` and `return expect(..)` are still the
+    // matcher's spelling; without this they fall back to the runner's style.
+    for keyword in ["await ", "return "] {
+        if let Some(rest) = text.strip_prefix(keyword) {
+            text = rest.trim_start();
+        }
+    }
     if text.starts_with("assert.") || text.starts_with("assert(") {
         Some(AssertionStyle::NodeAssert)
     } else if text.starts_with("t.assert.") {
-        // #17407: `node:test` passes a `TestContext` named `t` too; its
-        // assertions live under the `t.assert` object, so this is not AVA.
-        // AVA's own `t.assert(value)` is a call and stays AVA below.
+        // node:test's `TestContext.assert` is an object of `node:assert`
+        // methods; AVA's `t.assert(value)` is a call and stays AVA (#17407).
         Some(AssertionStyle::NodeTestContext)
     } else if text.starts_with("t.") {
         Some(AssertionStyle::Ava)
@@ -84,16 +90,10 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
         (AssertionStyle::NodeAssert, Matcher::ToThrow) if argument.is_empty() => {
             format!("assert.throws(() => {value})")
         }
-        // `node:assert` reads a string second argument as the failure
-        // message, not an expectation, so `assert.throws(f, 'text')` passes
-        // for any error. Only a constructor or regex is forwarded.
-        (AssertionStyle::NodeAssert, Matcher::ToThrow) => {
-            if forwardable_throw_argument(argument) {
-                format!("assert.throws(() => {value}, {argument})")
-            } else {
-                shape.to_string()
-            }
-        }
+        (AssertionStyle::NodeAssert, Matcher::ToThrow) => match node_throws_matcher(argument) {
+            Some(expectation) => format!("assert.throws(() => {value}, {expectation})"),
+            None => shape.to_string(),
+        },
         (AssertionStyle::NodeTestContext, Matcher::ToBe) => {
             format!("t.assert.strictEqual({value}, {argument})")
         }
@@ -101,10 +101,9 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
             format!("t.assert.throws(() => {value})")
         }
         (AssertionStyle::NodeTestContext, Matcher::ToThrow) => {
-            if forwardable_throw_argument(argument) {
-                format!("t.assert.throws(() => {value}, {argument})")
-            } else {
-                shape.to_string()
+            match node_throws_matcher(argument) {
+                Some(expectation) => format!("t.assert.throws(() => {value}, {expectation})"),
+                None => shape.to_string(),
             }
         }
         (AssertionStyle::Ava, Matcher::ToBe) => format!("t.is({value}, {argument})"),
@@ -132,38 +131,84 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
     }
 }
 
-/// Whether a Jest `toThrow` argument keeps its meaning as the second argument
-/// of `node:assert`'s `throws`: an error constructor or a regex literal.
-fn forwardable_throw_argument(argument: &str) -> bool {
-    ava_throw_expectation(argument).is_some()
+/// The `node:assert` `throws` expectation for a `toThrow(argument)`.
+///
+/// A string second argument to `assert.throws` is the failure *message*, not
+/// an error matcher, so `assert.throws(fn, 'boom')` passes for any thrown
+/// error. A pinned message is wrapped as `{ message: 'boom' }`; a class or a
+/// RegExp is already a valid matcher and stays as written. Any other argument
+/// (`'a' + b`, a variable) may be a string at run time, so it has no spelling
+/// here that is sure to keep the check: `None`.
+fn node_throws_matcher(argument: &str) -> Option<String> {
+    if is_string_literal(argument) {
+        Some(format!("{{ message: {argument} }}"))
+    } else if is_error_constructor(argument) || is_regex_literal(argument) {
+        Some(argument.to_string())
+    } else {
+        None
+    }
 }
 
 /// The AVA `t.throws` expectation object for a Jest `toThrow` argument, when
 /// the argument is an error constructor name or a regex literal.
 fn ava_throw_expectation(argument: &str) -> Option<String> {
-    // `TypeError` or `errors.ParseError`: identifier segments, the last one
-    // capitalized as a constructor is.
+    if is_error_constructor(argument) {
+        Some(format!("{{ instanceOf: {argument} }}"))
+    } else if is_regex_literal(argument) {
+        Some(format!("{{ message: {argument} }}"))
+    } else {
+        None
+    }
+}
+
+/// `TypeError` or `errors.ParseError`: identifier segments, the last one
+/// capitalized as a constructor is.
+fn is_error_constructor(argument: &str) -> bool {
     let identifier = |part: &str| {
         !part.is_empty()
             && part
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
     };
-    let is_constructor = argument.split('.').all(identifier)
+    argument.split('.').all(identifier)
         && argument
             .rsplit('.')
             .next()
             .and_then(|last| last.chars().next())
-            .is_some_and(|first| first.is_ascii_uppercase());
-    if is_constructor {
-        return Some(format!("{{ instanceOf: {argument} }}"));
-    }
-    let is_regex = argument.len() > 2
+            .is_some_and(|first| first.is_ascii_uppercase())
+}
+
+/// `/re/` or `/re/flags`.
+fn is_regex_literal(argument: &str) -> bool {
+    argument.len() > 2
         && argument.starts_with('/')
         && argument.rfind('/').is_some_and(|end| {
             end > 0 && argument[end + 1..].chars().all(|c| c.is_ascii_alphabetic())
-        });
-    is_regex.then(|| format!("{{ message: {argument} }}"))
+        })
+}
+
+/// Whether `text` is one whole quoted string literal.
+fn is_string_literal(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(open @ ('\'' | '"' | '`')) = chars.next() else {
+        return false;
+    };
+    if text.len() < 2 || !text.ends_with(open) {
+        return false;
+    }
+    // The opening quote must close only at the end.
+    let inner = &text[1..text.len() - 1];
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == open {
+            return false;
+        }
+    }
+    !escaped
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -283,7 +283,7 @@ pub(crate) fn resolve_package_discovery(
     // Read the package.json at that root (capped: an over-limit manifest is
     // disclosed as its own named limitation, not conflated with "not found").
     let pkg_json_path = pkg_root.join("package.json");
-    let pkg_json_text = match read_config_capped(&pkg_json_path) {
+    let pkg_json_text = match read_config_capped(workspace_root, &pkg_json_path) {
         Ok(text) => text,
         Err(err) => {
             let limitation = if err.is_size_limit() {
@@ -465,18 +465,26 @@ fn manifest_test_script_cannot_forward_file(pkg_json: &str) -> bool {
     })
 }
 
+fn script_commands(script: &str) -> Option<Vec<Vec<crate::agent::command_words::CommandWord>>> {
+    crate::agent::command_words::tokenize_command_words(
+        script,
+        |ch, starts_word| ch == '#' && starts_word,
+        |ch| matches!(ch, ';' | '|' | '&' | '\n' | '\r'),
+    )
+}
+
 fn test_script_cannot_forward_file(script: &str) -> bool {
-    if ["&&", "||", ";", "|"]
-        .iter()
-        .any(|sep| script.contains(sep))
-    {
+    let Some(commands) = script_commands(script) else {
         return true;
-    }
-    let mut tokens = script.split_whitespace();
-    let Some(first) = tokens.next() else {
-        return false;
     };
-    let second = tokens.next().unwrap_or("");
+    // Even a trailing separator (and therefore an empty final command)
+    // keeps an appended file from reaching the runner.
+    let [words] = commands.as_slice() else {
+        return true;
+    };
+    let Some((first, second)) = script_executable(words) else {
+        return true;
+    };
     match first {
         "npm-run-all" | "npm-run-all2" | "run-s" | "run-p" | "concurrently" | "ng" | "nx"
         | "turbo" | "lerna" => true,
@@ -489,32 +497,124 @@ fn test_script_cannot_forward_file(script: &str) -> bool {
     }
 }
 
-/// Is the related test at `test_line` of this JavaScript file registered
-/// through Node's built-in runner (`node:test`)? A zero-dependency `node:test`
-/// suite (#15624 nanoid) has no framework in `package.json`, and its
-/// `scripts.test` may dispatch to other scripts, but `node --test <file>`
-/// runs it directly. The registering call on that line must name a binding
-/// imported from `node:test` (`test`, `it`, `describe`, `suite`, the default
-/// import, or a namespace member): a file that imports only `mock` from
-/// `node:test`, or registers through a harness global, is not a `node:test`
-/// suite. Only `.js`/`.mjs`/`.cjs` files count: a TypeScript file needs a
-/// loader (`--import tsx`) that the manifest does not name.
-fn js_test_registered_through_node_test(path: &Path, test_line: usize) -> bool {
-    let is_js = path
-        .extension()
+/// Find a command whose arguments we can interpret directly. The program in
+/// `sh -c '...'` is opaque to both framework discovery and file forwarding.
+fn script_executable(words: &[(String, bool)]) -> Option<(&str, &str)> {
+    let mut tokens = words.iter().map(|(word, _)| word.as_str());
+    // Shell assignments and env wrappers precede the executable. In
+    // particular, appending a file to VAR=x sh -c 'runner' sets $0.
+    let mut wrapped = false;
+    let first = loop {
+        let Some(word) = tokens.next() else {
+            return (!wrapped).then_some(("", ""));
+        };
+        if word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty()
+                && name.bytes().enumerate().all(|(i, b)| {
+                    b == b'_' || b.is_ascii_alphabetic() || i > 0 && b.is_ascii_digit()
+                })
+        }) {
+            wrapped = true;
+            continue;
+        }
+        let command = word.rsplit(['/', '\\']).next().unwrap_or(word);
+        // `exec`, `command`, `nohup` and `time` run the words after them, so
+        // `exec sh -c '...'` is the same opaque program as `sh -c '...'`.
+        if matches!(
+            command,
+            "env" | "cross-env" | "exec" | "command" | "nohup" | "time"
+        ) {
+            wrapped = true;
+            continue;
+        }
+        if wrapped && word.starts_with('-') {
+            // env options can consume or reinterpret subsequent arguments.
+            return None;
+        }
+        break command;
+    };
+    let second = tokens.next().unwrap_or("");
+    if matches!(first, "sh" | "bash" | "dash" | "zsh" | "ksh")
+        && std::iter::once(second)
+            .chain(tokens)
+            .take_while(|arg| *arg != "--" && arg.starts_with(['-', '+']))
+            // -o, -O and long options may consume a value before a later
+            // command flag, as in bash -o pipefail -c 'node --test'.
+            .any(|arg| arg.starts_with("--") || arg.contains(['c', 'o', 'O']))
+    {
+        return None;
+    }
+    Some((first, second))
+}
+
+/// JavaScript test declarations registered through a real `node:test` import.
+/// Use the same lines for diff verification and workspace readiness (#17146).
+pub(super) fn node_test_registration_lines(
+    file: &Path,
+    source: &str,
+    tests: &[TypeScriptTest],
+) -> std::collections::BTreeSet<usize> {
+    let Some(first) = tests.first() else {
+        return Default::default();
+    };
+    if !is_node_test_js(file)
+        || !first
+            .imports_in_file
+            .iter()
+            .any(|import| import.source == "node:test")
+    {
+        return Default::default();
+    }
+    let bindings = node_test_registration_bindings(source)
+        .into_iter()
+        .filter(|name| {
+            let local = name.split('.').next().unwrap_or(name.as_str());
+            first.imports_in_file.iter().any(|import| {
+                import.source == "node:test"
+                    && import.local == local
+                    && (import.namespace
+                        || import.imported.as_deref().is_none_or(|name| {
+                            name == "default" || NODE_TEST_REGISTRATIONS.contains(&name)
+                        }))
+            })
+        })
+        .collect::<Vec<_>>();
+    let lines = source.lines().collect::<Vec<_>>();
+    tests
+        .iter()
+        .filter(|test| {
+            test.line
+                .checked_sub(1)
+                .and_then(|index| lines.get(index))
+                .is_some_and(|line| node_test_registration_line(line, &bindings))
+        })
+        .map(|test| test.line)
+        .collect()
+}
+
+fn is_node_test_js(path: &Path) -> bool {
+    // A TypeScript test needs a loader that the manifest did not establish.
+    path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"));
-    if !is_js || test_line == 0 {
+        .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"))
+}
+
+/// Readiness has no individual related-test line. Count the file when one of
+/// its parsed test declarations has the same runtime registration evidence.
+pub(crate) fn file_has_node_test_registration(workspace_root: &Path, path: &Path) -> bool {
+    if !is_node_test_js(path) {
         return false;
     }
-    let Ok(text) = read_config_capped(path) else {
+    let Ok(source) = read_config_capped(workspace_root, path) else {
         return false;
     };
-    let bindings = node_test_registration_bindings(&text);
-    let Some(line) = text.lines().nth(test_line - 1) else {
-        return false;
-    };
-    node_test_registration_line(line, &bindings)
+    source.contains("node:test")
+        && !node_test_registration_lines(
+            path,
+            &source,
+            &super::tests_extract::extract_tests(path, &source),
+        )
+        .is_empty()
 }
 
 /// Whether the call that opens `line` names one of `bindings`
@@ -524,9 +624,13 @@ fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
         return false;
     };
     let head = line[..open].trim_end();
+    // Step past the delimiter by its own width: it can be a multi-byte
+    // character such as U+00A0 used as indentation.
     let start = head
-        .rfind(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.')))
-        .map_or(0, |at| at + 1);
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.')))
+        .map_or(0, |(at, ch)| at + ch.len_utf8());
     let mut callee = &head[start..];
     for modifier in [".only", ".skip", ".todo"] {
         callee = callee.strip_suffix(modifier).unwrap_or(callee);
@@ -534,10 +638,11 @@ fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
     !callee.is_empty() && bindings.iter().any(|binding| binding == callee)
 }
 
+const NODE_TEST_REGISTRATIONS: [&str; 4] = ["test", "it", "describe", "suite"];
+
 /// The local names a JavaScript file binds to `node:test`'s registration
 /// functions, read from single-line `import` and `require` statements.
 fn node_test_registration_bindings(text: &str) -> Vec<String> {
-    const REGISTRATION: [&str; 4] = ["test", "it", "describe", "suite"];
     let mut bindings = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -574,14 +679,18 @@ fn node_test_registration_bindings(text: &str) -> Vec<String> {
         if let Some(namespace) = default.strip_prefix("* as ") {
             let namespace = namespace.trim();
             bindings.extend(
-                REGISTRATION
+                NODE_TEST_REGISTRATIONS
                     .iter()
                     .map(|name| format!("{namespace}.{name}")),
             );
         } else if !default.is_empty() {
             // The default export is `test`; `test.it` and friends alias it.
             bindings.push(default.to_string());
-            bindings.extend(REGISTRATION.iter().map(|name| format!("{default}.{name}")));
+            bindings.extend(
+                NODE_TEST_REGISTRATIONS
+                    .iter()
+                    .map(|name| format!("{default}.{name}")),
+            );
         }
         for spec in named.into_iter().flat_map(|named| named.split(',')) {
             let spec = spec.trim();
@@ -592,7 +701,7 @@ fn node_test_registration_bindings(text: &str) -> Vec<String> {
                 .map_or((spec, spec), |(imported, local)| {
                     (imported.trim(), local.trim())
                 });
-            if REGISTRATION.contains(&imported) && !local.is_empty() {
+            if NODE_TEST_REGISTRATIONS.contains(&imported) && !local.is_empty() {
                 bindings.push(local.to_string());
             }
         }
@@ -643,7 +752,7 @@ fn find_workspace_root(pkg_root: &Path, stop_at: &Path) -> Option<PathBuf> {
         if current.join("pnpm-workspace.yaml").is_file() {
             return Some(current.clone());
         }
-        if let Ok(text) = read_config_capped(&current.join("package.json"))
+        if let Ok(text) = read_config_capped(stop_at, &current.join("package.json"))
             && json_declares_workspace(&text)
         {
             return Some(current.clone());
@@ -665,7 +774,7 @@ fn find_workspace_root(pkg_root: &Path, stop_at: &Path) -> Option<PathBuf> {
 /// then config-file markers, then the bun lockfile. Fail-closed: `None` when
 /// no signal matches — callers must report "not detected", never guess.
 pub(crate) fn detect_framework_for_root(root: &Path) -> Option<TsFramework> {
-    if let Ok(pkg_json) = read_config_capped(&root.join("package.json"))
+    if let Ok(pkg_json) = read_config_capped(root, &root.join("package.json"))
         && let Some(framework) = detect_framework(&pkg_json)
     {
         return Some(framework);
@@ -824,6 +933,15 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
     let Some(test_script) = facts.test_script else {
         return signals;
     };
+    // Preserve composite scripts such as "xo && ava", but do not infer a
+    // framework from text inside an opaque inline shell program.
+    if script_commands(&test_script).is_none_or(|commands| {
+        commands
+            .iter()
+            .any(|words| script_executable(words).is_none())
+    }) {
+        return signals;
+    }
     let script_has_word = |word: &str| -> bool {
         let mut haystack: &str = test_script.as_str();
         while let Some(pos) = haystack.find(word) {
@@ -1243,8 +1361,8 @@ pub(crate) fn verify_command_for_discovery(
     Some(cmd)
 }
 
-/// [`verify_command_for_discovery`] for the related test registered at
-/// `test_line` of `test_file`, readable under `root`. When no framework
+/// [`verify_command_for_discovery`] with the Node registration evidence for
+/// the selected test or, for readiness, its file. When no framework
 /// resolved from the manifest and `scripts.test` cannot take the file
 /// (dispatcher, chain, build tool), a test registered through `node:test`
 /// verifies with `node --test <file>` (#15624). A `scripts.test` that can run
@@ -1253,12 +1371,11 @@ pub(crate) fn verify_command_for_discovery(
 pub(crate) fn verify_command_for_test_file(
     discovery: &PackageDiscovery,
     test_file: &Path,
-    test_line: usize,
-    root: &Path,
+    registered_with_node: impl FnOnce() -> bool,
 ) -> Option<String> {
     if discovery.framework_hint.is_none()
         && discovery.test_script_rejects_file_arg
-        && js_test_registered_through_node_test(&root.join(test_file), test_line)
+        && registered_with_node()
     {
         if node_test_cannot_load(test_file) {
             return None;
@@ -1269,16 +1386,21 @@ pub(crate) fn verify_command_for_test_file(
     verify_command_for_discovery(discovery, test_file)
 }
 
-/// Limitation code for a `node:test` file whose extension `node --test`
-/// cannot load (#17346).
+/// Limitation code for a `node:test` file that ripr cannot confirm a bare
+/// `node --test` loads, by its extension (#17346). The code keeps its
+/// published name; the reason text states the narrower fact.
 pub(crate) const NODE_TEST_EXTENSION_UNLOADABLE: &str = "node_test_extension_unloadable";
 
-/// Whether `node --test <file>` refuses `test_file` by its extension (#17346).
-/// Node strips types from `.ts`, `.mts` and `.cts` (22.18+ and 23.6+ by
-/// default), but it never transforms JSX: `.tsx` and `.jsx` fail with
-/// `ERR_UNKNOWN_FILE_EXTENSION`. Such a file runs only through a loader
-/// (`--import tsx`) that the bare command does not name, so no verify command
-/// is offered for it.
+/// Whether ripr withholds `node --test <file>` for `test_file` by its
+/// extension (#17346). Node strips types from `.ts`, `.mts` and `.cts` (22.18+
+/// and 23.6+ by default), but it has no loader for JSX or `.tsx`: in an ES
+/// module package `.tsx` and `.jsx` fail with `ERR_UNKNOWN_FILE_EXTENSION`,
+/// and JSX or TypeScript syntax fails anywhere. A CommonJS `.jsx` with plain
+/// JavaScript does run (Node 22 and 24, measured on #18576), but ripr reads
+/// neither the package mode nor the syntax here, so it fails closed: a
+/// missing verify command is a gap, a wrong one is a false repair signal.
+/// Such a file usually runs through a loader (`--import tsx`) that the bare
+/// command does not name.
 pub(crate) fn node_test_cannot_load(test_file: &Path) -> bool {
     test_file
         .extension()
@@ -1289,25 +1411,15 @@ pub(crate) fn node_test_cannot_load(test_file: &Path) -> bool {
 }
 
 /// Whether the verify command for `test_file` is withheld only because
-/// `node --test` cannot load its extension: the framework is `node:test`, or
-/// no framework resolved and the test registers through `node:test` while
-/// `scripts.test` cannot take the file (the [`verify_command_for_test_file`]
-/// fallback).
+/// ripr withholds `node --test` by its extension, with `node:test` the
+/// resolved framework. The registration fallback of
+/// [`verify_command_for_test_file`] reads only `.js`, `.mjs` and `.cjs`
+/// files, so this extension never blocks it.
 pub(crate) fn node_test_extension_blocks_verify(
     discovery: &PackageDiscovery,
     test_file: &Path,
-    test_line: usize,
-    root: &Path,
 ) -> bool {
-    node_test_cannot_load(test_file)
-        && match discovery.framework_hint {
-            Some(TsFramework::NodeTest) => true,
-            None => {
-                discovery.test_script_rejects_file_arg
-                    && js_test_registered_through_node_test(&root.join(test_file), test_line)
-            }
-            Some(_) => false,
-        }
+    node_test_cannot_load(test_file) && discovery.framework_hint == Some(TsFramework::NodeTest)
 }
 
 /// The test file's shell-quoted path relative to the package root, so the

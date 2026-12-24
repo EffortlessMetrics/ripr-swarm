@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0246"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/loop_count_tests.rs::arithmetic_bounds_must_change_the_asserted_retry_count",
+  "crates/ripr/src/analysis/language/typescript/tests/loop_count_tests.rs::arithmetic_alone_does_not_prove_a_loop_count",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/loop_count_credit.rs",
+]

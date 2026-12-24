@@ -11,3 +11,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_node_test_tsx_repair_guidance (2)
+
+Reason:
+RIPR-SPEC-0085: reason text no longer claims Node cannot load every .tsx/.jsx (CommonJS plain-JS .jsx runs); command still withheld
+
+Command:
+`cargo xtask goldens bless typescript_node_test_tsx_repair_guidance --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
