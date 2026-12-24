@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 use std::fs;
 use std::path::PathBuf;
@@ -422,6 +423,9 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         framework_hint: Some(TsFramework::Ava),
         runner_hint: None,
         test_script_rejects_file_arg: false,
+        own_manifest_framework: Some(TsFramework::Ava),
+        own_config_framework: None,
+        own_test_script_runs_file: false,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     };
@@ -441,6 +445,9 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         framework_hint: None,
         runner_hint: None,
         test_script_rejects_file_arg: false,
+        own_manifest_framework: None,
+        own_config_framework: None,
+        own_test_script_runs_file: false,
         confidence: TsPackageConfidence::None,
         limitations: vec![TsPackageLimitation::PackageRootNotFound],
     };
@@ -836,6 +843,9 @@ fn make_discovery(
         framework_hint,
         runner_hint,
         test_script_rejects_file_arg: false,
+        own_manifest_framework: None,
+        own_config_framework: None,
+        own_test_script_runs_file: false,
         confidence: TsPackageConfidence::High,
         limitations: Vec::new(),
     }
@@ -847,7 +857,7 @@ fn verify_command_framework_jest_produces_jest_command() {
     let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest tests/math.test.ts".to_string())
+        Some("npx --no-install jest --coverage=false tests/math.test.ts".to_string())
     );
 }
 
@@ -1013,7 +1023,7 @@ fn verify_command_monorepo_strips_package_root_prefix() {
         verify_command_for_discovery(&discovery, Path::new("packages/auth/tests/token.test.ts"));
     assert_eq!(
         result,
-        Some("pnpm exec jest tests/token.test.ts".to_string())
+        Some("pnpm exec jest --coverage=false tests/token.test.ts".to_string())
     );
 }
 
@@ -1052,7 +1062,7 @@ fn verify_command_hostile_filename_is_shell_quoted() {
         verify_command_for_discovery(&discovery, Path::new("tests/x$(evil-cmd|sh).test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest 'tests/x$(evil-cmd|sh).test.ts'".to_string()),
+        Some("npx --no-install jest --coverage=false 'tests/x$(evil-cmd|sh).test.ts'".to_string()),
         "metacharacters must be neutralized by single-quoting"
     );
 }
@@ -1063,7 +1073,7 @@ fn verify_command_filename_with_space_is_shell_quoted() {
     let result = verify_command_for_discovery(&discovery, Path::new("tests/my file.test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest 'tests/my file.test.ts'".to_string())
+        Some("npx --no-install jest --coverage=false 'tests/my file.test.ts'".to_string())
     );
 }
 
@@ -1073,7 +1083,7 @@ fn verify_command_filename_with_single_quote_is_escaped() {
     let result = verify_command_for_discovery(&discovery, Path::new("tests/o'brien.test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest 'tests/o'\\''brien.test.ts'".to_string()),
+        Some("npx --no-install jest --coverage=false 'tests/o'\\''brien.test.ts'".to_string()),
         "embedded single quote must be escaped POSIX-style"
     );
 }
@@ -1085,7 +1095,7 @@ fn verify_command_plain_filename_stays_unquoted() {
     let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest tests/math.test.ts".to_string())
+        Some("npx --no-install jest --coverage=false tests/math.test.ts".to_string())
     );
 }
 
@@ -1103,7 +1113,7 @@ fn verify_command_launches_local_framework_binary_through_the_package_runner() {
     ];
     let frameworks = [
         (TsFramework::Vitest, "vitest run"),
-        (TsFramework::Jest, "jest"),
+        (TsFramework::Jest, "jest --coverage=false"),
         (TsFramework::Ava, "ava"),
     ];
     for (runner, launch) in runners {
@@ -1274,12 +1284,74 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "xo && ava",
         "tsc; uvu tests",
         "cat list | xargs uvu",
+        "uvu tests 'a|b'&&echo done",
+        "uvu tests \"unfinished|pattern",
+        "uvu -t 'a|b' # trailing file would be commented out",
+        "sh -c 'uvu && report'",
+        "NODE_ENV=test sh -c 'node --test'",
+        "env NODE_ENV=test sh -c 'node --test'",
+        "NODE_ENV=test bash -o pipefail -c 'uvu tests'",
+        "bash -O extglob -c 'uvu tests'",
+        "sh -c 'node --test'&&echo done",
+        "uvu tests;",
+        "/usr/bin/env -S 'sh -c uvu'",
+        "CI=1 cross-env NODE_ENV=test pnpm run test:unit",
+        "/bin/bash -e -c 'uvu && report'",
+        // A wrapper runs the inline shell program; the file becomes `$0`.
+        "exec sh -c 'tap && echo done'",
+        "command sh -c 'tap && echo done'",
+        "nohup bash -c 'tap'",
+        "exec -a name tap",
+        // A line continuation joins `sh` and its `-c`.
+        "sh \\\n-c 'tap && echo done'",
+        "sh \\\r\n-c 'tap && echo done'",
+        // A background `&` and `&&` still separate commands.
+        "tap & echo done",
+        "tap 2>&1 && echo done",
+        "tap 2>&1 | tee out",
     ] {
         assert!(test_script_cannot_forward_file(script), "{script}");
     }
-    for script in ["uvu tests", "tap", "node --test", "c8 uvu tests", ""] {
+    for script in [
+        "uvu tests",
+        "tap",
+        "node --test",
+        "c8 uvu tests",
+        "",
+        "jest -t 'a|b'",
+        "CI=1 NODE_ENV='test mode' node runner.cjs -t 'a|b'",
+        "env NODE_ENV=test node runner.cjs",
+        r#"uvu -t "a;b&&c""#,
+        r"uvu -t a\|b",
+        // A redirection keeps one command; the appended file reaches it.
+        "tap 2>&1",
+        "tap 0<&0",
+        "uvu tests >out 2>&1",
+        "mocha &>out.log",
+        "exec tap",
+        "command tap --bail",
+        "uvu \\\ntests",
+    ] {
         assert!(!test_script_cannot_forward_file(script), "{script}");
     }
+}
+
+#[test]
+fn an_inline_shell_program_is_not_a_framework_signal() {
+    for script in [
+        "NODE_ENV=test sh -c 'node --test'",
+        "env CI=1 bash -ec 'jest'",
+        "bash -o pipefail -c 'node --test'",
+        "xo && sh -c 'node --test'",
+        "xo&&env CI=1 bash -c 'jest'",
+        "xo # node --test",
+        "env -S 'sh -c vitest'",
+    ] {
+        let pkg = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
+        assert_eq!(detect_framework(&pkg), None, "{script}");
+    }
+    let direct = r#"{"scripts":{"test":"env CI=1 node --test"}}"#;
+    assert_eq!(detect_framework(direct), Some(TsFramework::NodeTest));
 }
 
 #[test]
@@ -1294,6 +1366,10 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
         "group('pads', () => {",
         "run('pads', () => {",
         "run.it('pads', () => {",
+        // A multi-byte character before the callee is a delimiter, not a
+        // slice point inside it.
+        "\u{a0}test('pads', () => {",
+        "\u{3000}\u{a0}spec('pads', () => {",
     ] {
         assert!(node_test_registration_line(line, &bindings), "{line}");
     }
@@ -1301,6 +1377,7 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
         "mock('pads')",
         "suite('pads', () => {",
         "check('pads', () => {",
+        "\u{a0}check('pads', () => {",
         "no call",
     ] {
         assert!(!node_test_registration_line(line, &bindings), "{line}");
@@ -1319,6 +1396,112 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
 }
 
 #[test]
+fn node_test_registration_reads_a_multiline_import() {
+    // #19946: the import clause may span lines; the binding is still `test`.
+    let bindings = node_test_registration_bindings(
+        "import {\n  test,\n} from 'node:test';\ntest('pads', () => {});\n",
+    );
+    assert!(node_test_registration_line(
+        "test('pads', () => {",
+        &bindings
+    ));
+    let aliased = node_test_registration_bindings(
+        "import {\n  test as check,\n  describe,\n} from 'node:test';\n",
+    );
+    assert!(node_test_registration_line(
+        "check('pads', () => {",
+        &aliased
+    ));
+    assert!(node_test_registration_line(
+        "describe('pads', () => {",
+        &aliased
+    ));
+    assert!(!node_test_registration_line(
+        "test('pads', () => {",
+        &aliased
+    ));
+}
+
+#[test]
+fn unbound_registration_call_withholds_the_direct_command() {
+    // #19946: an imported `test` plus a bare harness-global `describe.skip`
+    // is not runnable under a bare `node --test`.
+    let mixed = "import { test } from 'node:test';\ntest('pads', () => {});\ndescribe.skip('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(mixed);
+    assert!(has_unbound_registration_call(mixed, &bindings));
+    let bound = "import { test, describe } from 'node:test';\ntest('pads', () => {});\ndescribe.skip('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(bound);
+    assert!(!has_unbound_registration_call(bound, &bindings));
+    let elsewhere = "import { test } from 'node:test';\nimport { describe } from 'vitest';\ntest('pads', () => {});\ndescribe('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(elsewhere);
+    assert!(!has_unbound_registration_call(elsewhere, &bindings));
+}
+
+#[test]
+fn node_test_registration_reads_semicolonless_imports() {
+    // The retained `javascript_awaited_registration` consumer: no semicolons,
+    // and the binding belongs to the import that names `node:test`.
+    let awaited = "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { nanoid } from '../non-secure/index.js'\n\nawait test('default id length', () => {\n  assert.strictEqual(nanoid().length, 21)\n})\n";
+    let bindings = node_test_registration_bindings(awaited);
+    assert_eq!(bindings, vec!["test".to_string()]);
+    assert!(node_test_registration_line(
+        "await test('default id length', () => {",
+        &bindings
+    ));
+    assert!(!has_unbound_registration_call(awaited, &bindings));
+
+    // The same consumer with a multi-line clause, and with a comment in it.
+    let multiline = "import assert from 'node:assert/strict'\nimport {\n  test, // the runner (Node)\n  it as check\n} from 'node:test'\nimport { nanoid } from '../non-secure/index.js'\n";
+    assert_eq!(
+        node_test_registration_bindings(multiline),
+        vec!["test".to_string(), "check".to_string()]
+    );
+
+    // A semicolonless harness global beside the import is still refused.
+    let mixed = "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\n\nawait test('pads', () => {})\ndescribe.skip('suite', () => {})\n";
+    let bindings = node_test_registration_bindings(mixed);
+    assert_eq!(bindings, vec!["test".to_string()]);
+    assert!(has_unbound_registration_call(mixed, &bindings));
+
+    // CommonJS, inside a function body and beside another require.
+    let required = "const assert = require('node:assert')\nfunction load() {\n  const { it } = require('node:test')\n  return it\n}\nconst {\n  test,\n  describe: group\n} = require('node:test')\n";
+    assert_eq!(
+        node_test_registration_bindings(required),
+        vec!["it".to_string(), "test".to_string(), "group".to_string()]
+    );
+}
+
+#[test]
+fn only_a_binding_supplies_a_registration_name() {
+    // A name on the value side, or renamed away, leaves the call unbound.
+    for (text, unbound) in [
+        ("const group = describe('suite', () => {})\n", true),
+        (
+            "import { describe as group } from 'vitest'\ndescribe('suite', () => {})\n",
+            true,
+        ),
+        (
+            "import { describe } from 'vitest'\ndescribe('suite', () => {})\n",
+            false,
+        ),
+        (
+            "const { describe } = require('mocha')\ndescribe('suite', () => {})\n",
+            false,
+        ),
+        (
+            "export function describe(name, run) {\n  run()\n}\ndescribe('suite', () => {})\n",
+            false,
+        ),
+        (
+            "function register(describe) {\n  describe('suite', () => {})\n}\n",
+            false,
+        ),
+    ] {
+        assert_eq!(has_unbound_registration_call(text, &[]), unbound, "{text}");
+    }
+}
+
+#[test]
 fn a_missing_test_script_cannot_take_a_file() {
     assert!(manifest_test_script_cannot_forward_file(r#"{"name":"x"}"#));
     assert!(manifest_test_script_cannot_forward_file(
@@ -1328,4 +1511,341 @@ fn a_missing_test_script_cannot_take_a_file() {
         r#"{"scripts":{"test":"uvu tests"}}"#
     ));
     assert!(!manifest_test_script_cannot_forward_file("not json"));
+}
+
+// ── Verify-route ownership (#17529) ────────────────────────────────────────
+
+/// A discovery whose route-relevant facts are stated directly, so a removal
+/// control can switch one term off alone.
+fn route_discovery(
+    package_root: Option<&str>,
+    own_manifest_framework: Option<TsFramework>,
+    own_config_framework: Option<TsFramework>,
+    own_test_script_runs_file: bool,
+) -> PackageDiscovery {
+    PackageDiscovery {
+        package_root: package_root.map(PathBuf::from),
+        workspace_root: package_root.map(PathBuf::from),
+        framework_hint: own_manifest_framework,
+        runner_hint: Some(TsRunner::Npm),
+        test_script_rejects_file_arg: !own_test_script_runs_file,
+        own_manifest_framework,
+        own_config_framework,
+        own_test_script_runs_file,
+        confidence: TsPackageConfidence::Medium,
+        limitations: Vec::new(),
+    }
+}
+
+/// The workspace root the route tests resolve their paths against.
+fn route_root() -> PathBuf {
+    PathBuf::from("ws")
+}
+
+/// A real workspace whose changed file's package is `packages/a` and whose
+/// related test lives in `packages/a/child`, so the removal controls work on
+/// discovered facts rather than on stated ones.
+fn route_workspace(
+    label: &str,
+    child_manifest: &str,
+    child_config: Option<&str>,
+) -> (PathBuf, PackageDiscovery, PackageDiscovery) {
+    let root = unique_test_dir(label);
+    let _ = fs::create_dir_all(root.join("packages/a/src"));
+    let _ = fs::create_dir_all(root.join("packages/a/child/test"));
+    let _ = fs::write(
+        root.join("package.json"),
+        r#"{"name":"ws","private":true,"workspaces":["packages/*"]}"#,
+    );
+    let _ = fs::write(root.join("package-lock.json"), "{}");
+    let _ = fs::write(
+        root.join("packages/a/package.json"),
+        r#"{"name":"a","devDependencies":{"vitest":"^3.0.0"}}"#,
+    );
+    let _ = fs::write(
+        root.join("packages/a/src/index.ts"),
+        "export const a = 1;\n",
+    );
+    let _ = fs::write(root.join("packages/a/child/package.json"), child_manifest);
+    if let Some(config) = child_config {
+        let _ = fs::write(
+            root.join("packages/a/child").join(config),
+            "export default {};\n",
+        );
+    }
+    let changed = resolve_package_discovery(&root.join("packages/a/src/index.ts"), &root);
+    let test_package =
+        resolve_package_discovery(&root.join("packages/a/child/test/b.test.ts"), &root);
+    (root, changed, test_package)
+}
+
+#[test]
+fn a_package_with_its_own_tooling_names_the_route() {
+    let changed = route_discovery(Some("packages/a"), Some(TsFramework::Vitest), None, true);
+    let test_package = route_discovery(Some("packages/b"), Some(TsFramework::Vitest), None, false);
+    assert_eq!(
+        verify_route(
+            &changed,
+            &test_package,
+            Path::new("packages/b/test/b.test.ts"),
+            &route_root()
+        ),
+        VerifyRoute::TestPackage
+    );
+}
+
+#[test]
+fn a_nested_package_without_its_own_tooling_keeps_the_enclosing_route() {
+    let changed = route_discovery(Some("packages/a"), Some(TsFramework::Vitest), None, true);
+    let test_package = route_discovery(Some("packages/a/child"), None, None, false);
+    assert_eq!(
+        verify_route(
+            &changed,
+            &test_package,
+            Path::new("packages/a/child/test/b.test.ts"),
+            &route_root()
+        ),
+        VerifyRoute::ChangedPackage
+    );
+}
+
+#[test]
+fn the_workspace_root_package_encloses_every_nested_manifest() {
+    // The changed file's package IS the workspace root (`.`), so a nested
+    // manifest below it is inside its root: `Path::new("child")` does not
+    // start with `.`, so the containment check compares resolved paths.
+    let changed = route_discovery(Some("."), Some(TsFramework::Vitest), None, true);
+    let test_package = route_discovery(Some("child"), None, None, false);
+    assert_eq!(
+        verify_route(
+            &changed,
+            &test_package,
+            Path::new("child/test/b.test.ts"),
+            &route_root()
+        ),
+        VerifyRoute::ChangedPackage
+    );
+}
+
+#[test]
+fn a_standing_alone_package_without_its_own_tooling_names_no_route() {
+    let changed = route_discovery(Some("packages/a"), Some(TsFramework::Vitest), None, true);
+    let test_package = route_discovery(Some("packages/b"), None, None, false);
+    assert_eq!(
+        verify_route(
+            &changed,
+            &test_package,
+            Path::new("packages/b/test/b.test.ts"),
+            &route_root()
+        ),
+        VerifyRoute::NoRoute
+    );
+}
+
+/// Removal control 1: with the manifest-framework term off alone, a package
+/// whose only tooling is a framework dependency stops naming the route.
+#[test]
+fn removal_control_the_manifest_framework_term_is_load_bearing() {
+    let (root, changed, mut test_package) = route_workspace(
+        "removal-manifest",
+        r#"{"name":"child","devDependencies":{"vitest":"^3.0.0"}}"#,
+        None,
+    );
+    let test_file = root.join("packages/a/child/test/b.test.ts");
+    assert_eq!(
+        test_package.own_manifest_framework,
+        Some(TsFramework::Vitest),
+        "the nested package names vitest in its own manifest"
+    );
+    assert_eq!(
+        verify_route(&changed, &test_package, &test_file, &root),
+        VerifyRoute::TestPackage
+    );
+    test_package.own_manifest_framework = None;
+    let terms = RouteTerms {
+        manifest_tooling: false,
+        ..RouteTerms::ALL
+    };
+    assert_eq!(
+        verify_route_with_terms(&changed, &test_package, &test_file, &root, terms),
+        VerifyRoute::ChangedPackage
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Removal control 2: with the config-file term off alone, a package whose
+/// only tooling is its own config file stops naming the route.
+#[test]
+fn removal_control_the_config_file_term_is_load_bearing() {
+    let (root, changed, mut test_package) = route_workspace(
+        "removal-config",
+        r#"{"name":"child"}"#,
+        Some("vitest.config.ts"),
+    );
+    let test_file = root.join("packages/a/child/test/b.test.ts");
+    assert_eq!(
+        test_package.own_config_framework,
+        Some(TsFramework::Vitest),
+        "the nested package names vitest in its own config file"
+    );
+    assert_eq!(
+        verify_route(&changed, &test_package, &test_file, &root),
+        VerifyRoute::TestPackage
+    );
+    test_package.own_config_framework = None;
+    let terms = RouteTerms {
+        config_tooling: false,
+        ..RouteTerms::ALL
+    };
+    assert_eq!(
+        verify_route_with_terms(&changed, &test_package, &test_file, &root, terms),
+        VerifyRoute::ChangedPackage
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Removal control 3: with the script term off alone, a package whose only
+/// tooling is a `scripts.test` that takes the file stops naming the route.
+#[test]
+fn removal_control_the_test_script_term_is_load_bearing() {
+    let (root, changed, mut test_package) = route_workspace(
+        "removal-script",
+        r#"{"name":"child","scripts":{"test":"vitest"}}"#,
+        None,
+    );
+    let test_file = root.join("packages/a/child/test/b.test.ts");
+    assert!(
+        test_package.own_test_script_runs_file,
+        "the nested package's scripts.test takes the file"
+    );
+    assert_eq!(
+        verify_route(&changed, &test_package, &test_file, &root),
+        VerifyRoute::TestPackage
+    );
+    test_package.own_test_script_runs_file = false;
+    let terms = RouteTerms {
+        script_tooling: false,
+        ..RouteTerms::ALL
+    };
+    assert_eq!(
+        verify_route_with_terms(&changed, &test_package, &test_file, &root, terms),
+        VerifyRoute::ChangedPackage
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Removal control 4: with the containment term off alone, a nested package
+/// that names no tooling takes the route away from the package that collects
+/// its test.
+#[test]
+fn removal_control_the_containment_term_is_load_bearing() {
+    let changed = route_discovery(Some("packages/a"), Some(TsFramework::Vitest), None, true);
+    let test_package = route_discovery(Some("packages/a/child"), None, None, false);
+    let terms = RouteTerms {
+        containment: false,
+        ..RouteTerms::ALL
+    };
+    assert_eq!(
+        verify_route_with_terms(
+            &changed,
+            &test_package,
+            Path::new("packages/a/child/test/b.test.ts"),
+            &route_root(),
+            terms
+        ),
+        VerifyRoute::NoRoute
+    );
+}
+
+#[test]
+fn own_testing_facts_come_from_the_packages_own_evidence() {
+    let root = unique_test_dir("own-tooling");
+    let _ = fs::create_dir_all(root.join("pkg"));
+    let _ = fs::write(
+        root.join("pkg/package.json"),
+        r#"{"name":"pkg","devDependencies":{"@types/node":"^20.0.0"},"scripts":{"test":"vitest"}}"#,
+    );
+    let discovery = resolve_package_discovery(&root.join("pkg/test/x.test.ts"), &root);
+    // `@types/node` is typings, not a runner: it is not the package's own
+    // framework, so only the `scripts.test` counts as its tooling.
+    assert_eq!(discovery.own_manifest_framework, None);
+    assert_eq!(discovery.own_config_framework, None);
+    assert!(discovery.own_test_script_runs_file);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_package_without_a_test_script_names_no_runnable_script() {
+    let root = unique_test_dir("own-script");
+    let _ = fs::create_dir_all(root.join("pkg"));
+    let _ = fs::write(root.join("pkg/package.json"), r#"{"name":"pkg"}"#);
+    let discovery = resolve_package_discovery(&root.join("pkg/test/x.test.ts"), &root);
+    assert!(!discovery.own_test_script_runs_file);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_unparseable_manifest_names_no_runnable_script() {
+    let root = unique_test_dir("own-script-broken");
+    let _ = fs::create_dir_all(root.join("pkg"));
+    let _ = fs::write(root.join("pkg/package.json"), "{not json");
+    let discovery = resolve_package_discovery(&root.join("pkg/test/x.test.ts"), &root);
+    assert!(!discovery.own_test_script_runs_file);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_package_config_file_names_its_own_framework() {
+    let root = unique_test_dir("own-config");
+    let _ = fs::create_dir_all(root.join("pkg"));
+    let _ = fs::write(root.join("pkg/package.json"), r#"{"name":"pkg"}"#);
+    let _ = fs::write(root.join("pkg/vitest.config.ts"), "export default {};\n");
+    let discovery = resolve_package_discovery(&root.join("pkg/test/x.test.ts"), &root);
+    assert_eq!(discovery.own_config_framework, Some(TsFramework::Vitest));
+    assert_eq!(discovery.own_manifest_framework, None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn monorepo_workspace_root_reads_nested_manifests_against_repo_root_overlay() -> Result<(), String>
+{
+    use std::sync::Arc;
+
+    let root = unique_test_dir("overlay-ws-root");
+    let _ = fs::create_dir_all(root.join("packages/a/tests"));
+    // Dirty worktree root manifest omits the monorepo marker.
+    let _ = fs::write(root.join("package.json"), r#"{"name":"ws","private":true}"#);
+    let _ = fs::write(root.join("package-lock.json"), "{}");
+    let leaf = r#"{"name":"a","devDependencies":{"vitest":"^3.0.0"}}"#;
+    let _ = fs::write(root.join("packages/a/package.json"), leaf);
+    let _ = fs::write(
+        root.join("packages/a/tests/x.test.ts"),
+        "test('x', () => {})\n",
+    );
+
+    let head_root = r#"{"name":"ws","private":true,"workspaces":["packages/*"]}"#;
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        vec![
+            ("package.json", Some(head_root.as_bytes())),
+            ("packages/a/package.json", Some(leaf.as_bytes())),
+        ],
+    );
+    let discovery =
+        crate::analysis::committed_source::with_overlay(Some(Arc::new(overlay)), || {
+            resolve_package_discovery(&root.join("packages/a/tests/x.test.ts"), &root)
+        });
+
+    assert_eq!(
+        discovery.workspace_root.as_deref(),
+        Some(std::path::Path::new(".")),
+        "workspace root must be the repo root from committed root package.json"
+    );
+    assert_ne!(
+        discovery.workspace_root.as_deref(),
+        Some(std::path::Path::new("packages/a")),
+        "must not treat the leaf package as the monorepo root from a mis-stripped overlay lookup"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
 }

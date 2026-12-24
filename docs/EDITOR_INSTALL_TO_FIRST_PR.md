@@ -29,7 +29,8 @@ extension resolves the server in this order:
 4. `ripr` on `PATH`, when `ripr.server.version` is empty, automatic download is
    enabled, and it is not older than the extension's expected server version
 5. verified first-run download
-6. `ripr` on `PATH`, as the fallback when the download fails or a version is pinned
+6. `ripr` on `PATH`, as the fallback when the download fails, automatic download
+   is off, or a version is pinned
 7. actionable setup error
 
 For the first Rust loop, no config file is required. Rust is the default

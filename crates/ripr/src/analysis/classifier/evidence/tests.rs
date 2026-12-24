@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::evidence_summaries;
 use super::owner_local_binding_names;
 use super::trailing_path_segments;
@@ -507,9 +508,12 @@ fn proximity_tests_beside_a_helper_behind_a_tested_caller_are_not_a_revealed_gap
 
 /// #8084: a sibling element field built from a block may exit before the
 /// test reaches its assertion, so `return_value` on the array must not
-/// stay exposed through the generic oracle path.
+/// stay exposed through the generic oracle path. Since #19595 the owner is
+/// read as an exiting helper (its exit sits in a struct-literal operand that
+/// always runs), so the assertion after the call is unreached and the
+/// return value reads `reachable_unrevealed`.
 #[test]
-fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), String> {
+fn a_sibling_field_that_may_exit_keeps_return_value_below_exposed() -> Result<(), String> {
     use crate::domain::ExposureClass;
 
     let class_for = |array_tail: &str| -> Result<ExposureClass, String> {
@@ -565,6 +569,13 @@ fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), Strin
     };
     assert_eq!(
         class_for("[Row { total: { std::process::exit(0) } }, Row { total: a + b }]")?,
+        ExposureClass::ReachableUnrevealed
+    );
+    // A field that only may exit keeps the #8084 demotion.
+    assert_eq!(
+        class_for(
+            "[Row { total: { if a > 100 { std::process::exit(0) } 0 } }, Row { total: a + b }]"
+        )?,
         ExposureClass::WeaklyExposed
     );
     assert_eq!(
@@ -1114,6 +1125,7 @@ fn owner_local_bindings_exclude_names_the_signature_binds() {
     let binding = |name: &str| LetBindingFact {
         line: 1,
         name: name.to_string(),
+        shadow_after_offset: 0,
     };
     let owner = FunctionSummary {
         id: SymbolId("src/lib.rs::from_rows".to_string()),
@@ -1145,6 +1157,7 @@ fn preferred_refusal_note_puts_a_non_limit_owner_call_first() {
         reason: String::new(),
         calls_owner,
         is_analyzer_limit,
+        is_always_failing: false,
     };
     let pick =
         |notes: Vec<AssertionRefusalNote>| preferred_refusal_note(notes).map(|note| note.location);
@@ -1231,6 +1244,30 @@ fn caller_walk_follows_qualified_chains_and_skips_foreign_same_names() -> Result
         "Stack::len, Self::len and self.len() in Stack reach the owner, chains \
              and cycles close transitively; values.len(), core::...::len and \
              self.len() inside another impl do not"
+    );
+    Ok(())
+}
+
+#[test]
+fn caller_walk_keeps_same_named_frontier_functions_apart_by_impl() -> Result<(), String> {
+    // #13754: the walk keys its frontier by name. Two same-named callers in
+    // different impls sit in one frontier, and a type-qualified call must
+    // still reach only the impl it names.
+    let source = "pub fn base(x: u32) -> u32 { x + 1 }\n\
+            pub struct A;\n\
+            impl A { pub fn get(x: u32) -> u32 { base(x) } }\n\
+            pub struct B;\n\
+            impl B { pub fn get(x: u32) -> u32 { base(x) * 2 } }\n\
+            pub struct C;\n\
+            impl C { pub fn get(x: u32) -> u32 { x } }\n\
+            pub fn via_a(x: u32) -> u32 { A::get(x) }\n\
+            pub fn via_c(x: u32) -> u32 { C::get(x) }\n\
+            pub fn via_via_a(x: u32) -> u32 { via_a(x) }\n";
+    assert_eq!(
+        caller_names_for(source, "base")?,
+        ["get", "via_a", "via_via_a"],
+        "A::get and B::get both reach base; A::get(x) chains on through \
+             via_a, while C::get, which never calls base, credits nothing"
     );
     Ok(())
 }

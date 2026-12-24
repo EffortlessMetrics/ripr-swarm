@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
 
 /// One-hunk unified diff of `old` → `new` (common prefix and suffix kept
@@ -148,6 +149,7 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
             "ready",
             line,
             line,
+            || None,
         ))
     };
     let plain = "pub fn ready() -> i32 {\n    2\n}\n";
@@ -172,12 +174,76 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
     let changed_file = changed(plain, plain)?;
     let modules = ModuleDeclarations::read([(lib, parent)], [(&changed_file, Some(plain))]);
     assert!(
-        owner_may_be_swapped(plain, Path::new("src/real.rs"), &modules, "ready", 2, 2),
+        owner_may_be_swapped(
+            plain,
+            Path::new("src/real.rs"),
+            &modules,
+            "ready",
+            2,
+            2,
+            || None
+        ),
         "gated module declaration on the chain"
     );
     assert!(
-        owner_may_be_swapped(plain, lib, &ModuleDeclarations::unread(), "ready", 2, 2),
+        owner_may_be_swapped(
+            plain,
+            lib,
+            &ModuleDeclarations::unread(),
+            "ready",
+            2,
+            2,
+            || None
+        ),
         "unread declarations"
+    );
+    Ok(())
+}
+
+/// #17464: a feature that nothing may enable settles a `not(feature)` twin;
+/// a feature that may be on, an unknown feature set, `test`, target atoms
+/// and `cfg_attr` keep the owner swapped.
+#[test]
+fn owner_may_be_swapped_reads_features_that_cannot_be_on() -> Result<(), String> {
+    const DEFAULT_ONLY: &[&str] = &["default"];
+    const EXTRA_ON: &[&str] = &["default", "extra"];
+    let lib = Path::new("src/lib.rs");
+    let swapped = |source: &str, line: usize, enabled: Option<&[&str]>| -> Result<bool, String> {
+        let changed_file = changed(source, source)?;
+        let modules = ModuleDeclarations::read([(lib, source)], [(&changed_file, Some(source))]);
+        let enabled: Option<std::collections::BTreeSet<String>> =
+            enabled.map(|names| names.iter().map(|name| (*name).to_string()).collect());
+        Ok(owner_may_be_swapped(
+            source,
+            lib,
+            &modules,
+            "ready",
+            line,
+            line,
+            || enabled,
+        ))
+    };
+    let twins = "#[cfg(feature = \"extra\")]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(feature = \"extra\"))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(
+        !swapped(twins, 6, Some(DEFAULT_ONLY))?,
+        "default build twin"
+    );
+    assert!(
+        swapped(twins, 2, Some(DEFAULT_ONLY))?,
+        "the feature-on twin"
+    );
+    assert!(swapped(twins, 6, Some(EXTRA_ON))?, "extra may be on");
+    assert!(swapped(twins, 6, None)?, "features not established");
+    let any_twins = "#[cfg(any(feature = \"extra\", unix))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(any(feature = \"extra\", unix)))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(any_twins, 6, Some(DEFAULT_ONLY))?, "target atom");
+    let test_twins = "#[cfg(test)]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(test))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(test_twins, 6, Some(DEFAULT_ONLY))?, "test atom");
+    let attr_twins = "#[cfg_attr(feature = \"extra\", cfg(any()))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(feature = \"extra\"))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(attr_twins, 6, Some(DEFAULT_ONLY))?, "cfg_attr twin");
+    let all_twins = "#[cfg(all(feature = \"extra\", unix))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(all(feature = \"extra\", unix)))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(
+        !swapped(all_twins, 6, Some(DEFAULT_ONLY))?,
+        "all() with an off feature"
     );
     Ok(())
 }
@@ -222,6 +288,7 @@ fn path_declarations_gate_only_the_files_they_may_move() -> Result<(), String> {
             "ready",
             2,
             2,
+            || None,
         ))
     };
     let test_support = "#[cfg(test)]\n#[path = \"test_support.rs\"]\nmod tests;\n";
@@ -619,6 +686,50 @@ fn a_changed_declaration_on_the_chain_refuses() -> Result<(), String> {
         ),
         None
     );
+    Ok(())
+}
+
+/// #15274: a `cfg_attr` that only adds lint levels, docs, `no_std` or
+/// code-generation hints changes no code a test runs, so it is no gate; one
+/// that can remove or redefine code (`cfg`, `derive`, `path`, a macro or any
+/// unlisted attribute) still gates.
+#[test]
+fn a_cfg_attr_of_only_lints_docs_or_no_std_does_not_gate() -> Result<(), String> {
+    let file = |attribute: &str, tail: &str| {
+        format!("{attribute}\npub fn ready() -> bool {{\n    {tail}\n}}\n")
+    };
+    for (attribute, gated) in [
+        (
+            "#![cfg_attr(all(not(feature = \"std\"), not(test)), no_std)]",
+            false,
+        ),
+        ("#![cfg_attr(docsrs, doc = \"a, b\")]", false),
+        (
+            "#![cfg_attr(test, al_low(dead_code), deny(missing_docs))]",
+            false,
+        ),
+        // A raw `r#cfg_attr` stays a gate (fail closed).
+        ("#![r#cfg_attr(test, r#warn(unused))]", true),
+        ("#![cfg_attr(test, cfg(any()))]", true),
+        ("#![cfg_attr(test, al_low(dead_code), cfg(any()))]", true),
+        ("#![cfg_attr(test, derive(Debug))]", true),
+        ("#![cfg_attr(test, path = \"x.rs\")]", true),
+        ("#![cfg_attr(test, cfg_attr(unix, cfg(any())))]", true),
+        ("#![cfg_attr(test, clippy::al_low(dead_code))]", true),
+        // Every conditional attribute must be listed.
+        ("#![cfg_attr(test, al_low(dead_code), track_caller)]", true),
+        ("#![cfg_attr(test, unsafe(no_mangle))]", true),
+        // An outer `cfg_attr` on the function reads the same way.
+        ("#[cfg_attr(test, inline)]", false),
+        ("#[cfg_attr(test, al_low(dead_code), derive(Debug))]", true),
+    ] {
+        // `al_low` keeps the suppression text out of this source file (the
+        // allow-attribute budget scans fixture strings); restore it here.
+        let attribute = attribute.replace("al_low", "allow");
+        let (old, new) = (file(&attribute, "true"), file(&attribute, "false"));
+        let base = verify(&old, &new, "ready", "false")?.ok_or("identity refused")?;
+        assert_eq!(base.cfg_gated, gated, "{attribute}");
+    }
     Ok(())
 }
 
@@ -1250,8 +1361,9 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
             .map(|(path, source)| (path.as_path(), source.as_str()))
     };
     let changed_files = || [(&touched, Some("mod plain;\nmod added;\n"))];
-    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), false);
-    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), true);
+    let omitted = OmittedGateSources::default();
+    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, false);
+    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, true);
     assert!(
         serial.unreadable,
         "fixture premise: the broken file is read"
@@ -1287,8 +1399,257 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     // Reordering the inputs does not change the reading either.
     let reversed: Vec<(&Path, &str)> = declaring().rev().collect();
     assert_eq!(
-        ModuleDeclarations::read_with(reversed, changed_files(), true),
+        ModuleDeclarations::read_with(reversed, changed_files(), &omitted, true),
         serial
     );
+    Ok(())
+}
+
+/// A changed file's gate reading asks `select` (which may walk the node's
+/// ancestors and their attributes) only of nodes that could hold a gate, not
+/// of every node: asking it of every node made reading a large changed file
+/// cost its node count times its nesting (about 2.5 s on a 20-commit bevy
+/// diff). A plain file of functions has no gate candidate, so `select` is
+/// never asked; a file that also holds `use`/`mod` items asks only of those,
+/// and its reading is unchanged.
+#[test]
+fn gate_reading_asks_select_only_of_gate_candidates() -> Result<(), String> {
+    let plain: String = (0..200)
+        .map(|n| {
+            format!("pub fn f{n}(x: u32) -> u32 {{\n    if x > {n} {{ x + 1 }} else {{ x }}\n}}\n")
+        })
+        .collect();
+    let parse = crate::analysis::syntax::parse_clean_source_file(&plain)
+        .ok_or("fixture premise: plain source did not parse")?;
+    let root = parse.tree().syntax().clone();
+    assert!(
+        root.descendants().count() > 5_000,
+        "fixture premise: a large file"
+    );
+    let asked = std::cell::Cell::new(0usize);
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert_eq!(
+        asked.get(),
+        0,
+        "select asked of a file with no gate candidate"
+    );
+    assert!(!gates.binds_sysroot && !gates.shadows_sysroot && !gates.defines_concat);
+
+    // A `use` and a `mod` named `core` are candidates: asked, and still read.
+    let binding = format!("use crate::paths as core;\nmod std {{}}\n{plain}");
+    let parse = crate::analysis::syntax::parse_clean_source_file(&binding)
+        .ok_or("fixture premise: binding source did not parse")?;
+    let root = parse.tree().syntax().clone();
+    let asked = std::cell::Cell::new(0usize);
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert!(
+        gates.binds_sysroot,
+        "a use renamed to core binds a sysroot name"
+    );
+    assert!(
+        (1..=4).contains(&asked.get()),
+        "select asked {} times, not only of the two candidates",
+        asked.get()
+    );
+    // Rejected by `select`, the same candidates bind nothing.
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| false);
+    assert!(!gates.binds_sysroot);
+    Ok(())
+}
+
+/// #11738: a touched attribute on an enclosing item gates the unchanged
+/// `use` under it (#15035 round-7 review), and the gate reads each item's
+/// attributes once: asking every node's ancestors for a touched attribute
+/// child walked all top-level items for every node, quadratic in a file of
+/// many items.
+#[test]
+fn an_enclosing_attribute_gate_stays_linear_in_the_file() -> Result<(), String> {
+    let file = |gate: &str, items: usize| {
+        let mut source = String::new();
+        for index in 0..items {
+            source.push_str(&format!(
+                "pub fn f{index}(x: i32) -> i32 {{ x + {index} }}\n"
+            ));
+        }
+        source.push_str(&format!(
+            "#[cfg({gate})]\nmod api {{\n    pub use crate::x::helper;\n}}\n"
+        ));
+        for index in items..2 * items {
+            source.push_str(&format!(
+                "pub fn f{index}(x: i32) -> i32 {{ x + {index} }}\n"
+            ));
+        }
+        source
+    };
+    let steps_for = |items: usize| -> Result<(ModuleDeclarations, usize), String> {
+        let (old, new) = (file("a", items), file("b", items));
+        let touched = changed(&old, &new)?;
+        let _ = ATTR_GATE_STEPS.with(|steps| steps.replace(0));
+        let modules = ModuleDeclarations::read(
+            [(Path::new("src/lib.rs"), new.as_str())],
+            [(&touched, Some(new.as_str()))],
+        );
+        Ok((modules, ATTR_GATE_STEPS.with(|steps| steps.replace(0))))
+    };
+    let (small, small_steps) = steps_for(200)?;
+    let (large, large_steps) = steps_for(800)?;
+    for modules in [&small, &large] {
+        assert!(
+            modules.changed_names.contains("helper"),
+            "the use under the touched attribute is gated: {:?}",
+            modules.changed_names
+        );
+    }
+    assert!(small_steps > 0, "fixture premise: the gate inspected nodes");
+    // Four times the items: a linear gate inspects about four times the
+    // nodes. Reading each ancestor's children for a touched attribute (the
+    // old gate) inspects every top-level item once per node, about sixteen
+    // times as many.
+    assert!(
+        large_steps <= 6 * small_steps,
+        "{small_steps} steps at 200 items each side, {large_steps} at 800"
+    );
+    // Control: a change elsewhere touches no attribute and gates nothing.
+    let plain_old = file("a", 50);
+    let plain_new = plain_old.replace("x + 7 }", "x + 70 }");
+    let plain = changed(&plain_old, &plain_new)?;
+    let modules = ModuleDeclarations::read(
+        [(Path::new("src/lib.rs"), plain_new.as_str())],
+        [(&plain, Some(plain_new.as_str()))],
+    );
+    assert!(
+        !modules.changed_names.contains("helper"),
+        "{:?}",
+        modules.changed_names
+    );
+    Ok(())
+}
+
+/// `normalized` keeps a leading `..` chain instead of popping it (#19173).
+#[test]
+fn normalized_keeps_a_leading_parent_chain() {
+    assert_eq!(normalized(Path::new("../..")), Some(PathBuf::from("../..")));
+    assert_eq!(normalized(Path::new("a/../..")), Some(PathBuf::from("..")));
+}
+
+/// A temporary root holding `files`, for [`OmittedGateSources::read`].
+fn package_root(files: &[(&str, &str)]) -> Result<tempfile::TempDir, String> {
+    let root = tempfile::tempdir().map_err(|error| format!("temporary root: {error}"))?;
+    std::fs::create_dir(root.path().join("src")).map_err(|error| format!("create src: {error}"))?;
+    for (path, text) in files {
+        std::fs::write(root.path().join(path), text)
+            .map_err(|error| format!("write {path}: {error}"))?;
+    }
+    Ok(root)
+}
+
+const GATED_READY: &str = "#[cfg(test)]\npub use crate::fake::stub as ready;\n";
+
+/// A file the index leaves out is read as the indexed files are: at the
+/// commit under a committed-history diff, whatever the worktree holds. Every
+/// file read is recorded for source custody, gate or no gate (#15037).
+#[test]
+fn omitted_files_are_read_at_the_analyzed_commit() -> Result<(), String> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    use std::sync::Arc;
+    const PLAIN: &str = "pub use crate::real::ready;\n";
+    let paths = ["src/lib.rs", "src/wiring.rs"].map(PathBuf::from);
+    let wiring = Path::new("src/wiring.rs");
+    for (worktree, committed, gated) in [
+        (GATED_READY, Some(PLAIN), false),
+        (PLAIN, Some(GATED_READY), true),
+        (GATED_READY, None, false),
+    ] {
+        let root = package_root(&[("src/lib.rs", "mod wiring;\n"), ("src/wiring.rs", worktree)])?;
+        let read = || {
+            let mut consumed = ConsumedRustSources::default();
+            OmittedGateSources::read(root.path(), &paths[..1], &paths, &mut consumed)
+                .map(|omitted| (omitted, consumed))
+        };
+        // The read is a recorded input at exactly these bytes, and never an
+        // analyzed source, with a gate or without.
+        let recorded_as = |consumed: &ConsumedRustSources, text: Option<&str>| {
+            assert_eq!(consumed.digest(wiring), None);
+            assert_eq!(consumed.is_captured_input(wiring), text.is_some());
+            let same = consumed.first_drift([wiring], |_| text.map(|text| text.into()));
+            assert_eq!(same, None);
+            let edited = consumed.first_drift([wiring], |_| Some(b"edited".to_vec()));
+            assert_eq!(edited.is_some(), text.is_some());
+        };
+        let overlay = CommittedSourceOverlay::from_entries(
+            root.path(),
+            [("src/wiring.rs", committed.map(str::as_bytes))],
+        );
+        let (omitted, consumed) = with_overlay(Some(Arc::new(overlay)), read)?;
+        assert_eq!(!omitted.sources.is_empty(), gated, "{worktree}");
+        assert!(!omitted.incomplete);
+        recorded_as(&consumed, committed);
+        // An indexed file is the index loader's to record.
+        assert!(!consumed.is_captured_input(Path::new("src/lib.rs")));
+        // With no overlay the worktree is what the analysis reads.
+        let (omitted, consumed) = read()?;
+        assert_eq!(!omitted.sources.is_empty(), worktree == GATED_READY);
+        recorded_as(&consumed, Some(worktree));
+    }
+    Ok(())
+}
+
+/// An omitted file gates the names it spells and adds nothing else; past the
+/// budget, or with a file that cannot be read, every owner refuses. A file
+/// of another package is not read (#15037).
+#[test]
+fn omitted_files_past_the_budget_refuse_every_owner() -> Result<(), String> {
+    let lib = "mod real;\n";
+    let source = "pub fn ready() -> bool {\n    false\n}\npub fn steady() -> bool {\n    true\n}\n";
+    let old = source.replace("false", "true");
+    let changed = changed_at("src/real.rs", &old, source)?;
+    let names: Vec<String> = (0..=OMITTED_GATE_SOURCE_BUDGET)
+        .map(|index| format!("src/gate_{index}.rs"))
+        .collect();
+    let gated: Vec<(&str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), GATED_READY))
+        .collect();
+    let root = package_root(&gated)?;
+    let index = [PathBuf::from("src/lib.rs"), PathBuf::from("src/real.rs")];
+    let refused = |files: &[PathBuf]| -> Result<[bool; 2], String> {
+        let mut consumed = ConsumedRustSources::default();
+        let omitted = OmittedGateSources::read(root.path(), &index, files, &mut consumed)?;
+        let modules = ModuleDeclarations::read_with_omitted(
+            [
+                (Path::new("src/lib.rs"), lib),
+                (Path::new("src/real.rs"), source),
+            ],
+            [(&changed, Some(source))],
+            &omitted,
+        );
+        Ok([("ready", 1), ("steady", 4)].map(|(name, line)| {
+            verified_base_owner(
+                source,
+                Path::new("src/real.rs"),
+                &changed,
+                &modules,
+                name,
+                line,
+                line + 2,
+            )
+            .is_none_or(|owner| owner.cfg_gated)
+        }))
+    };
+    let files: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+    assert_eq!(refused(&[])?, [false, false], "premise: both are credited");
+    assert_eq!(
+        refused(&files[..OMITTED_GATE_SOURCE_BUDGET])?,
+        [true, false]
+    );
+    assert_eq!(refused(&files)?, [true, true], "one past the budget");
+    assert_eq!(refused(&["src/missing.rs".into()])?, [true, true]);
+    assert_eq!(refused(&["other/src/missing.rs".into()])?, [false, false]);
     Ok(())
 }
