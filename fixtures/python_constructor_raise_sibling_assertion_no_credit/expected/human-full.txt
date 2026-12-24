@@ -53,7 +53,7 @@ Weakness
   - missing discriminator raises ValueError matching "retries must not be negative": changed Python exception at line 5 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching "retries must not be negative"`
+  Python preview: an argument of the class build is computed before the constructor runs, so the related test's exception assertion is not shown to reach the constructor; compute that argument before the `pytest.raises` block and pass it in as a plain name, then check `raises ValueError matching "retries must not be negative"`
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
@@ -62,9 +62,9 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: Config.__init__
   changed behavior: exception_path changed at src/config.py:5: `raise ValueError("retries must not be negative")`
-  current test evidence: tests/test_config.py:6 test_invalid currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match="invalid literal")
+  current test evidence: tests/test_config.py:6 test_invalid currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match="invalid literal"); an argument of its class build is computed before the constructor runs, so its exception assertion is not shown to reach the constructor
   missing discriminator: raises ValueError matching "retries must not be negative"
-  recommended test shape: Strengthen the existing pytest exception assertion for `raises ValueError matching "retries must not be negative"`.
+  recommended test shape: Leave only the class build under `pytest.raises`: compute that argument before the `pytest.raises` block and pass it as a plain name, then assert `raises ValueError matching "retries must not be negative"` on that build.
   suggested assertion: with pytest.raises(ValueError, match="retries must not be negative"): ...
   suggested file: tests/test_config.py
   suggested test: test_invalid

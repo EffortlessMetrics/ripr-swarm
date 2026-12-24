@@ -3815,6 +3815,33 @@ fn classify_change_for_owner_inner<'a>(
     {
         placement.location_reason = "add the missing input case to the related test";
     }
+    // #20225: the class build in the selected test's exception assertion has
+    // other code beside it, which withholds the constructor-raise credit; a
+    // stronger `match=` alone leaves that code in place.
+    let runs_first = matches!(class, ExposureClass::WeaklyExposed)
+        .then(|| {
+            owner_source
+                .zip(repair_placement.as_ref())
+                .and_then(|(source, placement)| {
+                    super::constructor_raise::placement_runs_first(
+                        owner,
+                        source,
+                        &focus,
+                        placement,
+                        &related_candidates,
+                    )
+                })
+        })
+        .flatten();
+    let recommended = match (runs_first, missing_discriminators.first()) {
+        (Some(runs_first), Some(missing)) if missing_branch.is_none() => Some(format!(
+            "Python preview: {}, so the related test's exception assertion is not shown to reach the constructor; {}, then check `{}`.",
+            runs_first.what(),
+            runs_first.repair(),
+            missing.value
+        )),
+        _ => recommended,
+    };
     // #19498: the selected test already holds an assertion, but an early exit
     // it always takes stands before it. Strengthening that assertion in place
     // changes nothing; name the exit instead. Wording only: the class and the
@@ -3974,6 +4001,14 @@ fn classify_change_for_owner_inner<'a>(
         ));
         if let Some(exit) = &placement.suggested_test_early_exit {
             evidence.push(format!("suggested_test_early_exit: {exit}"));
+        }
+        // #20225: the class build in the selected test's exception assertion
+        // has other code beside it, so the card says to move that code out.
+        if let Some(runs_first) = runs_first {
+            evidence.push(format!(
+                "suggested_test_raises_first: {}",
+                runs_first.as_str()
+            ));
         }
     }
     // The unread-owner-result-field fact is evidence only: it never changes

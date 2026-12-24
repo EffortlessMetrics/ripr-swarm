@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"raise ValueError(\"retries must not be negative\")","line":5}
       ],
-      "evidence": ["owner: Config.__init__", "owner_kind: method", "missing_discriminator: raises ValueError matching \"retries must not be negative\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_config.py", "suggested_test_name: test_invalid", "suggested_test_node_id: tests/test_config.py::test_invalid", "suggested_verify_command: python -m pytest tests/test_config.py::test_invalid", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_invalid)", "test_verify_command: python -m pytest tests/test_config.py::test_invalid (test_invalid)", "related_test_relation: constructor_call (test_invalid)", "test_oracle: exact_error_variant strong (test_invalid)", "test_oracle_shape: exception_assertion (test_invalid)", "test_framework: pytest (test_other)", "test_verify_command: python -m pytest tests/test_config.py::test_other (test_other)", "related_test_relation: constructor_call (test_other)", "test_oracle: exact_error_variant strong (test_other)", "test_oracle_shape: exception_assertion (test_other)"],
+      "evidence": ["owner: Config.__init__", "owner_kind: method", "missing_discriminator: raises ValueError matching \"retries must not be negative\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_config.py", "suggested_test_name: test_invalid", "suggested_test_node_id: tests/test_config.py::test_invalid", "suggested_verify_command: python -m pytest tests/test_config.py::test_invalid", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "suggested_test_raises_first: argument", "test_framework: pytest (test_invalid)", "test_verify_command: python -m pytest tests/test_config.py::test_invalid (test_invalid)", "related_test_relation: constructor_call (test_invalid)", "test_oracle: exact_error_variant strong (test_invalid)", "test_oracle_shape: exception_assertion (test_invalid)", "test_framework: pytest (test_other)", "test_verify_command: python -m pytest tests/test_config.py::test_other (test_other)", "related_test_relation: constructor_call (test_other)", "test_oracle: exact_error_variant strong (test_other)", "test_oracle_shape: exception_assertion (test_other)"],
       "missing": ["A strong Python oracle reaches `__init__`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -120,9 +120,9 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "Config.__init__",
         "changed_behavior": "exception_path changed at src/config.py:5: `raise ValueError(\"retries must not be negative\")`",
-        "current_test_evidence": "tests/test_config.py:6 test_invalid currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match=\"invalid literal\")",
+        "current_test_evidence": "tests/test_config.py:6 test_invalid currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match=\"invalid literal\"); an argument of its class build is computed before the constructor runs, so its exception assertion is not shown to reach the constructor",
         "missing_discriminator": "raises ValueError matching \"retries must not be negative\"",
-        "recommended_test_shape": "Strengthen the existing pytest exception assertion for `raises ValueError matching \"retries must not be negative\"`.",
+        "recommended_test_shape": "Leave only the class build under `pytest.raises`: compute that argument before the `pytest.raises` block and pass it as a plain name, then assert `raises ValueError matching \"retries must not be negative\"` on that build.",
         "suggested_assertion": "with pytest.raises(ValueError, match=\"retries must not be negative\"): ...",
         "suggested_location": {
           "test_file": "tests/test_config.py",
@@ -144,8 +144,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching \"retries must not be negative\"`.",
-      "suggested_next_action": "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching \"retries must not be negative\"`.",
+      "recommended_next_step": "Python preview: an argument of the class build is computed before the constructor runs, so the related test's exception assertion is not shown to reach the constructor; compute that argument before the `pytest.raises` block and pass it in as a plain name, then check `raises ValueError matching \"retries must not be negative\"`.",
+      "suggested_next_action": "Python preview: an argument of the class build is computed before the constructor runs, so the related test's exception assertion is not shown to reach the constructor; compute that argument before the `pytest.raises` block and pass it in as a plain name, then check `raises ValueError matching \"retries must not be negative\"`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "method",

@@ -52,7 +52,7 @@ Weakness
   - missing discriminator raises ValueError matching "retries must not be negative": changed Python exception at line 10 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching "retries must not be negative"`
+  Python preview: another statement in the `pytest.raises` body runs beside the class build, so the related test's exception assertion is not shown to reach the constructor; move the other statements out of the `pytest.raises` body so it holds only the class build, then check `raises ValueError matching "retries must not be negative"`
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
@@ -61,9 +61,9 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: Config.__init__
   changed behavior: exception_path changed at src/config.py:10: `raise ValueError("retries must not be negative")`
-  current test evidence: tests/test_config.py:6 test_negative currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match="retries must be non-negative")
+  current test evidence: tests/test_config.py:6 test_negative currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match="retries must be non-negative"); another statement in its `pytest.raises` body runs beside the class build, so its exception assertion is not shown to reach the constructor
   missing discriminator: raises ValueError matching "retries must not be negative"
-  recommended test shape: Strengthen the existing pytest exception assertion for `raises ValueError matching "retries must not be negative"`.
+  recommended test shape: Leave only the class build under `pytest.raises`: move the other statements out of the `pytest.raises` body, then assert `raises ValueError matching "retries must not be negative"` on that build.
   suggested assertion: with pytest.raises(ValueError, match="retries must not be negative"): ...
   suggested file: tests/test_config.py
   suggested test: test_negative

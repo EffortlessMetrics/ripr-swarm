@@ -484,6 +484,24 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         }
     }
 
+    // #20225: the exception assertion builds the class, but other code in
+    // it runs first, so a stronger `match=` alone would still be met (or
+    // missed) by that code. Name it and leave only the build under the
+    // assertion.
+    if let Some(repair) =
+        evidence_value(finding, "suggested_test_raises_first: ").and_then(raises_first_repair)
+        && missing_input.is_none()
+    {
+        current_test_evidence.push_str(&format!(
+            "; {}, so its exception assertion is not shown to reach the constructor",
+            repair.0
+        ));
+        recommended_test_shape = format!(
+            "Leave only the class build under `pytest.raises`: {}, then assert `{missing_discriminator}` on that build.",
+            repair.1
+        );
+    }
+
     Some(PythonRepairCard {
         card_version: "python_repair_card.v1".to_string(),
         source: "check_python_preview".to_string(),
@@ -517,6 +535,27 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         receipt_guidance: receipt_guidance(),
         stop_conditions,
         limits: limits(),
+    })
+}
+
+/// What runs first in a class-building exception assertion and the edit
+/// that leaves only the build there, for the analysis fact
+/// `suggested_test_raises_first` (#20225).
+fn raises_first_repair(kind: &str) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        "with_item" => (
+            "another item on its `with` line runs before the body",
+            "move the other item out of the `with` header, into its own `with` or before it",
+        ),
+        "other_statement" => (
+            "another statement in its `pytest.raises` body runs beside the class build",
+            "move the other statements out of the `pytest.raises` body",
+        ),
+        "argument" => (
+            "an argument of its class build is computed before the constructor runs",
+            "compute that argument before the `pytest.raises` block and pass it as a plain name",
+        ),
+        _ => return None,
     })
 }
 
