@@ -2618,9 +2618,19 @@ fn evaluate_doctor_core_with_probe_for_detection(
     if let Some(refusal) = &output_refusal {
         record_output_location_refusal(&mut report, refusal);
     }
+    let empty_languages = config
+        .as_ref()
+        .ok()
+        .and_then(|config| crate::config::empty_enabled_languages_advisory(config, root));
     match &config {
-        Ok(config) if !config.load_warnings.is_empty() => {
-            report.add_advisory_check("config", config.load_warnings.join("; "))
+        Ok(config) if !config.load_warnings.is_empty() || empty_languages.is_some() => {
+            let warnings: Vec<&str> = config
+                .load_warnings
+                .iter()
+                .chain(&empty_languages)
+                .map(String::as_str)
+                .collect();
+            report.add_advisory_check("config", warnings.join("; "))
         }
         Ok(config) => report.add_check(
             "config",

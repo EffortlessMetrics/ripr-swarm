@@ -435,6 +435,42 @@ pub(crate) fn languages_enabled_is_explicit(config: &RiprConfig) -> bool {
     config.languages_enabled_explicit
 }
 
+/// Advisory for a `ripr.toml` whose `[languages] enabled` list is empty, which
+/// parses but turns every adapter off (#17363). The suggested list names the
+/// languages detected at `root`, or `rust` when none is detected. A list
+/// emptied only because this binary omits an adapter it names is not empty in
+/// the file, so it gets no advisory.
+pub(crate) fn empty_enabled_languages_advisory(config: &RiprConfig, root: &Path) -> Option<String> {
+    let languages = config.languages();
+    if !languages.enabled.is_empty() || !languages.uncompiled_configured.is_empty() {
+        return None;
+    }
+    let detected = language_detection::detect_languages_with_outcome(root).languages;
+    let mut suggested: Vec<LanguageId> = Vec::new();
+    if detected.contains(&LanguageId::Rust) || crate::domain::enablement_tip_keeps_rust(root) {
+        suggested.push(LanguageId::Rust);
+    }
+    for language in detected {
+        // The `typescript` entry analyzes detected JavaScript; Perl is never
+        // suggested, matching the doctor enablement tip.
+        let entry = match language {
+            LanguageId::JavaScript => LanguageId::TypeScript,
+            other => other,
+        };
+        if entry.is_available() && entry != LanguageId::Perl && !suggested.contains(&entry) {
+            suggested.push(entry);
+        }
+    }
+    if suggested.is_empty() {
+        suggested.push(LanguageId::Rust);
+    }
+    let names: Vec<&str> = suggested.iter().map(LanguageId::as_str).collect();
+    let example = crate::domain::format_languages_enabled_toml(&names);
+    Some(format!(
+        "`[languages] enabled` is empty in ripr.toml, so `ripr check` analyzes no file; list the languages to analyze (for example `{example}`) or remove the `enabled` line to get the built-in detection"
+    ))
+}
+
 /// For a missing `languages.enabled`, select an edit TOML accepts in the
 /// exact configuration used for the check. A child header can leave its
 /// parent implicit, while top-level dotted keys already define that parent.
