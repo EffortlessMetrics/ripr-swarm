@@ -4888,7 +4888,7 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
         // `let rate = ..` rebinding and a macro call naming `rate` (which
         // could rebind it) leave no boundary value of the parameter's own,
         // so `rate` stays a fill-in there.
-        let rate_line = if ["mut rate", "let rate", "debug_assert!(rate"]
+        let rate_line = if ["mut rate", "let rate", "debug_assert!(rate", "zero!(rate"]
             .iter()
             .any(|form| source.contains(form))
         {
@@ -4896,7 +4896,7 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
         } else {
             "let rate: u32 = 10_000;"
         };
-        assert!(stub.text.contains(rate_line), "{}", stub.text);
+        assert!(stub.text.contains(rate_line), "{source}\n{}", stub.text);
         // The expected value always stays the developer's to write.
         assert!(
             stub.text.contains(if source.contains("-> Unit {") {
