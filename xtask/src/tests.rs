@@ -9464,9 +9464,12 @@ fn routed_rust_workflow_contract_accepts_reusable_implementation_authority() {
 on:
   merge_group:
     types: [checks_requested]
-env:
-  GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
 jobs:
+  admission:
+    steps:
+      - name: Resolve queued PR
+        env:
+          GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
   detect-docs-only:
     name: Detect Docs-Only Surface
     timeout-minutes: 10
@@ -10025,9 +10028,10 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         "extra merge_group activity types must fail: {:?}",
         routed_rust_ready_event_contract_violations(&queue_widened)
     );
-    let queue_unbound = workflow.replace(
+    let queue_unbound = workflow.replacen(
         "GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}",
         "GROUP_HEAD_REF: ''",
+        1,
     );
     assert_ne!(queue_unbound, workflow, "fixture must unbind the queued PR");
     assert!(

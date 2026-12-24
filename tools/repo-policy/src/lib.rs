@@ -1318,7 +1318,13 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         )),
         Some(_) => {}
     }
-    if !workflow.contains(ROUTED_RUST_QUEUE_ENTRY_SNIPPET) {
+    let mut resolving = false;
+    if !routed_rust_job_block_any(workflow, "admission", |line| {
+        if line.starts_with("      - ") {
+            resolving = line.trim() == "- name: Resolve queued PR";
+        }
+        resolving && line.trim() == ROUTED_RUST_QUEUE_ENTRY_SNIPPET
+    }) {
         violations.push(format!(
             ".github/workflows/routed-rust.yml admission must resolve the queued PR from the merge-group ref (`{ROUTED_RUST_QUEUE_ENTRY_SNIPPET}`) so claim and scope admission (#8192) still bind the merged candidate"
         ));
