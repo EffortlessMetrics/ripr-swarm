@@ -256,7 +256,14 @@ one changed raise only (#12952); the general class-only table row stays weak.
    only when a module-level `from unittest.mock import ANY [as X]` binds it,
    and `<r>.ANY` only when `<r>` is bound to `unittest.mock` by a
    module-level import (`from unittest import mock [as r]`,
-   `import unittest.mock [as r]`). A top-level `mock` (`from mock import
+   `import unittest.mock [as r]`). A module-level assignment aliasing one of
+   those bindings, or a wildcard-only display of them (`anything = mock.ANY`),
+   binds the same wildcard under the alias name, under the same bound-once
+   and no-nested-binding conditions. They apply to every name on the way, so
+   an alias of a rebound `mock`, `ANY` or alias keeps the exact reading. A
+   list or dict display counts only while the file does nothing with its name
+   but compare it: `anything[0] = 8`, `anything.update(k=8)` or passing it to
+   a call may put a pinned value in it. A top-level `mock` (`from mock import
    ANY`, `import mock`) keeps the exact reading: it may be the backport or a
    project module of that name, such as `tests/mock.py` on pytest's rootdir
    path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
@@ -441,6 +448,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    (`assert str(err.value) == "..."`) is not a statement of the body, so it
    does not withhold this credit or count as a call in the body (#19746
    item 5).
+   The `with` header must list the exception assertion alone: another item
+   (`with pytest.raises(E), contextlib.nullcontext(check_retries(-1)):`)
+   runs before the body and can raise the expected error itself, so it
+   withholds the credit, whatever its order or `as` binding. A cached fact
+   that predates the recorded item count withholds too (#20167).
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -1241,7 +1253,16 @@ This order is the existing behavior and is normative:
   it, and the module has no dynamic writer (`setattr`, `globals()`,
   `patch`). A writer name that only appears in an `import` statement
   (`from unittest.mock import patch`) is not a write; an aliased import, a
-  call or a decorator using it still is (#11102). A writer inside a `test*` body or an
+  call or a decorator using it still is (#11102). `patch` counts as a writer only when it can be mock's: an import binds the name, a star import may, or the module names `mock`, `mocker` or a dynamic importer; a `patch` that is only a parameter, `def`, attribute or dict key (`version.patch`) writes nothing, so it no longer makes the module opaque (#18112). An import after a suite colon on the same line (`if True: from helpers import patch`) binds the name too (#18337). So does a `patch`
+  read off a name an import binds, or off a name bound from such a name:
+  `helpers.patch(...)` after `import helpers`, `h.patch(...)` after
+  `import helpers as h` or `h = helpers`, and `getattr(helpers, "patch")(...)`
+  all keep `patch` a writer, because `helpers` may re-export mock's. An operand
+  such as `version.patch == 0` neither calls nor stores it and does not count.
+  Off any receiver, a call on a dotted target (`m.patch("demo.LIMIT", 5)`) and
+  `m.patch.object(...)`, `.dict(...)` or `.multiple(...)` also keep it a writer.
+  A module that arrives as a value is not followed, so `m.patch(TARGET, 5)`, with
+  `m` passed in and the target held in a name, is still missed (#18337). A writer inside a `test*` body or an
   undecorated module-level helper does not count, because such a body runs only
   when something calls it, after the decorators were applied; a module that
   names that function outside a `test*` or helper body (a call at import, an
@@ -1398,6 +1419,23 @@ This order is the existing behavior and is normative:
      non-literal `return_value`, another mock name in the body, or an
      edit to the patched call's arguments keeps the limit. The substituted
      calls are not read as unresolved imports (`time.time()`).
+   - `mocked_module` also applies when the assertion that would credit the
+     edit sits in a test whose body replaces the changed owner itself, so
+     it reads the stand-in (#17969). It only takes that credit away: a
+     finding another rule already keeps off `exposed`, such as a method
+     replaced on its receiver, keeps its class. The forms are: a
+     statement that assigns an attribute spelled like the owner
+     (`a.make = ...`, `A.make = ...`; for a module function only through a
+     name the test imports, `m.price = ...`, since `item.price = 3` on a
+     data object replaces nothing); a `setattr(` or `__setattr__(` call on any receiver
+     (builtin, a `monkeypatch` fixture under another name,
+     `MonkeyPatch.context()`) whose arguments spell the owner's name as a
+     string; a store into `__dict__["<owner>"]`; and a call of `patch`
+     imported from a mock module under another name. An owner decorated
+     `@property`, `@<name>.setter` or `@<name>.deleter` is excluded from
+     the three store forms, because the store runs the owner. Not read: a
+     helper that performs the substitution for the test, and a store whose
+     attribute name is computed.
    - `mocked_module` also applies when code the test does not spell runs
      around it and substitutes: an autouse fixture in the test's module,
      its class or a `conftest.py` up the directory chain; a fixture the
@@ -1553,7 +1591,17 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    stored value reads `name` before a later rebinding of `name` that does
    not read `name` itself, or that the branches of a later condition naming
    `name` store, including when the read sits only on a continuation line
-   of the store's parenthesized right-hand side, #19558, #18730, #18742; a key the changed line writes does not
+   of the store's parenthesized right-hand side, #19558, #18730, #18742. A
+   wrapped value is read to its own end and no further (the bracket that
+   closes it, the `,` that ends a display entry, or the end of its
+   statement), so a later entry of the same display is another key's value;
+   on its continuation lines only a load of the local counts, not a string
+   literal that spells the name, an attribute (`self.mode`) or a call keyword
+   (`dict(mode=1)`); and a wrapped store that a later plain store into the
+   same key replaces before any exit selects nothing (#19881 review). A
+   condition header's `:` is told from a lambda's by the `lambda` keyword
+   alone, so a name such as `lambda_count` or a string holding those letters
+   does not hide the branch stores. A key the changed line writes does not
    count when a later write replaces it before the owner can return: a
    later duplicate key in the same display, or a later plain
    `name[KEY] = ...` or `name.attr = ...` store into the name the changed
@@ -2447,7 +2495,41 @@ mutant calibrates the rule; ripr reports only the static shape.
     changes nothing unless a `-m` expression reads the added mark, and a
     conftest that names the hook only in a comment has no hook (#17966). The
     detailed report directs the reader to check collection with
-    `python -m pytest --collect-only -q`. A `norecursedirs` entry with
+    `python -m pytest --collect-only -q`.
+    With no `python_files` option, the module's own name decides (#20122):
+    pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
+    class in `test*.py` or a package's `__init__.py`, unless every base of
+    that class is `object` or a plain class of the module and no `TestCase` in
+    the module inherits it. A test in any other
+    module, such as `tests/size_cases.py`, takes
+    `pytest.collection(module name)`, unless another workspace Python file
+    names the module together with the test's class or function, star-imports
+    it, or names it beside a unittest loader call, or a `Makefile`, `tox.ini`,
+    `noxfile.py`, `setup.cfg` or `pyproject.toml` above it names the module. Those keep the
+    prior reading; they do not establish that the test runs. An
+    `if __name__ == "__main__"` guard is not a runner. Known limits: a module
+    that only a pattern selects (`discover -p "*_cases.py"` in a `Makefile`,
+    `tox.ini` or `load_tests`) or only a CI workflow file names reads this
+    control although it runs, and a docstring that names the module and the
+    class keeps the prior reading.
+    A class that replaces the check is controlled too (#20122): when the
+    test's class, or a base in the same module that Python looks up before
+    `TestCase`, defines an assertion the test uses, `fail` or another method
+    that records its failure, or `run`, `__call__` or `_callTestMethod`, the
+    test takes `test class that replaces the check or run method`. The
+    definition keeps the credit when it always hands the values it received to
+    `super()` or `unittest.TestCase`, is an `assertEqual` that asserts its
+    two values equal or raises `AssertionError` when they differ, or is a
+    `fail` that raises it (or `self.failureException`). A definition that
+    compares item by item in a loop takes the control although it checks. A
+    test's own helper methods are followed. A member bound under an `if`, a
+    nested class, `setattr`, a base in another module, a write to
+    `self.assertEqual` or `self.fail` in a method,
+    `failureException = unittest.SkipTest`, `__getattribute__` and a `run` that
+    patches the changed function around `super().run(result)` keep the prior
+    reading. So does a test whose assertions all read as smoke checks, which
+    hold no credit to withhold (a replaced `assertTrue`, #17331).
+    A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an
     interior `/` (`tests/mypy_test_cases`: no glob metacharacter, no `\`,

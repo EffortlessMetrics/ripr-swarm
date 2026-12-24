@@ -161,6 +161,34 @@ pub(crate) fn expand_owner_macro_at(source: &str, line: usize) -> Option<Expande
     })
 }
 
+/// The start offset of the item-position invocation on `line` of `source`
+/// when it is the owner-macro invocation that generates `name` (the bounded
+/// shape of [`expand_owner_macro_at`]). That invocation is the generated
+/// owner's definition site, so a scope reader must not count it as another
+/// item binding `name`.
+pub(crate) fn generated_owner_invocation_start(
+    source: &str,
+    line: usize,
+    name: &str,
+) -> Option<u32> {
+    let expansion = expand_owner_macro_at(source, line)?;
+    if expansion.owner_name != name {
+        return None;
+    }
+    let parse = parse_clean_source_file(source)?;
+    let lines = LineIndex::new(source);
+    let root = parse.tree();
+    let call = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .find(|call| {
+            is_item_position(call.syntax())
+                && lines.line(call.syntax().text_range().start()) == line
+        })?;
+    Some(call.syntax().text_range().start().into())
+}
+
 /// [`expand_owner_macro_at`] for the same file with the invocation on
 /// `line` replaced by `invocation` (the old side of a one-line edit). The
 /// rest of the source, the definition included, is read as it is now, so a
@@ -198,6 +226,33 @@ pub(crate) fn expand_owner_macro_with_invocation(
         return None;
     }
     expand_owner_macro_at(&rebuilt, line)
+}
+
+/// The tail expressions of two one-line expansions of the same owner that
+/// differ only there: `(before_tail, tail)`. Any other difference (a
+/// parameter, the return type, a statement) refuses, since then the edit is
+/// not confined to the value the function returns.
+pub(crate) fn changed_owner_tail(before: &str, after: &str) -> Option<(String, String)> {
+    let (before_prefix, before_tail, before_suffix) = split_at_tail(before)?;
+    let (after_prefix, after_tail, after_suffix) = split_at_tail(after)?;
+    (before_prefix == after_prefix && before_suffix == after_suffix && before_tail != after_tail)
+        .then_some((before_tail, after_tail))
+}
+
+fn split_at_tail(text: &str) -> Option<(String, String, String)> {
+    let parse = parse_clean_source_file(text)?;
+    let root = parse.tree();
+    let ast::Item::Fn(function) = root.items().next()? else {
+        return None;
+    };
+    let tail = function.body()?.stmt_list()?.tail_expr()?;
+    let range = tail.syntax().text_range();
+    let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+    Some((
+        text.get(..start)?.to_string(),
+        text.get(start..end)?.to_string(),
+        text.get(end..)?.to_string(),
+    ))
 }
 
 /// The matcher and transcriber of a one-arm definition.

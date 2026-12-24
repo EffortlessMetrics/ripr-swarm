@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- Python: an explicit `pytest.approx(..., rel=` / `abs=...)` band written behind a local, module constant, `@pytest.mark.parametrize` row, a one-line helper or a pytest import alias now abstains like an inline `assert f(...) == pytest.approx(...)` instead of crediting `exposed`. Literal expected values, rebound or shadowed names, and non-pytest helpers named `approx` or `near` keep the exact reading (#17967).
