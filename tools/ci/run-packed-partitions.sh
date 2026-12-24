@@ -161,8 +161,8 @@ if [ "$partition" = 1 ]; then
   mkdir -p "$stage/nextest/ci/producer"
   cp -- target/nextest/ci/prepared/{producer,compiler-artifacts,binaries,cargo}.json "$stage/nextest/ci/producer/"
 fi
-partition_temp="$(mktemp -d "${RIPR_READER_SCRATCH:-$RUNNER_TEMP}/ripr-partition-$partition.XXXXXX")"
-# Only this invocation owns the directory returned by mktemp. Evidence is staged separately.
+partition_temp="$(mktemp -d "$PWD/target/ripr-partition-$partition.XXXXXX")"
+# Preserve Cargo.lock ancestry in each private target. Remove only the directory we allocated.
 cleanup_partition_temp() {
   local status=$?
   if ! rm -rf -- "$partition_temp"; then

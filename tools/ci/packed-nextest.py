@@ -347,8 +347,7 @@ def read(partition, operation):
     os.environ["RIPR_PACKED_CLI_SHA256"] = product["package_cli"]["sha256"]
     config = Path(f"target/nextest/ci/packed-partition-{partition}.toml")
     tmp = Path(os.environ["RIPR_PACKED_PARTITION_TMP"])
-    require(tmp.is_dir() and tmp.resolve(strict=True) == tmp
-            and tmp.parent.parent == Path(os.environ["RUNNER_TEMP"]) and tmp.parent.name.startswith("ripr-readers.")
+    require(tmp.is_dir() and tmp.resolve(strict=True) == tmp and tmp.parent == Path.cwd() / "target"
             and tmp.name.startswith(f"ripr-partition-{partition}."), "foreign partition temporary directory")
     expected = "[env]\n" + "".join(
         f"{key} = {{value = {json.dumps(str(tmp))}, relative = false, force = true}}\n"

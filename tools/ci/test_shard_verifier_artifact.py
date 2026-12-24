@@ -529,7 +529,7 @@ esac
         tool.write_text("".join(line.removeprefix("          ") for line in config.splitlines(keepends=True)))
         self.env["RIPR_PACKED_LIST_CONFIG"] = str(tool)
         for partition in ("1", "2"):
-            tmp = runner / "ripr-readers.X" / f"ripr-partition-{partition}.X"
+            tmp = self.cwd / "target" / f"ripr-partition-{partition}.X"
             tmp.mkdir(parents=True)
             self.env["RIPR_PACKED_PARTITION_TMP"] = str(tmp)
             config = self.prepared.parent / f"packed-partition-{partition}.toml"
@@ -588,8 +588,8 @@ class PackedPartitionReceipts(unittest.TestCase):
                 bin_dir.mkdir()
                 runner = root / "runner"
                 runner.mkdir()
-                sibling = runner / "ripr-partition-1.unrelated"
-                sibling.mkdir()
+                sibling = repo / "target/ripr-partition-1.unrelated"
+                sibling.mkdir(parents=True)
                 (sibling / "keep").touch()
                 output = root / "output"
                 for name in ["Cargo.lock", ".config/nextest.toml", ".github/workflows/rust-gates.yml",
@@ -625,6 +625,7 @@ case "$*" in
   "nextest list "*) echo 'bin test' ;;
   "nextest run "*)
     n=$RIPR_PACKED_TEST_PARTITION
+    [[ "$RIPR_PACKED_PARTITION_TMP" == "$PWD/target/ripr-partition-$n."* ]]
     touch "$RIPR_PACKED_PARTITION_TMP/test-owned-file"
     [[ "$*" == *"--partition hash:$n/2 --config target/nextest/ci/packed-partition-$n.toml" ]]
     [[ "$CASE:$n" != signal:1 ]] || kill -TERM "$$"
@@ -655,7 +656,7 @@ esac
                     result = subprocess.run(["bash", script, str(partition)], cwd=repo,
                                             env=env, capture_output=True, text=True, timeout=20)
                     self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-                    self.assertEqual(list(runner.glob("ripr-partition-*")), [sibling])
+                    self.assertEqual(list(sibling.parent.glob("ripr-partition-*")), [sibling])
                     self.assertTrue((sibling / "keep").is_file())
                 stage = Path(output.read_text().strip().removeprefix("path="))
                 self.assertEqual(stage.parent, runner)
