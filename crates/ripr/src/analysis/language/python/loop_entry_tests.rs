@@ -565,7 +565,7 @@ fn a_search_loop_after_any_change_to_the_sequence_keeps_credit() -> Result<(), S
     // The list is emptied first, so the fall-through runs and is pinned.
     for (preamble, line) in [("    drop(xs)\n", 5), ("    ys = xs\n    ys.clear()\n", 6)] {
         let owner = format!(
-            "def find(xs, t):\n{preamble}    for x in xs:\n        if x == t:\n            return x\n    return -2\n\n\ndef drop(v):\n    v.clear()\n"
+            "def find(xs, key):\n{preamble}    for x in xs:\n        if x == key:\n            return x\n    return -2\n\n\ndef drop(v):\n    v.clear()\n"
         );
         let class = classify_at(
             &owner,
