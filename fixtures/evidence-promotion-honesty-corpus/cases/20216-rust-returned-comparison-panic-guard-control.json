@@ -1,0 +1,20 @@
+{
+  "id": "rust_returned_comparison_panic_guard_control",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/returned_comparison_panic_guard_control",
+  "vector": "panic_guard_behind_a_process_exit_or_on_an_agreeing_input_cannot_promote_returned_comparison",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

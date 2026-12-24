@@ -136,6 +136,8 @@ pins inline/helper twins, discarded/opaque controls and inert macro input.
   assertions, a specifically declared diverging bail and same-name no-op bail. Static
   controls also pin shadowed/no-op panic refusal.
   These declarations grant no generic name-only oracle admission.
+  RIPR-SPEC-0186 reads one unshadowed panic guard as a returned comparison's
+  boundary check; it extracts no oracle here.
 - No recognition of `match`-arm Err returns in this spec's bounded twin
   grammar; the guarded Result match is a separate, owner-bound producer
   (RIPR-SPEC-0175, #3709), not an assertion twin.

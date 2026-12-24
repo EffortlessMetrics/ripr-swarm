@@ -20,7 +20,7 @@ use super::owner_pin::closure_adaptor::{
 use super::reveal::assertion_comparison_operands;
 use super::slice_boundary::literal_slice_length;
 use super::text::delimited_contents_at;
-use crate::analysis::syntax::HelperLoan;
+use crate::analysis::syntax::{HelperLoan, PanicGuard};
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 #[cfg(test)]
@@ -155,6 +155,59 @@ pub(in crate::analysis) fn threshold_move_oracle_pairs(
             })
         })
     })
+}
+
+/// #20216: a related test that checks the returned comparison without an
+/// assertion, `if !thr(100) { panic!(..) }`, holds input and oracle in one
+/// guard, so it pairs when that call's literal input separates the old and
+/// new comparison: the guard then fails on exactly one of the two versions.
+///
+/// The caller establishes that the comparison is the owner's only exit and
+/// its only changed line, so the separating input reaches it on both
+/// versions. The call must settle on the owner; `syntax` admits only a guard
+/// that runs whenever its test does.
+pub(in crate::analysis) fn paired_panic_guard(
+    view: &Probe,
+    owner: &FunctionSummary,
+    tests: &[&TestSummary],
+    index: &RustIndex,
+    syntax: &super::owner_pin::OwnerPinSyntax,
+) -> Option<PanicGuard> {
+    tests
+        .iter()
+        .filter(|test| test.body.contains("if"))
+        .find_map(|test| {
+            syntax.panic_guards(test, index).into_iter().find(|guard| {
+                // The separator reads a bare call; the binding authority below
+                // settles the path as the test spells it.
+                let bare = guard
+                    .path
+                    .rsplit_once("::")
+                    .map_or(0, |(module, _)| module.len() + 2);
+                guard.call.get(bare..).is_some_and(|bare| {
+                    super::owner_pin::is_bare_owner_call(bare, &owner.name)
+                        && super::activation::assertion_call_separates_threshold_move(
+                            view, owner, bare,
+                        )
+                }) && super::call_identity::bound_free_owner_calls(
+                    index,
+                    owner,
+                    test,
+                    &guard.call,
+                    syntax,
+                )
+            })
+        })
+}
+
+/// The discriminate summary of a finding paired through `guard`: the check
+/// that separates the versions is the guard, not the exact assertion beside
+/// it.
+pub(in crate::analysis) fn panic_guard_summary(guard: &PanicGuard) -> String {
+    format!(
+        "Discriminating check found: a related test panics on the wrong result of `{}` (line {}), an input on which the old and the new comparison differ",
+        guard.call, guard.line
+    )
 }
 
 /// Byte offsets of `name` as a whole identifier token in `text`.

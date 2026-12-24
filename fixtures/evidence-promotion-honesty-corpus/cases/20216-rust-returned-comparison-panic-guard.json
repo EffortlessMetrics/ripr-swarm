@@ -1,0 +1,20 @@
+{
+  "id": "rust_returned_comparison_panic_guard",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/returned_comparison_panic_guard",
+  "vector": "panic_on_the_wrong_boundary_result_promotes_returned_comparison",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "exposed"
+    }
+  ]
+}

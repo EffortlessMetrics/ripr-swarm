@@ -20,13 +20,13 @@ use crate::analysis::classify::{
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
-    parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
-    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
-    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    paired_panic_guard, panic_guard_summary, parameter_rebound, predicate_initialized_field,
+    propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
+    reach_evidence_with_diff, removed_exit_guard, returned_array_construction_plain,
+    returned_comparison_view, returned_tuple_holding_predicate, reveal_outcome,
+    same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -2660,6 +2660,25 @@ impl ClassifiedProbeEvidence {
             .as_ref()
             .or(adaptor_return_pairing.as_ref())
             .unwrap_or(context.boundary_probe());
+        // #20216: `if !thr(100) { panic!(..) }` is the boundary check itself.
+        // It is read only where the comparison is the owner's one exit and
+        // one changed line, for the `return_value` finding and the predicate
+        // finding on the same line alike.
+        let panic_guard = || {
+            let mut returned = context.probe.clone();
+            returned.family = ProbeFamily::ReturnValue;
+            context.owner_sole_change.as_ref()?;
+            owner_return_pin
+                .as_ref()
+                .filter(|pin| pin.is_unconditional_boolean_tail())?;
+            paired_panic_guard(
+                &returned_comparison_view(&returned)?,
+                context.owner_fn?,
+                &test_summaries,
+                context.index,
+                pin_syntax,
+            )
+        };
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
@@ -2855,11 +2874,18 @@ impl ClassifiedProbeEvidence {
                     }),
                 context.index,
             ) {
-            StageEvidence::new(
-                StageState::Weak,
-                Confidence::Medium,
-                same_test_pairing_missing_summary(),
-            )
+            match panic_guard() {
+                Some(guard) => StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    panic_guard_summary(&guard),
+                ),
+                None => StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    same_test_pairing_missing_summary(),
+                ),
+            }
         } else {
             discriminate
         };

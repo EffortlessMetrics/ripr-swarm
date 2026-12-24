@@ -100,8 +100,8 @@ use crate::analysis::syntax::fn_signature::{LocalTypeEquality, local_type_equali
 use crate::analysis::syntax::ra::LineIndex;
 use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
-    MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
-    RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_settles_test_outcome,
+    MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PanicGuard,
+    PatternPins, RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_settles_test_outcome,
     cfg_if_module_name, claims_macro_names, claims_payload_variant, drop_in_assertion_leaf,
     eager_doctest_let_macros, empty_macro_binding_ambiguities, err_return_guard_key,
     generated_test_pins, is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan,
@@ -1872,6 +1872,43 @@ impl OwnerPinSyntax {
             test.start_line,
         );
         candidates
+    }
+
+    /// #20216: the `if <call> { panic!(..) }` guards of `test` that run
+    /// whenever the test does and whose `panic!` is the standard macro, under
+    /// the same admission as an assertion in the guard's place. A doc example
+    /// or a property test holds none.
+    pub(in crate::analysis) fn panic_guards(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> Vec<PanicGuard> {
+        if index.doctest_source(test).is_some() || index.proptest_source(test).is_some() {
+            return Vec::new();
+        }
+        let Some(facts) = index
+            .files()
+            .get(&test.file)
+            .filter(|facts| !facts.used_lexical_fallback)
+        else {
+            return Vec::new();
+        };
+        self.file_admissions(test, &facts, index, false)
+            .panic_guards((test.start_line, test.end_line, &test.name), &test.body)
+            .iter()
+            .filter(|guard| {
+                let fact = OracleFact {
+                    line: guard.line,
+                    text: guard.key.clone(),
+                    kind: crate::domain::OracleKind::Unknown,
+                    strength: crate::domain::OracleStrength::None,
+                    observed_tokens: Vec::new(),
+                    ok_value_observed: None,
+                };
+                self.admits(test, &fact, index)
+            })
+            .cloned()
+            .collect()
     }
 
     /// The test-local check helper an `assertion` this admission admits is

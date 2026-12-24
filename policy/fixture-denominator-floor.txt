@@ -2020,6 +2020,8 @@ golden fixtures/recursive_controls/expected human.txt
 golden fixtures/recursive_positive/expected human.txt
 golden fixtures/returned_closure_arithmetic_masking/expected human.txt
 golden fixtures/returned_comparison_boundary_gap/expected human.txt
+golden fixtures/returned_comparison_panic_guard/expected human-full.txt human.txt
+golden fixtures/returned_comparison_panic_guard_control/expected human-full.txt human.txt
 golden fixtures/returned_comparison_rival_import/expected human-full.txt human.txt
 golden fixtures/returned_explicit_comparison_boundary_gap/expected human.txt
 golden fixtures/rust_adversarial_free_function_receiver/expected human-full.txt human.txt
