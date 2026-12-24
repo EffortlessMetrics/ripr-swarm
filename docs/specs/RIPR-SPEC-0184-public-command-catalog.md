@@ -73,6 +73,12 @@ Authority:
 
 The top-level parser retains help/version flag dispatch and `help <command>`
 rewriting, then resolves remaining top-level spellings through the catalog.
+`help <topic>` whose topic is a plain word that the catalog does not resolve
+(and that is not `version`, a nested-subcommand spelling or a `workflow` near
+miss) refuses as `unknown help topic "<topic>"` with exit 2, keeps a catalog
+typo suggestion as `ripr help <command>`, and names `ripr help` and
+`ripr help workflow` as the listing routes. Its JSON refusal keeps code
+`unknown_command` and the token, with `next` set to `ripr help` (#16374).
 Nested parsers remain hand-written; two-way tests bind them to catalog
 children.
 
@@ -85,6 +91,15 @@ children.
   each catalog child accepts `--help`.
 - Existing bounded `ripr --help`, `help <command>`, and `help --all` tests
   continue to pass.
+- Every `ripr help --all` usage line names each flag its command's own help
+  lists, or says `[options]`, and names no flag that help does not list; values
+  are placeholders, never default or example paths (#17770).
+- An unknown `help <topic>` refuses as a help topic in stderr and JSON, while
+  a real topic still prints that command's help and a bare unknown command
+  keeps the command wording (#16374).
+- From a workspace without repository documentation, the overview and detailed
+  `check` and `context` help point to hosted exit-code, analysis-mode, badge
+  adoption, and output schema documentation (#16442).
 - Real CLI tests bind the twelve bare examples from machine discovery to
   literal group identities and their rendered help. An invalid-config scratch
   workspace stays unchanged. Unknown subcommands, explicit leaves missing
@@ -118,6 +133,8 @@ children.
   catalog-derived spelling list.
 - `crates/ripr/tests/cli_help_hierarchy.rs` continues to pin rendered help
   behavior unchanged.
+- `crates/ripr/tests/cli_help_json_flags.rs::help_all_lines_name_every_flag_the_leaf_help_lists`
+  derives the expected flags from the help flag inventory (#17770).
 
 ## Implementation Mapping
 

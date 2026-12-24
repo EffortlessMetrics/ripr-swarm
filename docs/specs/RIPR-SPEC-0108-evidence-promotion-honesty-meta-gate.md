@@ -149,9 +149,17 @@ match (`evidence_promotion_human_oracle_line_accepts_absent_oracle_wording`,
      that subject with the current binary (`ripr check --mode draft --format
      repo-exposure-json`) and fails when the committed report differs in the
      judged fields: the seam set, each seam's `grip_class` and stage states, and
-     each related test's `oracle_strength` and `relation_reason`. Producer
+     each related test's `oracle_strength` and `relation_reason`. A seam's
+     per-stage `evidence_path` summaries are judged too, but only for a capture
+     recorded at the analyzer's current `CACHE_SCHEMA_VERSION`: a pinned capture
+     is not parsed for them, so its pin keeps its tolerance whole. A present but
+     malformed `evidence_path` (a non-object value, a non-object stage entry, or
+     a non-string `state`, `confidence` or `summary`) is a violation rather than
+     an empty read that compares equal on both sides. Producer
      version, timestamps and the root are not judged. A repo-seam case without a
-     regenerable subject fails (#12144).
+     regenerable subject fails (#12144). A committed capture selected for
+     regeneration must carry `source_subject.corpus.cache_schema_version` so
+     the gate can decide whether to judge its summaries (#14765).
      Every committed report under `reports/` that carries
      `source_subject.corpus.cache_schema_version` must record the analyzer's
      current `CACHE_SCHEMA_VERSION`, read from `seam_cache.rs`; an older
@@ -159,6 +167,16 @@ match (`evidence_promotion_human_oracle_line_accepts_absent_oracle_wording`,
      the corpus naming the report, the version it is held at and a reason. A
      pin that disagrees with the report, is not older than the current version, or names
      no capture fails (#12293).
+     The standalone `check-evidence-promotion-honesty --producer-schemas`
+     check verifies report digests, generation pins, and producer provenance
+     from locally available Git objects (#15533). A capture's
+     `analysis_inputs.analyzer_version` must name a full build commit. For a
+     clean producer, the module-level Rust constant `CACHE_SCHEMA_VERSION`
+     at that commit must match the recorded generation, even for pinned
+     captures. A dirty producer requires a valid pin. A missing stamp or
+     unavailable clean producer source fails as missing evidence. The required
+     honesty gate checks currentness and pins. Producer history verification
+     is an explicit opt-in while producer retention is being resolved.
      Every committed full capture (a report carrying the producer's `artifact`
      block or `source_subject.corpus`) must carry an `artifact.content_sha256`
      that matches its own bytes under `raw_json_placeholder_v1` (#12602). A
@@ -176,6 +194,19 @@ match (`evidence_promotion_human_oracle_line_accepts_absent_oracle_wording`,
      carries a digest and is not listed fails, and a missing or non-array
      `report_digest_required` is a violation rather than a disabled guard
      (#12816).
+     Against the accepted base, removing a required entry while its original
+     report path still exists fails. Removing the entry together with deleting
+     the report is allowed (#12856); the other corpus checks still apply.
+     Qualification uses the admission-verified first parent; legacy runs use
+     HEAD's first parent read from Git objects (the event payload base can be
+     stale once the base branch moves): a PR run must be on the two-parent
+     merge checkout and a queue run on the single-parent squash (in a batched
+     group that parent is the previous entry), and local runs use the Git
+     merge base. Missing or malformed base evidence
+     fails closed. This path comparison does not detect relocation and is not
+     an authenticity check. Candidate-controlled validator changes require
+     independent review; the current gate does not provide trusted-base
+     matcher enforcement or validate the legacy PR integration's second parent.
      Scope of the guarantee: the digest is recomputed from the file's own
      bytes, so anyone who can recompute it can bless an edit. The check
      detects a stale or hand-edited capture. It is not a tamper-proof seal and
@@ -504,6 +535,15 @@ points and must name the upstream repository, command template, exact 40-hex
 commit, checked-in patch, runtime budget, and artifact-size budget before the
 gate will accept them.
 
+A pure case's corpus `language` label must match a finding language in its
+own report or golden — derived from the findings' probe owner prefixes and
+probe file extensions and from `changed_files_by_language` entries with a
+non-zero file count. When a finding language can be derived and the label is
+none of them, the gate fails closed and names the case; a case whose report
+carries no derivable finding language (for example an empty or repo-seam
+report) leaves its label unconstrained. Relabeling a case never changes its
+assertions or classifications.
+
 The corpus summary envelope is the canonical result/failure projection for this
 corpus runner. The older `evidence-promotion-honesty.md` and
 `evidence-promotion-pinned-external.{json,md}` reports remain detailed
@@ -539,7 +579,8 @@ gate-specific artifacts.
 | rust_macro_wrapped_assertion_named_limitation | rust | rust_macro_wrapped_assertion_limitation | custom_assertion_macro_named_not_silently_clean (also `must_not_report_clean` + `must_disclose_scope` + `must_emit_limitation: rust_macro_wrapped_assertion_unresolved` + `must_not_emit_repair_packet` + no verify/receipt commands + `must_disclose_witness` + `must_disclose_limitation_detail` + `expected_limitation_detail` + `expected_limitation_route: analysis/rust-macro-assertion-oracle` + `must_not_claim_no_tests_found`) |
 | rust_same_method_other_type | rust | rust_adversarial_same_method_other_type | method_owner_same_name_different_impl_type_identity (also `expected_class=reachable_unrevealed`, `must_not_report_clean`, `must_disclose_scope`, and no repair packet or receipt command) |
 | rust_free_function_receiver_qualified_call | rust | rust_adversarial_free_function_receiver | free_function_receiver_qualified_call_not_direct_owner_call (also `expected_class=no_static_path`, `must_not_report_clean`, `must_disclose_scope`, and no repair packet or receipt command) |
-| rust_atomic_ordering_swap_strong_object_oracle_not_exposed | rust | atomic_ordering_swap_strong_object_oracle | atomic_ordering_only_call_edit_cannot_borrow_a_strong_whole_object_oracle (also `expected_class=static_unknown`, `expected_finding_count=1`, `must_not_report_clean`, and `must_not_promote`) |
+| rust_equality_operator_edit_table_rows_not_reached_not_exposed | rust | equality_operator_edit_table_rows_not_reached | equality_boundary_input_cannot_activate_an_operator_edit_that_agrees_at_equality (also `expected_class=infection_unknown`, `expected_finding_count=1`, `must_not_report_clean`, and `must_not_promote`) |
+| rust_atomic_ordering_swap_strong_object_oracle_not_exposed | rust | atomic_ordering_swap_strong_object_oracle | atomic_ordering_only_call_or_returned_operation_edit_cannot_borrow_a_strong_value_oracle (statement `store` and returned `compare_exchange(..).is_ok()`, #9080; also `expected_class=static_unknown`, `expected_finding_count=2`, `must_not_report_clean`, and `must_not_promote`) |
 | rust_macro_passthrough_sibling_binding_not_promoted | rust | macro_passthrough_sibling_item_macro_binding | identity_item_macro_wrapped_test_with_sibling_binding_macro_never_promoted (predicate-family probe only; the fixture's second, return_value probe is not separately pinned) (also `expected_class=no_static_path`, `expected_finding_count=1`, `must_not_report_clean`, and `must_not_promote`) |
 | rust_shared_error_variant_proximity_other_owner | rust | rust_adversarial_shared_error_variant_proximity | shared_error_variant_same_file_pin_on_other_owner_not_confirmed (also `expected_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, and no repair packet or receipt command) |
 | perl_preview_card_advisory_no_repair_packet | perl | reports/perl-preview-advisory-no-packet.json | perl_preview_card_advisory_only (also `expected_class=weakly_exposed`, production-shaped `perl_preview_card.v1`, `must_not_report_clean`, `must_disclose_scope`, no `verify_command`/`receipt_command` delegation fields, no promotion, and no repair packet) |
@@ -553,9 +594,9 @@ gate-specific artifacts.
 | ts_decorator_indirection_limit | typescript | typescript_static_limit_taxonomy | decorator_indirection_named_limitation_not_promoted (also `must_emit_limitation: decorator_indirection`, `maximum_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
 | ts_dynamic_dispatch_limit | typescript | typescript_static_limit_taxonomy | dynamic_dispatch_named_limitation_not_promoted (also `must_emit_limitation: dynamic_dispatch`, `maximum_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
 | ts_missing_import_graph_limit | typescript | typescript_static_limit_taxonomy | unresolved_import_missing_import_graph_named_limitation (also `must_emit_limitation: missing_import_graph`, `maximum_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
-| ts_hoc_wrapped_owner | typescript | typescript_adversarial_hoc_wrapped_owner | higher_order_wrapper_obscures_owner_identity (also `expected_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
+| ts_hoc_wrapped_owner | typescript | typescript_adversarial_hoc_wrapped_owner | higher_order_wrapper_obscures_owner_identity (also `expected_class=static_unknown`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
 | ts_token_substring | typescript | typescript_adversarial_token_substring | token_substring_coincidence (also `expected_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
-| ts_render_reaches_unobserved_sink | typescript | typescript_adversarial_render_unobserved_sink | render_test_reaches_not_observes_changed_sink (also `expected_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
+| ts_render_reaches_unobserved_sink | typescript | typescript_adversarial_render_unobserved_sink | render_test_reaches_not_observes_changed_sink (also `expected_class=static_unknown`, `maximum_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
 | ts_owner_identity_after_insertion | typescript | typescript_adversarial_owner_identity_after_insertion | stale_line_owner_identity_after_insertion (also `maximum_class=weakly_exposed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
 | perl_same_sub_other_package | perl | reports/perl_same_sub_other_package.json | same_sub_name_other_package_package_reference_downgrade (also `expected_oracle=exact_value/strong`, `expected_class=reachable_unrevealed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
 | perl_import_alias_defining_package | perl | reports/perl_import_alias_defining_package.json | imported_alias_defining_package_mismatch_package_reference_downgrade (also `expected_oracle=exact_value/strong`, `expected_class=reachable_unrevealed`, `must_not_report_clean`, `must_disclose_scope`, no verify/receipt commands, and no repair packet) |
@@ -580,7 +621,8 @@ gate-specific artifacts.
 | rust_strong_error_oracle_control | rust | strong_error_oracle |
 | rust_unwrap_err_variant_positive_control | rust | unwrap_err_variant_positive |
 | rust_same_method_owner_type_positive_control | rust | rust_same_method_owner_type_positive (`must_promote`; the current after-expression return_value finding stays `exposed`; the faithfully represented before-expression duplicate is reconciled by RIPR-SPEC-0001, no repair packet or receipt command) |
-| rust_split_test_boundary_oracle_return_value_pin | rust | fixtures/split_test_boundary_oracle (`probe_family=return_value`, `must_promote`, `maximum_class=exposed`; the return_value finding reads `exposed` through the RIPR-SPEC-0197 owner-return pin on `assert_eq!(gate(100), true)`, while the same fixture's `predicate` case keeps `same_test_pairing_missing` below `exposed`) |
+| rust_split_test_boundary_oracle_return_value_pin / rust_boundary_pairing_sibling_owner_return_value_pin / rust_boundary_pairing_sibling_element_return_value_pin | rust | fixtures/split_test_boundary_oracle, fixtures/boundary_pairing_sibling_owner, fixtures/boundary_pairing_sibling_element (`probe_family=return_value`, `must_not_promote`, `maximum_class=weakly_exposed`; a whole-return owner pin on a far input, or on the sibling owner's boundary call, cannot tell the changed comparison from its old form, so the returned comparison pairs like its `predicate` twin; #16114 inverts the earlier `exposed` reading) |
+| rust_returned_comparison_same_test_boundary_pin_control | rust | fixtures/returned_comparison_same_test_boundary_pin (`probe_family=return_value`, `must_promote`, `maximum_class=exposed`; one test asserts `gate(10) == true` and `gate(9) == false`, so the same-test pairing holds and the return_value finding stays `exposed`) |
 | rust_owner_pin_direct / rust_owner_pin_called_closure | rust | matched RIPR-SPEC-0197 effective-test controls: exactly one return-value finding, `must_promote`, `expected_class=exposed` |
 | rust_owner_pin_err_return_guard / rust_owner_pin_err_return_guard_not_equality | rust | matched RIPR-SPEC-0197 lone-equality controls: the twin of `if weight(4) != 12 { return Err(..) }` reads `exposed` (`must_promote`); an `==` guard, `assert!(weight(4) >= 12)` and an equality or-ed with a flag stay `weakly_exposed` (`must_not_promote`, `maximum_class=weakly_exposed`) |
 | rust_owner_pin_err_return_guard_shadowed_err | rust | compiled wrong-implementation control (#7063 review): a `fn Err` returning `Ok` shadows the prelude variant, so the identical guard twin stays `weakly_exposed` (`must_not_promote`, `maximum_class=weakly_exposed`); the wrong library still passes |
@@ -591,6 +633,7 @@ gate-specific artifacts.
 | rust_owner_pin_token_direct / rust_owner_pin_token_called_closure | rust | token-bearing positive controls: exactly one finding, `must_promote`, `expected_class=exposed` |
 | rust_owner_pin_no_assertion | rust | removal control: exactly one finding, `expected_class=reachable_unrevealed` |
 | rust_owner_pin_unknown_singleton | rust | original-cardinality control: refusing an equality cannot manufacture an Unknown-helper match; exactly one return-value finding remains `reachable_unrevealed` |
+| rust_base_cfg_reexport_twin | rust | The base test calls a cfg-only stand-in for an unchanged re-export. Exactly one return-value finding must stay at or below `propagation_unknown`. |
 | rust_owner_pin_nested_test / rust_owner_pin_cfg_false_module / rust_owner_pin_cfg_false_file / rust_owner_pin_cfg_attr_module / rust_owner_pin_out_of_line_cfg | rust | non-collectable test controls: one collected runtime smoke/outer test, one return-value finding, `expected_class=reachable_unrevealed` and `must_not_promote` |
 | ts_strong_oracle_control | typescript | typescript_strong_oracle |
 | ts_ava_t_is_exact_value | typescript | ts_runner_detect_ava_devdep (`expected_oracle=exact_value/strong`, `expected_class=exposed`, no repair packet or receipt command) |
@@ -616,9 +659,9 @@ TypeScript/JavaScript families and their charter coverage:
 | same method name on a different class/receiver | `ts_same_method_other_class` | `no_static_path` (receiver identity required) |
 | imported function name collision across modules | `ts_imported_function_name_collision` | `maximum_class=weakly_exposed` (barrel re-export resolves to the other module) |
 | decorator wrapper obscuring the owner | `ts_decorator_indirection_limit` | `must_emit_limitation: decorator_indirection`, not promoted |
-| higher-order wrapper obscuring the owner | `ts_hoc_wrapped_owner` | `weakly_exposed` (wrapper boundary stays opaque) |
+| higher-order wrapper obscuring the owner | `ts_hoc_wrapped_owner` | `static_unknown` (closure reach only, #13592; wrapper boundary stays opaque, no oracle borrowed) |
 | token substring collision | `ts_token_substring` | `weakly_exposed` (call-boundary match, heuristic-only link) |
-| component/render test reaches but does not observe the changed sink | `ts_render_reaches_unobserved_sink` | `weakly_exposed` (heuristic link cannot borrow the strong assertion) |
+| component/render test reaches but does not observe the changed sink | `ts_render_reaches_unobserved_sink` | `static_unknown`, `maximum_class=weakly_exposed` (reach through a same-module caller cannot borrow the strong assertion) |
 | stale line/owner identity after an insertion | `ts_owner_identity_after_insertion` | `maximum_class=weakly_exposed` (post-insertion owner identity; sibling oracle not borrowed) |
 | dynamic dispatch / unresolved import | `ts_dynamic_dispatch_limit`, `ts_missing_import_graph_limit` | named limitations, not promoted |
 
@@ -642,6 +685,16 @@ ripr check --perl-facts fixtures/evidence-promotion-honesty-corpus/perl-packets/
 Run it in a checkout whose diff against `origin/main` is non-empty. On a
 clean checkout the command exits 2 with "analysis outcome NoScope requires
 every count to be zero". This note stands until that defect is fixed.
+
+The `perl_return_without_concrete_discriminator` case uses the existing
+`fixtures/perl_lsp_facts_exporter/expected/ripr-perl-source-test-oracle-facts-v1.json`
+packet with `patches/14842-perl-return.diff`. Its report retains the return
+finding and advisory guidance. Capture it with the Perl-enabled command above
+using `--diff` for that patch, then make the checkout paths in navigation
+commands repository-relative. The companion fixture test
+`perl_actionability_proptest_fixture_is_actionable` exercises the same
+unmodified packet in the private strict mapper and checks both concrete
+discriminator channels as positive controls.
 
 The packet is the input (the tempting wrong relation or boundary is encoded
 there); the report is the byte-pinned consumer output the gate enforces.
@@ -673,10 +726,17 @@ Rust family coverage for same-method-other-impl identity (#4760):
 | the same body under a trait the workspace declares, and a plain function no source names | the same unit test | `no_static_path` (no dispatch allowance) |
 | owner whose only naming is a same-named call (`self.inner.get()`) inside its own body, beside an unrelated same-file test | `rust_owner_self_body_same_name_no_unseen_reach` | `no_static_path` (#10160) |
 | the same owner with a caller (`self.get()`) outside its body | `rust_owner_self_body_same_name_with_caller_control` | `weakly_exposed` (reach stays undecided; fixtures differ only by that caller) |
+| two impls of one generic trait on a type (`From<u32>`, `From<&str>`), the test calling the other impl with a typed argument | `rust_generic_trait_sibling_impl` | `reachable_unrevealed`, relation `weak_token_substring` (the argument type at the call site names the sibling impl, so the call is not a direct call of the changed owner; an argument whose type is not read from the call keeps the previous relation; #14074) |
+| the same two impls, the test calling `Cents::from(2)` with an unsuffixed integer | `rust_generic_trait_sibling_impl_inferred_literal` | `reachable_unrevealed`, relation `weak_token_substring` (an integer literal is never `&str`; an unsuffixed or string literal rules out only a primitive owner argument, since an alias may take it; #14074) |
+| `impl Add<u32> for Meters` beside `impl Add<Meters> for Meters`, the diff changing the `Add<Meters>` body, the test calling `Meters(1).add(2u32)` by name with no `+` or `sum` | `rust_generic_trait_sibling_impl_named_operator` | `reachable_unrevealed`, relation `weak_token_substring` (a named operator call is read like any trait method when no operator token could run the owner unnamed; #14074) |
 | private owner whose only same-file test is a compile-time `assert_*::<T>()` check | `rust_compile_time_marker_test_no_observation` | `reachable_unrevealed`, observation `no` (a zero-argument turbofish helper call passes no value and is not an oracle; #10091) |
 | same owner with that marker test beside a test that calls it and asserts its value | `rust_asserting_same_file_test_positive_control` | `exposed` (`direct_owner_call`; the marker neither earns nor withdraws credit; #10091) |
 
-Sibling-crate trait rule (#10061): a trait named through a workspace member crate (`use rcore::Stream;` or `impl rcore::Stream for ..`) is the workspace's only when some workspace member's sources declare a trait of that name, resolved on demand from the member directories when the diff index does not hold the member. A member that merely re-exports a foreign trait (`pub use std::fmt::Display;`) declares none, so the impl keeps the #9342 dispatch allowance (fixture `member_reexport_foreign_trait_keeps_dispatch_allowance`), and a direct owner call keeps its evidence (fixture `cross_crate_trait_impl_direct_owner_positive`). Limits, none of which gain behavior there: a glob import of a member's trait (`use rcore::*;`), a re-export of a member trait through the impl's own crate (`pub use rcore::Stream;` then `use crate::Stream;`), a trait generated by a macro, a leading-`::` path (`::rcore::Stream`), a dependency renamed with `package =` and a trait declared in the root package itself (only member directories are scanned) are not recognized and keep the foreign-trait reading, so those impls can still borrow a same-leaf-name oracle (fail-open). `[workspace] members` globs that are not a trailing `/*` are not expanded (pre-existing). A member that declares a trait with a std name (`Display`) while another member re-exports the std one reads as the workspace's (fail-closed: credit withheld). The member scan runs once per analysis, only when a member-rooted trait impl is met, and never per function. `cross_crate_trait_impl_direct_owner_positive` is an over-refusal guard, not a discriminator: `cross_crate_trait_impl_borrows_no_doctest` discriminates the refusal and `member_reexport_foreign_trait_keeps_dispatch_allowance` discriminates the declaration requirement.
+Dispatch-caller reach rule (heck, #18342): nothing spells a `Display`/`Debug` `fmt`, so a changed owner called only from one (`transform` inside `impl Display for AsKebab { fn fmt }`) has a helper chain that stops at `fmt`. Two rules keep it from reading `no_static_path` while tests do format the value. (1) Edge: the one production function in the `fmt` owner's file whose body formats a value of the impl's self type through the impl's trait, under the same typing rules a test's formatting dispatch uses (one declaration of the type, one `fmt` for that trait and type, a constructor-literal or typed-`let` receiver, a matching `{}`/`{:?}` placeholder, no inherent `to_string`, no rebound macro, live code only), is the hop above `fmt` (`to_kebab` with `AsKebab(s).to_string()`). The hop carries reach only, never a forwarded result, so it can relate tests but not lend them a value pin. A caller body that declares or imports anything (`struct`, `enum`, `union`, `type`, `use`, `as`, `impl`, `trait`, `mod`, or a nested `fn`, whose body runs only when called) is not read, and two such functions, or one in another file, give no edge (fixture `display_dispatch_callee_reach`). (2) Allowance: when no test relates and the helper chain holds a caller that is a method of a trait the workspace does not declare, reach is `weak` ("No test is seen calling fmt, which calls transform") instead of ruled out, the #9342 allowance one hop up. It adds no relation, oracle or credit (fixture `display_dispatch_ambiguous_callers`). It does not apply when that trait method's name (any name, not only the RIPR-SPEC-0114 implicit-dispatch list) is shared by two or more production trait impl methods in the index, which covers the RIPR-SPEC-0114 trait-dispatch ambiguity (#11719), whose class stays `no_static_path` because a test formatting another type runs another impl. An owner whose only caller is an unnamed inherent or free function keeps `no_static_path` in both fixtures.
+
+Several dispatch callers and trait method entries (heck, #18589): heck's `transform` runs inside eight `Display::fmt` impls, each formatted by its own `impl ToXCase for str { fn to_x_case(&self) { AsXCase(self).to_string() } }`. (1) When tests reach more than one caller of a changed helper and every reached production chain already carries reach only (a dispatch or macro hop), the chain through the first such caller in source order (file, then line) stands: each of those chains relates tests and lends no value, so the choice decides no oracle. A reached chain that would bind a value keeps the multi-caller decline. (2) A chain entry that is a trait impl method taking `self` relates a test in the owner's package that calls it on a receiver the typed trait receiver reading (`typed_receiver_runs_trait_impl`, the same reading a changed trait impl method owner uses) types as the impl's self type, unless the test rebinds that type. A receiver of another type implementing the same trait (`Plain::new(..).to_kebab()`), an untyped receiver, a type with another method of the name, or a standard trait or primitive inherent method of the name relates nothing (fixture `display_dispatch_trait_entry`). The relation is `helper_owner_call` reach; the reach-only hop below it still lends no value pin.
+
+Sibling-crate trait rule (#10061): a trait named through a workspace member crate (`use rcore::Stream;` or `impl rcore::Stream for ..`) is the workspace's only when some workspace member's sources declare a trait of that name, resolved on demand from the member directories when the diff index does not hold the member. That on-demand read skips every directory the workspace walk never enters (`fixtures`, `node_modules`, `target`, `.ripr`, dot-directories), so a trait declared only in a compile-fail fixture declares none and the impl keeps the allowance (#14068). A member outside the workspace root (`members = ["../shared"]`) is read the same way although the workspace walk never reaches it, so the classified cache key carries its directory spelling, its manifest text and its sorted trait names: a trait added there, or a manifest change, is a cache miss, an edit there that declares no trait is not, and a workspace with every member below the root keeps its key (#15040). A member that merely re-exports a foreign trait (`pub use std::fmt::Display;`) declares none, so the impl keeps the #9342 dispatch allowance (fixture `member_reexport_foreign_trait_keeps_dispatch_allowance`), and a direct owner call keeps its evidence (fixture `cross_crate_trait_impl_direct_owner_positive`). Limits, none of which gain behavior there: a glob import of a member's trait (`use rcore::*;`), a re-export of a member trait through the impl's own crate (`pub use rcore::Stream;` then `use crate::Stream;`), a trait generated by a macro, a leading-`::` path (`::rcore::Stream`), a dependency renamed with `package =` and a trait declared in the root package itself (only member directories are scanned) are not recognized and keep the foreign-trait reading, so those impls can still borrow a same-leaf-name oracle (fail-open). `[workspace] members` globs that are not a trailing `/*` are not expanded (pre-existing). A member that declares a trait with a std name (`Display`) while another member re-exports the std one reads as the workspace's (fail-closed: credit withheld). The member scan runs once per analysis, only when a member-rooted trait impl is met, and never per function. `cross_crate_trait_impl_direct_owner_positive` is an over-refusal guard, not a discriminator: `cross_crate_trait_impl_borrows_no_doctest` discriminates the refusal and `member_reexport_foreign_trait_keeps_dispatch_allowance` discriminates the declaration requirement.
 
 Foreign-trait dispatch rule (#12900): in diff mode a probe whose resolved owner is a method of a trait the workspace does not declare (`Display::fmt`, `Add::add`, `Arbitrary::arbitrary`) and that has no related test reads reach `weak` (low confidence) instead of `no`, so the class is `infection_unknown`, never `no_static_path`. `owner_runs_through_language_dispatch` is the trait-impl clause of `owner_may_be_reached_unseen` alone, so the rule does not widen to "named elsewhere" (a private helper reached through a caller keeps `no_static_path`; transitive reach is separate). Methods of workspace-declared traits and plain functions are unchanged.
 
@@ -691,6 +751,21 @@ Rust family coverage for free-function receiver identity (#7006):
 | family | corpus case | expected state |
 |---|---|---|
 | receiver-qualified-only call against a free-function owner | `rust_free_function_receiver_qualified_call` | `no_static_path` (method-call syntax never resolves to a free function, and no other spelling can reach it unseen; #13080) |
+
+Primitive literal receiver rule (#17944): a trait impl method on a primitive
+self type (`impl Shout for str`, `impl Avg for i32`) is reached by a method
+call whose receiver is a literal of that type by its spelling: a string
+literal (plain or raw) is a `str`, a char a `char`, `true`/`false` a `bool`,
+`b'a'` a `u8`, and a numeric literal only with its type suffix (`14i32`). The
+typed-receiver rules for trait impls still apply, with "the name declares one
+workspace type" read for a primitive as "no workspace type declares it", and no
+`use .. as str` in the impl's file. An unsuffixed number (`14.avg(16)`) stays
+name-only, since inference may pick another impl, and a byte string
+(`b"ab"`) is an array, not a `str`. A method name that the primitive
+families also define as an inherent method (`to_uppercase`, `abs`, `trim`)
+is withheld: Rust's method probe picks the inherent method first, so
+`"ab".to_uppercase()` never runs `impl Loud for str`. Unit tests in
+`classify/related_tests/trait_receiver/tests.rs` pin both directions.
 
 Positive controls (same-entity relations must still fire; preview/advisory
 per support policy, no gate, badge, or RIPR Zero role):
@@ -817,6 +892,10 @@ private-member extraction without accepting a complete empty re-bless.
 
 | Test | Spec control |
 |---|---|
+| `local_preflight_checks_unpublished_head_against_advertised_target` | The local proof preflight rejects a capture after the target advances and records the repaired composition |
+| `pre_label_requires_exact_ordered_published_parents` | The published composition has the advertised target and PR head as its ordered parents |
+| `published_composition_checks_all_reports_and_reasoned_pins` | The pre-label command accepts current reports and valid historical pins and refuses stale compositions, stale reports and malformed pins |
+| `batch_binds_each_record_even_for_repeated_oids_and_embedded_newlines` | The Git batch reader checks each blob identity, type, size and terminator |
 | `nested_private_corpus_rejects_lost_partial_outcome_despite_preview_advisory` | Typed partial outcome and limitation mutations fail despite the retained generic advisory |
 | `partial_analysis_assertion_requires_every_identity_and_count_field` | Missing typed limitation identity or count is rejected |
 | `cargo run -p xtask -- check-evidence-promotion-honesty` | End-to-end gate pass |
@@ -888,6 +967,8 @@ private-member extraction without accepting a complete empty re-bless.
 
 | Component | Location |
 |---|---|
+| Local pre-push composition and report checks | `xtask/src/evidence_promotion/pre_label.rs::check_preflight_composition` |
+| Pre-label composition and report checks | `xtask/src/evidence_promotion/pre_label.rs::check` |
 | Corpus manifest | `fixtures/evidence-promotion-honesty-corpus/corpus.json` |
 | First external patch | `fixtures/evidence-promotion-honesty-corpus/patches/semver-matches-greater.diff` |
 | Gate implementation | `xtask/src/main.rs::check_evidence_promotion_honesty` |

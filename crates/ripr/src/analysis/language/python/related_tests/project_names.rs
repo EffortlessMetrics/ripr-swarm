@@ -9,21 +9,26 @@
 use super::super::source_utils::normalized_path;
 use super::{
     AmbiguousSrcModule, PythonOwner, module_name_identifies_owner_for, owner_module_paths,
-    rival_roots_for,
+    path_is_under, rival_roots_for,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Files whose directory marks a Python project: pytest puts that directory
 /// (or a `pythonpath` entry under it) on `sys.path`, so a module below it is
 /// importable by its project-relative name.
-const PYTHON_PROJECT_MARKERS: [&str; 5] = [
+pub(super) const PYTHON_PROJECT_MARKERS: [&str; 5] = [
     "pyproject.toml",
     "setup.py",
     "setup.cfg",
     "pytest.ini",
     "tox.ini",
 ];
+
+/// The project markers of an installable project, whose packages a sibling
+/// project installs and imports by their package names (#17534). `pytest.ini`
+/// and `tox.ini` only configure a test run.
+const INSTALLABLE_PROJECT_MARKERS: [&str; 3] = ["pyproject.toml", "setup.py", "setup.cfg"];
 
 /// The deepest non-root ancestor directory of `file` that holds a project
 /// marker. The repository root is excluded: its project-relative names are the
@@ -84,7 +89,9 @@ fn project_relative_module_names(file: &Path, root: &Path) -> Vec<String> {
 /// for a test under the owner's project root, which also keeps a same-named
 /// module of a sibling project from crediting this one. Runs after
 /// [`apply_src_module_ambiguity`]; names already recorded there keep their
-/// meaning.
+/// meaning. The workspace passes build the [`ProjectNameIndex`] once and call
+/// [`apply_project_module_names_with`]; this one-shot wrapper serves tests.
+#[cfg(test)]
 pub(in crate::analysis::language::python) fn apply_project_module_names<'a>(
     owners: &mut [PythonOwner],
     source_files: impl Iterator<Item = &'a PathBuf>,
@@ -102,6 +109,22 @@ pub(in crate::analysis::language::python) struct ProjectNameIndex {
     /// Package initializers by their repository-relative module path, to find
     /// the file behind each recorded re-exporting package.
     init_files: BTreeMap<String, Vec<PathBuf>>,
+    /// Each source file's project root and project-relative names, keyed by
+    /// its normalized path.
+    names_by_file: BTreeMap<String, (PathBuf, Vec<String>)>,
+    /// Every dotted name, repository- or project-relative, mapped to the
+    /// normalized paths of the files that yield it.
+    files_by_any_name: BTreeMap<String, BTreeSet<String>>,
+    /// Every file by each dotted name [`owner_module_paths`] gives it, so a
+    /// project-relative name another file also answers to is never taken as
+    /// an installed package name.
+    files_by_repo_name: BTreeMap<String, Vec<PathBuf>>,
+    /// Every file by the last two segments of its repository-relative dotted
+    /// path, to find a file whose path ends with an installed package name
+    /// under a directory [`owner_module_paths`] does not treat as an import
+    /// root (#17879).
+    files_by_name_tail: BTreeMap<String, Vec<(PathBuf, String)>>,
+    installable_cache: BTreeMap<PathBuf, bool>,
 }
 
 impl ProjectNameIndex {
@@ -113,8 +136,35 @@ impl ProjectNameIndex {
             marker_cache: BTreeMap::new(),
             files_by_module: BTreeMap::new(),
             init_files: BTreeMap::new(),
+            names_by_file: BTreeMap::new(),
+            files_by_any_name: BTreeMap::new(),
+            files_by_repo_name: BTreeMap::new(),
+            files_by_name_tail: BTreeMap::new(),
+            installable_cache: BTreeMap::new(),
         };
         for file in source_files {
+            let normalized = normalized_path(file);
+            for module in owner_module_paths(file) {
+                index
+                    .files_by_any_name
+                    .entry(module.clone())
+                    .or_default()
+                    .insert(normalized.clone());
+                index
+                    .files_by_repo_name
+                    .entry(module)
+                    .or_default()
+                    .push(file.clone());
+            }
+            if let Some(full) = owner_module_paths(file).into_iter().next()
+                && let Some(tail) = name_tail(&full)
+            {
+                index
+                    .files_by_name_tail
+                    .entry(tail.to_string())
+                    .or_default()
+                    .push((file.clone(), full));
+            }
             if file.file_name().and_then(|name| name.to_str()) == Some("__init__.py")
                 && let Some(full) = owner_module_paths(file).into_iter().next()
             {
@@ -123,15 +173,98 @@ impl ProjectNameIndex {
             let Some(root) = index.project_root(file, &mut is_present) else {
                 continue;
             };
-            for module in project_relative_module_names(file, &root) {
+            let names = project_relative_module_names(file, &root);
+            for module in &names {
                 index
                     .files_by_module
-                    .entry(module)
+                    .entry(module.clone())
                     .or_default()
                     .push((file.clone(), root.clone()));
+                index
+                    .files_by_any_name
+                    .entry(module.clone())
+                    .or_default()
+                    .insert(normalized.clone());
             }
+            index.names_by_file.insert(normalized, (root, names));
         }
         index
+    }
+
+    /// Every project-relative name of `file` (empty outside a nested
+    /// project). Ungated: a caller asking which module a name may stand for
+    /// reads more names here, never fewer, so it fails closed.
+    pub(in crate::analysis::language::python) fn project_names_of(&self, file: &Path) -> &[String] {
+        self.names_by_file
+            .get(&normalized_path(file))
+            .map_or(&[], |(_, names)| names.as_slice())
+    }
+
+    /// The nested project root of `file`, when it has one.
+    pub(in crate::analysis::language::python) fn project_root_of(
+        &self,
+        file: &Path,
+    ) -> Option<&Path> {
+        self.names_by_file
+            .get(&normalized_path(file))
+            .map(|(root, _)| root.as_path())
+    }
+
+    /// The project-relative names under which a package initializer of the
+    /// nested project `exporter_root` may import `file` with an absolute import
+    /// (`from pkg.core import limit` in `svc/b/pkg/__init__.py`, #13737).
+    /// `file` must sit in the same project, and no other source file may yield
+    /// the name under any repository- or project-relative path (a repo-root
+    /// `pkg/core.py` or another project's `pkg/core.py`): which one an import
+    /// loads then depends on `sys.path`, so the name identifies neither.
+    pub(in crate::analysis::language::python) fn absolute_import_names(
+        &self,
+        file: &Path,
+        exporter_root: &Path,
+    ) -> Vec<String> {
+        let file_key = normalized_path(file);
+        let Some((file_root, names)) = self.names_by_file.get(&file_key) else {
+            return Vec::new();
+        };
+        if file_root != exporter_root {
+            return Vec::new();
+        }
+        names
+            .iter()
+            .filter(|name| {
+                self.files_by_any_name
+                    .get(name.as_str())
+                    .is_some_and(|files| files.iter().all(|other| *other == file_key))
+                    && self.parents_are_own_packages(name, &file_key)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Whether every parent of the dotted `name` (`pkg` for `pkg.core`) is
+    /// yielded only by a package `__init__.py` of a directory holding
+    /// `file_key`, or by nothing (a namespace package). A plain module
+    /// (`svc/a/pkg.py` beside `svc/a/pkg/core.py`) or another directory's
+    /// package of that name is what `import pkg` loads instead, and then
+    /// `pkg.core` is not the owner's module.
+    fn parents_are_own_packages(&self, name: &str, file_key: &str) -> bool {
+        let mut parent = name;
+        while let Some((prefix, _)) = parent.rsplit_once('.') {
+            parent = prefix;
+            let own_package = |other: &String| {
+                other
+                    .strip_suffix("__init__.py")
+                    .is_some_and(|dir| dir.ends_with('/') && file_key.starts_with(dir))
+            };
+            if self
+                .files_by_any_name
+                .get(parent)
+                .is_some_and(|files| !files.iter().all(own_package))
+            {
+                return false;
+            }
+        }
+        true
     }
 
     fn project_root(
@@ -148,6 +281,63 @@ impl ProjectNameIndex {
             })
         })
     }
+
+    /// Whether `module`, a project-relative name of `file` in the project
+    /// `root`, is an installed package name a test of any project imports the
+    /// owner by (#17534): a dotted name (`liba.mathx`, never a bare `core`)
+    /// of an installable project, that no other workspace file produces under
+    /// any root. A test in another project that imports it loads this file
+    /// once the owner's project is installed; nothing else answers to it.
+    ///
+    /// "Any root" includes a directory only a test run puts on `sys.path`
+    /// (#17879): a pytest `pythonpath` entry, a `conftest.py` that inserts a
+    /// vendor directory, or `PYTHONPATH`. Such a directory is named in
+    /// configuration or computed at run time, so every other file whose
+    /// path ends with the name (`svc/b/lib/liba/mathx.py`) counts as a file
+    /// that may answer to it, wherever it sits.
+    fn installed_package_name(
+        &mut self,
+        file: &Path,
+        module: &str,
+        root: &Path,
+        rival_roots: &[PathBuf],
+        is_present: &mut impl FnMut(&Path) -> bool,
+    ) -> bool {
+        if !rival_roots.is_empty() || !module.contains('.') {
+            return false;
+        }
+        let file = normalized_path(file);
+        let unique = self
+            .files_by_repo_name
+            .get(module)
+            .is_none_or(|files| files.iter().all(|other| normalized_path(other) == file));
+        let dotted_tail = format!(".{module}");
+        let no_file_ends_with_name = name_tail(module)
+            .and_then(|tail| self.files_by_name_tail.get(tail))
+            .is_none_or(|files| {
+                files.iter().all(|(other, full)| {
+                    normalized_path(other) == file
+                        || !(full == module || full.ends_with(&dotted_tail))
+                })
+            });
+        unique
+            && no_file_ends_with_name
+            && *self
+                .installable_cache
+                .entry(root.to_path_buf())
+                .or_insert_with(|| {
+                    INSTALLABLE_PROJECT_MARKERS
+                        .iter()
+                        .any(|marker| is_present(&root.join(marker)))
+                })
+    }
+}
+
+/// The last two segments of a dotted name, or `None` for a bare name.
+fn name_tail(dotted: &str) -> Option<&str> {
+    let last = dotted.rfind('.')?;
+    let start = dotted[..last].rfind('.').map_or(0, |dot| dot + 1);
+    dotted.get(start..)
 }
 
 /// Applies project-relative names to `owners` from a prebuilt index.
@@ -180,14 +370,25 @@ pub(in crate::analysis::language::python) fn apply_project_module_names_with(
             if rival_roots.contains(&owner_root) {
                 continue;
             }
+            let installed_package = index.installed_package_name(
+                &owner.file,
+                &module,
+                &owner_root,
+                &rival_roots,
+                &mut is_present,
+            );
             owner.ambiguous_src_modules.push(AmbiguousSrcModule {
                 module,
                 owner_root: owner_root.clone(),
                 rival_roots,
                 shadowed: false,
+                installed_package,
             });
         }
-        record_project_reexport_names(owner, &owner_root, index, &mut is_present);
+        record_project_reexport_names(owner, &owner_root, index, &mut is_present, false);
+        // A method's class exporters get the same project-relative names
+        // under the same gate (#15967).
+        record_project_reexport_names(owner, &owner_root, index, &mut is_present, true);
     }
 }
 
@@ -199,15 +400,23 @@ pub(in crate::analysis::language::python) fn apply_project_module_names_with(
 /// the owner's own names: the package must sit in the owner's project root, the
 /// name goes through the ambiguity record (so only a test under that root may
 /// use it) and a same-project twin (`pkg.py` beside `pkg/__init__.py`) leaves
-/// the name identifying neither. Runs after the reexport pass.
+/// the name identifying neither. Runs after the reexport pass. With
+/// `class_exporters` it names the packages that re-export a method's class.
 fn record_project_reexport_names(
     owner: &mut PythonOwner,
     owner_root: &Path,
     index: &mut ProjectNameIndex,
     is_present: &mut impl FnMut(&Path) -> bool,
+    class_exporters: bool,
 ) {
-    let exporters = owner
-        .reexport_modules
+    let modules_of = |owner: &PythonOwner| -> Vec<String> {
+        if class_exporters {
+            owner.class_reexport_modules.clone()
+        } else {
+            owner.reexport_modules.clone()
+        }
+    };
+    let exporters = modules_of(owner)
         .iter()
         .filter_map(|module| index.init_files.get(module))
         .flatten()
@@ -222,7 +431,7 @@ fn record_project_reexport_names(
         let known = owner_module_paths(&init);
         for module in project_relative_module_names(&init, owner_root) {
             if known.contains(&module)
-                || owner.reexport_modules.contains(&module)
+                || modules_of(owner).contains(&module)
                 || owner
                     .ambiguous_src_modules
                     .iter()
@@ -237,13 +446,20 @@ fn record_project_reexport_names(
             if rival_roots.iter().any(|root| root == owner_root) {
                 continue;
             }
+            let installed_package =
+                index.installed_package_name(&init, &module, owner_root, &rival_roots, is_present);
             owner.ambiguous_src_modules.push(AmbiguousSrcModule {
                 module: module.clone(),
                 owner_root: owner_root.to_path_buf(),
                 rival_roots,
                 shadowed: false,
+                installed_package,
             });
-            owner.reexport_modules.push(module);
+            if class_exporters {
+                owner.class_reexport_modules.push(module);
+            } else {
+                owner.reexport_modules.push(module);
+            }
         }
     }
 }
@@ -268,4 +484,60 @@ pub(in crate::analysis::language::python) fn owner_import_modules_for(
         }
     }
     paths
+}
+
+/// The dotted module paths under which `test_file` may import the module that
+/// *defines* the owner: [`owner_import_modules_for`] without the packages that
+/// only re-export the owner's class (#15967). Those carry a project-relative
+/// name in the ambiguity record too, but `pkg.LIMIT` or `patch("pkg.time.time")`
+/// through such a package reads the initializer's own namespace, not the
+/// defining module's (#14035).
+pub(in crate::analysis::language::python) fn owner_defining_modules_for(
+    owner: &PythonOwner,
+    test_file: &Path,
+) -> Vec<String> {
+    let mut paths = owner_import_modules_for(owner, test_file);
+    paths.retain(|path| !owner.class_reexport_modules.contains(path));
+    paths
+}
+
+/// Whether a test's `from M import <owner name>` loads a same-named function
+/// of a rival project rather than the owner (#17534): `M` is a name the owner
+/// shares with other projects (`common.util` in `libs/a` and `libs/b`), the
+/// test sits in a rival project where `M` does not identify the owner, and
+/// that rival's own `M` defines a function of the owner's name. This is the
+/// affirmative evidence `bare_name_bound_to_other_module` needs; a rival that
+/// does not define the name, or a shadowed name, proves nothing.
+pub(super) fn project_name_binds_rival_definition(
+    owner: &PythonOwner,
+    module: &str,
+    test_file: &Path,
+) -> bool {
+    let Some(ambiguous) = owner
+        .ambiguous_src_modules
+        .iter()
+        .find(|ambiguous| ambiguous.module == module)
+    else {
+        return false;
+    };
+    if ambiguous.shadowed || module_name_identifies_owner_for(owner, module, test_file) {
+        return false;
+    }
+    ambiguous.rival_roots.iter().any(|root| {
+        if !path_is_under(test_file, root) {
+            return false;
+        }
+        let dotted = normalized_path(root).replace('/', ".");
+        let prefix = if dotted.is_empty() {
+            String::new()
+        } else {
+            format!("{dotted}.")
+        };
+        let flat = format!("{prefix}{module}");
+        let src = format!("{prefix}src.{module}");
+        owner
+            .rival_definition_modules
+            .iter()
+            .any(|rival| *rival == flat || *rival == src)
+    })
 }

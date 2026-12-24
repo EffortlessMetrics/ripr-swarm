@@ -35,7 +35,7 @@ use super::boundary::{
 use super::effect_alignment::ChangedEffect;
 use super::module_constants::{body_bound_names, mentions_identifier};
 use super::no_behavior::{call_arglists_with_offsets, split_top_level_args};
-use super::related_tests::{PythonRelatedCandidate, python_text_hides_code};
+use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate, python_text_hides_code};
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
 use super::static_limits::has_identifier_boundary;
 use super::{PythonAssertion, PythonOwner, PythonParameter, PythonTest, expr_full_name};
@@ -85,14 +85,45 @@ pub(super) struct PythonTermFacts {
     /// function may recurse. Textual and over-approximate (#5491 `missing_input`
     /// withholds on it).
     calls_own_name: bool,
+    /// The owner can run again inside one call: it calls itself, or a
+    /// function of its file that it calls, directly or not, calls it
+    /// (`owner_reentry.rs`,
+    /// #19548). Found per classification from the file's text and the run's
+    /// owners, so it is never stored: a cached fact reads false.
+    #[serde(skip)]
+    runs_again: bool,
+    /// The owner makes no call but a literal's method or an inert builtin
+    /// (`module_callees::calls_opaque_attribute`). A call such as
+    /// `registry.retry(..)`, `type(cls).retry(..)` or `self.store.retry(..)`
+    /// may run project code that calls back into the owner with inputs no
+    /// test names, which neither `module_callees` nor `same_class_callees`
+    /// records (#19501). False by default and in facts
+    /// read from an older cache, so a consumer fails closed.
+    #[serde(default)]
+    attribute_calls_closed: bool,
     /// The function's text holds no `return` and no `yield` as code, so a
     /// call's result is never a value the body computed (the implicit `None`,
     /// or a coroutine/wrapper the call returns before the body runs). Textual
     /// and over-approximate: a nested or bare `return` makes it false.
     returns_no_value: bool,
+    /// The start line of the first top-level body statement that mentions
+    /// each parameter as code. A parameter no statement mentions is absent,
+    /// and facts read from an older cache carry none.
+    #[serde(default)]
+    first_mention_lines: Vec<(String, usize)>,
 }
 
 impl PythonTermFacts {
+    /// The start line of the first top-level body statement that mentions
+    /// `name`: before it, the body cannot have changed the object the caller
+    /// passed (#16203).
+    pub(super) fn first_mention_line(&self, name: &str) -> Option<usize> {
+        self.first_mention_lines
+            .iter()
+            .find(|(parameter, _)| parameter == name)
+            .map(|(_, line)| *line)
+    }
+
     pub(super) fn returns_no_value(&self) -> bool {
         self.returns_no_value
     }
@@ -104,6 +135,37 @@ impl PythonTermFacts {
     pub(super) fn with_calls_own_name(mut self, calls: bool) -> Self {
         self.calls_own_name = calls;
         self
+    }
+
+    pub(super) fn with_run_again(mut self) -> Self {
+        self.runs_again = true;
+        self
+    }
+
+    /// The owner can run again inside one test call, by recursion or through
+    /// a function of its file, with arguments no test call spells. The
+    /// strong test calls are then not every input its changed line sees
+    /// (#19548). Narrower than `calls_own_name`, which also counts
+    /// `super().name(` and a call on another receiver.
+    pub(super) fn runs_beyond_test_calls(&self) -> bool {
+        self.runs_again
+    }
+
+    pub(super) fn calls_opaque_attribute(&self) -> bool {
+        !self.attribute_calls_closed
+    }
+
+    pub(super) fn with_calls_opaque_attribute(mut self, calls: bool) -> Self {
+        self.attribute_calls_closed = !calls;
+        self
+    }
+
+    /// Count statement bindings in the parsed body, including repeated names
+    /// in compound suites. Parameters are excluded. An opaque scope has no
+    /// count, and expression-level bindings still need their own check.
+    pub(super) fn body_binding_count(&self, name: &str) -> Option<usize> {
+        let bound = self.bound_names.as_ref()?;
+        Some(bound.iter().filter(|bound| bound.as_str() == name).count())
     }
 
     /// Whether the body never rebinds this parameter (and has no scope the
@@ -123,18 +185,22 @@ impl PythonTermFacts {
 
 /// The rule 20 facts of a function owner.
 pub(super) fn term_facts(
-    source: &str,
+    source: &SourceText<'_>,
     body: &[Stmt],
     parameters: &[PythonParameter],
     owner_text: &str,
     wrapped: bool,
-    // Synchronous, with every decorator `@classmethod` or `@staticmethod`.
+    // Every decorator is `@classmethod` or `@staticmethod`.
     binding_only: bool,
 ) -> PythonTermFacts {
     let bound_names = body_bound_names(body);
+    // The outer async declaration changes how a caller obtains the return
+    // value. It does not rebind a parameter inside the function.
+    let async_signature = owner_text.strip_prefix("async");
+    let scope_text = async_signature.unwrap_or(owner_text);
     let opaque_scope = ["lambda", "for", "async", "await", ":="]
         .into_iter()
-        .any(|keyword| code_mentions(owner_text, keyword));
+        .any(|keyword| code_mentions(scope_text, keyword));
     let stable_parameters = match (&bound_names, opaque_scope) {
         (Some(bound), false) => parameters
             .iter()
@@ -159,17 +225,66 @@ pub(super) fn term_facts(
         }
         _ => None,
     };
+    // The statement texts once: the scan below reads each of them for every
+    // parameter. A statement the scan must refuse is found once too, since
+    // that reading costs a pass over the statement.
+    let statement_texts: Vec<String> = body
+        .iter()
+        .map(|statement| text_for_range(source, statement.range()))
+        .collect();
+    let statement_unreadable: Vec<bool> = statement_texts
+        .iter()
+        .map(|text| code_holds_non_ascii(text) || code_reader_stops_short(text))
+        .collect();
+    let first_mention_lines = parameters
+        .iter()
+        .filter_map(|parameter| {
+            // #16221: Python NFKC-normalises identifiers, so a raw spelling
+            // match can miss a prior use (`K` for `K`). A non-ASCII character
+            // in code may spell the parameter under such a normalization or a
+            // confusable, so abstain for that parameter; non-ASCII string
+            // data or comment text cannot name it.
+            if !parameter.name.is_ascii() {
+                return None;
+            }
+            let mut first = None;
+            for ((statement, text), unreadable) in
+                body.iter().zip(&statement_texts).zip(&statement_unreadable)
+            {
+                // A statement the text reader stops short of hides every
+                // later mention in it: reading on would take a later line
+                // for the parameter's first mention.
+                if *unreadable {
+                    return None;
+                }
+                if code_mentions(text, &parameter.name) {
+                    let line = line_for_range_start(source, statement.range());
+                    first = Some((parameter.name.clone(), line));
+                    break;
+                }
+            }
+            first
+        })
+        .collect();
     PythonTermFacts {
         may_yield: super::mentions_python_name(owner_text, "yield"),
         guarded_return: (!wrapped)
             .then(|| guarded_return(source, body, parameters))
             .flatten(),
-        stable_parameters,
+        // Existing call-site propagation only models synchronous callers.
+        stable_parameters: if async_signature.is_some() {
+            Vec::new()
+        } else {
+            stable_parameters
+        },
         bound_names,
         returned_parameter,
         calls_own_name: false,
+        runs_again: false,
+        attribute_calls_closed: false,
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
+        first_mention_lines,
     }
 }
 
@@ -179,17 +294,38 @@ fn code_mentions(text: &str, token: &str) -> bool {
     code_mention_count(text, token) > 0
 }
 
+/// Whether `text` holds a non-ASCII character outside strings and comments:
+/// such a character may spell an identifier in code, and Python may
+/// normalize it onto another name (`K` is `K`), so a raw-text scan cannot
+/// safely read past it (#16221).
+fn code_holds_non_ascii(text: &str) -> bool {
+    let mut hidden = PythonHiddenCode::new(text);
+    text.char_indices()
+        .any(|(offset, ch)| !ch.is_ascii() && !hidden.hides(offset))
+}
+
+/// Whether `text` holds a single-line f-string whose quote pairing cannot be
+/// followed, or a field of a triple-quoted f-string the reader cannot prove
+/// closed: after it the reader hides the rest of the text, so a mention of
+/// the parameter there is missed. For finding calls a miss withholds; for a
+/// first mention it would let the sort gate fire on a body that reaches the
+/// list before the sorted line (#16203 review).
+fn code_reader_stops_short(text: &str) -> bool {
+    PythonHiddenCode::new(text).hides_unproven_rest()
+}
+
 /// How many times `text` holds `token` as code (see `code_mentions`).
-fn code_mention_count(text: &str, token: &str) -> usize {
+pub(super) fn code_mention_count(text: &str, token: &str) -> usize {
     let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
     let word = token.chars().all(is_word);
+    let mut hidden = PythonHiddenCode::new(text);
     text.match_indices(token)
         .filter(|(start, _)| {
             let (start, end) = (*start, start + token.len());
             let whole = !word
                 || (!text[..start].chars().next_back().is_some_and(is_word)
                     && !text[end..].chars().next().is_some_and(is_word));
-            whole && !python_text_hides_code(text, start)
+            whole && !hidden.hides(start)
         })
         .count()
 }
@@ -406,6 +542,8 @@ pub(super) struct PythonTermEvidence {
     pub(super) discriminator: String,
     pub(super) observed_values: Vec<ValueFact>,
     pub(super) reason: String,
+    /// The infection-stage summary the downgrade reports.
+    pub(super) infection: String,
 }
 
 /// Inactive-term evidence for a changed line, or None when the change is not
@@ -516,6 +654,7 @@ pub(super) fn python_inactive_term_evidence(
         .collect::<Vec<_>>()
         .join(" and ");
     Some(PythonTermEvidence {
+        infection: "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string(),
         discriminator: format!("{} != 0", term.text),
         reason: format!(
             "static evidence gives the changed term `{}` the value 0 in every strong related test call a strong assertion observes ({}; `{}` {branch}), so those calls read the same asserted result with or without it",
@@ -775,7 +914,7 @@ fn return_line_is_value_expression(line: &str) -> bool {
     ident_len == 0 || !rest[ident_len..].trim_start().starts_with('(')
 }
 
-fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
+pub(super) fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
     if line == 0 {
         return None;
     }
@@ -872,89 +1011,4 @@ fn is_zero(value: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_removed_or_added_additive_call_term_is_read() {
-        let old = "    return {\"total_cents\": total + shipping_fee(subtotal_cents)}";
-        let new = "    return {\"total_cents\": total}";
-        let term = changed_call_term(old, new);
-        assert_eq!(
-            term,
-            Some(CallTerm {
-                callee: "shipping_fee",
-                arguments: vec!["subtotal_cents"],
-                text: "shipping_fee(subtotal_cents)",
-            })
-        );
-        assert_eq!(changed_call_term(new, old), term);
-        assert!(changed_call_term("    return a - fee(x, 2)", "    return a").is_some());
-    }
-
-    #[test]
-    fn a_term_whose_removal_changes_the_rest_of_the_expression_is_not_read() {
-        // Precedence: `x - f(y) * 2` without `- f(y)` is `x * 2`.
-        assert_eq!(
-            changed_call_term("    return x - f(y) * 2", "    return x * 2"),
-            None
-        );
-        // A unary sign is not an additive term.
-        assert_eq!(changed_call_term("    return -f(y)", "    return "), None);
-        // A changed argument is not a removed term.
-        assert_eq!(
-            changed_call_term("    return x + f(y)", "    return x + f(z)"),
-            None
-        );
-        // A method call or a nested call chain is not a bare callee.
-        assert_eq!(
-            changed_call_term("    return x + a.f(y)", "    return x"),
-            None
-        );
-        assert_eq!(
-            changed_call_term("    return x + f(y)(z)", "    return x"),
-            None
-        );
-        // The next line may hold a higher-precedence operator.
-        assert_eq!(
-            changed_call_term("    return (x + f(y)", "    return (x"),
-            None
-        );
-        assert_eq!(
-            changed_call_term("    return x + f(y) \\", "    return x \\"),
-            None
-        );
-        // Inside a string or a comment the term is not code.
-        assert_eq!(
-            changed_call_term("    return \"x + f(y), ok\"", "    return \"x, ok\""),
-            None
-        );
-        assert_eq!(
-            changed_call_term("    return x  # x + f(y)", "    return x  # x"),
-            None
-        );
-        // A default value is read in the enclosing scope.
-        assert_eq!(
-            changed_call_term("def g(x, y=B + f(x)):", "def g(x, y=B):"),
-            None
-        );
-        assert_eq!(changed_call_term("    raise -f(y)", "    raise "), None);
-    }
-
-    #[test]
-    fn a_keyword_in_a_docstring_or_comment_is_not_code() {
-        let text = "def quote(s):\n    \"\"\"Total for an order.\"\"\"\n    # lambda for later\n    return s\n";
-        assert!(!code_mentions(text, "for"));
-        assert!(!code_mentions(text, "lambda"));
-        assert!(code_mentions("    return [s for s in x]\n", "for"));
-        assert!(code_mentions("    return (y := s)\n", ":="));
-        assert!(!code_mentions("    return before\n", "for"));
-    }
-
-    #[test]
-    fn integer_zero_only() {
-        assert!(is_zero("0"));
-        assert!(!is_zero("0.0"));
-        assert!(!is_zero("499"));
-    }
-}
+mod tests;

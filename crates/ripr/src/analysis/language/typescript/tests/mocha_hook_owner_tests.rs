@@ -98,7 +98,7 @@ fn assert_abstained(label: &str, source: &str) -> Result<(), String> {
         finding
             .recommended_next_step
             .as_deref()
-            .is_some_and(|step| step.contains("no new assertion is needed")),
+            .is_some_and(|step| step.contains("cannot show whether a new assertion is needed")),
         "{label}: {:?}",
         finding.recommended_next_step
     );

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Tests for TypeScript / JavaScript repo-mode analysis (#5545, #6392, #6395).
 
 use super::tests::{ts_unique_tempdir, ts_write_file};
@@ -457,6 +458,51 @@ fn docs_site_source_is_disclosed_as_skipped_unless_declared_handwritten() -> Res
 }
 
 #[test]
+fn tool_config_script_is_disclosed_as_skipped_unless_declared_handwritten() -> Result<(), String> {
+    // #15947: repo mode shares the adapter exclusion, so a runner config
+    // leaves the production denominator as a counted skip, a near-miss name
+    // stays production, and a declared hand-written path is analyzed again.
+    let root = ts_unique_tempdir("repo-tool-config")?;
+    ts_write_file(&root.join("jest.config.ts"), TS_SRC)?;
+    ts_write_file(&root.join("src/app.config.ts"), TS_SRC)?;
+    let with_decl = repo::analyze_repo_with_limit(
+        &repo_options(&root),
+        800,
+        ts_workspace_file_limit(),
+        ts_file_read_limit(),
+        ts_workspace_read_budget(),
+        &crate::config::TypescriptLanguageConfig {
+            handwritten_files: vec!["jest.config.ts".to_string()],
+            ..crate::config::TypescriptLanguageConfig::default()
+        },
+    );
+    let without_decl = run(&root, 800);
+    let _ = std::fs::remove_dir_all(&root);
+    let without_decl = without_decl?;
+    assert_eq!(without_decl.production_files, 1);
+    assert_eq!(without_decl.file_accounting.skipped, Some(1));
+    assert_eq!(without_decl.file_accounting.discovered, Some(2));
+    assert!(
+        without_decl
+            .findings
+            .iter()
+            .any(|f| f.probe.location.file == Path::new("src/app.config.ts")),
+        "the near-miss name must still seed findings"
+    );
+    assert!(
+        without_decl
+            .findings
+            .iter()
+            .all(|f| f.probe.location.file != Path::new("jest.config.ts")),
+        "a tool config must not seed findings"
+    );
+    let with_decl = with_decl?;
+    assert_eq!(with_decl.production_files, 2);
+    assert_eq!(with_decl.file_accounting.skipped, Some(0));
+    Ok(())
+}
+
+#[test]
 fn distinct_predicates_of_one_owner_both_survive() -> Result<(), String> {
     let root = ts_unique_tempdir("repo-two-predicates")?;
     ts_write_file(
@@ -664,6 +710,62 @@ fn an_alias_imported_through_keeps_repo_mode_partial_but_a_direct_import_does_no
             .partial_reason
             .is_none_or(|reason| !reason.contains("typescript_repo_links_skipped:")),
         "a direct-path import never traverses the alias"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_runner_included_test_file_is_a_test_in_repo_mode_as_in_diff_mode() -> Result<(), String> {
+    // #17705: a file only a runner config's `include` names is a test in both
+    // modes. Before the fix repo mode counted it as production code.
+    let root = ts_unique_tempdir("repo-runner-include")?;
+    ts_write_file(
+        &root.join("vitest.config.ts"),
+        "export default defineConfig({ test: { include: ['src/**/tests.ts'] } });\n",
+    )?;
+    ts_write_file(&root.join("src/lib.ts"), TS_SRC)?;
+    ts_write_file(
+        &root.join("src/tests.ts"),
+        "import { classify } from \"./lib\";\nimport { it, expect } from \"vitest\";\nit(\"is positive\", () => {\n  expect(classify(5)).toBe(1);\n});\n",
+    )?;
+    let input = repo::select_repo_input(
+        &root,
+        800,
+        ts_workspace_file_limit(),
+        ts_file_read_limit(),
+        ts_workspace_read_budget(),
+        &crate::config::TypescriptLanguageConfig::default(),
+    );
+    let files: Vec<PathBuf> = vec![
+        PathBuf::from("vitest.config.ts"),
+        PathBuf::from("src/lib.ts"),
+        PathBuf::from("src/tests.ts"),
+    ];
+    let read = read_workspace_sources_capped(
+        &root,
+        &files,
+        ts_file_read_limit(),
+        ts_workspace_read_budget(),
+    );
+    let result = run(&root, 800);
+    let _ = std::fs::remove_dir_all(&root);
+    let result = result?;
+    assert_eq!(input.production, vec![PathBuf::from("src/lib.ts")]);
+    assert_eq!(input.tests, vec![PathBuf::from("src/tests.ts")]);
+    // Diff mode's predicate names the same file.
+    let diff_mode =
+        runner_test_include::runner_included_test_files(&files, &read.sources, is_test_file);
+    assert!(diff_mode.contains("src/tests.ts"), "{diff_mode:?}");
+    assert_eq!(
+        result.production_files, 1,
+        "the test file is not production"
+    );
+    assert!(
+        result
+            .findings
+            .iter()
+            .all(|f| f.probe.location.file == Path::new("src/lib.ts")),
+        "a runner-included test never seeds production findings"
     );
     Ok(())
 }

@@ -33,13 +33,13 @@ ripr check --root fixtures/unwrap_err_variant_single_line/input \
 `error_path` seam carries discriminator state `yes`, and `ParseError::TooLong`
 is **not** listed as a missing discriminator.
 
-Because the complete owner-bound propagation witness cannot be established for
-this tuple-payload variant (the changed payload `name.len()` does not resolve to
-the `Result::Err(ParseError::TooLong)` sink identity), the seam stays
-`weakly_exposed` rather than `exposed`: reach plus a strong oracle never credits
-`exposed` without an established propagation path (RIPR-SPEC-0096 fail-closed;
-`#3161` PR-B witness contract). The exact-variant oracle still suppresses the
-assertion-repair guidance on both seams.
+The diff changes only the payload's trailing `+ 1` around the unchanged
+`name.len()`, the payload's outermost operation, so every value of the core
+moves and the owner-bound propagation witness completes (RIPR-SPEC-0197 early
+error-variant pins rule 6, #15274). The test's input (`"aaaaaaaaaaaa"`, 12
+bytes) reads `TooLong(13)` before and `TooLong(12)` after, and the exact pin
+tells them apart, so both seams are `exposed`. Before #15274 the call in the
+payload kept the witness a candidate and both seams stayed `weakly_exposed`.
 
 Binding detection is statement-oriented, not line-oriented, so a discriminated
 seam never carries a contradictory `missing_discriminators` entry purely because

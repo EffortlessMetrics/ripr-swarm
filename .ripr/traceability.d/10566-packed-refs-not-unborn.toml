@@ -20,7 +20,7 @@ tests = [
   "crates/ripr/tests/hostile_repos.rs::corrupt_loose_refs_without_base_are_not_reported_as_unborn",
   "crates/ripr/tests/hostile_repos.rs::looping_ref_without_base_is_not_reported_as_unborn",
   "crates/ripr/tests/hostile_repos.rs::unreadable_ref_without_base_is_not_reported_as_unborn",
-  "crates/ripr/src/output/doctor.rs::unborn_head_verdict_claims_nothing_when_the_probe_never_answered",
+  "crates/ripr/src/output/doctor/tests.rs::unborn_head_verdict_claims_nothing_when_the_probe_never_answered",
 ]
 code = [
   "crates/ripr/src/analysis/diff/load.rs",

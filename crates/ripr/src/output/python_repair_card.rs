@@ -8,12 +8,17 @@ use std::path::{Component, Path};
 struct NativePytestRoute<'a> {
     program: &'static str,
     args: [&'a str; 3],
-    cwd: &'static str,
+    /// Root-relative project directory the route runs in (`.` for the root).
+    cwd: &'a str,
 }
+
+/// Evidence line the Python producer writes when a nested project owns the
+/// test file (#15302); its pytest route is relative to that directory.
+const VERIFY_CWD: &str = "suggested_verify_cwd: ";
 
 /// Build only from the producer's declared file and pytest node, never by
 /// parsing an arbitrary user-authored shell command.
-fn native_pytest_route(finding: &Finding) -> Option<NativePytestRoute<'_>> {
+fn native_pytest_route(finding: &Finding, windows: bool) -> Option<NativePytestRoute<'_>> {
     if finding.language != Some(LanguageId::Python)
         || finding
             .evidence
@@ -34,9 +39,15 @@ fn native_pytest_route(finding: &Finding) -> Option<NativePytestRoute<'_>> {
     let node = unique("suggested_test_node_id: ")?;
     let raw = unique("suggested_verify_command: ")?;
     let selected = crate::domain::python_suggested_related_test(finding)?;
-    native_pytest_route_parts(file, node, raw, &selected.name, cfg!(windows), false)
+    let cwd = if finding.evidence.iter().any(|s| s.starts_with(VERIFY_CWD)) {
+        unique(VERIFY_CWD)?
+    } else {
+        "."
+    };
+    native_pytest_route_parts_in(cwd, file, node, raw, &selected.name, windows, false)
 }
 
+#[cfg(test)]
 fn native_pytest_route_parts<'a>(
     file: &str,
     node: &'a str,
@@ -45,11 +56,45 @@ fn native_pytest_route_parts<'a>(
     windows: bool,
     allow_qualified: bool,
 ) -> Option<NativePytestRoute<'a>> {
+    native_pytest_route_parts_in(".", file, node, raw, selected, windows, allow_qualified)
+}
+
+/// `cwd` is the root-relative project directory (`.` for the root). The
+/// producer's `raw` command and the route arguments name `file` and `node`
+/// relative to it.
+fn native_pytest_route_parts_in<'a>(
+    cwd: &'a str,
+    file: &str,
+    node: &'a str,
+    raw: &str,
+    selected: &str,
+    windows: bool,
+    allow_qualified: bool,
+) -> Option<NativePytestRoute<'a>> {
+    let (relative_file, relative_node) = if cwd == "." {
+        (file, node)
+    } else {
+        if cwd.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || cwd.chars().any(char::is_control)
+        {
+            return None;
+        }
+        (
+            file.strip_prefix(cwd)?.strip_prefix('/')?,
+            node.strip_prefix(cwd)?.strip_prefix('/')?,
+        )
+    };
     let name = node.strip_prefix(file)?.strip_prefix("::")?;
+    // The producer chose the interpreter once (#13801): PATH `python`, or a
+    // project venv interpreter it found statically. The route repeats that
+    // choice and never looks at the filesystem itself.
+    let program = crate::domain::pytest_verify_interpreter(raw)?;
     if !safe_qualified_name(&name.replace("::", "."))
         || (!allow_qualified && name.contains("::"))
         || name.rsplit("::").next()? != selected
-        || crate::domain::python_pytest_verify_display(file, name, windows).as_deref() != Some(raw)
+        || crate::domain::python_pytest_verify_display_for(program, relative_file, name, windows)
+            .as_deref()
+            != Some(raw)
         || file.chars().chain(node.chars()).any(char::is_control)
         || Path::new(file)
             .components()
@@ -58,10 +103,99 @@ fn native_pytest_route_parts<'a>(
         return None;
     }
     Some(NativePytestRoute {
-        program: "python",
-        args: ["-m", "pytest", node],
-        cwd: ".",
+        program,
+        args: ["-m", "pytest", relative_node],
+        cwd,
     })
+}
+
+/// The compatibility command remains root-relative. Describe a second route
+/// only when the Windows producer established a project and an exact pytest
+/// function. Each shell form is rebuilt from its literal selector.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProjectPytestRoute {
+    cwd: String,
+    program: String,
+    args: [String; 3],
+}
+
+impl ProjectPytestRoute {
+    pub(crate) fn from_finding(finding: &Finding) -> Option<Self> {
+        let mut directories = finding
+            .evidence
+            .iter()
+            .filter_map(|line| line.strip_prefix(crate::domain::WINDOWS_PYTEST_PROJECT_CWD));
+        let cwd = directories.next()?;
+        if directories.next().is_some() {
+            return None;
+        }
+        Self::from_root_route(cwd, native_pytest_route(finding, true)?)
+    }
+
+    pub(crate) fn from_record(
+        record: &crate::output::gap_decision_ledger::GapRecord,
+    ) -> Option<Self> {
+        if record.language != "python" || record.verify_cwd.is_some() {
+            return None;
+        }
+        let recorded = record.project_verify.as_ref()?;
+        let repair = record.repair_route.as_ref()?;
+        let file = repair.target_file.as_deref()?;
+        let selected = repair.related_test.as_deref()?;
+        let node = format!("{file}::{selected}");
+        let [raw] = record.verification_commands.as_slice() else {
+            return None;
+        };
+        let route = native_pytest_route_parts_in(".", file, &node, raw, selected, true, false)?;
+        let rebuilt = Self::from_root_route(&recorded.cwd, route)?;
+        (rebuilt == *recorded).then_some(rebuilt)
+    }
+
+    fn from_root_route(cwd: &str, root_route: NativePytestRoute<'_>) -> Option<Self> {
+        if root_route.cwd != "."
+            || root_route.program != "python"
+            || cwd.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || cwd.contains([':', '\\'])
+        {
+            return None;
+        }
+        let selector = root_route.args[2].strip_prefix(cwd)?.strip_prefix('/')?;
+        let (file, _) = selector.split_once("::")?;
+        if file.starts_with('-')
+            || !file.ends_with(".py")
+            || file.contains([':', '\\'])
+            || file.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return None;
+        }
+        Some(Self {
+            cwd: cwd.to_owned(),
+            program: root_route.program.to_owned(),
+            args: ["-m".to_owned(), "pytest".to_owned(), selector.to_owned()],
+        })
+    }
+
+    pub(crate) fn json(&self) -> Option<Value> {
+        self.at_cwd(&self.cwd)
+    }
+
+    fn at_cwd(&self, cwd: &str) -> Option<Value> {
+        let shells = crate::output::markdown::windows_python_pytest_forms(cwd, &self.args[2])?;
+        Some(json!({
+            "cwd": cwd,
+            "program": self.program,
+            "args": self.args,
+            "shells": shells,
+        }))
+    }
+
+    /// Human commands can be pasted outside the selected checkout. Bind the
+    /// shell forms to its current physical directory here.
+    pub(crate) fn bound(&self, root: &Path) -> Option<Value> {
+        let directory = crate::output::markdown::confined_nested_directory(root, &self.cwd)?;
+        let cwd = crate::agent::loop_commands::root_path_text_for_host(directory.to_str()?, true);
+        self.at_cwd(&cwd)
+    }
 }
 
 fn safe_qualified_name(name: &str) -> bool {
@@ -89,7 +223,7 @@ fn identifier_continue(c: char) -> bool {
     c.is_ascii_alphanumeric()
 }
 
-pub(crate) fn manual_python_raw(finding: &Finding) -> Option<&str> {
+pub(crate) fn manual_python_raw(finding: &Finding) -> Option<String> {
     if finding.language != Some(LanguageId::Python) {
         return None;
     }
@@ -107,8 +241,29 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<&str> {
     if raw.chars().any(char::is_control) {
         return None;
     }
+    // #15500: a nested project's command is spelled relative to its
+    // directory, so it is checked there and shown wrapped in that `cd`.
+    let cwd = if finding.evidence.iter().any(|s| s.starts_with(VERIFY_CWD)) {
+        let dir = unique(VERIFY_CWD)?;
+        if dir.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || dir.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(dir)
+    } else {
+        None
+    };
     if let Some(node) = unique("suggested_test_node_id: ") {
-        native_pytest_route_parts(file, node, raw, &selected.name, cfg!(windows), true)?;
+        native_pytest_route_parts_in(
+            cwd.unwrap_or("."),
+            file,
+            node,
+            raw,
+            &selected.name,
+            cfg!(windows),
+            true,
+        )?;
         let name = node.strip_prefix(file)?.strip_prefix("::")?;
         if name.contains("::") {
             let qualified = unique("suggested_test_qualified_name: ")?;
@@ -124,14 +279,32 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<&str> {
             || Path::new(file)
                 .components()
                 .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-            || crate::domain::python_unittest_verify_display(file, qualified, cfg!(windows))
-                .as_deref()
-                != Some(raw)
+            || !unittest_style_display_matches(project_relative(cwd, file)?, qualified, raw)
         {
             return None;
         }
     }
-    Some(raw)
+    Some(rooted_verify_display(cwd, raw))
+}
+
+/// Whether `raw` is the producer's unittest display for `qualified` in
+/// `file`, or its Django `manage.py test` spelling of the same label (#18098).
+fn unittest_style_display_matches(file: &str, qualified: &str, raw: &str) -> bool {
+    let Some(unittest) =
+        crate::domain::python_unittest_verify_display(file, qualified, cfg!(windows))
+    else {
+        return false;
+    };
+    raw == unittest
+        || crate::domain::python_django_manage_test_display(&unittest).as_deref() == Some(raw)
+}
+
+/// `file` relative to the nested project `cwd`, or unchanged at the root.
+fn project_relative<'a>(cwd: Option<&str>, file: &'a str) -> Option<&'a str> {
+    match cwd {
+        Some(dir) => file.strip_prefix(dir)?.strip_prefix('/'),
+        None => Some(file),
+    }
 }
 
 /// Render the producer's pytest selector as a Bash action at the selected root.
@@ -140,12 +313,17 @@ pub(crate) fn rooted_pytest_action(finding: &Finding, root: &Path) -> Option<Str
     if cfg!(windows) {
         return None;
     }
-    let route = native_pytest_route(finding)?;
+    let route = native_pytest_route(finding, false)?;
     let root = if root.is_absolute() {
         root.to_path_buf()
     } else {
         std::env::current_dir().ok()?.join(root)
     };
+    // `--root .` joined onto the cwd spells `/repo/./packages/b` (#17535).
+    let root = root
+        .components()
+        .filter(|component| !matches!(component, Component::CurDir))
+        .collect::<std::path::PathBuf>();
     let root = if route.cwd == "." {
         root
     } else {
@@ -185,12 +363,26 @@ pub(crate) struct PythonRepairCard {
     pub(crate) suggested_test_name: String,
     pub(crate) suggested_test_node_id: Option<String>,
     pub(crate) verify_command: String,
+    /// Root-relative directory the verify command runs from; `None` runs it
+    /// from the selected root (#15302).
+    pub(crate) verify_cwd: Option<String>,
+    pub(crate) project_verify: Option<ProjectPytestRoute>,
     pub(crate) verify_command_confidence: String,
     pub(crate) receipt_command: Option<String>,
     pub(crate) receipt_status: String,
     pub(crate) receipt_guidance: String,
     pub(crate) stop_conditions: Vec<String>,
     pub(crate) limits: Vec<String>,
+}
+
+/// Input the Python analyzer found missing from the related calls. A weak
+/// infection stage alone can also mean that the asserted values are too broad.
+pub(super) fn python_missing_activation_input(finding: &Finding) -> Option<&str> {
+    if finding.language != Some(LanguageId::Python) || finding.class != ExposureClass::WeaklyExposed
+    {
+        return None;
+    }
+    evidence_value(finding, "missing_activation_input: ")
 }
 
 pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> {
@@ -239,13 +431,58 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
     let verify_command = evidence_value(finding, "suggested_verify_command: ")?.to_string();
     let verify_command_confidence =
         evidence_value(finding, "suggested_verify_command_confidence: ")?.to_string();
+    let verify_cwd = evidence_value(finding, VERIFY_CWD).map(ToString::to_string);
     let stop_conditions = stop_conditions(&repair_family, &missing_discriminator, &verify_command);
     let repair_action = evidence_value(finding, "suggested_repair_action: ")
         .unwrap_or("add_or_strengthen_test")
         .to_string();
+    let missing_input = python_missing_activation_input(finding);
+    // For an unentered raise, the first fact names the guard and the second
+    // retains the exception to check after entering it.
+    let assertion_discriminator =
+        if missing_input.is_some() && repair_family == ProbeFamily::ErrorPath {
+            finding
+                .activation
+                .missing_discriminators
+                .get(1)
+                .map(|fact| fact.value.as_str())
+        } else {
+            None
+        }
+        .unwrap_or(&missing_discriminator);
     // Placement already selects the first eligible runnable test. Keep the
     // card's evidence attached to that identity rather than ranking again.
     let related_test = crate::domain::python_suggested_related_test(finding)?;
+    // #19498: the suggested test leaves early before its assertions, so the
+    // card names that exit beside the test it points at.
+    let early_exit = evidence_value(finding, "suggested_test_early_exit: ");
+    let mut current_test_evidence = current_test_evidence(related_test);
+    let mut recommended_test_shape = match missing_input {
+        Some(input) => finding
+            .recommended_next_step
+            .clone()
+            .unwrap_or_else(|| format!("Add a test case with {input}.")),
+        None => recommended_test_shape(
+            &repair_family,
+            &missing_discriminator,
+            &verify_command,
+            &repair_action,
+        ),
+    };
+    if let Some(exit) = early_exit {
+        current_test_evidence.push_str(&format!(
+            "; it always leaves early at {exit}, so its assertions after that line never run"
+        ));
+        // The test already holds its assertion; what it lacks is a path
+        // that runs it, so the generic strengthening shape is replaced. A
+        // missing input keeps its own shape: no observed call enters the
+        // changed branch, so running that assertion would still miss it.
+        if missing_input.is_none() {
+            recommended_test_shape = format!(
+                "Let the existing assertion run: change the condition of the early exit at {exit} or remove that exit, or move the assertion before it, so the test checks `{missing_discriminator}`."
+            );
+        }
+    }
 
     Some(PythonRepairCard {
         card_version: "python_repair_card.v1".to_string(),
@@ -254,26 +491,26 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         language: "python".to_string(),
         language_status: "preview".to_string(),
         authority_boundary: "preview_advisory_only".to_string(),
-        repair_action: repair_action.clone(),
+        repair_action,
         changed_owner: gap.owner.clone(),
         changed_behavior: changed_behavior(finding, gap.behavior_kind.as_str()),
-        current_test_evidence: current_test_evidence(related_test),
+        current_test_evidence,
         missing_discriminator: missing_discriminator.clone(),
-        recommended_test_shape: recommended_test_shape(
-            &repair_family,
+        recommended_test_shape,
+        suggested_assertion: unread_owner_result_field_assertion(
+            finding,
+            &suggested_test_name,
             &missing_discriminator,
-            &verify_command,
-            &repair_action,
-        ),
-        suggested_assertion: suggested_assertion(
-            &repair_family,
-            &missing_discriminator,
-            &verify_command,
-        ),
+        )
+        .unwrap_or_else(|| {
+            suggested_assertion(&repair_family, assertion_discriminator, &verify_command)
+        }),
         suggested_test_file,
         suggested_test_name,
         suggested_test_node_id,
         verify_command,
+        verify_cwd,
+        project_verify: ProjectPytestRoute::from_finding(finding),
         verify_command_confidence,
         receipt_command: None,
         receipt_status: "unavailable_until_python_gap_ledger".to_string(),
@@ -281,6 +518,130 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         stop_conditions,
         limits: limits(),
     })
+}
+
+/// The verify command as a person or agent runs it from the selected root: a
+/// nested project's command (#15302) is wrapped in `(cd -- <dir> && ...)`;
+/// a root-level command is returned unchanged.
+pub(crate) fn rooted_verify_display(cwd: Option<&str>, command: &str) -> String {
+    match cwd {
+        Some(dir) => format!(
+            "(cd -- {} && {command})",
+            crate::agent::loop_commands::shell_arg(dir)
+        ),
+        None => command.to_string(),
+    }
+}
+
+/// The producer's repair placement for a weak or reached-but-unnoticed Python
+/// preview finding (#17795): the suggested test, its verify command and the
+/// producer's missing-check guidance. Human output prints these facts for every
+/// such finding, with or without a [`PythonRepairCard`]; this is the one shared
+/// projection the agent, GitHub and SARIF formats render them from.
+///
+/// It never names a missing discriminator: a card-less finding's `missing`
+/// line is the producer's guidance prose ("Add an assertion on the changed
+/// owner's output"), not a value to assert, so the agent `missing=` field stays
+/// limited to concrete discriminators. Fails closed (`None`) for base-side,
+/// non-current, static-limited and heuristic-only findings, matching the
+/// Python no-action routing, and when any required placement fact is missing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PythonRepairRoute<'a> {
+    /// The producer's first `missing` line, whitespace-collapsed.
+    pub(crate) missing_check: Option<String>,
+    pub(crate) test_file: &'a str,
+    pub(crate) test_name: &'a str,
+    pub(crate) test_node_id: Option<&'a str>,
+    /// Spelled relative to `verify_cwd`, or the selected root without one.
+    pub(crate) verify_command: &'a str,
+    pub(crate) verify_cwd: Option<&'a str>,
+    pub(crate) verify_confidence: &'a str,
+}
+
+pub(crate) fn python_repair_route(finding: &Finding) -> Option<PythonRepairRoute<'_>> {
+    if finding.language != Some(LanguageId::Python)
+        || finding.language_status != Some(crate::domain::LanguageStatus::Preview)
+        || !matches!(
+            finding.class,
+            ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
+        )
+        || !finding.is_candidate_actionable()
+        || finding.source_currentness.is_base_side()
+        || finding.static_limit_kind.is_some()
+        || python_finding_is_heuristic_only(finding)
+    {
+        return None;
+    }
+    // Each fact must be stated once and hold no control character, the same
+    // rule the pytest routes apply, so every format names one test and one
+    // command and no fact can break an annotation or record line.
+    let fact = |prefix: &str| -> Result<Option<&str>, ()> {
+        let mut values = finding
+            .evidence
+            .iter()
+            .filter_map(|entry| entry.strip_prefix(prefix))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let Some(value) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some() || value.chars().any(char::is_control) {
+            return Err(());
+        }
+        Ok(Some(value))
+    };
+    let required = |prefix: &str| fact(prefix).ok().flatten();
+    let missing_check = finding
+        .missing
+        .first()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty());
+    Some(PythonRepairRoute {
+        missing_check,
+        test_file: required("suggested_test_file: ")?,
+        test_name: required("suggested_test_name: ")?,
+        test_node_id: fact("suggested_test_node_id: ").ok()?,
+        verify_command: required("suggested_verify_command: ")?,
+        verify_cwd: fact(VERIFY_CWD).ok()?,
+        verify_confidence: required("suggested_verify_command_confidence: ")?,
+    })
+}
+
+impl PythonRepairRoute<'_> {
+    /// The test to strengthen: the pytest node when the producer named one,
+    /// else `FILE NAME`.
+    pub(crate) fn test_display(&self) -> String {
+        self.test_node_id.map_or_else(
+            || format!("{} {}", self.test_file, self.test_name),
+            ToString::to_string,
+        )
+    }
+
+    /// [`rooted_verify_display`] for this route.
+    pub(crate) fn verify_display(&self) -> String {
+        rooted_verify_display(self.verify_cwd, self.verify_command)
+    }
+}
+
+/// Only heuristic related-test proximity was found: the Python no-action
+/// `heuristic_only` state, where bounded repair routing would overclaim.
+pub(crate) fn python_finding_is_heuristic_only(finding: &Finding) -> bool {
+    finding
+        .evidence
+        .iter()
+        .any(|item| item.starts_with("related_test_uncertain:"))
+        || finding
+            .ripr
+            .reach
+            .summary
+            .contains("heuristic Python test link")
+}
+
+impl PythonRepairCard {
+    /// [`rooted_verify_display`] for this card.
+    pub(crate) fn verify_display(&self) -> String {
+        rooted_verify_display(self.verify_cwd.as_deref(), &self.verify_command)
+    }
 }
 
 pub(crate) fn python_repair_card_json_value(card: &PythonRepairCard) -> Value {
@@ -297,6 +658,23 @@ pub(crate) fn python_repair_card_json_value(card: &PythonRepairCard) -> Value {
         suggested_location.insert("pytest_node_id".to_string(), json!(node_id));
     }
 
+    let mut verify = Map::new();
+    verify.insert("command".to_string(), json!(card.verify_command.as_str()));
+    if let Some(cwd) = &card.verify_cwd {
+        verify.insert("cwd".to_string(), json!(cwd));
+    }
+    if let Some(project) = card
+        .project_verify
+        .as_ref()
+        .and_then(ProjectPytestRoute::json)
+    {
+        verify.insert("project".to_string(), project);
+    }
+    verify.insert(
+        "confidence".to_string(),
+        json!(card.verify_command_confidence.as_str()),
+    );
+
     json!({
         "card_version": card.card_version.as_str(),
         "source": card.source.as_str(),
@@ -312,10 +690,7 @@ pub(crate) fn python_repair_card_json_value(card: &PythonRepairCard) -> Value {
         "recommended_test_shape": card.recommended_test_shape.as_str(),
         "suggested_assertion": card.suggested_assertion.as_str(),
         "suggested_location": Value::Object(suggested_location),
-        "verify": {
-            "command": card.verify_command.as_str(),
-            "confidence": card.verify_command_confidence.as_str()
-        },
+        "verify": Value::Object(verify),
         "receipt": {
             "command": card.receipt_command.as_deref(),
             "status": card.receipt_status.as_str(),
@@ -430,7 +805,9 @@ fn suggested_assertion(
             "Assert the returned value equals the expected value for the changed inputs."
                 .to_string()
         }
-        ProbeFamily::ErrorPath if verify_command.starts_with("python -m unittest ") => {
+        ProbeFamily::ErrorPath
+            if crate::domain::is_python_unittest_style_verify_command(verify_command) =>
+        {
             unittest_exception_assertion(missing_discriminator)
         }
         ProbeFamily::ErrorPath => pytest_exception_assertion(missing_discriminator),
@@ -513,6 +890,25 @@ fn field_assertion(missing_discriminator: &str) -> String {
     format!("Assert the returned object or field satisfies `{missing_discriminator}`.")
 }
 
+/// The assertion on the test's own binding of the owner's returned instance,
+/// only when the analyzer established that the selected test binds it once
+/// and never reads the changed field.
+fn unread_owner_result_field_assertion(
+    finding: &Finding,
+    test_name: &str,
+    missing_discriminator: &str,
+) -> Option<String> {
+    let (binding, field) = crate::domain::python_unread_owner_result_field(
+        finding.evidence.iter().map(String::as_str),
+        test_name,
+        missing_discriminator,
+    )?;
+    let (_, rhs) = split_equality_discriminator(missing_discriminator)?;
+    Some(format!(
+        "Assert the field on the owner result the test already binds: `assert {binding}.{field} == {rhs}`."
+    ))
+}
+
 fn pytest_exception_assertion(missing_discriminator: &str) -> String {
     if let Some((exception, message)) = parse_exception_discriminator(missing_discriminator) {
         return format!("with pytest.raises({exception}, match={message:?}): ...");
@@ -545,7 +941,7 @@ fn parse_exception_discriminator(value: &str) -> Option<(&str, String)> {
 }
 
 fn framework_label(verify_command: &str) -> &'static str {
-    if verify_command.starts_with("python -m unittest ") {
+    if crate::domain::is_python_unittest_style_verify_command(verify_command) {
         "unittest"
     } else if crate::domain::is_pytest_verify_command(verify_command) {
         "pytest"
@@ -669,394 +1065,4 @@ fn is_python_identifier(value: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn editor_plain_stop_condition_rewrites_exactly_one_producer_entry() {
-        // The LSP renders the producer's stop conditions through
-        // `plain_stop_condition` (#12214). If the producer wording drifts, the
-        // rewrite silently stops applying; this pins the pair.
-        let produced = stop_conditions(
-            &ProbeFamily::Predicate,
-            "amount == threshold",
-            "python -m pytest tests/test_pricing.py::test_boundary",
-        );
-        let rendered: Vec<String> = produced
-            .iter()
-            .map(|text| crate::output::human::plain_stop_condition(text))
-            .collect();
-        let changed: Vec<&String> = produced
-            .iter()
-            .zip(&rendered)
-            .filter(|(before, after)| before != after)
-            .map(|(before, _)| before)
-            .collect();
-        assert_eq!(changed.len(), 1, "changed entries: {changed:?}");
-        assert!(changed[0].contains("discriminator"));
-        assert!(rendered.iter().all(|text| !text.contains("discriminator")));
-    }
-
-    use super::{
-        parse_exception_discriminator, pytest_boundary_parametrization, pytest_exception_assertion,
-        recommended_test_shape, stop_conditions, suggested_assertion,
-    };
-    use crate::domain::ProbeFamily;
-
-    #[test]
-    fn native_route_refuses_disagreeing_or_escaping_test_identity() {
-        let route = super::native_pytest_route_parts;
-        let file = "tests/test_order.py";
-        let node = "tests/test_order.py::test_total";
-        let raw = "python -m pytest tests/test_order.py::test_total";
-        #[cfg(any(feature = "lang-python", feature = "lang-rust"))]
-        assert!(
-            route(
-                "tests/test_order.py",
-                "tests/test_order.py::test_café",
-                "python -m pytest tests/test_order.py::test_café",
-                "test_café",
-                false,
-                false
-            )
-            .is_some()
-        );
-        #[cfg(not(any(feature = "lang-python", feature = "lang-rust")))]
-        assert!(
-            route(
-                "tests/test_order.py",
-                "tests/test_order.py::test_café",
-                "python -m pytest tests/test_order.py::test_café",
-                "test_café",
-                false,
-                false
-            )
-            .is_none()
-        );
-        assert!(
-            route(
-                file,
-                "tests/test_order.py::$(touch x)::test_total",
-                "python -m pytest tests/test_order.py::$(touch x)::test_total",
-                "test_total",
-                false,
-                true
-            )
-            .is_none()
-        );
-        assert!(route(file, node, raw, "test_total", false, false).is_some());
-        assert!(route(file, node, raw, "test_other", false, false).is_none());
-        assert!(
-            route(
-                file,
-                node,
-                "python -m pytest tests/test_order.py::test_other",
-                "test_total",
-                false,
-                false
-            )
-            .is_none()
-        );
-        assert!(
-            route(
-                file,
-                "tests/test_other.py::test_total",
-                raw,
-                "test_total",
-                false,
-                false
-            )
-            .is_none()
-        );
-        assert!(
-            route(
-                "../test_order.py",
-                "../test_order.py::test_total",
-                "python -m pytest ../test_order.py::test_total",
-                "test_total",
-                false,
-                false
-            )
-            .is_none()
-        );
-        let class_node = "tests/test_order.py::TestOther::test_total";
-        let class_raw = "python -m pytest tests/test_order.py::TestOther::test_total";
-        assert!(route(file, class_node, class_raw, "test_total", false, false).is_none());
-        assert!(route(file, class_node, class_raw, "test_total", false, true).is_some());
-        assert!(
-            route(
-                "tests/my file.py",
-                "tests/my file.py::test_total",
-                r#"python -m pytest "tests/my file.py::test_total""#,
-                "test_total",
-                true,
-                true
-            )
-            .is_some()
-        );
-    }
-
-    #[test]
-    fn exception_assertion_uses_matching_message_when_available() {
-        assert_eq!(
-            pytest_exception_assertion("raises ValueError matching \"positive required\""),
-            "with pytest.raises(ValueError, match=\"positive required\"): ..."
-        );
-    }
-
-    #[test]
-    fn exception_discriminator_parse_rejects_non_exception_text() {
-        assert!(parse_exception_discriminator("amount == threshold").is_none());
-    }
-
-    #[test]
-    fn side_effect_test_shape_specializes_cli_exit_and_output_cards() {
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::SideEffect,
-                "exit_code == 2",
-                "pytest tests/test_cli.py::test_cli_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest CLI exit-code assertion for `exit_code == 2`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::SideEffect,
-                "output contains \"shipment queued\"",
-                "pytest tests/test_cli.py::test_cli_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest CLI output assertion for `output contains \"shipment queued\"`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::CallDeletion,
-                "log contains \"shipment queued\"",
-                "python -m unittest tests.test_cli.TestCli.test_cli_smoke",
-                "add_or_strengthen_test",
-            ),
-            "Add or strengthen a unittest output/log/call-effect assertion for `log contains \"shipment queued\"`."
-        );
-    }
-
-    #[test]
-    fn field_cards_suggest_direct_assertion_shapes() {
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "status == \"paid\"",
-                "pytest tests/test_invoice.py::test_invoice_payload_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest returned mapping field assertion for `status == \"paid\"`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "status == \"paid\"",
-                "pytest tests/test_invoice.py::test_invoice_payload_smoke",
-            ),
-            "Assert the returned mapping field directly, e.g. `assert result[\"status\"] == \"paid\"`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "result.active == True",
-                "pytest tests/test_users.py::test_build_user_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest returned object field assertion for `result.active == True`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "result.active == True",
-                "pytest tests/test_users.py::test_build_user_smoke",
-            ),
-            "Assert the object field directly: `assert result.active == True`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "response.json()[\"detail\"] == \"coupon expired\"",
-                "pytest tests/test_checkout.py::test_expired_coupon_response_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest response JSON field assertion for `response.json()[\"detail\"] == \"coupon expired\"`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "response.status_code == 422",
-                "pytest tests/test_checkout.py::test_expired_coupon_response_smoke",
-            ),
-            "Assert the response field directly: `assert response.status_code == 422`."
-        );
-    }
-
-    #[test]
-    fn field_cards_cover_response_object_and_fallback_assertion_shapes() {
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "response.status_code == 422",
-                "pytest tests/test_checkout.py::test_expired_coupon_response_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest response status-code assertion for `response.status_code == 422`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "response.json()[\"detail\"] == \"coupon expired\"",
-                "pytest tests/test_checkout.py::test_expired_coupon_response_smoke",
-            ),
-            "Assert the response field directly: `assert response.json()[\"detail\"] == \"coupon expired\"`."
-        );
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::FieldConstruction,
-                "order.total == 42",
-                "pytest tests/test_order.py::test_total_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest object field assertion for `order.total == 42`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "self.total == 42",
-                "pytest tests/test_order.py::test_total_smoke",
-            ),
-            "Assert the observed instance field directly, e.g. `assert <instance>.total == 42`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "order.total == 42",
-                "pytest tests/test_order.py::test_total_smoke",
-            ),
-            "Assert the object field directly: `assert order.total == 42`."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::FieldConstruction,
-                "payload contains expected detail",
-                "pytest tests/test_order.py::test_total_smoke",
-            ),
-            "Assert the returned object or field satisfies `payload contains expected detail`."
-        );
-    }
-
-    #[test]
-    fn pytest_boundary_cards_suggest_parametrized_rows_without_expected_values() {
-        let candidate = pytest_boundary_parametrization(
-            "amount == threshold",
-            "pytest tests/test_discount.py::test_apply_discount_smoke",
-        );
-        assert_eq!(
-            candidate
-                .as_ref()
-                .map(|candidate| candidate.input_name.as_str()),
-            Some("amount")
-        );
-        assert_eq!(
-            candidate.as_ref().map(|candidate| candidate.below.as_str()),
-            Some("threshold - 1")
-        );
-        assert_eq!(
-            candidate.as_ref().map(|candidate| candidate.equal.as_str()),
-            Some("amount == threshold")
-        );
-        assert_eq!(
-            candidate.as_ref().map(|candidate| candidate.above.as_str()),
-            Some("threshold + 1")
-        );
-
-        assert_eq!(
-            recommended_test_shape(
-                &ProbeFamily::Predicate,
-                "amount == threshold",
-                "pytest tests/test_discount.py::test_apply_discount_smoke",
-                "strengthen_existing_test",
-            ),
-            "Strengthen the existing pytest boundary assertion for `amount == threshold`. Keep the equality case as the minimum repair; optional pytest parameterization can add `threshold - 1`, `threshold`, and `threshold + 1` rows when expected values are clear."
-        );
-        assert_eq!(
-            suggested_assertion(
-                &ProbeFamily::Predicate,
-                "amount == threshold",
-                "pytest tests/test_discount.py::test_apply_discount_smoke",
-            ),
-            "Assert the owner result or effect at `amount == threshold` first. Optional pytest shape: @pytest.mark.parametrize(\"amount, expected\", [(threshold - 1, ...), (threshold, ...), (threshold + 1, ...)]); fill expected values from domain behavior only."
-        );
-        assert!(
-            stop_conditions(
-                &ProbeFamily::Predicate,
-                "amount == threshold",
-                "pytest tests/test_discount.py::test_apply_discount_smoke",
-            )
-            .iter()
-            .any(|condition| condition.contains("below/above rows"))
-        );
-        assert!(
-            stop_conditions(
-                &ProbeFamily::FieldConstruction,
-                "result.active == True",
-                "pytest tests/test_users.py::test_build_user_smoke",
-            )
-            .iter()
-            .any(|condition| condition.contains("constructor keyword"))
-        );
-    }
-
-    #[test]
-    fn pytest_boundary_parametrization_fails_closed_for_unclear_values() {
-        assert!(
-            pytest_boundary_parametrization(
-                "amount == calculate_threshold()",
-                "pytest tests/test_discount.py::test_apply_discount_smoke",
-            )
-            .is_none()
-        );
-        assert!(
-            pytest_boundary_parametrization(
-                "amount == threshold",
-                "python -m unittest tests.test_discount.TestDiscount.test_boundary",
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn pytest_boundary_rows_remain_distinct_at_i64_limits() -> Result<(), String> {
-        for (boundary, below, above) in [
-            ("20", "19", "21"),
-            (
-                "9223372036854775807",
-                "9223372036854775806",
-                "9223372036854775808",
-            ),
-            (
-                "-9223372036854775808",
-                "-9223372036854775809",
-                "-9223372036854775807",
-            ),
-        ] {
-            let discriminator = format!("units == {boundary}");
-            let command = "python -m pytest tests/test_pricing.py::test_price";
-            let candidate = pytest_boundary_parametrization(&discriminator, command)
-                .ok_or_else(|| format!("no pytest guidance for {discriminator}"))?;
-            assert_eq!(candidate.below, below);
-            assert_eq!(candidate.equal_value, boundary);
-            assert_eq!(candidate.above, above);
-            let rendered = suggested_assertion(&ProbeFamily::Predicate, &discriminator, command);
-            assert!(
-                rendered.contains(&format!(
-                    "[({below}, ...), ({boundary}, ...), ({above}, ...)]"
-                )),
-                "{rendered}"
-            );
-        }
-        Ok(())
-    }
-}
+mod tests;

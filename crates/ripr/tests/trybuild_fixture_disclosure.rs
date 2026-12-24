@@ -46,6 +46,10 @@ impl Scratch {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
+        // A configuration boundary: the temp dir sits inside this checkout,
+        // whose root `ripr.toml` (#16130) would otherwise apply to a scratch
+        // whose manifest is not a `[workspace]` root.
+        std::fs::create_dir_all(root.join(".git")).map_err(|error| error.to_string())?;
         std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
         std::fs::create_dir_all(root.join("tests/ui")).map_err(|error| error.to_string())?;
         std::fs::write(root.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;

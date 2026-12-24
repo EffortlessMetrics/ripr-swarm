@@ -13,12 +13,39 @@ const LIVE_GRAPHQL: &str = r#"{"data":{"repository":{"pullRequest":{"headRefOid"
 
 const GROUP_HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const PR_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+/// The admitted merge-group constituents the eligibility recheck binds to. A
+/// single-entry group is the production shape (`min_entries_to_merge=1`), and
+/// its tip must be the PR under test.
+const CONSTITUENTS: &str = r#"[{"pr":10,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","queue_entry":"entry-10","docs_only":false}]"#;
+const NO_QUEUE_GUARD_JOBS: &str = r#"{"total_count":1,"jobs":[{"name":"Ripr Rust Small Result","conclusion":"failure","steps":[{"name":"Summarize routed result","conclusion":"failure"}]}]}"#;
 const REPOSITORY: &str = "EffortlessMetrics/ripr-swarm";
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+/// A `max-changed-*` value the workflow wires, so the extracted action body
+/// certifies the same limits the gate uses instead of a third copy (#14513).
+fn wired_input(name: &str) -> Result<String, String> {
+    let workflow = fs::read_to_string(root().join(".github/workflows/routed-rust.yml"))
+        .map_err(|e| e.to_string())?;
+    let key = format!("{name}:");
+    let mut values = Vec::new();
+    for rest in workflow.split(&key).skip(1) {
+        let rest = rest.trim_start();
+        let rest = rest
+            .strip_prefix('\'')
+            .ok_or_else(|| format!("{name} value must be quoted"))?;
+        let end = rest
+            .find('\'')
+            .ok_or_else(|| format!("{name} value must close"))?;
+        values.push(rest[..end].to_string());
+    }
+    assert_eq!(values.len(), 2, "expected two {name} inputs");
+    assert_eq!(values[0], values[1], "{name} inputs disagree");
+    Ok(values[0].clone())
 }
 
 struct Scratch(PathBuf);
@@ -103,6 +130,46 @@ fn runs_page(total: u64, runs: &[serde_json::Value]) -> String {
     serde_json::json!({"total_count": total, "workflow_runs": runs}).to_string()
 }
 
+fn queue_guard_jobs(failed_lanes: &[&str]) -> String {
+    let lanes = [
+        "Ripr Rust Small on GitHub Hosted / Rust gates",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 1 of 2",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 2 of 2",
+    ];
+    let jobs: Vec<_> = lanes
+        .iter()
+        .map(|name| {
+            let failed = failed_lanes.contains(name);
+            let steps = if failed {
+                vec![
+                    serde_json::json!({
+                        "name": "Check native queue group before test build",
+                        "conclusion": "success",
+                        "completed_at": "2026-12-06T00:00:00Z",
+                    }),
+                    serde_json::json!({
+                        "name": "Check native queue group before required tests",
+                        "conclusion": "failure",
+                        "completed_at": "2026-12-06T00:17:00Z",
+                    }),
+                ]
+            } else {
+                vec![serde_json::json!({
+                    "name": "Check native queue group before required tests",
+                    "conclusion": "success",
+                    "completed_at": "2026-12-06T00:00:00Z",
+                })]
+            };
+            serde_json::json!({
+                "name": name,
+                "conclusion": if failed { "failure" } else { "success" },
+                "steps": steps,
+            })
+        })
+        .collect();
+    serde_json::json!({"total_count": jobs.len(), "jobs": jobs}).to_string()
+}
+
 /// This invocation (run 100, number 7, attempt 1) and a page listing only it.
 fn current_runs(event: &str) -> (String, String) {
     let own = run_entry(event, 100, 7, 1);
@@ -142,6 +209,12 @@ fn run_result(
         ("ADMISSION_RESULT", admission),
         ("ADMISSION_STATUS", status),
         ("ADMISSION_REASON", "fixture"),
+        ("PROOF_PHASE", "qualification"),
+        // The H-only policy preflight (#17438) is skipped in every qualification.
+        ("ADMISSION_POLICY_RESULT", "skipped"),
+        ("TRUSTED_ADMISSION_GENERATION", ""),
+        ("REQUEST_BASE_REF", "main"),
+        ("ADMISSION_HEAD", PR_HEAD),
         ("TARGET", "github"),
         ("DOCS_ONLY", "false"),
         ("LABEL_NAME", "merge-ready"),
@@ -152,17 +225,36 @@ fn run_result(
         ("GITHUB_RUN_ID", "100"),
         ("GITHUB_RUN_ATTEMPT", "1"),
         ("EXPECTED_QUEUE_ENTRY", "entry-10"),
+        ("CONSTITUENTS", CONSTITUENTS),
         ("MOCK_PR", LIVE_PR),
         ("MOCK_GRAPHQL", LIVE_GRAPHQL),
         ("GROUP_HEAD_SHA", GROUP_HEAD),
         ("MOCK_RUN", own_run.as_str()),
         ("MOCK_RUNS_1", first_page.as_str()),
+        ("MOCK_JOBS", NO_QUEUE_GUARD_JOBS),
     ]
     .into_iter()
     .chain(overrides.iter().copied())
     {
         env.insert(name.to_string(), value.to_string());
     }
+    let expected_formatting = format!(
+        "rustfmt-v1:{REPOSITORY}:{GROUP_HEAD}:{}:{}:1.100.0",
+        env.get("GITHUB_RUN_ID").ok_or("missing run ID")?,
+        env.get("GITHUB_RUN_ATTEMPT").ok_or("missing attempt")?
+    );
+    env.insert(
+        "EXPECTED_FORMATTING_RECEIPT".to_string(),
+        expected_formatting.clone(),
+    );
+    let formatting = if env.get("PROOF_PHASE").map(String::as_str) == Some("qualification")
+        && env.get("DOCS_ONLY").map(String::as_str) == Some("false")
+    {
+        expected_formatting
+    } else {
+        String::new()
+    };
+    env.insert("FORMATTING_RECEIPT".to_string(), formatting);
     let summary = scratch.0.join("summary");
     // Passed as a file, not `-c <script>`: Windows argv quoting mangles a
     // multi-line script before bash sees it (#9272).
@@ -182,21 +274,24 @@ respond() {
   [ ! -f "$MOCK_CALLS.$kind" ] || read -r count < "$MOCK_CALLS.$kind"
   printf '%s\n' "$((count + 1))" > "$MOCK_CALLS.$kind"
   response=$(printf '%s' "$sequence" | jq -ce --argjson n "$count" '.[([$n, length - 1] | min)]')
-  delay=$(printf '%s' "$response" | jq -r '.hang_seconds // 0')
+  # Scalars are compared as text; drop a CR a native jq could append.
+  delay=$(printf '%s' "$response" | jq -r '.hang_seconds // 0' | tr -d '\r')
   [ "$delay" = 0 ] || /bin/sleep "$delay"
   if printf '%s' "$response" | jq -e 'has("raw_stdout")' >/dev/null; then
     printf '%s' "$response" | jq -jr '.raw_stdout'
   else
     if [ "$kind" = pr ]; then
-      status=$(printf '%s' "$response" | jq -r '.status // 200')
+      status=$(printf '%s' "$response" | jq -r '.status // 200' | tr -d '\r')
       printf 'HTTP/2.0 %s Fixture\ncontent-type: application/json\r\n\r\n' "$status"
     fi
     printf '%s' "$response" | jq -jr '.body'
   fi
   printf '%s' "$response" | jq -r '.error // empty' >&2
-  exit "$(printf '%s' "$response" | jq -r '.exit // 0')"
+  exit "$(printf '%s' "$response" | jq -r '.exit // 0' | tr -d '\r')"
 }
-case "$2" in
+endpoint=$2
+[ "$endpoint" != --hostname ] || endpoint=$4
+case "$endpoint" in
   graphql)
     [ -z "${MOCK_GRAPHQL_RESPONSES:-}" ] || respond graphql "$MOCK_GRAPHQL_RESPONSES"
     case "$*" in
@@ -206,8 +301,11 @@ case "$2" in
   repos/*/actions/runs/100)
     [ "$MOCK_RUN" != fail ] || exit 99
     printf '%s\n' "$MOCK_RUN" ;;
+  repos/*/actions/runs/100/jobs?*)
+    [ "${MOCK_JOBS-fail}" != fail ] || exit 99
+    printf '%s\n' "$MOCK_JOBS" ;;
   repos/*/actions/workflows/*/runs?*)
-    case "${2##*page=}" in
+    case "${endpoint##*page=}" in
       1) page="${MOCK_RUNS_1-fail}" ;;
       2) page="${MOCK_RUNS_2-fail}" ;;
       *) page=fail ;;
@@ -225,6 +323,22 @@ esac
 "#,
     )
     .map_err(|e| e.to_string())?;
+    // A native Windows jq translates LF to CRLF in text mode, corrupting the
+    // scalar reads above and the byte-exact raw frames. `-b` (binary) keeps LF
+    // and is accepted on every host, so the shell under test and the mock
+    // both see the same bytes everywhere.
+    let real_jq = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .flat_map(|dir| [dir.join("jq"), dir.join("jq.exe")])
+        .find(|candidate| candidate.is_file())
+        .ok_or("jq not found on PATH")?;
+    env.insert(
+        "MOCK_REAL_JQ".to_string(),
+        real_jq.to_string_lossy().replace('\\', "/"),
+    );
+    let jq = scratch.0.join("jq");
+    fs::write(&jq, "#!/bin/sh\nexec \"$MOCK_REAL_JQ\" -b \"$@\"\n").map_err(|e| e.to_string())?;
     let sleep = scratch.0.join("sleep");
     fs::write(
         &sleep,
@@ -233,12 +347,14 @@ esac
     .map_err(|e| e.to_string())?;
     // Production runs on Ubuntu with GNU timeout. Other test hosts only invoke
     // controlled, immediate fixtures; Linux below exercises the real deadline.
+    // The step bounds its PR reads at 15s and its queue-jobs read at 10s
+    // (#17183); any other spelling is refused so a changed call stays visible.
     #[cfg(not(target_os = "linux"))]
     {
         let timeout = scratch.0.join("timeout");
         fs::write(
             &timeout,
-            "#!/bin/sh\n[ \"$1\" = --kill-after=1s ] && [ \"$2\" = 15s ] || exit 96\nshift 2\nexec \"$@\"\n",
+            "#!/bin/sh\n[ \"$1\" = --kill-after=1s ] || exit 96\ncase \"$2\" in 10s|15s) ;; *) exit 96 ;; esac\nshift 2\nexec \"$@\"\n",
         )
         .map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -254,6 +370,7 @@ esac
         fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
         fs::set_permissions(&sleep, fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
+        fs::set_permissions(&jq, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     }
     let paths = std::iter::once(scratch.0.clone())
         .chain(std::env::split_paths(
@@ -311,11 +428,17 @@ esac
         eligibility_outcome.to_string(),
     );
     // The extension e2e step (#12122, #12252) judges this run's own `needs`
-    // results and runs only for an admitted merge-ready pull_request; its
-    // verdict matrix is exercised by repo-policy's docs_only_routing.
+    // results for admitted pull_request and merge_group requests; its verdict
+    // matrix is exercised by repo-policy's docs_only_routing.
+    let env_phase_is_qualification = env
+        .get("PROOF_PHASE")
+        .is_some_and(|phase| phase == "qualification");
     env.insert(
         "VSCODE_CHECK_RESULT".to_string(),
-        if event == "pull_request" && eligibility_outcome != "skipped" {
+        if matches!(event, "pull_request" | "merge_group")
+            && eligibility_outcome != "skipped"
+            && env_phase_is_qualification
+        {
             "success"
         } else {
             "skipped"
@@ -533,6 +656,14 @@ fn manual_admission_producer_does_not_supply_pr_qualification() -> Result<(), St
         .env("GITHUB_STEP_SUMMARY", scratch.0.join("summary"))
         .env("ADMISSION_MODE", "admit")
         .env("ADMISSION_PR_NUMBER", "")
+        .env(
+            "ADMISSION_MAX_CHANGED_FILES",
+            wired_input("max-changed-files")?,
+        )
+        .env(
+            "ADMISSION_MAX_CHANGED_LINES",
+            wired_input("max-changed-lines")?,
+        )
         .output()
         .map_err(|e| e.to_string())?;
     assert!(output.status.success(), "{output:?}");
@@ -579,7 +710,7 @@ fn event_identity_is_wired_from_github_not_candidate_inputs() -> Result<(), Stri
 }
 
 #[test]
-fn hosted_result_requires_the_sharded_tests_and_self_hosted_does_not() -> Result<(), String> {
+fn hosted_result_requires_both_gates_and_complete_sharded_tests() -> Result<(), String> {
     let result = |overrides: &[(&str, &str)]| {
         run_result(
             &workflow()?,
@@ -590,39 +721,181 @@ fn hosted_result_requires_the_sharded_tests_and_self_hosted_does_not() -> Result
             overrides,
         )
     };
-    // Hosted route: green gates job alone is not a green result (#10507).
-    assert!(result(&[("TARGET", "github")])?.0);
+    // Green hosted gates alone are not a green result (#10507, #14200).
+    assert!(result(&[])?.0);
     for tests in ["failure", "cancelled", "skipped", ""] {
-        let (success, report) = result(&[("TARGET", "github"), ("GITHUB_TESTS_RESULT", tests)])?;
+        let (success, report) = result(&[("GITHUB_TESTS_RESULT", tests)])?;
         assert!(
             !success,
             "hosted tests `{tests}` must fail the result: {report}"
         );
         assert!(report.contains("sharded tests result"), "{report}");
     }
-    // Self-hosted route ran its own nextest step; the skipped hosted shards do not matter.
+    // A stale private-host success is no longer a proof authority.
+    let (success, report) = result(&[
+        ("TARGET", "cx43"),
+        ("CX43_RESULT", "success"),
+        ("GITHUB_RESULT", "skipped"),
+        ("GITHUB_TESTS_RESULT", "skipped"),
+    ])?;
+    assert!(!success, "retired private-host success qualified: {report}");
+    assert!(report.contains("GitHub-hosted job result was skipped"));
+    for gates in ["failure", "cancelled", "skipped", ""] {
+        let (success, report) = result(&[("GITHUB_RESULT", gates)])?;
+        assert!(!success, "hosted gates `{gates}` must fail: {report}");
+        assert!(report.contains("GitHub-hosted job result was"));
+    }
+    Ok(())
+}
+
+#[test]
+fn superseded_merge_group_is_not_reported_as_hosted_product_failure() -> Result<(), String> {
+    let lanes = [
+        "Ripr Rust Small on GitHub Hosted / Rust gates",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 1 of 2",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 2 of 2",
+    ];
+    let superseded = queue_guard_jobs(&lanes);
+    let mut superseded_value: serde_json::Value =
+        serde_json::from_str(&superseded).map_err(|error| error.to_string())?;
+    let jobs = superseded_value
+        .get_mut("jobs")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("superseded fixture jobs must be an array")?;
+    jobs.push(serde_json::json!({
+        "name": "Ripr Rust Small / Stop obsolete group after test failure",
+        "conclusion": null,
+        "steps": [{"name": "Stop the obsolete group", "conclusion": null}],
+    }));
+    let total_count = jobs.len();
+    superseded_value["total_count"] = serde_json::json!(total_count);
+    let superseded = superseded_value.to_string();
+    let (success, report) = run_result(
+        &workflow()?,
+        "merge_group",
+        "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+        "success",
+        "admitted",
+        &[
+            ("GITHUB_RESULT", "failure"),
+            ("GITHUB_TESTS_RESULT", "failure"),
+            ("MOCK_JOBS", superseded.as_str()),
+        ],
+    )?;
+    assert!(!success, "a superseded group cannot qualify: {report}");
     assert!(
-        result(&[
-            ("TARGET", "cx43"),
-            ("CX43_RESULT", "success"),
-            ("GITHUB_RESULT", "skipped"),
-            ("GITHUB_TESTS_RESULT", "skipped"),
-        ])?
-        .0
+        report.contains("merge-group composition superseded"),
+        "{report}"
     );
-    // A tempfailed self-hosted job falls back to the hosted route, shards included.
-    for (tests, expected) in [("success", true), ("failure", false), ("skipped", false)] {
-        assert_eq!(
-            result(&[
-                ("TARGET", "cx43"),
-                ("CX43_RESULT", "failure"),
-                ("CX43_SCRATCH_STATUS", "tempfail"),
-                ("GITHUB_RESULT", "success"),
-                ("GITHUB_TESTS_RESULT", tests),
-            ])?
-            .0,
-            expected,
-            "fallback with sharded tests `{tests}`"
+    assert!(
+        report.contains("- queue supersession: `superseded:3:3060:guard_only`"),
+        "{report}"
+    );
+    assert!(report.contains("3 lane(s) stopped"), "{report}");
+    assert!(
+        report.contains("last-current-to-withheld window: 3060 runner-second(s)"),
+        "{report}"
+    );
+    assert!(!report.contains("GitHub-hosted job result was"), "{report}");
+    assert!(
+        !report.contains("GitHub-hosted sharded tests result was"),
+        "{report}"
+    );
+
+    let (success, report) = run_result(
+        &workflow()?,
+        "merge_group",
+        "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+        "failure",
+        "refused",
+        &[
+            ("GITHUB_RESULT", "failure"),
+            ("MOCK_JOBS", superseded.as_str()),
+        ],
+    )?;
+    assert!(!success, "{report}");
+    assert!(
+        report.contains("candidate admission result was failure"),
+        "guard-only supersession must not hide an admission failure: {report}"
+    );
+    assert!(
+        report.contains("merge-group composition superseded"),
+        "{report}"
+    );
+
+    let current = queue_guard_jobs(&[]);
+    let (success, report) = run_result(
+        &workflow()?,
+        "merge_group",
+        "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+        "success",
+        "admitted",
+        &[
+            ("GITHUB_RESULT", "failure"),
+            ("MOCK_JOBS", current.as_str()),
+        ],
+    )?;
+    assert!(!success, "{report}");
+    assert!(
+        report.contains("GitHub-hosted job result was failure"),
+        "{report}"
+    );
+
+    let mut mixed_value: serde_json::Value =
+        serde_json::from_str(&queue_guard_jobs(&lanes)).map_err(|error| error.to_string())?;
+    mixed_value["jobs"][0]["steps"]
+        .as_array_mut()
+        .ok_or("steps array")?
+        .push(serde_json::json!({
+            "name": "Run required Rust tests",
+            "conclusion": "failure",
+            "completed_at": "2026-12-06T00:16:30Z",
+        }));
+    let mixed = mixed_value.to_string();
+    let (success, report) = run_result(
+        &workflow()?,
+        "merge_group",
+        "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+        "success",
+        "admitted",
+        &[
+            ("GITHUB_RESULT", "failure"),
+            ("GITHUB_TESTS_RESULT", "failure"),
+            ("MOCK_JOBS", mixed.as_str()),
+        ],
+    )?;
+    assert!(!success, "{report}");
+    assert!(
+        report.contains("GitHub-hosted job result was failure; merge-group composition superseded"),
+        "an exact-tree failure remains primary, with supersession separate: {report}"
+    );
+    assert!(
+        report.contains("- queue supersession: `superseded:3:3060:product_or_lane_failure`"),
+        "{report}"
+    );
+
+    for malformed in [
+        "{}",
+        r#"{"total_count":2,"jobs":[]}"#,
+        r#"{"total_count":1,"jobs":[{"name":"lane","steps":[{"name":"Check native queue group","conclusion":7}]}]}"#,
+        "not json",
+    ] {
+        let (success, report) = run_result(
+            &workflow()?,
+            "merge_group",
+            "refs/heads/gh-readonly-queue/main/pr-10-aaaa",
+            "success",
+            "admitted",
+            &[("GITHUB_RESULT", "failure"), ("MOCK_JOBS", malformed)],
+        )?;
+        assert!(!success, "{report}");
+        assert!(
+            report.contains("- queue supersession: `unknown`"),
+            "{report}"
+        );
+        assert!(
+            report.contains("GitHub-hosted job result was failure"),
+            "{report}"
         );
     }
     Ok(())
@@ -751,6 +1024,131 @@ fn terminal_result_rejects_late_eligibility_changes_and_old_attempts() -> Result
             &[("MOCK_GRAPHQL", &page), ("MOCK_GRAPHQL_NEXT", &blocked)]
         )?
         .0
+    );
+    Ok(())
+}
+
+#[test]
+fn h_only_policy_preflight_cannot_run_in_a_qualification() -> Result<(), String> {
+    // #17438: the policy preflight job belongs to H admission. A qualification
+    // that reports it as anything but skipped is not the expected layout.
+    let source = workflow()?;
+    for event in ["pull_request", "merge_group"] {
+        let (success, report) = run_result(&source, event, "pr", "success", "admitted", &[])?;
+        assert!(
+            success,
+            "{event}: skipped policy preflight should qualify: {report}"
+        );
+        for outcome in ["success", "failure", "cancelled", ""] {
+            let (success, report) = run_result(
+                &source,
+                event,
+                "pr",
+                "success",
+                "admitted",
+                &[("ADMISSION_POLICY_RESULT", outcome)],
+            )?;
+            assert!(
+                !success,
+                "{event}: qualification accepted policy {outcome:?}: {report}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), String> {
+    let source = workflow()?;
+    let mut bindings = vec![
+        ("PROOF_PHASE", "admission"),
+        ("TRUSTED_ADMISSION_GENERATION", "native-h-admission-v1"),
+        ("GITHUB_RESULT", "skipped"),
+        ("GITHUB_TESTS_RESULT", "skipped"),
+        ("DOCS_GATE_RESULT", "skipped"),
+        ("VSCODE_SELECT_RESULT", "skipped"),
+        ("VSCODE_E2E_RESULT", "skipped"),
+        ("GITHUB_PR_EVIDENCE", ""),
+        ("ADMISSION_POLICY_RESULT", "success"),
+    ];
+    let result = |source: &str, bindings: &[(&str, &str)]| {
+        run_result(
+            source,
+            "pull_request",
+            "pr",
+            "success",
+            "admitted",
+            bindings,
+        )
+    };
+    let (success, report) = result(&source, &bindings)?;
+    assert!(success, "current H admission should pass: {report}");
+    assert!(report.contains("current H admitted"));
+    let closed = LIVE_PR.replace("\"open\"", "\"closed\"");
+    let draft = LIVE_PR.replace("\"draft\":false", "\"draft\":true");
+    let moved = LIVE_PR.replace(PR_HEAD, &"b".repeat(40));
+    let withdrawn = LIVE_PR.replace(r#"[{"name":"merge-ready"}]"#, "[]");
+    let blocking_review = LIVE_GRAPHQL.replace("APPROVED", "CHANGES_REQUESTED");
+    let unresolved = LIVE_GRAPHQL.replace("\"nodes\":[]", "\"nodes\":[{\"isResolved\":false}]");
+    let page = LIVE_GRAPHQL.replace(
+        r#""hasNextPage":false,"endCursor":null"#,
+        r#""hasNextPage":true,"endCursor":"next""#,
+    );
+    for (name, value) in [
+        ("MOCK_PR", closed.as_str()),
+        ("MOCK_PR", draft.as_str()),
+        ("MOCK_PR", moved.as_str()),
+        ("MOCK_PR", withdrawn.as_str()),
+        ("MOCK_PR_AFTER", moved.as_str()),
+        ("MOCK_GRAPHQL", blocking_review.as_str()),
+        ("MOCK_GRAPHQL", unresolved.as_str()),
+        ("EXPECTED_HEAD", ""),
+        ("EXPECTED_REQUEST", "100-0"),
+        ("GITHUB_RUN_ATTEMPT", "2"),
+        ("REQUEST_BASE_REF", "maintenance"),
+        ("REQUEST_BASE_REF", "master"),
+        ("REQUEST_BASE_REF", ""),
+        ("SOURCE_REVIEW_RESULT", "failure"),
+        ("SOURCE_REVIEW_RESULT", "skipped"),
+        ("SOURCE_REVIEW_RESULT", ""),
+        ("ADMISSION_POLICY_RESULT", "failure"),
+        ("ADMISSION_POLICY_RESULT", "cancelled"),
+        ("ADMISSION_POLICY_RESULT", "skipped"),
+        ("ADMISSION_POLICY_RESULT", ""),
+    ] {
+        bindings.push((name, value));
+        let (success, report) = result(&source, &bindings)?;
+        assert!(!success, "H admission accepted {name}={value}: {report}");
+        bindings.pop();
+    }
+    bindings.extend([
+        ("MOCK_GRAPHQL", page.as_str()),
+        ("MOCK_GRAPHQL_NEXT", unresolved.as_str()),
+    ]);
+    assert!(
+        !result(&source, &bindings)?.0,
+        "later unresolved page must refuse H"
+    );
+    bindings.truncate(bindings.len() - 2);
+    let own = run_entry("pull_request", 100, 7, 1);
+    let newer = run_entry("pull_request", 101, 8, 1);
+    let runs = runs_page(2, &[own, newer]);
+    bindings.push(("MOCK_RUNS_1", &runs));
+    assert!(
+        !result(&source, &bindings)?.0,
+        "superseded H admission must refuse"
+    );
+    bindings.pop();
+
+    // Same negative, deliberately removed production guard: the behavioral
+    // check must expose the false green instead of merely counting an error.
+    let guard = "            if current_eligibility; then break; else rc=$?; fi\n";
+    assert_eq!(source.matches(guard).count(), 1);
+    let removed = source.replace(guard, "            break\n");
+    bindings.push(("MOCK_PR", &closed));
+    assert!(
+        result(&removed, &bindings)?.0,
+        "control must expose stale H success"
     );
     Ok(())
 }
@@ -993,7 +1391,7 @@ fn retrying_only_the_second_pr_read_exposes_the_stale_review_false_green() -> Re
     assert_eq!(source.matches(refusal).count(), 1);
     let only_pr_retry = source.replace(
         refusal,
-        "                if [ \"$retry_pr_read\" = true ]; then retry_pr_read=false; sleep 1; read_pr; return; fi\n                pr=; return \"$native\"\n",
+        "                if [ \"$retry_pr_read\" = true ]; then retry_pr_read=false; sleep 1; read_pr \"$target_pr\" \"$target_head\"; return; fi\n                pr=; return \"$native\"\n",
     );
     let blocked = LIVE_GRAPHQL.replace("APPROVED", "CHANGES_REQUESTED");
     let prs = [
@@ -1606,9 +2004,8 @@ fn sync_record(head: &str) -> String {
     format!("not_applicable:history_sync:{head}")
 }
 
-/// A merge-ready pull_request on the hosted route: the self-hosted jobs were
-/// skipped, the hosted gates and sharded tests succeeded, and the hosted job
-/// recorded `evidence` for its PR-evidence step.
+/// A merge-ready pull_request on the hosted route: the gates and sharded tests
+/// succeeded, and the gates job recorded `evidence` for its PR-evidence step.
 fn sync_result(
     reason: &str,
     evidence: &str,
@@ -1627,12 +2024,6 @@ fn sync_result(
         ),
         ("ADMISSION_HEAD", PR_HEAD),
         ("MOCK_PR", SYNC_LIVE_PR),
-        ("CX43_RESULT", "skipped"),
-        ("CPX42_RESULT", "skipped"),
-        ("CX53_RESULT", "skipped"),
-        ("CX43_PR_EVIDENCE", ""),
-        ("CPX42_PR_EVIDENCE", ""),
-        ("CX53_PR_EVIDENCE", ""),
         ("GITHUB_PR_EVIDENCE", evidence),
     ];
     overrides.extend_from_slice(extra);
@@ -1717,18 +2108,10 @@ fn history_sync_skip_qualifies_only_for_a_history_sync_admission_of_the_same_hea
         &[("ADMISSION_HEAD", "short")],
     )?;
     assert!(!success, "{report}");
-    // Every succeeded implementation job must carry the record.
-    let (success, report) = sync_result(
-        "history_sync_admitted",
-        &record,
-        &[("CX43_RESULT", "success"), ("CX43_PR_EVIDENCE", "produced")],
-    )?;
-    assert!(!success, "{report}");
     // A mandatory lane failure still fails a history-sync subject.
     for (lane, outcome) in [
         ("GITHUB_RESULT", "failure"),
         ("GITHUB_TESTS_RESULT", "failure"),
-        ("ROUTE_RESULT", "failure"),
     ] {
         let (success, report) = sync_result("history_sync_admitted", &record, &[(lane, outcome)])?;
         assert!(!success, "{lane}={outcome} must fail: {report}");
@@ -1764,9 +2147,6 @@ fn history_sync_skip_cannot_qualify_a_merge_group() -> Result<(), String> {
             ("ADMISSION_HISTORY_SYNC", "validated"),
             ("HISTORY_SYNC_LIVE_RESULT", "success"),
             ("ADMISSION_HEAD", PR_HEAD),
-            ("CX43_RESULT", "skipped"),
-            ("CPX42_RESULT", "skipped"),
-            ("CX53_RESULT", "skipped"),
             ("GITHUB_PR_EVIDENCE", record.as_str()),
         ],
     )?;

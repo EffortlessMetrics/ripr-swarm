@@ -3,7 +3,7 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/rust_wrapper_closure_shadowed_callee/input",
-  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":2,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":2,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:b796555a4c55bc8be69bc87e227cfc123731a2e971c69bb872bfbc384d2cd220","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -11,21 +11,9 @@
   "findings": [
     {
       "id": "probe:src_lib.rs:predicate:41e056ec",
-      "canonical_gap_id": "gap:rust:src/lib.rs:is_bulk:predicate_boundary:predicate:10==qty",
-      "canonical_gap_group_size": 1,
-      "canonical_gap": {
-        "id": "gap:rust:src/lib.rs:is_bulk:predicate_boundary:predicate:10==qty",
-        "language": "rust",
-        "file": "src/lib.rs",
-        "owner": "is_bulk",
-        "behavior_kind": "predicate_boundary",
-        "probe_kind": "predicate",
-        "normalized_discriminator": "10==qty"
-
-      },
-      "classification": "propagation_unknown",
-      "severity": "note",
-      "confidence": 0.66,
+      "classification": "no_static_path",
+      "severity": "warning",
+      "confidence": 0.48,
       "probe": {
         "id": "probe:src_lib.rs:predicate:41e056ec",
         "family": "predicate",
@@ -35,139 +23,61 @@
         "expression": "10 <= qty"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach is_bulk: wrapper_pins_the_boundary"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
-        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation unknown: the related tests reach `is_bulk` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)"},
-        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing"}
+        "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner"},
+        "infect": {"state":"unknown","confidence":"low","summary":"No statically reachable test path was found, so activation/infection cannot be estimated"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: 10 <= qty"},
+        "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion can discriminate the changed behavior without a reachable test"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
-        {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"medium"}
+        {"stage":"reach","state":"no","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach is_bulk: wrapper_pins_the_boundary", "infection yes: Detected related test input at the changed boundary", "propagation unknown: Propagation unknown: the related tests reach `is_bulk` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "local flow reaches returned value: 10 <= qty (line 2)", "related test tests/api.rs:4 wrapper_pins_the_boundary uses strong exact value oracle: assert_eq!(order_discount(10), 5);", "related test tests/api.rs:4 wrapper_pins_the_boundary uses strong exact value oracle: assert_eq!(order_discount(9), 0);", "source assertion argument value 10 at line 5", "source assertion argument value 5 at line 5", "source function argument value qty == 10 at line 5", "source assertion argument value 0 at line 6", "source assertion argument value 9 at line 6"],
+      "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: No statically reachable test path was found, so activation/infection cannot be estimated", "propagation yes: Changed behavior appears to influence returned value: 10 <= qty", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches returned value: 10 <= qty (line 2)"],
       "flow_sinks": [
         {"kind":"return_value","text":"10 <= qty","line":2}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "Detected related test input at the changed boundary", "Propagation unknown: the related tests reach `is_bulk` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Related tests appear to reach is_bulk: wrapper_pins_the_boundary"],
-      "missing": ["Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "No clear propagation path from changed behavior to an observable sink"],
+      "evidence": ["Changed behavior appears to influence returned value: 10 <= qty", "No assertion can discriminate the changed behavior without a reachable test", "No reachable test oracle found", "No static test path found for the changed owner", "No statically reachable test path was found, so activation/infection cannot be estimated", "ripr saw a test reaching public API that may call toward this change through a transitive path it does not fully trace (pub to pub(crate) helper chains, macros, or generics). This is not a coverage assessment -- ripr cannot confirm or deny that the change is observed.", "For example, the test `wrapper_pins_the_boundary` (tests/api.rs:4) calls `order_discount`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `wrapper_pins_the_boundary` (tests/api.rs:4) -> entry `order_discount`", "limitation_first_unresolved_edge: entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path", "limitation_analyzer_route: analysis/rust-public-api-transitive-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change", "limitation_helper_boundary: private helper `is_bulk` behind public entry point `order_discount`; candidate path only"],
+      "missing": ["No detected boundary input for the changed predicate", "No relevant oracle was detected", "No static test path reaches the changed owner", "No strong discriminator was detected"],
       "assertion_texts": {
-        "5": "assert_eq!(order_discount(10), 5);",
-        "6": "assert_eq!(order_discount(9), 0);"
       },
       "activation": {
         "observed_values": [
-          {
-            "line": 5,
-            "value": "10",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 5,
-            "value": "5",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 5,
-            "value": "qty == 10",
-            "context": "function_argument",
-            "provenance": "assert_eq!(order_discount(10), 5); | exact input qty = 10; literal operand 10 = 10"
-          },
-          {
-            "line": 6,
-            "value": "0",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 6,
-            "value": "9",
-            "context": "assertion_argument"
-          }
         ],
         "missing_discriminators": [
         ]
       },
       "observed_values": [
-        {
-          "line": 5,
-          "value": "10",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 5,
-          "value": "5",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 5,
-          "value": "qty == 10",
-          "context": "function_argument",
-          "provenance": "assert_eq!(order_discount(10), 5); | exact input qty = 10; literal operand 10 = 10"
-        },
-        {
-          "line": 6,
-          "value": "0",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 6,
-          "value": "9",
-          "context": "assertion_argument"
-        }
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 2,
+      "related_tests_total": 0,
       "related_tests": [
-        {
-          "name": "wrapper_pins_the_boundary",
-          "file": "tests/api.rs",
-          "line": 4,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(order_discount(10), 5);",
-          "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
-        },
-        {
-          "name": "wrapper_pins_the_boundary",
-          "file": "tests/api.rs",
-          "line": 4,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(order_discount(9), 0);",
-          "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
-        }
       ],
-      "stop_reasons": ["propagation_evidence_unknown"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
-      "recommended_next_step": "Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown.",
-      "suggested_next_action": "Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown.",
+      "stop_reasons": ["transitive_reach_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path (private helper `is_bulk` behind public entry point `order_discount`; candidate path only). Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test.",
+      "suggested_next_action": "Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path (private helper `is_bulk` behind public entry point `order_discount`; candidate path only). Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test.",
       "language": "rust",
+      "static_limit_kind": "rust_integration_public_api_path_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/rust-public-api-transitive-reach",
+        "first_unresolved_edge": "entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path",
+        "kind": "rust_integration_public_api_path_unresolved",
+        "last_established_edge": "test `wrapper_pins_the_boundary` (tests/api.rs:4) -> entry `order_discount`",
+        "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
+      },
       "source_currentness": "candidate_current"
     },
     {
       "id": "probe:src_lib.rs:return_value:cc17bcd3",
-      "canonical_gap_id": "gap:rust:src/lib.rs:is_bulk:return_value:return_value:10<=qty",
-      "canonical_gap_group_size": 1,
-      "canonical_gap": {
-        "id": "gap:rust:src/lib.rs:is_bulk:return_value:return_value:10<=qty",
-        "language": "rust",
-        "file": "src/lib.rs",
-        "owner": "is_bulk",
-        "behavior_kind": "return_value",
-        "probe_kind": "return_value",
-        "normalized_discriminator": "10<=qty"
-
-      },
-      "classification": "propagation_unknown",
-      "severity": "note",
-      "confidence": 0.66,
+      "classification": "no_static_path",
+      "severity": "warning",
+      "confidence": 0.48,
       "probe": {
         "id": "probe:src_lib.rs:return_value:cc17bcd3",
         "family": "return_value",
@@ -177,120 +87,54 @@
         "expression": "10 <= qty"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach is_bulk: wrapper_pins_the_boundary"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
-        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation unknown: the related tests reach `is_bulk` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)"},
-        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+        "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner"},
+        "infect": {"state":"unknown","confidence":"low","summary":"No reachable tests were found, so infection cannot be established"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: 10 <= qty"},
+        "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion can discriminate the changed behavior without a reachable test"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
-        {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"medium"}
+        {"stage":"reach","state":"no","confidence":"medium"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach is_bulk: wrapper_pins_the_boundary", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation unknown: the related tests reach `is_bulk` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: 10 <= qty (line 2)", "related test tests/api.rs:4 wrapper_pins_the_boundary uses strong exact value oracle: assert_eq!(order_discount(10), 5);", "related test tests/api.rs:4 wrapper_pins_the_boundary uses strong exact value oracle: assert_eq!(order_discount(9), 0);", "source assertion argument value 10 at line 5", "source assertion argument value 5 at line 5", "source function argument value qty == 10 at line 5", "source assertion argument value 0 at line 6", "source assertion argument value 9 at line 6"],
+      "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: No reachable tests were found, so infection cannot be established", "propagation yes: Complete propagation witness reaches returned value: 10 <= qty", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches returned value: 10 <= qty (line 2)"],
       "flow_sinks": [
         {"kind":"return_value","text":"10 <= qty","line":2}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation unknown: the related tests reach `is_bulk` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach is_bulk: wrapper_pins_the_boundary"],
-      "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
+      "evidence": ["Complete propagation witness reaches returned value: 10 <= qty", "No assertion can discriminate the changed behavior without a reachable test", "No reachable test oracle found", "No reachable tests were found, so infection cannot be established", "No static test path found for the changed owner", "ripr saw a test reaching public API that may call toward this change through a transitive path it does not fully trace (pub to pub(crate) helper chains, macros, or generics). This is not a coverage assessment -- ripr cannot confirm or deny that the change is observed.", "For example, the test `wrapper_pins_the_boundary` (tests/api.rs:4) calls `order_discount`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `wrapper_pins_the_boundary` (tests/api.rs:4) -> entry `order_discount`", "limitation_first_unresolved_edge: entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path", "limitation_analyzer_route: analysis/rust-public-api-transitive-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change", "limitation_helper_boundary: private helper `is_bulk` behind public entry point `order_discount`; candidate path only"],
+      "missing": ["No relevant oracle was detected", "No static test path reaches the changed owner", "No strong discriminator was detected"],
       "assertion_texts": {
-        "5": "assert_eq!(order_discount(10), 5);",
-        "6": "assert_eq!(order_discount(9), 0);"
       },
       "activation": {
         "observed_values": [
-          {
-            "line": 5,
-            "value": "10",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 5,
-            "value": "5",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 5,
-            "value": "qty == 10",
-            "context": "function_argument",
-            "provenance": "assert_eq!(order_discount(10), 5); | exact input qty = 10; literal operand 10 = 10"
-          },
-          {
-            "line": 6,
-            "value": "0",
-            "context": "assertion_argument"
-          },
-          {
-            "line": 6,
-            "value": "9",
-            "context": "assertion_argument"
-          }
         ],
         "missing_discriminators": [
         ]
       },
       "observed_values": [
-        {
-          "line": 5,
-          "value": "10",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 5,
-          "value": "5",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 5,
-          "value": "qty == 10",
-          "context": "function_argument",
-          "provenance": "assert_eq!(order_discount(10), 5); | exact input qty = 10; literal operand 10 = 10"
-        },
-        {
-          "line": 6,
-          "value": "0",
-          "context": "assertion_argument"
-        },
-        {
-          "line": 6,
-          "value": "9",
-          "context": "assertion_argument"
-        }
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 2,
+      "related_tests_total": 0,
       "related_tests": [
-        {
-          "name": "wrapper_pins_the_boundary",
-          "file": "tests/api.rs",
-          "line": 4,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(order_discount(10), 5);",
-          "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
-        },
-        {
-          "name": "wrapper_pins_the_boundary",
-          "file": "tests/api.rs",
-          "line": 4,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(order_discount(9), 0);",
-          "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
-        }
       ],
-      "stop_reasons": ["propagation_evidence_unknown"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
-      "recommended_next_step": "Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown.",
-      "suggested_next_action": "Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or strengthen a test only if this inspection finds a gap. Compare the original and changed implementations with a focused run using the project's configured test runner (`cargo test` for ordinary Cargo tests). Static classification may remain unknown.",
+      "stop_reasons": ["transitive_reach_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path (private helper `is_bulk` behind public entry point `order_discount`; candidate path only). Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test.",
+      "suggested_next_action": "Tests through the public API cannot close this static-analysis limitation: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path (private helper `is_bulk` behind public entry point `order_discount`; candidate path only). Inspect the named path and existing assertions through the public API; add a test only for an independently confirmed gap. This limitation does not establish a missing test.",
       "language": "rust",
+      "static_limit_kind": "rust_integration_public_api_path_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/rust-public-api-transitive-reach",
+        "first_unresolved_edge": "entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path",
+        "kind": "rust_integration_public_api_path_unresolved",
+        "last_established_edge": "test `wrapper_pins_the_boundary` (tests/api.rs:4) -> entry `order_discount`",
+        "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
+      },
       "source_currentness": "candidate_current"
     }
   ]

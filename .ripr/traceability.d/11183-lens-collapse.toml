@@ -2,5 +2,5 @@
 [[extend]]
 id = "RIPR-SPEC-0100"
 tests = [
-  "crates/ripr/src/lsp/lens.rs::tests::code_lens_response_collapses_identical_lenses_on_one_line",
+  "crates/ripr/src/lsp/lens/tests.rs::code_lens_response_collapses_identical_lenses_on_one_line",
 ]

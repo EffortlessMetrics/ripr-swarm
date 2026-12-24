@@ -7,8 +7,8 @@
 //! and keeps the update's existing `static_unknown`.
 
 use ra_ap_syntax::{
-    AstNode, AstToken, SyntaxKind,
-    ast::{self, HasArgList, HasName},
+    AstNode, AstToken, SyntaxKind, SyntaxToken,
+    ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasName, RangeItem},
 };
 
 /// The accumulator update an owner returns through its tail.
@@ -86,13 +86,11 @@ pub(crate) fn loop_accumulator(
     if walked == local || walked == loop_variable || loop_variable == local {
         return None;
     }
-    let subtracts = update.op_token().is_some_and(|op| op.text() == "-=")
-        || (update.op_token().is_some_and(|op| op.text() == "=")
-            && ast::BinExpr::cast(update.rhs()?.syntax().clone())?
-                .op_token()
-                .is_some_and(|op| op.text() == "-"));
-    // A plain term, or a call of one other function on the loop variable.
-    let (call_term, awaited) = if is_plain_term(&term, &loop_variable) {
+    let subtracts = accumulator_update_subtracts(update)?;
+    let method_chain = builtin_method_chain_term(&term, &loop_variable);
+    // A plain term, a whitelisted method chain on the loop variable, or a call
+    // of one other function on the loop variable.
+    let (call_term, awaited) = if is_plain_term(&term, &loop_variable) || method_chain {
         (None, false)
     } else {
         let (call, awaited) = call_term(&term, &loop_variable, subtracts)?;
@@ -111,10 +109,13 @@ pub(crate) fn loop_accumulator(
     if function.async_token().is_some() && call_term.is_none() {
         return None;
     }
-    let position = function
-        .param_list()?
-        .params()
-        .position(|param| parameter_is_integer_slice_named(&param, &walked))?;
+    let position = function.param_list()?.params().position(|param| {
+        if method_chain {
+            parameter_is_str_lines_slice_named(&param, &walked)
+        } else {
+            parameter_is_integer_slice_named(&param, &walked)
+        }
+    })?;
     // The owner returns the local as its whole tail.
     let tail = stmts.tail_expr()?;
     if path_ident(&tail).as_deref() != Some(local.as_str()) {
@@ -175,7 +176,11 @@ pub(crate) fn loop_accumulator(
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == local)
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT
+                && token.text() == local
+                && !token_is_method_name_ref(token)
+        })
         .count();
     let expected = if update.op_token().is_some_and(|op| op.text() == "=") {
         4
@@ -266,6 +271,41 @@ fn is_plain_term(term: &ast::Expr, loop_variable: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// A built-in method chain on the loop binding whose value is fixed by the
+/// element alone: `line.split_whitespace().count()`. User methods (`w.weight`)
+/// could carry a custom `AddAssign`, and operators inside the term have
+/// mutants a total pin does not separate.
+fn builtin_method_chain_term(term: &ast::Expr, loop_variable: &str) -> bool {
+    let ast::Expr::MethodCallExpr(count_call) = term else {
+        return false;
+    };
+    if count_call
+        .name_ref()
+        .is_none_or(|name| name.text() != "count")
+        || count_call
+            .arg_list()
+            .is_some_and(|args| args.args().next().is_some())
+    {
+        return false;
+    }
+    let Some(ast::Expr::MethodCallExpr(split_call)) = count_call.receiver() else {
+        return false;
+    };
+    if split_call
+        .name_ref()
+        .is_none_or(|name| name.text() != "split_whitespace")
+        || split_call
+            .arg_list()
+            .is_some_and(|args| args.args().next().is_some())
+    {
+        return false;
+    }
+    let Some(receiver) = split_call.receiver() else {
+        return false;
+    };
+    path_ident(&receiver).as_deref() == Some(loop_variable)
 }
 
 /// `callee(*x)`, `callee(x)`, either followed by `.await`, and optionally
@@ -370,6 +410,22 @@ fn path_ident(expr: &ast::Expr) -> Option<String> {
     Some(path.segment()?.name_ref()?.text().to_string())
 }
 
+fn token_is_method_name_ref(token: &SyntaxToken) -> bool {
+    let Some(name_ref) = token
+        .parent()
+        .filter(|parent| parent.kind() == SyntaxKind::NAME_REF)
+    else {
+        return false;
+    };
+    name_ref
+        .parent()
+        .and_then(ast::MethodCallExpr::cast)
+        .is_some_and(|call| {
+            call.name_ref()
+                .is_some_and(|method| method.syntax().text_range() == name_ref.text_range())
+        })
+}
+
 /// The parameter name `for _ in items` / `items.iter()` walks.
 fn walked_parameter(for_expr: &ast::ForExpr) -> Option<String> {
     let iterable = for_expr.iterable()?;
@@ -383,6 +439,63 @@ fn walked_parameter(for_expr: &ast::ForExpr) -> Option<String> {
         return None;
     }
     path_ident(&call.receiver()?)
+}
+
+/// `lines: &[&str]` (or `&mut [&str]`) walked by `for line in lines`.
+fn parameter_is_str_lines_slice_named(param: &ast::Param, name: &str) -> bool {
+    let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
+        return false;
+    };
+    if pattern.name().is_none_or(|ident| ident.text() != name) {
+        return false;
+    }
+    let Some(ty) = param.ty() else {
+        return false;
+    };
+    // Read the reference and its `mut` from the syntax tree: flattened type
+    // text would let a by-value user type spelled `mutVec<&str>` pass.
+    let walked = match ty {
+        ast::Type::RefType(reference) => reference.ty(),
+        by_value => Some(by_value),
+    };
+    let element = match walked {
+        Some(ast::Type::SliceType(slice)) => slice.ty(),
+        Some(ast::Type::PathType(path)) => vec_element(&path),
+        _ => None,
+    };
+    element.is_some_and(|element| type_spelling_without_lifetimes(&element) == "&str")
+}
+
+/// The element type of an unqualified `Vec<T>`.
+fn vec_element(path: &ast::PathType) -> Option<ast::Type> {
+    let path = path.path()?;
+    if path.qualifier().is_some() {
+        return None;
+    }
+    let segment = path.segment()?;
+    if segment.name_ref()?.text() != "Vec" {
+        return None;
+    }
+    let mut args = segment.generic_arg_list()?.generic_args();
+    let (Some(ast::GenericArg::TypeArg(arg)), None) = (args.next(), args.next()) else {
+        return None;
+    };
+    arg.ty()
+}
+
+fn type_spelling_without_lifetimes(ty: &ast::Type) -> String {
+    let mut spelling = String::new();
+    for token in ty
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        if token.kind() == SyntaxKind::LIFETIME_IDENT {
+            continue;
+        }
+        spelling.push_str(token.text());
+    }
+    spelling.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
 fn parameter_is_integer_slice_named(param: &ast::Param, name: &str) -> bool {
@@ -471,152 +584,487 @@ fn declares_zero(let_stmt: &ast::LetStmt, local: &str) -> bool {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::syntax::parse_clean_source_file;
+/// RIPR-SPEC-0370: a `for i in 1..n { acc += i; }` accumulator whose iterable
+/// is a range with literal or single-use parameter bounds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RangeBoundUpdate {
+    LoopVariable,
+    Constant(i128),
+}
 
-    /// The accumulator any update in `source`'s first `fn` belongs to.
-    fn accumulator(source: &str) -> Option<LoopAccumulator> {
-        let parse = parse_clean_source_file(source)?;
-        let function = parse
-            .tree()
-            .syntax()
-            .descendants()
-            .find_map(ast::Fn::cast)?;
-        function
-            .syntax()
-            .descendants()
-            .filter_map(ast::BinExpr::cast)
-            .find_map(|bin_expr| loop_accumulator(&function, &bin_expr))
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LoopRangeBound {
+    pub(crate) local: String,
+    pub(crate) walked_position: usize,
+    pub(crate) subtracts: bool,
+    pub(crate) parameter: String,
+    pub(crate) update: RangeBoundUpdate,
+}
+
+/// Folded range walk for one pinned argument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RangeFold {
+    pub(crate) trip_count: usize,
+    pub(crate) fold: i128,
+}
+
+const BUILTIN_INTEGER_SUFFIXES: [&str; 12] = [
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+];
+
+/// A decimal integer literal with an optional sign, digit separators and a
+/// built-in integer suffix. Rejects non-decimal bases and trailing tokens.
+pub(crate) fn integer_literal_value(text: &str) -> Option<i128> {
+    let text = text.trim();
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let first = text.chars().next()?;
+    if !first.is_ascii_digit() {
+        return None;
     }
-
-    const SUM: &str = "fn total(items: &[u32]) -> u32 {\n    let mut sum = 0;\n    for w in items {\n        sum += w;\n    }\n    sum\n}\n";
-
-    #[test]
-    fn a_zero_initialized_returned_local_is_an_accumulator() {
-        let found = accumulator(SUM);
-        assert_eq!(
-            found,
-            Some(LoopAccumulator {
-                local: "sum".to_string(),
-                walked_position: 0,
-                term: None,
-            })
-        );
+    let compact: String = text.chars().filter(|ch| *ch != '_').collect();
+    if compact.starts_with("0x")
+        || compact.starts_with("0b")
+        || compact.starts_with("0o")
+        || compact.starts_with("0X")
+        || compact.starts_with("0B")
+        || compact.starts_with("0O")
+    {
+        return None;
     }
+    let end = compact
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(compact.len());
+    if end == 0 {
+        return None;
+    }
+    let digits = &compact[..end];
+    let rest = &compact[end..];
+    if !rest.is_empty() && !BUILTIN_INTEGER_SUFFIXES.contains(&rest) {
+        return None;
+    }
+    if negative && rest.starts_with('u') {
+        return None;
+    }
+    let value = digits.parse::<i128>().ok()?;
+    Some(if negative { -value } else { value })
+}
 
-    #[test]
-    fn plain_and_subtracting_forms_and_iter_walks_qualify() {
-        for body in [
-            "sum = sum + w;",
-            "sum = sum - w;",
-            "sum -= w;",
-            "sum += *w;",
-            "sum += 1;",
-        ] {
-            let source = SUM.replace("sum += w;", body);
-            assert!(accumulator(&source).is_some(), "{body}");
+/// Whether a seam expression is the iterable range of a counted `for` loop
+/// header (RIPR-SPEC-0370). Method chains and call sites are excluded.
+pub(crate) fn is_loop_header_range_probe_expression(expression: &str) -> bool {
+    let text = expression.trim();
+    let Some(pos) = text.find("..") else {
+        return false;
+    };
+    if text.contains('(') {
+        return false;
+    }
+    if text[..pos].contains('.') {
+        return false;
+    }
+    let after = text[pos + 2..]
+        .strip_prefix('=')
+        .unwrap_or(&text[pos + 2..]);
+    !after.contains('.')
+}
+
+/// The range-bound owner on `changed_line` when the owner has the shape.
+pub(crate) fn loop_range_bound_at(body: &str, changed_line: usize) -> Option<LoopRangeBound> {
+    let parse = super::parse_clean_source_file(body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    function
+        .syntax()
+        .descendants()
+        .filter_map(ast::ForExpr::cast)
+        .find(|for_expr| {
+            let start = usize::from(for_expr.syntax().text_range().start());
+            body.get(..start)
+                .is_some_and(|before| before.matches('\n').count() == changed_line)
+        })
+        .and_then(|for_expr| loop_range_bound(&function, &for_expr))
+}
+
+/// The accumulator update `for_expr` belongs to when its iterable is an
+/// integer range, or `None` when any fact is missing.
+pub(crate) fn loop_range_bound(
+    function: &ast::Fn,
+    for_expr: &ast::ForExpr,
+) -> Option<LoopRangeBound> {
+    if function.unsafe_token().is_some() {
+        return None;
+    }
+    let loop_block = for_expr.loop_body()?;
+    let loop_list = loop_block.stmt_list()?;
+    if loop_list.statements().count() != 1 || loop_list.tail_expr().is_some() {
+        return None;
+    }
+    let ast::Stmt::ExprStmt(update_stmt) = loop_list.statements().next()? else {
+        return None;
+    };
+    let ast::Expr::BinExpr(update) = update_stmt.expr()? else {
+        return None;
+    };
+    let (local, term) = updated_local(&update)?;
+    let body = function.body()?;
+    let stmts = body.stmt_list()?;
+    let statements: Vec<ast::Stmt> = stmts.statements().collect();
+    let [
+        ast::Stmt::LetStmt(initialization),
+        ast::Stmt::ExprStmt(loop_statement),
+    ] = statements.as_slice()
+    else {
+        return None;
+    };
+    if loop_statement.expr().as_ref().map(AstNode::syntax) != Some(for_expr.syntax())
+        || !declares_zero(initialization, &local)
+    {
+        return None;
+    }
+    let ast::Expr::RangeExpr(range) = for_expr.iterable()? else {
+        return None;
+    };
+    let loop_variable = loop_variable(for_expr)?;
+    let update_kind = if path_ident(&term).as_deref() == Some(loop_variable.as_str()) {
+        RangeBoundUpdate::LoopVariable
+    } else if let ast::Expr::Literal(literal) = &term
+        && matches!(literal.kind(), ast::LiteralKind::IntNumber(_))
+        && let Some(value) = integer_literal_value(&literal.syntax().text().to_string())
+    {
+        RangeBoundUpdate::Constant(value)
+    } else {
+        return None;
+    };
+    if !is_plain_term(&term, &loop_variable) {
+        return None;
+    }
+    let subtracts = accumulator_update_subtracts(&update)?;
+    let parameter = range_parameter(function, &range)?;
+    if parameter == local || parameter == loop_variable || loop_variable == local {
+        return None;
+    }
+    let position = function
+        .param_list()?
+        .params()
+        .position(|param| parameter_is_builtin_integer_named(&param, &parameter))?;
+    let tail = stmts.tail_expr()?;
+    if path_ident(&tail).as_deref() != Some(local.as_str()) {
+        return None;
+    }
+    if !loop_accumulator_shape_body_clean(function, for_expr.syntax()) {
+        return None;
+    }
+    let named_local = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT
+                && token.text() == local
+                && !token_is_method_name_ref(token)
+        })
+        .count();
+    let expected_local = if update.op_token().is_some_and(|op| op.text() == "=") {
+        4
+    } else {
+        3
+    };
+    if named_local != expected_local {
+        return None;
+    }
+    let walked_names = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == parameter)
+        .count();
+    if walked_names != 2 {
+        return None;
+    }
+    Some(LoopRangeBound {
+        local,
+        walked_position: position,
+        subtracts,
+        parameter,
+        update: update_kind,
+    })
+}
+
+/// Whether the diff changes only the `for` header line between `old_body` and
+/// `new_body` at `changed_line`, with the expected old and new header text.
+pub(crate) fn loop_range_header_is_sole_owner_change(
+    new_body: &str,
+    old_body: Option<&str>,
+    owner_start_line: usize,
+    changed_line: usize,
+    old_header_line: &str,
+    new_header_line: &str,
+    owner_file_changed_lines: Option<&[usize]>,
+) -> bool {
+    let header_line = owner_start_line + changed_line;
+    if let Some(changed) = owner_file_changed_lines {
+        let unique: std::collections::BTreeSet<usize> = changed.iter().copied().collect();
+        if unique.len() != 1 || unique.iter().next().copied() != Some(header_line) {
+            return false;
         }
-        let walked = SUM.replace("for w in items", "for w in items.iter()");
-        assert!(accumulator(&walked).is_some());
-        let by_value = SUM.replace("for w in items", "for &w in items");
-        assert!(accumulator(&by_value).is_some());
-        let mutable = SUM.replace("&[u32]", "&mut [u32]");
-        assert!(accumulator(&mutable).is_some());
-        let second = "fn total(scale: u32, items: Vec<u32>) -> u32 {\n    let mut sum = 0u32;\n    for w in items {\n        sum += w;\n    }\n    sum\n}\n";
-        assert_eq!(
-            accumulator(second).map(|found| found.walked_position),
-            Some(1)
-        );
     }
-
-    #[test]
-    fn a_call_on_the_loop_variable_is_the_call_term() {
-        let call = |term: &str| accumulator(&SUM.replace("sum += w;", term)).and_then(|a| a.term);
-        assert!(
-            call("sum += weigh(w);")
-                .is_some_and(|t| t.callee == "weigh" && !t.subtracts && t.scale.is_none())
-        );
-        assert!(
-            call("sum -= weigh(*w) * 3;").is_some_and(|t| t.subtracts && t.scale == Some(('*', 3)))
-        );
-        // A plain term carries none, and the owner's own name is not a callee.
-        assert!(accumulator(SUM).is_some_and(|a| a.term.is_none()));
-        assert!(call("sum += total(w);").is_none());
-        assert!(call("sum += weigh(w) * 0x2;").is_none());
+    let Some(old_body) = old_body else {
+        return owner_file_changed_lines.is_some_and(|changed| {
+            let unique: std::collections::BTreeSet<usize> = changed.iter().copied().collect();
+            unique.len() == 1 && unique.iter().next().copied() == Some(header_line)
+        });
+    };
+    let new_lines: Vec<&str> = new_body.lines().collect();
+    let old_lines: Vec<&str> = old_body.lines().collect();
+    if new_lines.len() != old_lines.len() {
+        return false;
     }
+    new_lines
+        .iter()
+        .zip(old_lines.iter())
+        .enumerate()
+        .all(|(index, (new_line, old_line))| {
+            if index == changed_line {
+                new_line.trim() == new_header_line.trim()
+                    && old_line.trim() == old_header_line.trim()
+            } else {
+                new_line == old_line
+            }
+        })
+}
 
-    #[test]
-    fn anything_beyond_the_one_shape_is_refused() {
-        let refused = [
-            // A nonzero start can make `*=` agree with `+=` on a pinned value.
-            SUM.replace("let mut sum = 0;", "let mut sum = 10;"),
-            SUM.replace("let mut sum = 0;", "let mut sum = 0.0;"),
-            SUM.replace("let mut sum = 0;", "let mut sum: u32 = 0;"),
-            // The returned value is not the accumulator.
-            SUM.replace("\n    sum\n}", "\n    sum + 1\n}"),
-            SUM.replace("\n    sum\n}", "\n    sum * 2\n}"),
-            // A call outside the call term can run code or exit.
-            SUM.replace("sum += w;", "sum += weigh(w, 1);"),
-            SUM.replace("sum += w;", "sum += self::weigh(w);"),
-            SUM.replace("sum += w;", "sum += w.weigh();"),
-            SUM.replace("sum += w;", "sum += weigh(w) * scale;"),
-            SUM.replace("sum += w;", "sum += weigh(w) * 2 + 1;"),
-            SUM.replace("sum += w;", "sum += w.get()?;"),
-            // An operator in the term has mutants a total pin does not separate.
-            SUM.replace("sum += w;", "sum += *w * 2;"),
-            SUM.replace("sum += w;", "sum += w + 1;"),
-            SUM.replace("sum += w;", "sum += w[0];"),
-            // A field or a second name could carry a user operator impl.
-            SUM.replace("sum += w;", "sum += w.weight;"),
-            SUM.replace("sum += w;", "sum += scale;")
-                .replace("items:", "scale: u32, items:"),
-            // Elements that are not a built-in integer type.
-            SUM.replace("&[u32]", "&[Money]"),
-            SUM.replace("&[u32]", "&[f64]"),
-            // A shadowed or rebound walked parameter, or a body in another order.
-            SUM.replace(
-                "let mut sum = 0;",
-                "let items = &[1u32][..];\n    let mut sum = 0;",
-            ),
-            SUM.replace(
-                "let mut sum = 0;",
-                "let mut sum = 0;\n    let items = &[1u32][..];",
-            ),
-            // Operators other than `+` and `-` are not the shape.
-            SUM.replace("sum += w;", "sum *= w;"),
-            SUM.replace("sum += w;", "sum = w;"),
-            SUM.replace("sum += w;", "sum = sum * w;"),
-            SUM.replace("sum += w;", "sum = sum + w - 1;"),
-            // The update must be the loop body's only statement, unconditional.
-            SUM.replace("sum += w;", "if *w > 0 { sum += w; }"),
-            SUM.replace("sum += w;", "sum += w; sum += 1;"),
-            SUM.replace("sum += w;", "continue; sum += w;"),
-            SUM.replace("sum += w;", "sum += w;\n        println!(\"{sum}\");"),
-            // The accumulator is named nowhere else.
-            SUM.replace("let mut sum = 0;", "let mut sum = 0;\n    let _copy = sum;"),
-            // The loop walks a parameter that is not slice-like.
-            SUM.replace("items: &[u32]", "items: u32"),
-            SUM.replace("for w in items", "for w in 0..3"),
-            // A second loop, an early exit or an async owner.
-            SUM.replace("    sum\n}", "    for _ in items {}\n    sum\n}"),
-            SUM.replace(
-                "let mut sum = 0;",
-                "if items.is_empty() { return 0; }\n    let mut sum = 0;",
-            ),
-            SUM.replace("fn total", "async fn total"),
-            SUM.replace("fn total", "unsafe fn total"),
-        ];
-        for source in refused {
-            assert!(accumulator(&source).is_none(), "{source}");
+/// Folds the `for` range on `changed_line` after substituting `for_line` into
+/// `owner_body`.
+pub(crate) fn fold_range_line_for_argument(
+    owner_body: &str,
+    changed_line: usize,
+    for_line: &str,
+    bound: &LoopRangeBound,
+    argument: i128,
+) -> Option<RangeFold> {
+    let mut lines: Vec<String> = owner_body.lines().map(str::to_string).collect();
+    *lines.get_mut(changed_line)? = for_line.to_string();
+    let replaced = lines.join("\n");
+    let parse = super::parse_clean_source_file(&replaced)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let for_expr = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::ForExpr::cast)
+        .find(|for_expr| {
+            let start = usize::from(for_expr.syntax().text_range().start());
+            replaced
+                .get(..start)
+                .is_some_and(|before| before.matches('\n').count() == changed_line)
+        })?;
+    let ast::Expr::RangeExpr(range) = for_expr.iterable()? else {
+        return None;
+    };
+    fold_range_expr(&range, bound, argument)
+}
+
+fn fold_range_expr(
+    range: &ast::RangeExpr,
+    bound: &LoopRangeBound,
+    argument: i128,
+) -> Option<RangeFold> {
+    let inclusive = matches!(range.op_kind()?, ast::RangeOp::Inclusive);
+    let start = bound_endpoint(range.start(), &bound.parameter, argument)?;
+    let end = bound_endpoint(range.end(), &bound.parameter, argument)?;
+    let (trip_count, sum) = match bound.update {
+        RangeBoundUpdate::LoopVariable => arithmetic_range_sum(start, end, inclusive)?,
+        RangeBoundUpdate::Constant(literal) => {
+            let trip_count = arithmetic_range_sum(start, end, inclusive)?.0;
+            let trip_i128 = i128::try_from(trip_count).ok()?;
+            let fold = literal.checked_mul(trip_i128)?;
+            (trip_count, fold)
         }
-    }
+    };
+    let fold = if bound.subtracts {
+        sum.checked_neg()?
+    } else {
+        sum
+    };
+    Some(RangeFold { trip_count, fold })
+}
 
-    #[test]
-    fn the_accumulator_at_a_line_is_found_by_its_offset_from_the_fn_line() {
-        assert!(loop_accumulator_at(SUM, 3).is_some());
-        assert!(loop_accumulator_at(SUM, 2).is_none());
-        assert!(loop_accumulator_at(SUM, 5).is_none());
+/// Trip count and arithmetic-series sum for `start..end` or `start..=end` without
+/// materializing the walk.
+fn arithmetic_range_sum(start: i128, end: i128, inclusive: bool) -> Option<(usize, i128)> {
+    if inclusive {
+        if start > end {
+            return Some((0, 0));
+        }
+        let last = end;
+        let trip = last.checked_sub(start)?.checked_add(1)?;
+        let trip_count = usize::try_from(trip).ok()?;
+        let sum = arithmetic_series_sum(start, last, trip)?;
+        return Some((trip_count, sum));
+    }
+    if start >= end {
+        return Some((0, 0));
+    }
+    let last = end.checked_sub(1)?;
+    let trip = end.checked_sub(start)?;
+    let trip_count = usize::try_from(trip).ok()?;
+    let sum = arithmetic_series_sum(start, last, trip)?;
+    Some((trip_count, sum))
+}
+
+fn arithmetic_series_sum(start: i128, last: i128, trip: i128) -> Option<i128> {
+    if trip == 0 {
+        return Some(0);
+    }
+    let sum_terms = start.checked_add(last)?;
+    if sum_terms % 2 == 0 {
+        sum_terms.checked_div(2)?.checked_mul(trip)
+    } else if trip % 2 == 0 {
+        sum_terms.checked_mul(trip.checked_div(2)?)
+    } else {
+        sum_terms.checked_mul(trip)?.checked_div(2)
     }
 }
+
+fn bound_endpoint(expr: Option<ast::Expr>, parameter: &str, argument: i128) -> Option<i128> {
+    let expr = expr?;
+    if let Some(name) = path_ident(&expr) {
+        if name == parameter {
+            return (argument >= 0).then_some(argument);
+        }
+        return None;
+    }
+    let ast::Expr::Literal(literal) = expr else {
+        return None;
+    };
+    let ast::LiteralKind::IntNumber(number) = literal.kind() else {
+        return None;
+    };
+    integer_literal_value(number.text())
+}
+
+fn range_parameter(function: &ast::Fn, range: &ast::RangeExpr) -> Option<String> {
+    let mut parameter = None;
+    for endpoint in [range.start(), range.end()] {
+        let Some(expr) = endpoint else {
+            continue;
+        };
+        if let Some(name) = path_ident(&expr) {
+            if parameter.is_some() && parameter.as_deref() != Some(name.as_str()) {
+                return None;
+            }
+            parameter = Some(name);
+        } else if !matches!(
+            expr,
+            ast::Expr::Literal(literal)
+                if matches!(literal.kind(), ast::LiteralKind::IntNumber(_))
+        ) {
+            return None;
+        }
+    }
+    let name = parameter?;
+    let matched = function.param_list()?.params().find(|param| {
+        param
+            .pat()
+            .and_then(|pat| match pat {
+                ast::Pat::IdentPat(ident) => ident.name(),
+                _ => None,
+            })
+            .is_some_and(|ident| ident.text() == name)
+    })?;
+    parameter_is_builtin_integer_named(&matched, &name).then_some(name)
+}
+
+fn parameter_is_builtin_integer_named(param: &ast::Param, name: &str) -> bool {
+    let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
+        return false;
+    };
+    if pattern.name().is_none_or(|ident| ident.text() != name) {
+        return false;
+    }
+    let Some(ty) = param.ty() else {
+        return false;
+    };
+    let ty: String = ty
+        .syntax()
+        .text()
+        .to_string()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    matches!(
+        ty.as_str(),
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+    )
+}
+
+fn accumulator_update_subtracts(update: &ast::BinExpr) -> Option<bool> {
+    if update.op_token().is_some_and(|op| op.text() == "-=") {
+        return Some(true);
+    }
+    let rhs = update.rhs()?;
+    let inner_subtracts = ast::BinExpr::cast(rhs.syntax().clone())
+        .and_then(|inner| inner.op_token())
+        .is_some_and(|op| op.text() == "-");
+    Some(update.op_token().is_some_and(|op| op.text() == "=") && inner_subtracts)
+}
+
+/// Shared body-shape constraints for accumulator and range-bound owners.
+fn loop_accumulator_shape_body_clean(
+    function: &ast::Fn,
+    for_syntax: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    if function.async_token().is_some() {
+        return false;
+    }
+    for node in function.syntax().descendants() {
+        if matches!(
+            node.kind(),
+            SyntaxKind::AWAIT_EXPR
+                | SyntaxKind::RETURN_EXPR
+                | SyntaxKind::BREAK_EXPR
+                | SyntaxKind::CONTINUE_EXPR
+                | SyntaxKind::TRY_EXPR
+                | SyntaxKind::MACRO_CALL
+                | SyntaxKind::CLOSURE_EXPR
+                | SyntaxKind::LOOP_EXPR
+                | SyntaxKind::WHILE_EXPR
+                | SyntaxKind::IF_EXPR
+                | SyntaxKind::MATCH_EXPR
+        ) {
+            return false;
+        }
+        if node.kind() == SyntaxKind::FOR_EXPR && node != *for_syntax {
+            return false;
+        }
+        if node.kind() == SyntaxKind::BLOCK_EXPR
+            && node.parent().map(|parent| parent.kind()) != Some(SyntaxKind::FN)
+            && node.parent().map(|parent| parent.kind()) != Some(SyntaxKind::FOR_EXPR)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "provider_contract"))]
 use serde_json::json;
 
 use crate::domain::ExposureClass;
@@ -929,6 +930,54 @@ fn diagnostics_require_identity_and_a_coherent_source_position() {
     assert_eq!(
         error_code(blank_limitation.validate()),
         Some(RiprProviderContractErrorCodeV1::MissingField)
+    );
+}
+
+#[test]
+fn guarded_result_report_oracle_validates_only_at_its_canonical_spelling() {
+    use crate::domain::{OracleKind, TestEvidenceEntry, TestEvidenceSummary};
+
+    let report = TestEvidenceSummary::from_parts(
+        "seam-1",
+        vec![TestEvidenceEntry {
+            test_name: "rejects_unready_kind_with_exact_error_routing".into(),
+            file: "tests/messages.rs".into(),
+            line: 4,
+            oracle_kind: OracleKind::GuardedResultMatch.as_str().into(),
+            oracle_strength: "strong".into(),
+            relation_reason: "direct_owner_call".into(),
+            relation_confidence: String::new(),
+            assertion_shape: String::new(),
+            exact_assertion_text: None,
+            test_target_identity: None,
+            has_test_target: false,
+        }],
+        &[],
+    );
+    let mut summary = summary();
+    summary.related_tests = report.related_tests.into_iter().map(Into::into).collect();
+    summary.fingerprint = report.fingerprint;
+    summary.strongest_oracle = report.strongest_oracle;
+    let row = &summary.related_tests[0];
+    assert_eq!(
+        row.test_name,
+        "rejects_unready_kind_with_exact_error_routing"
+    );
+    assert_eq!(row.file, "tests/messages.rs");
+    assert_eq!(row.line, 4);
+    assert_eq!(row.oracle_kind, "guarded_result_match");
+    assert_eq!(row.oracle_strength, "strong");
+    assert_eq!(row.relation_reason, "direct_owner_call");
+    assert!(!row.has_test_target);
+    let mut captured = receipt();
+    captured.summary = Some(summary.clone());
+    assert_eq!(captured.validate(), Ok(()));
+
+    summary.related_tests[0].oracle_kind.push('s');
+    captured.summary = Some(summary);
+    assert_eq!(
+        error_code(captured.validate()),
+        Some(RiprProviderContractErrorCodeV1::MalformedIdentity)
     );
 }
 

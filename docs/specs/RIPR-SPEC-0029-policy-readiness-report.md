@@ -47,6 +47,10 @@ defaults.
 
 ## Behavior
 
+`ripr policy readiness` resolves the workspace root the way `ripr check` does
+when `--root` is omitted; the default and relative `--out` / `--out-md` paths
+are written under that root (#17768). Supplied input paths are read as typed.
+
 The readiness producer joins existing report artifacts into a control-room
 inspection:
 
@@ -154,6 +158,13 @@ Top-level `status` is one of:
   stale, invalid, or too noisy.
 - `config_error` - supplied inputs or requested options are malformed or
   internally inconsistent.
+
+A supplied input that cannot be used (missing, unreadable, not valid JSON, not
+a JSON object, an empty object, a `kind` naming another report for a kinded input, or a gate
+decision without string `status` and object `summary`) still writes the
+`config_error` report to `--out`, so a stale passing report is replaced, and
+then the command exits `2` naming each unusable input (#14311). Pinned by
+`crates/ripr/src/cli/commands/tests.rs::policy_readiness_refuses_an_unusable_supplied_input`.
 
 `recommended_mode` uses the deployable mode vocabulary. Values other than
 `advisory-only` must match the existing gate mode strings accepted by
@@ -472,7 +483,12 @@ Preview evidence present:
 
 ## Test Mapping
 
-Follow-up implementation should include:
+- `crates/ripr/src/cli/commands/tests.rs::policy_readiness_command_writes_reports`
+- `crates/ripr/src/cli/commands/tests.rs::policy_readiness_refuses_an_unusable_supplied_input`
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_readiness_anchors_reports_to_the_resolved_root` (#17768)
+
+These command tests exercise report generation and input refusal. The
+original coverage plan also called for the following checks.
 
 - CLI option parsing tests for `ripr policy readiness`.
 - JSON/Markdown fixture cases for advisory-only, visible-only,
@@ -488,6 +504,10 @@ Follow-up implementation should include:
   those tests must prove advisory-only behavior.
 
 ## Implementation Mapping
+
+- `crates/ripr/src/cli/commands/policy/parse.rs` parses options.
+- `crates/ripr/src/cli/commands/policy/reports.rs` routes the report.
+- `crates/ripr/src/output/policy_readiness.rs` evaluates readiness.
 
 This spec is the contract for the focused Lane 2 tracker:
 

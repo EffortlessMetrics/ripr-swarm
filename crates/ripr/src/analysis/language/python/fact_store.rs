@@ -23,7 +23,7 @@
 //! serialized envelope; a tampered or truncated entry fails it and is
 //! corrupt-ignored, never served.
 
-use super::module_constants::PythonTestRebinding;
+use super::module_constants::{PythonModuleInstance, PythonModuleSubclass, PythonTestRebinding};
 use super::module_value::ForeignWrites;
 use super::source_facts::PythonSourceFacts;
 use super::{PythonImport, normalized_path};
@@ -73,7 +73,59 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `24`: the wrapper marker is recorded on every test with a non-mark
 /// decorator, not only beside its own controls, and an attribute-patched
 /// module skip root is withheld; `23` entries lack both.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "24";
+/// `25`: a function records a single direct class return for validated
+/// factory discovery; `24` entries lack that return-identity evidence.
+/// `26`: try-body assertions respect ordered, binding-checked exception
+/// handlers; older entries may omit a re-raised assertion or credit an unknown handler.
+/// `27`: a bare boolean assertion records its plain-name arguments and whether
+/// the test settled each as a pytest parametrize argname (#15310); `26` entries
+/// drop such calls, so a parametrized bare assertion stays smoke.
+/// `28`: each test records the same-file value helpers its body calls
+/// (#15350); older entries lack them, so the helper never relates the test.
+/// `29`: a handler whose every decorator is a static route decorator records
+/// its bare callees (#14150); older entries leave them empty, so a helper the
+/// handler calls never relates through the route.
+/// `30`: an unread pytest case ID limits collection evidence for its module (#16324).
+/// `31`: record final literal callee bindings and limit ID failure to
+/// demonstrably invalid values or failed evaluation (#16324).
+/// `32`: import-time collection controls follow the chosen literal Boolean
+/// branch in module and class bodies (#16324).
+/// `33`: a test file records the bindings the derived-expectation pass reads
+/// (#12515); older entries lack them, so that pass parsed every such file again.
+/// `34`: each test records the names its file spells outside test functions
+/// (`outside_test_names`, #16973); `33` entries lack them.
+/// `35`: a unittest bare boolean call is recorded when its own class reaches
+/// only stock `TestCase` assertions, judged per class (#17331); `34` entries
+/// drop it in any file where some other class has an unseen base.
+/// `36`: a method's same-class callees follow a local bound to its class
+/// (`cls = type(self)`, #17472); `35` entries lack those callees.
+/// `37`: each test also records the value helpers its own class defines as
+/// methods and its body calls as `self.<name>(...)` (#18924); `36` entries
+/// lack them, so such a helper never relates the test.
+/// `38`: a test's value helpers leave out one it calls only in an uninvoked
+/// `lambda`, a helper's text blanks its unconsumed generators and methods
+/// called on literals, and an `async def` test records its class's helpers
+/// (#19530); `37` entries differ on each.
+/// `39`: each assertion records whether a unittest truthiness call's class
+/// visibly keeps unittest's own asserts (#17344, #17880); `38` entries lack
+/// it.
+/// `40`: each owner records the names it calls through a local alias
+/// (`alias_callees`, #19035); `39` entries lack them, so the caller walk
+/// makes no edge through such a call.
+/// `42`: a bare boolean call on a method records its receiver
+/// (`bare_bool_call.receiver`, #18687); `40` entries lack it. `41` is
+/// reserved by another open PR (#17949).
+/// `43`: each function owner records the imports of its own body that it
+/// calls (`local_import_callees`, #19926); `42` entries lack them, so a
+/// caller that imports the helper inside its body makes no cross-module edge.
+/// `44`: tests record the module's instance globals and plain subclasses, and
+/// a class-body function records whether every path of it returns `cls(...)`
+/// (#18811); `43` entries lack them, so a repair card for a method run on such
+/// a receiver would stay withheld.
+/// `45`: each test records the source of the same-module and same-class
+/// helpers it calls (`replacing_helpers`, #19495); `44` entries lack them, so
+/// a helper that replaces the owner method on its receiver is not read.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
@@ -149,7 +201,10 @@ struct StoredFacts {
 struct RebindingModuleLists {
     module_names: Arc<Vec<String>>,
     module_bound: Arc<Vec<String>>,
+    noncallable_literals: Arc<Vec<String>>,
     attributes: Arc<Vec<String>>,
+    module_instances: Arc<Vec<PythonModuleInstance>>,
+    module_subclasses: Arc<Vec<PythonModuleSubclass>>,
 }
 
 /// Distinct values and, per item, the index of its value.
@@ -214,7 +269,10 @@ impl StoredFacts {
             RebindingModuleLists {
                 module_names: std::mem::take(&mut rebinding.module_names),
                 module_bound: std::mem::take(&mut rebinding.module_bound),
+                noncallable_literals: std::mem::take(&mut rebinding.noncallable_literals),
                 attributes: std::mem::take(&mut rebinding.attributes),
+                module_instances: std::mem::take(&mut rebinding.module_instances),
+                module_subclasses: std::mem::take(&mut rebinding.module_subclasses),
             }
         }));
         let test_rebindings = Interned::intern(
@@ -285,11 +343,17 @@ impl StoredFacts {
             let RebindingModuleLists {
                 module_names,
                 module_bound,
+                noncallable_literals,
                 attributes,
+                module_instances,
+                module_subclasses,
             } = lists;
             rebinding.module_names = module_names;
             rebinding.module_bound = module_bound;
+            rebinding.noncallable_literals = noncallable_literals;
             rebinding.attributes = attributes;
+            rebinding.module_instances = module_instances;
+            rebinding.module_subclasses = module_subclasses;
             test.imports = imports;
             test.constant_rebinding = rebinding;
         }
@@ -387,6 +451,8 @@ pub(crate) struct PythonFileFactStore {
     dir: PathBuf,
     unusable_base_reason: OnceLock<Option<String>>,
     remaining_store_bytes: AtomicUsize,
+    /// Set once this instance has recorded a hit for the retention prune.
+    use_noted: std::sync::Once,
 }
 
 impl PythonFileFactStore {
@@ -411,6 +477,7 @@ impl PythonFileFactStore {
             dir,
             unusable_base_reason: OnceLock::new(),
             remaining_store_bytes: AtomicUsize::new(MAX_STORE_BYTES_PER_RUN),
+            use_noted: std::sync::Once::new(),
         }
     }
 
@@ -418,6 +485,29 @@ impl PythonFileFactStore {
     /// subdirectories. Entry files are written directly in `dir`.
     pub(crate) fn entry_dir(&self) -> (PathBuf, bool) {
         (self.dir.clone(), false)
+    }
+
+    /// The shared build-retention policy (#7047) over this store's layout
+    /// `{base}/python-file-facts/{schema}`, which `at_base` always builds.
+    fn with_retention(&self, act: impl FnOnce(&seam_cache::BuildRetention<'_>)) {
+        let Some(layer_dir) = self.dir.parent() else {
+            return;
+        };
+        let read_build = seam_cache::analyzer_version_from_entry_prefix;
+        act(&seam_cache::BuildRetention::new(
+            &self.base,
+            layer_dir.to_path_buf(),
+            PYTHON_FILE_FACT_SCHEMA_VERSION,
+            seam_cache::integer_schema_rank,
+            &read_build,
+        ));
+    }
+
+    /// Entries and bytes in this layer that this build never reads.
+    pub(crate) fn reclaimable(&self) -> seam_cache::Reclaimable {
+        let mut total = seam_cache::Reclaimable::default();
+        self.with_retention(|retention| total = retention.reclaimable());
+        total
     }
 
     #[cfg(test)]
@@ -441,6 +531,8 @@ impl PythonFileFactStore {
             .get_or_init(|| {
                 seam_cache::cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| seam_cache::cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| seam_cache::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }
@@ -469,7 +561,13 @@ impl PythonFileFactStore {
                     return CacheLoad::Miss;
                 }
                 match envelope.stored.into_facts() {
-                    Some(facts) => CacheLoad::Hit(facts),
+                    Some(facts) => {
+                        // A warm run never writes, so the hit itself marks
+                        // this build as in use for the retention prune (#7047).
+                        self.use_noted
+                            .call_once(|| self.with_retention(|retention| retention.note_use()));
+                        CacheLoad::Hit(facts)
+                    }
                     None => corrupt_entry(&path, "interned table does not cover its items"),
                 }
             }
@@ -506,6 +604,7 @@ impl PythonFileFactStore {
             &bytes,
             "python file fact cache",
         )?;
+        self.with_retention(|retention| retention.prune_once());
         Ok(true)
     }
 }

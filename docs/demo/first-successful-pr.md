@@ -27,8 +27,14 @@ ripr first-pr \
   --base origin/main \
   --head HEAD \
   --gap-ledger fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json \
-  --out-dir target/ripr/demo/boundary-gap
+  --output-dir target/ripr/demo/boundary-gap
 ```
+
+The root must be a Cargo workspace where `origin/main` resolves. With
+`--gap-ledger`, `first-pr` selects from the ledger you pass and does not
+re-read the branch diff, so the fixture ledger gives the top-gap page below
+even on a branch with no changes. A ledger with no actionable gap gives a
+blocked or no-action recovery page instead.
 
 Open:
 
@@ -132,7 +138,7 @@ explicit preview `typescript_repair_packet` from saved `ripr check` JSON:
 
 ```text
 Changed behavior:
-  amount == threshold
+  amount >= threshold
 
 Why it matters:
   A related TypeScript test reaches the change, but no boundary discriminator

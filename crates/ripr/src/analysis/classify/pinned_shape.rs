@@ -29,7 +29,7 @@ use super::owner_pin::{CONDITIONAL_COMBINATORS, closure_adaptor::adaptor_tail_of
 use super::reveal::assertion_comparison_operands;
 use crate::analysis::facts::TestFact;
 use crate::analysis::rust_index::RustIndex;
-use crate::analysis::syntax::loop_accumulator::loop_accumulator_at;
+use crate::analysis::syntax::loop_accumulator::{loop_accumulator_at, loop_range_bound_at};
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::test_grip_evidence::text_calls;
 use crate::domain::*;
@@ -124,10 +124,17 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
     }
     // The accumulator's walked argument, so an empty literal elsewhere in the
     // call does not make the pin degenerate.
-    let accumulator = loop_accumulator_at(&owner.body, changed_line - owner.start_line);
-    let walked = accumulator
+    let line_index = changed_line - owner.start_line;
+    let accumulator = loop_accumulator_at(&owner.body, line_index);
+    let range_bound = loop_range_bound_at(&owner.body, line_index);
+    let walked = range_bound
         .as_ref()
-        .map(|accumulator| accumulator.walked_position);
+        .map(|bound| bound.walked_position)
+        .or_else(|| {
+            accumulator
+                .as_ref()
+                .map(|accumulator| accumulator.walked_position)
+        });
     let call_term = accumulator.is_some_and(|accumulator| accumulator.term.is_some());
     let labels: Vec<String> = finding
         .related_tests
@@ -570,7 +577,9 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
     };
     match family {
         ProbeFamily::ReturnValue => {
-            if loop_accumulator_at(body, line_index).is_some() {
+            if loop_range_bound_at(body, line_index).is_some()
+                || loop_accumulator_at(body, line_index).is_some()
+            {
                 return Some(Shape::AccumulatedLocal);
             }
             if let Some(shape) = let_else_exit(&list, &overlaps) {
@@ -868,19 +877,4 @@ fn walk_outside_closures(root: &SyntaxNode, visit: &mut impl FnMut(&SyntaxNode))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_closure_bound_by_let_in_the_tail_block_is_not_a_closure_tail() {
-        let body =
-            "fn f(x: u32) -> u32 {\n    {\n        let _unused = || x + 1;\n        7\n    }\n}\n";
-        assert!(unread_shape(body, 2, &ProbeFamily::ReturnValue).is_none());
-        let called =
-            "fn f(x: u32) -> u32 {\n    std::thread::spawn(move || x + 1).join().unwrap()\n}\n";
-        assert!(matches!(
-            unread_shape(called, 1, &ProbeFamily::ReturnValue),
-            Some(Shape::ClosureTail)
-        ));
-    }
-}
+mod tests;

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Project-relative module names (`related_tests::apply_project_module_names`),
 //! established end to end through `analyze_diff`: a module of a nested Python
 //! project is imported by its project-relative name (`from core import limit`
@@ -319,7 +320,7 @@ fn a_package_reexport_beside_a_same_named_module_claims_no_bare_name() -> Result
 
 /// Repo-scan counterpart: the class `build_repo_evidence` (the production
 /// path of repository scans) gives line 2 of `owner_file` (#13737).
-fn repo_scan_class(
+pub(super) fn repo_scan_class(
     label: &str,
     files: &[(&str, &str)],
     owner_file: &str,
@@ -454,7 +455,20 @@ fn a_root_package_rival_withholds_a_project_package_reexport_import() -> Result<
         ("pkg/__init__.py", CORE_PY),
         ("tests/test_core.py", PKG_TEST),
     ];
-    assert_not_exposed_both_modes("root-package-rival", &files, "svc/a/pkg/core.py")
+    assert_not_exposed_both_modes("root-package-rival", &files, "svc/a/pkg/core.py")?;
+    // "Not Exposed" alone is what the project-root gate gives any test
+    // outside the project, so it does not show the rival was recognised
+    // (#14083 T1). Binding the rival's `limit` leaves the test unrelated to
+    // this owner in diff mode; treating the package name as possibly the
+    // owner's own keeps a name-based relation instead.
+    let diff = analyze_one_line("root-package-rival-related", &files, "svc/a/pkg/core.py", 2)?;
+    if !diff.related_tests.is_empty() {
+        return Err(format!(
+            "a test bound to the root rival is still related: {:?}",
+            diff.related_tests
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -544,6 +558,48 @@ fn a_project_root_init_reexport_does_not_relate_a_repo_root_test() -> Result<(),
     assert_not_exposed_both_modes("project-root-init", &files, "svc/a/core.py")
 }
 
+/// #14083 T1: the test above stays not-Exposed whether or not the empty name
+/// is skipped, so the recorded names are read directly. A project-root
+/// `__init__.py` has the empty project-relative name; recording it would let
+/// an empty import source stand for the owner.
+#[test]
+fn a_project_root_init_records_no_empty_module_name() -> Result<(), String> {
+    use super::related_tests::{apply_project_module_names, owner_import_modules_for};
+    use super::source_facts::extract_source_facts;
+    let files: Vec<PathBuf> = ["svc/a/__init__.py", "svc/a/core.py"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    let marker = Path::new("svc/a/pyproject.toml");
+    // The names a test inside the project may import each owner under.
+    let names_of = |path: &str| -> Result<Vec<String>, String> {
+        let mut owners = extract_source_facts(Path::new(path), CORE_PY).owners;
+        apply_project_module_names(&mut owners, files.iter(), |candidate| candidate == marker);
+        let owner = owners
+            .first()
+            .ok_or_else(|| format!("fixture: no owner extracted from {path}"))?;
+        Ok(owner_import_modules_for(
+            owner,
+            Path::new("svc/a/tests/test_core.py"),
+        ))
+    };
+    // Control: the same pass records the sibling module's project-relative
+    // name, so a missing empty name for the initializer is not an idle pass.
+    let core = names_of("svc/a/core.py")?;
+    if !core.contains(&"core".to_string()) {
+        return Err(format!(
+            "fixture: `svc/a/core.py` is importable as {core:?}"
+        ));
+    }
+    let init = names_of("svc/a/__init__.py")?;
+    if init.iter().any(String::is_empty) {
+        return Err(format!(
+            "a project-root initializer is importable as {init:?}"
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn one_shadow_index_reused_across_owner_slices_matches_the_per_slice_wrapper() -> Result<(), String>
 {
@@ -583,6 +639,109 @@ fn one_shadow_index_reused_across_owner_slices_matches_the_per_slice_wrapper() -
         || shadows(&plain_wrapper) != shadows(&plain_index)
     {
         return Err("a reused index disagrees with the per-slice wrapper".to_string());
+    }
+    Ok(())
+}
+
+const LIBA_TEST: &str = "from liba.core import limit\n\n\ndef test_limit():\n    assert limit(10) == False\n    assert limit(11) == True\n";
+
+/// #17534 F1: project `svc/a` (flat layout) is installed as `liba`; project
+/// `svc/b`'s test imports `liba.core`, the name it has once installed.
+fn installed_package_files(marker: &'static str) -> Vec<(&'static str, &'static str)> {
+    vec![
+        (marker, PROJECT),
+        ("svc/a/liba/__init__.py", ""),
+        ("svc/a/liba/core.py", CORE_PY),
+        ("svc/b/pyproject.toml", PROJECT),
+        ("svc/b/tests/test_core.py", LIBA_TEST),
+    ]
+}
+
+#[test]
+fn an_installed_package_name_credits_a_sibling_project_test_in_both_modes() -> Result<(), String> {
+    let files = installed_package_files("svc/a/pyproject.toml");
+    let diff = analyze_one_line("installed-sibling-diff", &files, "svc/a/liba/core.py", 2)?;
+    if diff.class != ExposureClass::Exposed {
+        return Err(format!("diff mode gave {:?}", diff.class));
+    }
+    let scan = repo_scan_class("installed-sibling-scan", &files, "svc/a/liba/core.py")?;
+    if scan != ExposureClass::Exposed {
+        return Err(format!("repo scan gave {scan:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_package_name_of_a_test_only_project_stays_scoped_to_it() -> Result<(), String> {
+    // `pytest.ini` configures a test run; nothing installs `svc/a` as `liba`.
+    let mut files = installed_package_files("svc/a/pytest.ini");
+    files[0].1 = "[pytest]\n";
+    assert_not_exposed_both_modes("installed-pytest-ini", &files, "svc/a/liba/core.py")
+}
+
+#[test]
+fn a_package_name_another_file_answers_to_stays_scoped() -> Result<(), String> {
+    // A repository-root `liba/core.py` is importable as `liba.core` too, so
+    // the name does not say which file project b's test loads.
+    let mut files = installed_package_files("svc/a/pyproject.toml");
+    files.push(("liba/__init__.py", ""));
+    files.push(("liba/core.py", CORE_PY));
+    assert_not_exposed_both_modes("installed-repo-rival", &files, "svc/a/liba/core.py")
+}
+
+#[test]
+fn a_bare_module_name_of_an_installable_project_stays_scoped() -> Result<(), String> {
+    // A single-segment name (`core`) is no package name: control for the
+    // dotted-name rule, with no rival anywhere.
+    let files = [
+        ("svc/a/pyproject.toml", PROJECT),
+        ("svc/a/core.py", CORE_PY),
+        ("svc/b/pyproject.toml", PROJECT),
+        ("svc/b/tests/test_core.py", STRONG_TEST),
+    ];
+    assert_not_exposed_both_modes("installed-bare-name", &files, "svc/a/core.py")
+}
+
+const COMMON_TEST: &str =
+    "from common.util import limit\n\n\ndef test_limit():\n    assert limit(10) == False\n";
+
+/// #17534 F2: `common.util` names a module in both projects; project b's test
+/// imports its own.
+fn shared_name_files(rival_util: &'static str) -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("svc/a/pyproject.toml", PROJECT),
+        ("svc/b/pyproject.toml", PROJECT),
+        ("svc/a/common/__init__.py", ""),
+        ("svc/b/common/__init__.py", ""),
+        ("svc/a/common/util.py", CORE_PY),
+        ("svc/b/common/util.py", rival_util),
+        ("svc/b/tests/test_util.py", COMMON_TEST),
+    ]
+}
+
+#[test]
+fn a_sibling_project_import_of_a_shared_name_relates_no_test() -> Result<(), String> {
+    // Project b's `common.util` defines its own `limit`: the test calls that
+    // one, so project a's `limit` has no test path at all.
+    let files = shared_name_files("def limit(n):\n    return n > 99\n");
+    let finding = analyze_one_line("shared-name-rival", &files, "svc/a/common/util.py", 2)?;
+    if finding.class != ExposureClass::NoStaticPath {
+        return Err(format!(
+            "a test of project b's `common.util.limit` related to project a's: {:?}",
+            finding.class
+        ));
+    }
+    // Control: when project b's module defines no `limit`, nothing affirms
+    // the import loads another definition, so the name-based relation stays.
+    let files = shared_name_files("def other(n):\n    return n\n");
+    let control = analyze_one_line(
+        "shared-name-no-rival-def",
+        &files,
+        "svc/a/common/util.py",
+        2,
+    )?;
+    if control.class == ExposureClass::NoStaticPath {
+        return Err("control: the relation was withdrawn without a rival definition".to_string());
     }
     Ok(())
 }

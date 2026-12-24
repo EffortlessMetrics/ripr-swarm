@@ -10,21 +10,26 @@
 //! currentness or any other field of a finding.
 
 use crate::domain::{ExposureClass, Finding, SourceCurrentness};
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Most files named by name in the omitted-set disclosure; the rest are counted.
 const OMITTED_FILES_NAMED: usize = 5;
 
-/// `(non-current, class gap strength, no repair route)`: lower renders first.
+/// `(non-current, class gap strength, untied strong oracle, no repair route)`: lower renders first.
 /// Candidate-current findings are edit targets, base-side and unresolved ones
 /// are not. Within a currentness band the gap classes lead (`reachable_unrevealed`
 /// and `weakly_exposed` name a missing discriminator), `exposed` goes last, and a
-/// recommended next step breaks ties. Equal keys keep the sort order.
-fn priority_key(finding: &Finding) -> (u8, u8, u8) {
+/// recommended next step breaks ties. Equal keys keep the sort order. A
+/// strong-but-untied TypeScript weak finding (`domain::is_untied_strong_oracle`,
+/// #19531) ranks behind the other weak findings and still ahead of
+/// `no_static_path` and the unknowns.
+fn priority_key(finding: &Finding) -> (u8, u8, u8, u8) {
     (
         u8::from(finding.source_currentness != SourceCurrentness::CandidateCurrent),
         class_rank(&finding.class),
+        u8::from(crate::domain::is_untied_strong_oracle(finding)),
         u8::from(finding.recommended_next_step.is_none()),
     )
 }
@@ -43,9 +48,12 @@ fn class_rank(class: &ExposureClass) -> u8 {
 
 /// Indices of `findings` in render-priority order. A stable sort, so findings
 /// with equal keys keep their (deterministic) position in `findings`.
-pub(super) fn priority_order(findings: &[Finding]) -> Vec<usize> {
+///
+/// Generic over owned and borrowed findings so the human `Hidden:` window
+/// chooses its bounded rows with this same order instead of a second ranking.
+pub(crate) fn priority_order<F: Borrow<Finding>>(findings: &[F]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..findings.len()).collect();
-    order.sort_by_key(|&index| priority_key(&findings[index]));
+    order.sort_by_key(|&index| priority_key(findings[index].borrow()));
     order
 }
 
@@ -107,3 +115,6 @@ pub(super) fn omitted_summary(findings: &[Finding], kept: &[usize]) -> String {
     }
     summary
 }
+
+#[cfg(test)]
+mod tests;
