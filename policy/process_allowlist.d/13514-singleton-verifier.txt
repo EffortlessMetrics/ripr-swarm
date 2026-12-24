@@ -1,0 +1,2 @@
+tools/ci/qualification-verifier/main.rs|Command::new|1|ci/shard-verifier|#13514: run a read-only Git object query limited to rev-parse and ls-tree on the supplied subject repository.
+tools/ci/qualification-verifier/main.rs|use std::process::Command|1|ci/shard-verifier|#13514: import used by the isolated verifier for its fixed Git object query.

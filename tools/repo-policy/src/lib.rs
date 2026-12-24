@@ -15,6 +15,7 @@ mod identity;
 pub mod markdown_headings;
 pub mod positioning_language;
 pub mod product_gate_plan;
+pub mod product_route_parity;
 pub mod python_wheel;
 pub mod qualification_scope;
 // Keep the shared matcher at its historical path for trusted-base compatibility.

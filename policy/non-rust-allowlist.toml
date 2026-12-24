@@ -1029,7 +1029,7 @@ owner = "analysis"
 surface = "rust"
 classification = "config"
 reason = "Pinned upstream SCIP proto revision for optional read-only index admission (#8115)."
-covered_by = ["cargo test -p ripr --lib analysis::scip::admission::tests", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --lib --features ripr-contract/default analysis::scip::admission::tests", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "benchmarks/pilot_ranking/manifest.json"
@@ -1511,6 +1511,26 @@ reason = "Pinned Python package list (full SHAs, cosmic-ray version, module path
 covered_by = ["cargo xtask check-workflows", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = ".github/scripts/check-base-recovery-state.py"
+kind = "base_recovery_git_state"
+owner = "repo-policy"
+surface = "ci"
+classification = "tooling"
+reason = "Native Git-state validation must run before pinned base Rust recovery can compile; exercised by the actual Linux recovery shell control (#8197)."
+covered_by = ["cargo xtask check-file-policy"]
+covered_by_unix = ["cargo test -p repo-policy --test frontdoor base_recovery_rejects_unrelated_git_state"]
+
+[[allow]]
+glob = "tools/repo-policy/tests/base_recovery.py"
+kind = "base_recovery_git_state"
+owner = "repo-policy"
+surface = "ci"
+classification = "tooling"
+reason = "Native Git-state validation must run before pinned base Rust recovery can compile; exercised by the actual Linux recovery shell control (#8197)."
+covered_by = ["cargo xtask check-file-policy"]
+covered_by_unix = ["cargo test -p repo-policy --test frontdoor base_recovery_rejects_unrelated_git_state"]
+
+[[allow]]
 glob = "benchmarks/mutation_spot_check/corpus-python-mutmut.json"
 kind = "benchmark_metadata"
 owner = "mutation-spot-check"
@@ -1691,3 +1711,86 @@ surface = "fixtures"
 classification = "fixture"
 reason = "Captured GitHub milestone, issue and open pull request rows replay the bounded read-only observer offline (#4781)."
 covered_by = ["cargo test -p xtask --bin xtask --locked --offline milestone_parity", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "tools/ci/packed-nextest.py"
+kind = "packed_test_runner"
+owner = "ci/rust-test-shards"
+surface = "ci"
+classification = "tooling"
+reason = "#8194: capture the exact Nextest producer graph and executable inputs, verify them before each same-run partition reader, and emit its actual command for the Rust aggregate verifier."
+covered_by = ["cargo test -p xtask --test rust_gate_workflow_contract", "cargo test -p xtask verify_test_shards"]
+
+
+[[allow]]
+glob = "tools/ci/run-packed-partitions.sh"
+kind = "packed_test_runner"
+owner = "ci/rust-test-shards"
+surface = "ci"
+classification = "tooling"
+reason = "#8194: run both native Nextest partitions in the prepared hosted Bash environment and retain per-partition receipts and exit statuses."
+covered_by = ["cargo test -p xtask --test rust_gate_workflow_contract"]
+
+
+[[allow]]
+glob = "tools/ci/qualification_product.py"
+kind = "native_packed_evidence"
+owner = "ci/native-queue"
+surface = "ci"
+classification = "tooling"
+reason = "#13514: Validate current native producer and partition evidence on a separate pinned control runner."
+covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]
+
+[[allow]]
+glob = "tools/ci/test_qualification_product.py"
+kind = "native_packed_controls"
+owner = "ci/native-queue"
+surface = "ci"
+classification = "test"
+reason = "#13514: Exercise the canonical adjudicator with altered attempts, native artifacts, executable inputs and JUnit."
+covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]
+
+[[allow]]
+glob = ".github/actions/qualification-member/member.py"
+kind = "singleton_admission"
+owner = "ci/native-queue"
+surface = "ci"
+classification = "tooling"
+reason = "#13514: Recheck source consent, exact tree, policy and current native queue entry at admission and finalization."
+covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]
+
+[[allow]]
+glob = ".github/actions/qualification-member/test_member.py"
+kind = "singleton_admission_controls"
+owner = "ci/native-queue"
+surface = "ci"
+classification = "test"
+reason = "#13514: Exercise native-shaped exact-head, queue replacement and late consent controls."
+covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]
+
+[[allow]]
+glob = ".github/actions/qualification-member/test_composition.py"
+kind = "singleton_composition_controls"
+owner = "ci/native-queue"
+surface = "ci"
+classification = "test"
+reason = "#13514: Exercise the production composition verifier against real positive and substituted Git objects."
+covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]
+
+[[allow]]
+glob = "tools/ci/qualification-verifier/Cargo.lock"
+kind = "rust_lockfile"
+owner = "ci/shard-verifier"
+surface = "ci"
+classification = "metadata"
+reason = "#13514: the trusted verifier builds the exact accepted JUnit adjudicator from its own pinned non-product dependencies."
+covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]
+
+[[allow]]
+glob = "tools/ci/qualification-verifier/Cargo.toml"
+kind = "rust_manifest"
+owner = "ci/shard-verifier"
+surface = "ci"
+classification = "config"
+reason = "#13514: the trusted verifier builds the exact accepted JUnit adjudicator from its own pinned non-product dependencies."
+covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]

@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 const CALLER: &str = ".github/workflows/routed-rust.yml";
+const QUALIFICATION_ROOT: &str = ".github/workflows/ripr-qualification.yml";
 const MAIN_HEALTH: &str = ".github/workflows/main-health-sentinel.yml";
 
 // Inspected existing deep-proof and maintenance authorities. This preparation
@@ -130,6 +131,23 @@ pub fn violations(path: &str, source: &str) -> Vec<String> {
         Ok(events) => events,
         Err(error) => return vec![format!("{path}: workflow lifecycle: {error}")],
     };
+    if path == QUALIFICATION_ROOT {
+        // Git forbids ':' in any ref. Ordinary event delivery must allocate zero jobs.
+        // Required workflows ignore event filters when dispatched by an organization rule.
+        let dormant = ["merge_group", "pull_request"];
+        if events.len() == dormant.len()
+            && dormant.iter().all(|event| {
+                events
+                    .get(*event)
+                    .is_some_and(|fields| fields == &["branches: ['ripr:ruleset-only']"])
+            })
+        {
+            return Vec::new();
+        }
+        return vec![format!(
+            "{path}: expected only the two ruleset-only branch filters"
+        )];
+    }
     events
         .into_iter()
         .filter_map(|(event, configuration)| {
@@ -175,6 +193,85 @@ mod tests {
         format!(
             "name: fixture\non:\n  {event}:\n{fields}permissions: {{}}\njobs:\n  work:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - run: ':'\n"
         )
+    }
+
+    #[test]
+    fn qualification_root_is_dormant_on_every_ordinary_ref() -> Result<(), String> {
+        let root = crate::test_support::workspace_root()?;
+        let source =
+            std::fs::read_to_string(root.join(QUALIFICATION_ROOT)).map_err(|e| e.to_string())?;
+        assert!(violations(QUALIFICATION_ROOT, &source).is_empty());
+        assert!(!violations(".github/workflows/copy.yml", &source).is_empty());
+        let filter = "branches: ['ripr:ruleset-only']";
+        for changed in [
+            source.replacen(filter, "branches: ['main']", 1),
+            source.replace(filter, "branches: ['ripr:ruleset-only', '**']"),
+            source.replace(filter, "branches-ignore: ['ripr:ruleset-only']"),
+            source.replace("  merge_group:", "  workflow_call:"),
+            source.replace("on:\n", "on:\n  workflow_dispatch:\n"),
+            source.replace("  pull_request:", "  pull_request_target:"),
+            source.replace("  merge_group:", "  merge_group:\n  merge_group:"),
+        ] {
+            assert!(!violations(QUALIFICATION_ROOT, &changed).is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dormant_qualification_requires_origin_and_each_selected_outcome() -> Result<(), String> {
+        let root = crate::test_support::workspace_root()?;
+        let load = |path: &str| -> Result<yaml_rust2::Yaml, String> {
+            let source = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
+            let mut docs =
+                yaml_rust2::YamlLoader::load_from_str(&source).map_err(|e| e.to_string())?;
+            if docs.len() != 1 {
+                return Err("expected one workflow".into());
+            }
+            Ok(docs.remove(0))
+        };
+        let doc = load(QUALIFICATION_ROOT)?;
+        let legacy = load(CALLER)?;
+        let jobs = &doc["jobs"];
+        assert_eq!(doc["permissions"].as_hash().map(|m| m.len()), Some(0));
+        assert_eq!(jobs["origin"]["steps"][0], jobs["result"]["steps"][0]);
+        assert_eq!(jobs["origin"]["steps"].as_vec().map(Vec::len), Some(1));
+        assert_eq!(jobs["result"]["if"].as_str(), Some("always()"));
+        let dependencies: Vec<_> = jobs["result"]["needs"]
+            .as_vec()
+            .ok_or("missing dependencies")?
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            dependencies,
+            [
+                "origin",
+                "admission",
+                "head-policy",
+                "rust",
+                "docs-gate",
+                "vscode-select",
+                "vscode-e2e"
+            ]
+        );
+        for key in ["docs-gate", "vscode-select"] {
+            assert_eq!(jobs[key]["steps"], legacy["jobs"][key]["steps"], "{key}");
+        }
+        assert_eq!(
+            jobs["vscode-e2e"]["uses"],
+            legacy["jobs"]["vscode-e2e"]["uses"]
+        );
+        assert_eq!(
+            jobs["rust"]["uses"].as_str(),
+            Some("./.github/workflows/rust-gates-dag.yml")
+        );
+        for job in jobs.as_hash().ok_or("missing jobs")?.values() {
+            assert!(job["continue-on-error"].is_badvalue());
+            if let Some(scopes) = job["permissions"].as_hash() {
+                assert!(scopes.values().all(|value| value.as_str() == Some("read")));
+            }
+        }
+        Ok(())
     }
 
     #[test]

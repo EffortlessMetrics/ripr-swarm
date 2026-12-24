@@ -1,0 +1,115 @@
+name: Verify singleton admission
+description: Read the exact native PR and attempt, run accepted policy, and bind the actual checkout.
+inputs:
+  token:
+    description: Read-only GitHub token.
+    required: true
+  generation:
+    description: Independently accepted control commit.
+    required: true
+  phase:
+    description: Initial observation or final reread.
+    required: false
+    default: initial
+  expected-member:
+    description: Entire original member including queue entry and admission reason; required for final.
+    required: false
+    default: ''
+outputs:
+  member:
+    description: Sealed member and admission disposition for the final comparison.
+    value: ${{ steps.seal.outputs.member }}
+  reason:
+    description: Ordinary native candidate admission reason.
+    value: ${{ steps.seal.outputs.reason }}
+  docs-only:
+    description: Singleton native changed-path classification including both sides of renames.
+    value: ${{ steps.entry.outputs.docs-only }}
+  labels:
+    description: Canonically ordered live labels for the VS Code selector.
+    value: ${{ steps.entry.outputs.labels }}
+  embedded-contract:
+    description: The native changed-path list includes docs/CI.md on either side of a rename.
+    value: ${{ steps.entry.outputs.embedded-contract }}
+  members:
+    description: Ordered singleton G membership for the plan.
+    value: ${{ steps.entry.outputs.members }}
+  pr:
+    description: Source pull request number.
+    value: ${{ steps.entry.outputs.pr }}
+  node:
+    description: GitHub source PR node.
+    value: ${{ steps.entry.outputs.node }}
+  head:
+    description: Live reviewed source SHA.
+    value: ${{ steps.entry.outputs.head }}
+  base:
+    description: Live destination and event base.
+    value: ${{ steps.entry.outputs.base }}
+  tree:
+    description: Exact integration tree.
+    value: ${{ steps.entry.outputs.tree }}
+  subject-json:
+    description: Native G composition receipt for downstream leaves.
+    value: ${{ steps.subject.outputs.subject-json }}
+  subject-identity:
+    description: Native G composition receipt digest for downstream leaves.
+    value: ${{ steps.subject.outputs.subject-identity }}
+runs:
+  using: composite
+  steps:
+    - name: Read native member and review state
+      id: entry
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GENERATION: ${{ inputs.generation }}
+      run: python3 -I "$GITHUB_ACTION_PATH/member.py"
+    - name: Verify actual G composition
+      id: subject
+      if: github.event_name == 'merge_group'
+      uses: ./control/.github/actions/verify-merge-group-subject
+      with:
+        head-sha: ${{ steps.entry.outputs.head }}
+        base-sha: ${{ steps.entry.outputs.base }}
+        subject-sha: ${{ github.sha }}
+        subject-tree: ${{ steps.entry.outputs.tree }}
+        workflow-generation: ${{ inputs.generation }}
+        request-id: ${{ github.run_id }}-${{ github.run_attempt }}
+        constituent-pr-number: ${{ steps.entry.outputs.pr }}
+        constituent-pr-node-id: ${{ steps.entry.outputs.node }}
+        constituent-head-sha: ${{ steps.entry.outputs.head }}
+    - name: Apply current ordinary admission and hard-cut policy
+      id: admit
+      uses: ./control/.github/actions/pr-candidate-admission
+      with:
+        token: ${{ inputs.token }}
+        repository: ${{ github.repository }}
+        pr-number: ${{ steps.entry.outputs.pr }}
+        expected-head: ${{ steps.entry.outputs.head }}
+        docs-only: ${{ steps.entry.outputs.docs-only }}
+        max-changed-files: '160'
+        max-changed-lines: '3700'
+        trusted-sha: ${{ steps.entry.outputs.base }}
+    - name: Require exact review disposition
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PR: ${{ steps.entry.outputs.pr }}
+        HEAD: ${{ steps.entry.outputs.head }}
+      run: |
+        python3 -I "$GITHUB_WORKSPACE/control/.github/actions/pr-candidate-admission/review_disposition.py" \
+          --repository "$GITHUB_REPOSITORY" --pr "$PR" --head "$HEAD"
+    - name: Seal ordinary disposition and compare original membership on final read
+      id: seal
+      shell: bash
+      env:
+        OBSERVED: ${{ steps.entry.outputs.observed }}
+        ADMISSION_GENERATION: ${{ steps.admit.outputs.native_admission_generation }}
+        ADMISSION_STATUS: ${{ steps.admit.outputs.status }}
+        ADMISSION_REASON: ${{ steps.admit.outputs.reason }}
+        CUT_STATUS: ${{ steps.admit.outputs.cut_status }}
+        HISTORY_SYNC_STATUS: ${{ steps.admit.outputs.history_sync_status }}
+        PHASE: ${{ inputs.phase }}
+        EXPECTED_MEMBER: ${{ inputs.expected-member }}
+      run: python3 -I "$GITHUB_ACTION_PATH/member.py" seal

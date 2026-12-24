@@ -1,0 +1,571 @@
+# Inactive #8197/#8198 integration. No development, dispatch or queue subscriber.
+# Production routing still calls rust-gates.yml. This route must be qualified
+# within the standing cap before any separate activation decision.
+name: Staged Rust producer DAG
+on:
+  workflow_call:
+    inputs:
+      head-sha:
+        type: string
+        required: true
+      base-sha:
+        type: string
+        required: true
+      subject-sha:
+        type: string
+        required: true
+      subject-tree:
+        type: string
+        required: true
+      subject-json:
+        type: string
+        required: true
+      subject-identity:
+        type: string
+        required: true
+      group-members:
+        description: Ordered native admission entries, including current queue entry IDs.
+        type: string
+        required: true
+      workflow-generation:
+        type: string
+        required: true
+      request-id:
+        type: string
+        required: true
+      constituent-pr-number:
+        type: string
+        required: true
+      constituent-pr-node-id:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      generation: ${{ steps.authority.outputs.generation }}
+      attempt: ${{ github.run_attempt }}
+      controller-id: ${{ steps.controller-file.outputs.artifact-id }}
+      controller-sha: ${{ steps.binary.outputs.digest }}
+      plan-id: ${{ steps.plan-file.outputs.artifact-id }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+      RIPR_DAG_SUBJECT: ${{ inputs.subject-json }}
+      RIPR_DAG_MEMBERS: ${{ inputs.group-members }}
+      PLANNED_GENERATION: ${{ inputs.workflow-generation }}
+    steps:
+      - &controller-authority
+        name: Require independently pinned controller generation
+        id: authority
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT_GENERATION: ${{ inputs.workflow-generation }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_EVENT_NAME" = merge_group ]
+          [ "$GITHUB_REPOSITORY" = EffortlessMetrics/ripr-swarm ]
+          [ "$GITHUB_REPOSITORY_ID" = 1243918801 ]
+          root=.github/workflows/ripr-qualification.yml
+          case "$GITHUB_WORKFLOW_REF" in "$GITHUB_REPOSITORY/$root@"?*) ;; *) exit 1 ;; esac
+          [[ "$GITHUB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [ "$SUBJECT_GENERATION" = "$GITHUB_WORKFLOW_SHA" ]
+          [ "$PLANNED_GENERATION" = "$GITHUB_WORKFLOW_SHA" ]
+          # The event parent identifies composition. It can differ from the control origin.
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          native_base=$(jq -er --arg subject "$GITHUB_SHA" '
+            .merge_group | select(.base_ref == "refs/heads/main" and .head_sha == $subject) | .base_sha
+            | select(type == "string" and test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")
+          api="repos/$GITHUB_REPOSITORY"
+          generation=$(gh api --paginate "$api/rules/branches/main?per_page=100" |
+            jq -ser --arg root "$root" '
+              [.[][] | select(.type == "workflows" and .ruleset_source_type == "Organization"
+                              and .ruleset_source == "EffortlessMetrics")
+               | .parameters.workflows[] | select(.repository_id == 1243918801 and .path == $root)]
+              | if length == 1 then .[0].sha | select(type == "string" and test("^[0-9a-f]{40}$"))
+                else error("expected one effective organization workflow pin for RIPR main") end')
+          [ "$generation" = "$GITHUB_WORKFLOW_SHA" ]
+          # Pin ancestry to the observed main, including the identity of the merge base.
+          main=$(gh api "$api/git/ref/heads/main" --jq '.object.sha')
+          [[ "$main" =~ ^[0-9a-f]{40}$ ]]
+          for tip in "$main" "$native_base"; do
+            gh api "$api/compare/$generation...$tip?per_page=1" |
+              jq -e --arg generation "$generation" '
+                (.status == "identical" or .status == "ahead") and .merge_base_commit.sha == $generation' >/dev/null
+          done
+          printf 'generation=%s\n' "$generation" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.subject-sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bind native singleton admission to the planned head
+        shell: bash
+        env:
+          MEMBERS: ${{ inputs.group-members }}
+          HEAD: ${{ inputs.head-sha }}
+          NUMBER: ${{ inputs.constituent-pr-number }}
+          EVENT_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EVENT_BASE" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$EVENT_BASE" refs/remotes/origin/main
+          jq -es --arg head "$HEAD" --arg number "$NUMBER" '
+            length == 1 and (.[0] | type == "array" and length == 1 and
+            (.[0] | .head == $head and (.pr | type == "number") and
+            (.pr | tostring) == $number and (.queue_entry | type == "string" and length > 0)))' <<< "$MEMBERS" >/dev/null
+      - name: Require empty controller checkout destination
+        shell: bash
+        run: test ! -e controller && test ! -L controller
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ steps.authority.outputs.generation }}
+          path: controller
+          persist-credentials: false
+      - uses: ./controller/.github/actions/verify-merge-group-subject
+        with:
+          head-sha: ${{ inputs.head-sha }}
+          base-sha: ${{ inputs.base-sha }}
+          subject-sha: ${{ inputs.subject-sha }}
+          subject-tree: ${{ inputs.subject-tree }}
+          workflow-generation: ${{ inputs.workflow-generation }}
+          request-id: ${{ inputs.request-id }}
+          expected-subject-json: ${{ inputs.subject-json }}
+          expected-subject-identity: ${{ inputs.subject-identity }}
+          require-caller-receipt: 'true'
+          constituent-pr-number: ${{ inputs.constituent-pr-number }}
+          constituent-pr-node-id: ${{ inputs.constituent-pr-node-id }}
+          constituent-head-sha: ${{ inputs.head-sha }}
+      # Checkout/local actions require workspace-relative paths. Move the base
+      # after its last local action and before any product-policy traversal.
+      - name: Isolate trusted controller and DAG artifacts
+        env:
+          BASE: ${{ steps.authority.outputs.generation }}
+        run: |
+          set -euo pipefail
+          case "${RUNNER_TEMP:-}" in /*) ;; *) echo "::error::RUNNER_TEMP must be absolute"; exit 1 ;; esac
+          temp="$(realpath -e -- "$RUNNER_TEMP")"
+          workspace="$(pwd -P)"
+          case "$temp/" in "$workspace/"*) echo "::error::DAG state must be outside the product checkout"; exit 1 ;; esac
+          case "$RUNNER_TEMP$temp" in *$'\n'*|*$'\r'*) echo "::error::DAG temporary path contains a newline"; exit 1 ;; esac
+          test -d "$temp" && test -d controller && test ! -L controller
+          test "$(git -C controller rev-parse --show-toplevel)" = "$(realpath -e -- controller)"
+          test "$(git -C controller rev-parse HEAD)" = "$BASE"
+          state="$(mktemp -d "$temp/rust-dag.XXXXXX")"
+          mv -- controller "$state/controller"
+          printf 'RIPR_DAG_STATE=%s\n' "$state" >> "$GITHUB_ENV"
+      - name: Refuse self-policy changes before compiling candidate code
+        env:
+          BASE: ${{ steps.authority.outputs.generation }}
+        run: git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview,rustfmt
+      - name: Compile trusted base controller in private state
+        working-directory: ${{ env.RIPR_DAG_STATE }}/controller
+        run: |
+          mkdir -p target
+          cargo build --locked -p repo-policy --bin repo-policy --target-dir "$RIPR_DAG_STATE/controller-target"
+      - name: Admit complete plan
+        id: plan
+        run: |
+          set -euo pipefail
+          "$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag plan "$RIPR_DAG_STATE/plan.json"
+      - name: Bind trusted controller bytes
+        id: binary
+        run: |
+          set -euo pipefail
+          sha256sum "$RIPR_DAG_STATE/controller-target/debug/repo-policy" | cut -d' ' -f1 > "$RUNNER_TEMP/controller.sha"
+          echo "digest=$(cat "$RUNNER_TEMP/controller.sha")" >> "$GITHUB_OUTPUT"
+      - name: Retain exact controller
+        id: controller-file
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rust-dag-controller-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.RIPR_DAG_STATE }}/controller-target/debug/repo-policy
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: plan-file
+        with:
+          name: rust-dag-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.RIPR_DAG_STATE }}/plan.json
+          if-no-files-found: error
+          retention-days: 5
+  preflight:
+    name: RIPR candidate preflight
+    needs: plan
+    if: needs.plan.result == 'success' && needs.plan.outputs.attempt == github.run_attempt
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.subject-sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview,rustfmt
+      # BEGIN canonical cheap preflight
+      - name: Formatting preflight
+        id: formatting
+        env:
+          NATIVE_FORMATTING_RECEIPT: ''
+          USE_SCRATCH: 'false'
+          TEST_SHARDS: '1'
+        run: |
+          set -euo pipefail
+          if [ -n "$NATIVE_FORMATTING_RECEIPT" ]; then
+            [[ "$USE_SCRATCH:$TEST_SHARDS" == false:2 ]]
+            [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+            git diff --quiet HEAD --
+            expected="rustfmt-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:1.100.0"
+            [[ "$NATIVE_FORMATTING_RECEIPT" == "$expected" ]]
+            echo 'Formatting bound to the successful check before product allocation'
+          else
+            cargo fmt --check
+          fi
+
+      - name: Agent skill contracts
+        id: agent_skills
+        # Expand the locked policy alias only to observe its native compilation.
+        # Bounded capture keeps draining after storage failure. Both pipeline
+        # exits are retained; only a complete current capture is observable.
+        run: |
+          set +e
+          {
+            cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight
+          } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl"
+          outcomes=("${PIPESTATUS[@]}")
+          native_exit=${outcomes[0]}
+          set -e
+          if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
+          exit "$native_exit"
+
+      # END canonical cheap preflight
+      - name: Retain native policy preflight
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rust-dag-policy-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ripr/reports/policy-preflight.json
+          if-no-files-found: error
+          retention-days: 5
+  allocate:
+    needs: [plan, preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.allocate.outputs.matrix }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+      RIPR_DAG_SUBJECT: ${{ inputs.subject-json }}
+      RIPR_DAG_MEMBERS: ${{ inputs.group-members }}
+      PLANNED_GENERATION: ${{ needs.plan.outputs.generation }}
+    steps:
+      - name: Refuse partial retries across producing attempts
+        env:
+          PRODUCER_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+          CONTROLLER_ID: ${{ needs.plan.outputs.controller-id }}
+          PLAN_ID: ${{ needs.plan.outputs.plan-id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+          [[ "$CONTROLLER_ID" =~ ^[1-9][0-9]*$ && "$PLAN_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$CONTROLLER_ID" != "$PLAN_ID"
+      - *controller-authority
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.subject-sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create private consumer state outside product checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          workspace="$(pwd -P)"
+          temp="$(realpath -e -- "$RUNNER_TEMP")"
+          [[ "$RUNNER_TEMP" == /* && -d "$temp" ]]
+          case "$temp/" in "$workspace/"*) exit 1 ;; esac
+          case "$temp$RUNNER_TEMP" in *$'\n'*|*$'\r'*) exit 1 ;; esac
+          state="$(mktemp -d "$temp/rust-dag.XXXXXX")"
+          printf 'RIPR_DAG_STATE=%s\n' "$state" >> "$GITHUB_ENV"
+      - name: Refuse self-policy changes before compiling candidate code
+        env:
+          BASE: ${{ steps.authority.outputs.generation }}
+        run: git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview,rustfmt
+      - name: Restore the planner's immutable controller by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.plan.outputs.controller-id }}
+          merge-multiple: true
+          path: ${{ env.RIPR_DAG_STATE }}/controller-target/debug
+      - name: Verify exact trusted producer before execution
+        env:
+          EXPECTED: ${{ needs.plan.outputs.controller-sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$RIPR_DAG_STATE/controller-target/debug/repo-policy"
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] && test -f "$binary" && test ! -L "$binary" || exit 1
+          printf '%s  %s\n' "$EXPECTED" "$binary" | sha256sum --check --status
+          chmod 500 "$binary"
+      - name: Restore the immutable plan by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan-id }}
+          merge-multiple: true
+          path: ${{ env.RIPR_DAG_STATE }}/plan
+      - name: Use the verified plan in private allocation state
+        run: mv "$RIPR_DAG_STATE/plan/plan.json" "$RIPR_DAG_STATE/plan.json"
+      - name: Read native preflight outcomes from this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          gh api --paginate "$api" | jq -ces --arg sha "$GITHUB_SHA" \
+            --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+            def only: if length == 1 then .[0] else error("missing or ambiguous native evidence") end;
+            def passed: select(.status == "completed" and .conclusion == "success");
+            def step($name): [.steps[] | select(.name == $name)] | only | passed;
+            ([.[].total_count] | unique | only) as $count
+            | [.[].jobs[]] | select(length == $count and (map(.id) | unique | length) == $count)
+            | [.[] | select((.name | split(" / ") | last) == "RIPR candidate preflight")]
+            | only | passed | select(.head_sha == $sha and .run_id == $run and .run_attempt == $attempt)
+            | step("Formatting preflight") as $fmt | step("Agent skill contracts") as $skills
+            | select($fmt.number < $skills.number)
+            | {formatting:{outcome:$fmt.conclusion}, agent_skills:{outcome:$skills.conclusion},
+               elapsed_seconds:((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601))}
+            | select(.elapsed_seconds >= 0)' > "$RIPR_DAG_STATE/native-preflight.json"
+      - name: Record cheap preflight outcomes
+        run: '"$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag record-native-preflight "$RIPR_DAG_STATE/plan.json" "$RIPR_DAG_STATE/result-preflight.json" "$RIPR_DAG_STATE/native-preflight.json"'
+      - name: Allocate expensive branches only after exact cheap success
+        id: allocate
+        run: |
+          set -euo pipefail
+          "$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag allocate-packed "$RIPR_DAG_STATE/plan.json" "$RIPR_DAG_STATE/result-preflight.json" > "$RIPR_DAG_STATE/matrix.json"
+          echo "matrix=$(cat "$RIPR_DAG_STATE/matrix.json")" >> "$GITHUB_OUTPUT"
+      - name: Retain cheap preflight receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rust-dag-result-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.RIPR_DAG_STATE }}/result-preflight.json
+          if-no-files-found: error
+          retention-days: 5
+  execute:
+    needs: [plan, allocate]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.allocate.outputs.matrix) }}
+    uses: ./.github/workflows/rust-gates-dag-branch.yml
+    with:
+      branch: ${{ matrix.branch }}
+      runner-config: '"ubuntu-latest"'
+      use-scratch: false
+      test-shards: 2
+      group-members: ${{ inputs.group-members }}
+      artifact-name: rust-dag-${{ matrix.branch }}-${{ github.run_id }}-${{ github.run_attempt }}
+      proof-profile: qualification
+      head-sha: ${{ inputs.head-sha }}
+      base-sha: ${{ inputs.base-sha }}
+      subject-sha: ${{ inputs.subject-sha }}
+      subject-tree: ${{ inputs.subject-tree }}
+      subject-json: ${{ inputs.subject-json }}
+      subject-identity: ${{ inputs.subject-identity }}
+      workflow-generation: ${{ needs.plan.outputs.generation }}
+      request-id: ${{ inputs.request-id }}
+      constituent-pr-number: ${{ inputs.constituent-pr-number }}
+      constituent-pr-node-id: ${{ inputs.constituent-pr-node-id }}
+      constituent-head-sha: ${{ inputs.head-sha }}
+  packed:
+    name: Packed qualification
+    needs: [plan, allocate]
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    uses: ./.github/workflows/ripr-qualification-packed.yml
+    with:
+      artifact-name: ripr-qualification-packed
+      generation: ${{ needs.plan.outputs.generation }}
+      controller-id: ${{ needs.plan.outputs.controller-id }}
+      controller-sha: ${{ needs.plan.outputs.controller-sha }}
+      controller-attempt: ${{ needs.plan.outputs.attempt }}
+
+  packed-proof:
+    name: Verify native packed outcomes
+    needs: [plan, packed]
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLANNED_GENERATION: ${{ needs.plan.outputs.generation }}
+    outputs:
+      receipt: ${{ steps.verdict.outputs.receipt }}
+    steps:
+      - *controller-authority
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ steps.authority.outputs.generation }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.subject-sha }}
+          path: subject
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+      - name: Collect same-attempt native metadata and exact upload bytes
+        id: evidence
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONE: ${{ needs.packed.outputs.shard-1-id }}
+          TWO: ${{ needs.packed.outputs.shard-2-id }}
+        run: |
+          set -euo pipefail
+          [[ "$ONE" =~ ^[1-9][0-9]*$ && "$TWO" =~ ^[1-9][0-9]*$ && "$ONE" != "$TWO" ]]
+          evidence=$(mktemp -d)
+          printf 'directory=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run="$api/runs/$GITHUB_RUN_ID"
+          attempt="$run/attempts/$GITHUB_RUN_ATTEMPT"
+          gh api "$attempt" > "$evidence/run.json"
+          gh api --paginate --slurp "$attempt/jobs?per_page=100" > "$evidence/jobs.json"
+          gh api --paginate --slurp "$run/artifacts?per_page=100" > "$evidence/artifacts.json"
+          for id in "$ONE" "$TWO"; do
+            jq -es --arg id "$id" '[.[][] | .artifacts[] | select((.id | tostring) == $id)] |
+              length == 1 and .[0].expired == false and (.[0].size_in_bytes | type == "number" and . > 0 and . <= 268435456)' "$evidence/artifacts.json" >/dev/null
+            (ulimit -f 262144; gh api "$api/artifacts/$id/zip" > "$evidence/$id.zip")
+          done
+      - name: Verify both native partitions and product obligations
+        id: verdict
+        working-directory: control
+        env:
+          EVIDENCE: ${{ steps.evidence.outputs.directory }}
+          PRODUCER: ${{ needs.packed.outputs.producer }}
+          ONE: ${{ needs.packed.outputs.shard-1-id }}
+          TWO: ${{ needs.packed.outputs.shard-2-id }}
+          TREE: ${{ inputs.subject-tree }}
+          IDENTITY: ${{ inputs.subject-identity }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/ci/qualification_product.py --control "$PWD" --subject-repo "$GITHUB_WORKSPACE/subject" \
+            --generation "$PLANNED_GENERATION" --group "$GITHUB_SHA" --tree "$TREE" --subject-identity "$IDENTITY" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --prefix ripr-qualification-packed --producer "$PRODUCER" --shard-1-id "$ONE" --shard-2-id "$TWO" \
+            --run-json "$EVIDENCE/run.json" --jobs-json "$EVIDENCE/jobs.json" --artifacts-json "$EVIDENCE/artifacts.json" \
+            --evidence-dir "$EVIDENCE" --out "$EVIDENCE/verdict.json"
+          printf 'receipt=%s\n' "$(cat "$EVIDENCE/verdict.json")" >> "$GITHUB_OUTPUT"
+
+  result:
+    if: always()
+    needs: [plan, preflight, allocate, execute, packed-proof]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+      RIPR_DAG_SUBJECT: ${{ inputs.subject-json }}
+      RIPR_DAG_MEMBERS: ${{ inputs.group-members }}
+      PLANNED_GENERATION: ${{ needs.plan.outputs.generation }}
+    steps:
+      - name: Refuse failed or incomplete native jobs
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          ALLOCATION_RESULT: ${{ needs.allocate.result }}
+          EXECUTION_RESULT: ${{ needs.execute.result }}
+          PACKED_RESULT: ${{ needs.packed-proof.result }}
+        run: test "$PLAN_RESULT" = success && test "$PREFLIGHT_RESULT" = success && test "$ALLOCATION_RESULT" = success && test "$EXECUTION_RESULT" = success && test "$PACKED_RESULT" = success
+      - name: Refuse partial retries across producing attempts
+        env:
+          PRODUCER_ATTEMPT: ${{ needs.plan.outputs.attempt }}
+          CONTROLLER_ID: ${{ needs.plan.outputs.controller-id }}
+          PLAN_ID: ${{ needs.plan.outputs.plan-id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PRODUCER_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+          [[ "$CONTROLLER_ID" =~ ^[1-9][0-9]*$ && "$PLAN_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$CONTROLLER_ID" != "$PLAN_ID"
+      - *controller-authority
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.subject-sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create private consumer state outside product checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          workspace="$(pwd -P)"
+          temp="$(realpath -e -- "$RUNNER_TEMP")"
+          [[ "$RUNNER_TEMP" == /* && -d "$temp" ]]
+          case "$temp/" in "$workspace/"*) exit 1 ;; esac
+          case "$temp$RUNNER_TEMP" in *$'\n'*|*$'\r'*) exit 1 ;; esac
+          state="$(mktemp -d "$temp/rust-dag.XXXXXX")"
+          printf 'RIPR_DAG_STATE=%s\n' "$state" >> "$GITHUB_ENV"
+      - name: Refuse self-policy changes before compiling candidate code
+        env:
+          BASE: ${{ steps.authority.outputs.generation }}
+        run: git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview,rustfmt
+      - name: Restore the planner's immutable controller by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.plan.outputs.controller-id }}
+          merge-multiple: true
+          path: ${{ env.RIPR_DAG_STATE }}/controller-target/debug
+      - name: Verify exact trusted producer before execution
+        env:
+          EXPECTED: ${{ needs.plan.outputs.controller-sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$RIPR_DAG_STATE/controller-target/debug/repo-policy"
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] && test -f "$binary" && test ! -L "$binary" || exit 1
+          printf '%s  %s\n' "$EXPECTED" "$binary" | sha256sum --check --status
+          chmod 500 "$binary"
+      - name: Restore the immutable plan by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan-id }}
+          merge-multiple: true
+          path: ${{ env.RIPR_DAG_STATE }}/plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: rust-dag-result-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.RIPR_DAG_STATE }}/results
+      - name: Reconcile every exact-subject obligation
+        env:
+          RIPR_DAG_PACKED_RECEIPT: ${{ needs.packed-proof.outputs.receipt }}
+          RIPR_DAG_SUBJECT_IDENTITY: ${{ inputs.subject-identity }}
+        run: '"$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag finalize-packed "$RIPR_DAG_STATE/plan/plan.json" "$RIPR_DAG_STATE/results"'

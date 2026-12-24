@@ -12,6 +12,235 @@ workflow consumers. Pure plan tests live in `repo-policy`; workflow, nextest,
 and documentation checks remain in xtask. This extraction is a prefix of
 #13514 under #8197 and does not activate a workflow or change the gate inventory.
 
+## Staged admission and result reconciliation (#8197)
+
+`tools/repo-policy/src/product_gate_plan/admission.rs` adds an inactive typed seam for the
+13-row ordinary portfolio below. `AdmissionPlan::admit` takes an explicit
+request binding and a separately obtained controller observation. It conserves
+the canonical definitions, including each command, proposition, role and
+non-claim. The immutable plan supplies typed per-gate inputs and reconciles
+actual rows against its own denominator.
+
+The binding includes repository/request, head/base/actual integration commit,
+ordered parents, tree, complete old/new changed-input objects and modes,
+inventory provenance, Cargo/configuration digests, toolchain, platform,
+features/default-feature mode, controller/plan/result generations and the
+published-evidence inventory provenance. Deleted, renamed and generated inputs
+remain in the inventory. The admission sizing count that subtracts generated
+files is not a suitable inventory producer.
+
+This is a trusted-controller API, not authentication: its caller must obtain
+the observations independently, verify request freshness and authorization,
+bind the complete inventory to actual Git objects and authenticate result
+provenance. Matching two caller-provided records cannot prove those facts.
+The staged callable adapter below adds native observations and wire receipts;
+the conservative API alone does not authenticate inputs.
+
+This generation emits only `execute` or `blocked`. It does not promote the
+observational plan's surface `NoOp` to `not_applicable`, or compiler caches to
+`reuse_verified`. A complete empty diff still executes all 13 gates. Missing or
+malformed observations, identity mismatches, unsupported plan generations and
+changed/unknown selector-policy transitions block every row before allocation.
+The closed disposition type reserves reuse and non-applicability for a later
+implementation with compatibility and applicability evidence; there is no
+current API that grants either stronger disposition.
+
+Reconciliation rejects missing, duplicate, unexpected, contradictory and
+identity-mismatched rows, including a different command/proposition under the
+same gate ID. Failed, cancelled, pending, incomplete and skipped outcomes do
+not satisfy an obligation. An empty or blocked plan cannot pass. Result
+provenance must be present and structurally valid, and its typed evidence kind
+must be an executed gate result (compiler/dependency caches and unknown kinds
+are refused); authenticating its producer
+and bytes remains the controller's responsibility.
+
+This is not full #8197 acceptance. The staged #12973 caller also requires the
+Windows subset, Python wheel, CI feature portfolio and printed-command
+producers alongside Rust. Those are not silently covered by these 13 rows.
+Their complete canonical representation/parity and integration with the wider
+caller remain outstanding. The Rust-only projection below does not establish
+that wider portfolio, hosted inactive parity or measured allocation reduction.
+Existing gates-first ordering and unconditional nextest/doctest proof stay
+unchanged. #8198 retains complete execution-graph and 20-minute qualification
+acceptance; no timing savings or live activation follow from this seam.
+
+## Inactive callable Rust execution graph (#8197/#8198)
+
+`cargo xtask product-gate-dag` projects the existing Rust producer into
+`.github/workflows/rust-gates-dag-branch.yml`. The new
+`rust-gates-dag.yml` caller is `workflow_call` only, with no active caller,
+development-event subscription or dispatch. It does not replace the installed
+gates-first route. Its native-G verifier is the unchanged action from the staged
+#12973 chain (commit `05c1266ba7c34d740542e2de50cc67e54720f876`, action blob
+`44384c75205029f73bc633d5c3b664854e74a581`). A trusted base that lacks the
+accepted controller/action cannot run this path; there is no head-code fallback.
+The development base `d808febf4bbd54b628f673814fb5caf2cfbb73c8` has no
+`product-gate-dag` command. Neither that base nor the separately preserved
+admission-only commit `6df8d393a359657fe51359f1d24b0572d15bc961` is an eligible
+controller revision. This implementation must first land through the existing
+qualified route; a subsequent trusted base containing its accepted interface
+must then be named and verified. The policy-change guard intentionally prevents
+this workflow from qualifying its own introduction. Local synthetic CLI
+rehearsals use a candidate-built executable and do not establish that bootstrap.
+
+The canonical owner now explicitly accounts for 25 required Rust producer
+obligations. Branch placement does not grant applicability exclusions. The
+projection preserves actual run blocks and required artifact uploads from
+`rust-gates.yml`, and refuses an unknown or duplicate producer step. Scratch
+operations, optional/advisory diagnostics and the legacy PR-only best-effort
+conflict recheck have explicit omission classifications; they are not silently
+treated as product proof. The new native receipt replaces the old summary.
+
+| Branch | Canonical obligations and authoritative producer commands | Required local edge |
+| --- | --- | --- |
+| `preflight` (admission job) | `cargo fmt --check`; `cargo policy preflight` | both exact successful rows → allocation of all eight expensive branches |
+| `rust_only` | supported Rust-only library Clippy | the singleton leaf runs the locked, no-default-features `lang-rust` configuration |
+| `base_matcher` | three individually receipted prerequisites (event-bound independent base preparation → pinned compiler-arity recovery → pinned MissedTxt recovery), base-owned `check-user-text --tree` | base checkout/recovery → independent matcher |
+| `all_features` | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` | selected source/toolchain/configuration |
+| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | selected source/toolchain/configuration |
+| `doctests` | `cargo test --workspace --doc` | selected source/toolchain/configuration |
+| `tests` | `cargo test --no-run --locked --workspace`; complete `cargo xtask ci-policy`; complete unpartitioned `cargo nextest run --workspace --profile ci`, fresh named JUnit and original native-exit/context guard | cheap preflight → workspace preparation → native policy inventory → test execution → retained JUnit/context |
+| `corpus` | promotion honesty; goldens; wildcard calibration retention; fixtures; capability producers; capability docs; all verdict corpora | goldens → actual calibration bytes/upload |
+| `pr_schema` | all ten produce/check commands for PR evidence, review comments, impacted evidence, summary and annotations; fresh doctor and schema sweep | PR/review outputs → schema sweep live artifact rows |
+
+The 25 rows include the three base prerequisites and the supported Rust-only Clippy configuration. Each
+conditional recovery must finish successfully, including its legitimate no-op
+case. A missing, skipped or failed recovery cannot reconcile. Their native
+commands and pinned recovery checks remain owned by the authoritative workflow.
+
+The locked fixture fetches remain setup in each branch. Exact-once coverage
+here describes top-level obligations, not a claim that existing nested policy
+invocations have been deduplicated. Compiler caches
+remain execution accelerators, never successful results. The schema and wildcard
+consumers stay in their producers' jobs, so they need no new large archive or
+cross-job artifact transfer. The generated branch retains the existing native
+test denominator; it does not implement the separate prepared-xtask/shard work.
+
+The policy run owns the separate dependency, process, network and precommit rows.
+A single native `precommit` outcome supplies all four on this route. The
+`goldens_fixtures` outcome similarly binds both golden and fixture rows. A
+missing or failed shared step blocks every row it owns. The staged preflight
+always runs formatting on its checkout. The candidate cannot supply a formatting
+receipt to this caller. The planner requires one native queue entry and passes
+that exact ordered inventory to the hosted checkout observation.
+
+### Callable and receipt interfaces
+
+The caller requires `head-sha`, `base-sha`, `subject-sha`, `subject-tree`,
+`subject-json`, `subject-identity`, `workflow-generation`, `request-id`,
+`constituent-pr-number` and `constituent-pr-node-id`. The existing native verifier
+checks actual G, its tree and ordered parents against the native event and
+frozen singleton H/B composition. Every branch rechecks the native subject.
+All proof and receipt work uses one run/attempt; older-attempt artifacts are not
+accepted by these names or by reconciliation.
+
+`product-gate-dag plan <file>` writes a version-1 plan without allocating work: complete native subject; lossless hex of the full raw NUL-separated Git
+changed-input inventory (generated/deleted/renamed inputs are not subtracted);
+observed Rust/Cargo and configuration digest; authoritative producer blob; and
+canonical rows `{id, branch, step, command, predecessors}`.
+`allocate <plan> <preflight-receipt>` emits the closed eight-branch matrix only
+after reobserving the plan and validating both exact successful preflight rows.
+The planner admits G before a separate GitHub-hosted preflight job executes
+the projected formatting and policy commands. The allocator reads the two
+completed steps from GitHub's paginated jobs endpoint for this run and attempt.
+It records the observed outcomes and job duration with `record-native-preflight`.
+Product execution depends on successful allocation. Missing, stale,
+duplicate, skipped, cancelled or failed preflight cannot allocate work.
+The candidate job also retains the original `target/ripr/reports/policy-preflight.json`
+as a separate `rust-dag-policy-preflight-<run>-<attempt>` artifact before
+allocation. Tests downloads that exact run/attempt artifact after cache/setup,
+then invokes the trusted controller's existing `verify-preflight` before
+workspace preparation. The receipt's source, compiler, complete policy-input
+identity and exact two-check denominator remain mandatory. `ci-policy` verifies
+it again after preparation via the unchanged `RIPR_POLICY_PREFLIGHT_RECEIPT`.
+No policy check is repeated and no native receipt is synthesized from job
+outcomes. Local independent-directory transfer tests establish native receipt
+production and consumption; hosted artifact custody remains unqualified.
+
+The matrix grants execution only. It has no reuse or non-applicability path.
+
+`verify <plan>` reobserves those inputs. `record <plan> <branch> <output>
+<start-epoch>` receives native GitHub step outcomes through `RIPR_DAG_STEPS` and
+produces `{plan, branch, rows: [{id, step, outcome}], elapsed_seconds}`. It uses
+`outcome`, not a potentially overridden `conclusion`, and refuses unexpected
+execution from another branch. `finalize <plan> <directory>` requires exactly
+nine canonical run/attempt artifact directories (preflight plus eight expensive branches), each containing exactly its
+one branch file, and every exact canonical row once with success. Artifact
+directories are not flattened, so extra artifacts cannot hide by overwriting
+a canonical filename. Missing,
+stale, duplicate, extra, cancelled, skipped, failed and substituted results
+refuse. The native matrix result must also succeed.
+
+The planner resolves C from an independently enforced immutable workflow rule,
+verifies the native composition and builds the controller from C in private state.
+Candidate preflight executes on a separate GitHub-hosted job with read-only contents
+and supplies no job outputs to trusted roles. The allocator alone also needs
+`actions: read` for service-recorded step outcomes. A fresh allocator and finalizer
+revalidate C, G and the attempt, restore the plan and executable by immutable
+artifact ID, and verify the planner's binary digest before execution. Repeating
+only a downstream job on a later attempt refuses the earlier planner handoff.
+
+### Inventory integration and timing limits
+
+The staged default workspace preparation and `ci-policy` consumer now run in the
+same `tests` job, checkout, environment and writable Cargo target directory.
+Preparation is a separate required row, not successful tests. A failed, missing,
+cancelled or skipped preparation cannot reconcile, and normal success conditions
+prevent the policy/test consumers from running after producer failure. Formatting
+and the product-independent policy preflight finish in admission before any
+expensive branch allocates. Admission includes checkout, pinned toolchain and
+trusted controller compilation; policy preflight compiles the small policy crate,
+not the product. Preflight and allocation each incur a separate hosted job. Allocation restores
+the planner’s controller executable.
+Hosted setup and full critical-path timing remain unqualified. The complete
+policy composition still precedes test execution; no selected policy or test is
+removed. This is inactive ordering only: the installed gates-first route remains
+unchanged.
+
+The producer uses the existing full-workspace preparation command already present
+in `rust-test-shards.yml`. Native file-policy selectors still ask Cargo to verify
+currentness under their exact package, features, target and configuration, then
+validate fresh nonempty native listings. This introduces no external inventory
+receipt, imported executable, cache-success claim or second selector registry.
+Changed source/configuration can force rebuilding; such rebuilding is not a
+failure of correctness and must not be reported as reuse.
+
+SCIP library preparation compatibility additionally requires the inventory owner's
+selector alignment from candidate `53f01e7693fa557a165ae375b8cb54555ee03533`.
+Its exported delta is integrated with prerequisite parent
+`7c2c435367c2594ee874052e250166030738b0fb`, including static-first refusal and
+final static rescan. The export independently reproduced owner tree
+`6b7b0f289748cb74d0c0cd9ec2688bd5b263a47f`; the combined DAG tree is separate.
+Package-only xtask preparations remain distinct from the workspace feature graph.
+This source establishes ordering and result coverage, not by itself an observed
+production-profile compilation reduction. Combined-source proof must retain Cargo
+freshness/artifact identities and measure the producer and native consumer;
+predecessor debug=0 measurements do not qualify it.
+
+
+`ci-policy` still owns its entire current obligation, including compilation-
+bearing file-policy enumeration. This is not cheap Phase A. The separately owned
+per-package inventory adapter is not replaced here, and plain nextest listings
+cannot satisfy an inventory result. Its future producer/consumer edge must bind
+package, target family, features, toolchain, source/configuration and complete
+selected test identity; package-only xtask preparation is not assumed equivalent
+to workspace preparation. No inventory reuse is currently granted.
+
+Admission/controller compilation, each branch's setup/compilation and execution,
+artifact transfer, finalization and queue delays remain separate costs. Branch
+receipts report elapsed time including setup; the finalizer reports both summed
+branch seconds (occupancy) and the longest branch, neither of which is complete
+request latency. The product branches still build their controllers. Planner, candidate,
+allocation, branch and finalizer job times all count toward aggregate occupancy. The workflow's
+20-minute job deadlines do not establish a 20-minute complete route. No hosted
+trial is authorized while the route is known to exceed the cap.
+
+This stages parallelism and exact result coverage, not achieved speedup. Native
+Windows/wheel/feature/printed-command portfolios, qualified inventory reuse,
+prepared test artifacts, full inactive hosted parity and complete <=1,200-second
+measurement remain with their existing owners and acceptance. The installed
+required checks and production routing are unchanged.
+
 ## Current producer inventory
 
 The current producer is `.github/workflows/rust-gates.yml`, called by the
