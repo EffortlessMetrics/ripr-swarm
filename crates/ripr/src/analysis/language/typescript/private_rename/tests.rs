@@ -151,10 +151,12 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
         let before = format!("function OLD() {{ return 1; }}\nexport const x = () => {markup};\n");
         assert!(renamed("a.tsx", &before).is_empty(), "{markup}");
         let value = before.replace("function OLD() { return 1; }", "const OLD = 1;");
-        let quiet =
-            markup.contains("{OLD}") && !markup.contains("OLD ") && !markup.contains("OLD=");
+        let quiet = ["<OLD />", "<p>{OLD}</p>"].contains(&markup);
         assert_eq!(!renamed("a.tsx", &value).is_empty(), quiet, "{markup}");
     }
+    // `<old />` is an element of that name, no longer the value.
+    let tag = "const OLD = f();\nexport const x = () => <OLD />;\n";
+    assert!(lines("a.tsx", tag, &tag.replace("OLD", "old")).is_empty());
 }
 
 #[test]
