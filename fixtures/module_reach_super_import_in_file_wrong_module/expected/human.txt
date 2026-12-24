@@ -29,7 +29,7 @@ Start here:
   Analyzer limit: A test may reach this change through an internal helper-call chain ripr cannot
     fully trace (macros, generics, trait dispatch, or depth greater than 5). This is a named
     limitation, not a coverage claim
-  No discriminating test identified: only name or file matches were retained, with no established test path (2 matched before the display limit).
+  ripr found no test that checks this change: related tests match it only by name or file, with no established call path (2 matched).
   Next step: ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust
     helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is
     declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that

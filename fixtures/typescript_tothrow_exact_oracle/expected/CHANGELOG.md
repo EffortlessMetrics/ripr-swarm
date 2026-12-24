@@ -801,3 +801,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_tothrow_exact_oracle (54)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless typescript_tothrow_exact_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

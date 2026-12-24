@@ -104,3 +104,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_tap_template_eval (10)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless javascript_tap_template_eval --reason "..."`
+
+Updated:
+- `expected/human.txt`

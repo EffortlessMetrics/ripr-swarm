@@ -307,3 +307,14 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_conditional_version_attribute_write (26)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless python_conditional_version_attribute_write --reason "..."`
+
+Updated:
+- `expected/human.txt`

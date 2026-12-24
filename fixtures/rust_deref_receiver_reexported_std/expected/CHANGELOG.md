@@ -102,3 +102,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_deref_receiver_reexported_std (10)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_deref_receiver_reexported_std --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_multi_line_err_payload_sibling_pin (3)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_multi_line_err_payload_sibling_pin --reason "..."`
+
+Updated:
+- `expected/human.txt`

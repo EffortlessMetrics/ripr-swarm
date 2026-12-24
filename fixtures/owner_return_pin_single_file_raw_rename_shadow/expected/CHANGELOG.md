@@ -440,3 +440,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — owner_return_pin_single_file_raw_rename_shadow (36)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_single_file_raw_rename_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

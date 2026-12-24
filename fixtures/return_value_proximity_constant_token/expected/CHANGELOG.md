@@ -46,3 +46,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — return_value_proximity_constant_token (5)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless return_value_proximity_constant_token --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -296,3 +296,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — compile_time_marker_test_no_observation (25)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless compile_time_marker_test_no_observation --reason "..."`
+
+Updated:
+- `expected/human.txt`

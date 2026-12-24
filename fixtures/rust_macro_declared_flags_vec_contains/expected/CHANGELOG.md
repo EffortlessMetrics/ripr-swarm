@@ -100,3 +100,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_macro_declared_flags_vec_contains (10)
+
+Reason:
+RIPR-SPEC-0122: the no-related-test headline says in plain words that ripr found no test that checks the change (#12907)
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/human.txt`
