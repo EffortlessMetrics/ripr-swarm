@@ -6388,8 +6388,9 @@ fn test_file_names_owner_only_outside(
                 !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
             });
         if !(continuing || starts_import) {
-            // #17977: a file-level `const x = require('<literal>')` binding
-            // the import reader recorded is dropped like an import.
+            // #17977/#17972: a file-level `(const|let|var)` binding of
+            // `require('<literal>')` (or one member read off it) that the
+            // import reader recorded is dropped like an import.
             if !super::static_require_binding::is_static_require_binding_line(
                 line,
                 &test.imports_in_file,
