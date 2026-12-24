@@ -23898,12 +23898,25 @@ tests = [
   "crates/ripr/tests/self_type_respelling.rs::a_spelling_the_files_do_not_prove_equivalent_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_name_the_scope_does_not_declare_as_a_plain_type_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_bare_value_path_needs_the_struct_that_owns_the_name",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_call_added_to_a_rewrapped_chain_keeps_only_its_line",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::neighbouring_statements_are_compared_one_by_one",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_removed_call_leaves_its_statement_whole",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::code_added_while_joining_lines_leaves_its_statement_whole",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::an_edit_in_a_wrapped_match_arm_keeps_the_arm_head",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::an_edit_that_seeds_nothing_itself_leaves_its_statement_whole",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_line_two_statements_share_is_kept_when_either_changed",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_long_run_of_equal_tokens_is_cut_once",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::what_the_parser_cannot_settle_stays_probed",
+  "crates/ripr/tests/rewrapped_statement.rs::a_rewrapped_edit_reports_what_the_already_wrapped_edit_reports",
+  "crates/ripr/tests/rewrapped_statement.rs::a_rewrapped_edit_keeps_a_finding",
 ]
 fixtures = []
 code = [
   "crates/ripr/src/analysis/probes/diff.rs",
   "crates/ripr/src/analysis/probes/identifier_rename.rs",
   "crates/ripr/src/analysis/probes/self_type_respelling.rs",
+  "crates/ripr/src/analysis/probes/rewrapped_statement.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0348-pure-reformats-seed-no-probes.md",
