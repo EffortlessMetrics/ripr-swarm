@@ -125,6 +125,30 @@ fn an_assertion_on_a_rebound_local_does_not_pair_with_the_boundary_call() -> Res
             "let _ = got;",
             "[true].iter().for_each(|got| assert_eq!(*got, true));",
         ],
+        // A brace in the loop's header is not the loop's body.
+        &[
+            "let got = over(10);",
+            "let _ = got;",
+            "for got in [{ true }] {",
+            "    assert_eq!(got, true);",
+            "}",
+        ],
+        // A turbofish comma does not end the closure's body.
+        &[
+            "let got = over(10);",
+            "let _ = got;",
+            "let f = |got: bool| match std::cmp::max::<u8>(1, 2) { _ => {",
+            "    assert_eq!(got, true);",
+            "} };",
+            "f(true);",
+        ],
+        // An attribute before the pattern `let` on its line.
+        &[
+            "let got = over(10);",
+            "let _ = got;",
+            "#[allow(unused)] let (got, _n) = (true, 1);",
+            "assert_eq!(got, true);",
+        ],
         // The pattern `let` still hides inside a later block, and after an
         // inner plain `let` of the name has ended.
         &[
@@ -227,6 +251,21 @@ fn a_rebinding_that_has_ended_does_not_cost_the_boundary_binding_its_pairing() -
             "let (got, _n) = (false, 1);",
             "let _ = got;",
             "let got = over(10);",
+            "assert_eq!(got, true);",
+        ],
+        // A field name in a pattern binds nothing.
+        &[
+            "struct P {",
+            "    got: bool,",
+            "}",
+            "let got = over(10);",
+            "let P { got: _other } = P { got: false };",
+            "assert_eq!(got, true);",
+        ],
+        // A second plain `let` on a line is not a pattern `let`.
+        &[
+            "let got = over(50);",
+            "let _a = got; let got = over(10);",
             "assert_eq!(got, true);",
         ],
         // A write after a wrapped assertion's closing line runs after it.

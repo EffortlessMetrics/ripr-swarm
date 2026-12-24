@@ -12,6 +12,14 @@
 //! before and asks, at the observation, which of its boundary names are
 //! hidden here; a name this module does not hide reads as it did, so the
 //! pairing can only be withheld, never added.
+//!
+//! A hidden name that is not really bound costs a discriminating test its
+//! pairing, so the names come from the parsed pattern (its binding
+//! identifiers, not its field names, paths or types), and a pattern that
+//! does not parse hides nothing.
+
+use ra_ap_syntax::ast::HasName;
+use ra_ap_syntax::{AstNode, Edition, SourceFile, ast};
 
 /// A binding form found on one masked line, at the byte where it starts to
 /// matter.
@@ -25,68 +33,117 @@ pub(super) struct Binder {
 enum Scope {
     /// In scope for the rest of the enclosing block (`let (a, b) = ..;`).
     Block,
-    /// In scope inside the next block opened (`for a in ..  {`,
-    /// `if let Some(a) = .. {`, `|a| {`).
-    NextBlock,
-    /// In scope until the expression ends: a closure whose body is not a
-    /// block (`|a| assert_eq!(a, true);`).
+    /// In scope inside the body that follows (`for a in .. {`,
+    /// `if let Some(a) = .. {`): the next `{` outside any bracket opened
+    /// after the pattern.
+    Body,
+    /// In scope until the expression ends: a closure's body
+    /// (`|a| assert_eq!(a, true);`, `|a| { .. }`).
     Expression,
 }
 
+/// A closure body still open.
+struct Expression {
+    /// How many names were bound before it.
+    kept: usize,
+    /// Brackets it has open.
+    open: u32,
+    /// How many of those are the `<` of a turbofish.
+    angles: u32,
+}
+
 /// Names bound again with the depth they are in scope from, in the order
-/// they were bound, and the expression bodies still open. An entry is
-/// `true` for a binding this module read (it hides) and `false` for a plain
-/// `let` the scan reads itself (it is the binding in force again).
+/// they were bound. An entry is `true` for a binding this module read (it
+/// hides) and `false` for a plain `let` the scan reads itself (it is the
+/// binding in force again).
 #[derive(Default)]
 pub(super) struct Hidden {
     names: Vec<(String, u32, bool)>,
-    /// For each open closure body that is an expression: how many names
-    /// were hidden before it, and how many brackets it has open.
-    expressions: Vec<(usize, u32)>,
+    expressions: Vec<Expression>,
+    /// Names waiting for their body's `{`, with the brackets opened since
+    /// the pattern.
+    waiting: Vec<(Vec<String>, u32)>,
+    /// The two characters read before this one.
+    before: [char; 2],
 }
 
 impl Hidden {
     /// Read one character of a masked line at brace depth `depth`, before
     /// the scan follows its braces.
     pub(super) fn read(&mut self, binders: &[Binder], at: usize, ch: char, depth: u32) {
-        for binder in binders.iter().filter(|binder| binder.at == at) {
-            let from = match binder.scope {
-                Scope::Block => depth,
-                Scope::NextBlock => depth.saturating_add(1),
-                Scope::Expression => {
-                    self.expressions.push((self.names.len(), 0));
-                    depth
+        // A body's brace is the first `{` outside the brackets opened since
+        // its pattern: `for got in [{ true }] {` opens the body last.
+        let mut still_waiting = Vec::new();
+        for (names, open) in std::mem::take(&mut self.waiting) {
+            match ch {
+                '{' if open == 0 => {
+                    for name in names {
+                        self.names.push((name, depth.saturating_add(1), true));
+                    }
                 }
-            };
-            for name in &binder.names {
-                self.names.push((name.clone(), from, true));
+                '(' | '[' | '{' => still_waiting.push((names, open + 1)),
+                ')' | ']' | '}' if open > 0 => still_waiting.push((names, open - 1)),
+                // The statement or the bracket around it ended first.
+                ')' | ']' | '}' => {}
+                ';' if open == 0 => {}
+                _ => still_waiting.push((names, open)),
             }
         }
-        // A closure body that is an expression ends at the first `,` or `;`
-        // outside its own brackets, or at the bracket that closes around it.
-        while let Some((kept, open)) = self.expressions.last_mut() {
+        self.waiting = still_waiting;
+        // A closure body ends at the first `,` or `;` outside its own
+        // brackets, or at the bracket that closes around it. The `<` of a
+        // turbofish is a bracket: `pick::<bool, u8>(got)` holds a comma.
+        while let Some(body) = self.expressions.last_mut() {
             match ch {
+                '<' if self.before == [':', ':'] || body.angles > 0 => {
+                    body.open += 1;
+                    body.angles += 1;
+                    break;
+                }
+                '>' if body.angles > 0 && self.before[1] != '-' => {
+                    body.open = body.open.saturating_sub(1);
+                    body.angles -= 1;
+                    break;
+                }
                 '(' | '[' | '{' => {
-                    *open += 1;
+                    body.open += 1;
                     break;
                 }
-                ')' | ']' | '}' if *open > 0 => {
-                    *open -= 1;
+                ')' | ']' | '}' if body.open > 0 => {
+                    body.open -= 1;
                     break;
                 }
-                ',' | ';' if *open > 0 => break,
+                ',' | ';' if body.open > 0 => break,
                 ')' | ']' | '}' | ',' | ';' => {
-                    let kept = *kept;
+                    // A `,` or `;` ends every closure body it is outside
+                    // of; a bracket also closes one opened in the closure
+                    // around this one, if any. Both read on.
+                    let kept = body.kept;
                     self.names.truncate(kept);
                     self.expressions.pop();
-                    if matches!(ch, ',' | ';') {
-                        continue;
-                    }
-                    // The bracket also closes one opened in the closure
-                    // around this one, if any.
                 }
                 _ => break,
             }
+        }
+        for binder in binders.iter().filter(|binder| binder.at == at) {
+            match binder.scope {
+                Scope::Body => {
+                    self.waiting.push((binder.names.clone(), 0));
+                    continue;
+                }
+                Scope::Expression => self.expressions.push(Expression {
+                    kept: self.names.len(),
+                    open: 0,
+                    angles: 0,
+                }),
+                Scope::Block => {}
+            }
+            for name in &binder.names {
+                self.names.push((name.clone(), depth, true));
+            }
+        }
+        if !ch.is_whitespace() {
+            self.before = [self.before[1], ch];
         }
     }
 
@@ -124,7 +181,7 @@ fn is_word(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
-/// The byte ranges of the whole words of `text`.
+/// The whole words of `text` with the byte each starts at.
 fn words(text: &str) -> Vec<(usize, &str)> {
     let mut found = Vec::new();
     let mut start = None;
@@ -144,18 +201,21 @@ fn words(text: &str) -> Vec<(usize, &str)> {
     found
 }
 
-/// The names a pattern may bind: every word that can be a local's name.
-/// A type or a constant spelled in the pattern is taken too, which can only
-/// hide more.
-fn pattern_names(pattern: &str) -> Vec<String> {
-    words(pattern)
-        .into_iter()
-        .map(|(_, word)| word)
-        .filter(|word| {
-            !matches!(*word, "mut" | "ref" | "_" | "box" | "in" | "let")
-                && !word.starts_with(|ch: char| ch.is_ascii_digit())
-        })
-        .map(str::to_string)
+/// The names `statement` binds through patterns, when it parses as the body
+/// of a function without an error. Field names, paths and types are not
+/// bindings; a statement that does not parse binds nothing here.
+fn bound_names(statement: &str) -> Vec<String> {
+    let parse = SourceFile::parse(&format!("fn f() {{ {statement} }}"), Edition::CURRENT);
+    if !parse.errors().is_empty() {
+        return Vec::new();
+    }
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter_map(|pattern| pattern.name())
+        .map(|name| name.text().to_string())
         .collect()
 }
 
@@ -173,10 +233,19 @@ fn pattern_end(text: &str) -> Option<usize> {
     })
 }
 
+/// Whether `masked` spells anything that could bind a name: a `let`, a
+/// `for`, or a closure with parameters.
+pub(super) fn may_bind(masked: &str) -> bool {
+    words(masked)
+        .iter()
+        .any(|(_, word)| matches!(*word, "let" | "for"))
+        || (masked.contains('|') && !binders(masked).is_empty())
+}
+
 /// The binding forms on `masked`, one line of the test body with comments
-/// and strings blanked. `plain_let` says the line's leading `let` binds one
-/// plain name, which the scan reads itself.
-pub(super) fn binders(masked: &str, plain_let: bool) -> Vec<Binder> {
+/// and strings blanked. A `let` of one plain name is the scan's own to read
+/// and is not listed, wherever it stands on the line.
+pub(super) fn binders(masked: &str) -> Vec<Binder> {
     let mut found = Vec::new();
     if !(masked.contains("let") || masked.contains("for") || masked.contains('|')) {
         return found;
@@ -184,81 +253,101 @@ pub(super) fn binders(masked: &str, plain_let: bool) -> Vec<Binder> {
     let all = words(masked);
     let leading = masked.len() - masked.trim_start().len();
     for (index, (at, word)) in all.iter().enumerate() {
-        let rest = &masked[at + word.len()..];
+        let after = at + word.len();
+        let rest = &masked[after..];
         match *word {
             "let" => {
-                let statement =
-                    *at == leading || masked[..*at].trim_end().ends_with([';', '{', '}']);
-                if statement && *at == leading && plain_let {
+                if let Some(name) = super::let_binding_name(&masked[*at..]) {
+                    // A plain `let` that starts its line is the scan's. One
+                    // later on the line the scan does not register: it
+                    // hides when its value is a literal, and is left alone
+                    // otherwise (`let _a = 0; let got = over(10);` binds
+                    // the boundary result again, `let got = got;` keeps it).
+                    let value = rest.split(';').next().unwrap_or(rest);
+                    let value = value.split_once('=').map_or("", |(_, value)| value);
+                    let literal = !value.trim().is_empty()
+                        && !value.contains(['(', '{', '!', '"', '\''])
+                        && words(value).iter().all(|(_, word)| {
+                            matches!(*word, "true" | "false")
+                                || word.starts_with(|ch: char| ch.is_ascii_digit())
+                        });
+                    if *at != leading && literal {
+                        found.push(Binder {
+                            at: *at,
+                            names: vec![name],
+                            scope: Scope::Block,
+                        });
+                    }
                     continue;
                 }
                 let Some(end) = pattern_end(rest) else {
                     continue;
                 };
+                // A `let` that starts a statement, after an attribute or
+                // not. `if let`, `while let` and a `let` chain bind inside
+                // the body that follows them.
+                let statement =
+                    *at == leading || masked[..*at].trim_end().ends_with([';', '{', '}', ']']);
+                let names = bound_names(&format!("let {} = ();", &rest[..end]));
                 found.push(Binder {
-                    at: *at,
-                    names: pattern_names(&rest[..end]),
-                    // `if let`, `while let` and a `let` chain bind inside
-                    // the block that follows them.
-                    scope: if statement {
-                        Scope::Block
-                    } else {
-                        Scope::NextBlock
-                    },
+                    at: if statement { *at } else { after + end },
+                    names,
+                    scope: if statement { Scope::Block } else { Scope::Body },
                 });
             }
             "for" => {
                 // `for<'a>` in a type and `impl X for Y` name no pattern.
-                let Some((_, pattern)) = all[index + 1..]
+                let Some(end) = all[index + 1..]
                     .iter()
                     .find(|(_, later)| *later == "in")
-                    .map(|(end, _)| (end, &masked[at + word.len()..*end]))
+                    .map(|(end, _)| *end)
                 else {
                     continue;
                 };
-                if pattern.contains(['{', ';', '<']) {
+                let pattern = &masked[after..end];
+                if pattern.contains([';', '<']) {
                     continue;
                 }
                 found.push(Binder {
-                    at: *at,
-                    names: pattern_names(pattern),
-                    scope: Scope::NextBlock,
+                    at: end,
+                    names: bound_names(&format!("for {pattern} in () {{}}")),
+                    scope: Scope::Body,
                 });
             }
             _ => {}
         }
     }
     // Closure parameters: a `|` where an expression starts, up to the next.
-    let mut bars = masked.match_indices('|').map(|(at, _)| at).peekable();
-    while let Some(open) = bars.next() {
+    let bars: Vec<usize> = masked.match_indices('|').map(|(at, _)| at).collect();
+    let mut next = 0;
+    while let Some(open) = bars.get(next).copied() {
+        next += 1;
+        let Some(close) = bars.get(next).copied() else {
+            break;
+        };
+        if close == open + 1 {
+            // `||`: an operator, or a closure without parameters.
+            next += 1;
+            continue;
+        }
         let before = masked[..open].trim_end();
         let starts_expression = before.is_empty()
-            || before.ends_with(['=', '(', ',', '{', ';', '[', ':'])
+            || before.ends_with(['=', '(', ',', '{', ';', '[', ':', '&', '>', '|'])
             || before.ends_with("move")
             || before.ends_with("return");
         if !starts_expression {
             continue;
         }
-        let Some(close) = bars.next() else {
-            break;
-        };
-        if close == open + 1 {
-            continue;
-        }
-        let after = &masked[close + 1..];
-        let body = after.trim_start();
-        let block = body.starts_with('{') || body.starts_with("->");
+        next += 1;
+        // Counted from the bar that closes the parameters, so a body that
+        // starts on the next line is read, and a brace in a parameter
+        // pattern is not the body's.
         found.push(Binder {
-            // An expression body is counted from the bar that closes the
-            // parameters, so a body that starts on the next line is read.
-            at: if block { open } else { close },
-            names: pattern_names(&masked[open + 1..close]),
-            scope: if block {
-                Scope::NextBlock
-            } else {
-                Scope::Expression
-            },
+            at: close,
+            names: bound_names(&format!("let _ = |{}| ();", &masked[open + 1..close])),
+            scope: Scope::Expression,
         });
     }
+    found.retain(|binder| !binder.names.is_empty());
     found
 }
