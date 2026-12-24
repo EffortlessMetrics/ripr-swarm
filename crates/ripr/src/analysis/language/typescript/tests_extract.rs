@@ -6458,6 +6458,7 @@ pub(crate) fn try_detect_partial_test_extraction_expanded(
             shadowed: Vec::new(),
             undefined_bound: 0,
             evaluated_only: false,
+            named_skip: false,
             gap: None,
         };
         finder.visit_statements(&ret.program.body);
@@ -6516,6 +6517,27 @@ fn extracted_span_starts(
     starts
 }
 
+/// Whether an argument can be the function a runner is given: anything but a
+/// literal, an options object or `undefined`.
+fn argument_may_be_function(argument: &Argument<'_>) -> bool {
+    match argument
+        .as_expression()
+        .map(Expression::get_inner_expression)
+    {
+        Some(Expression::Identifier(identifier)) => identifier.name != "undefined",
+        Some(
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_),
+        ) => false,
+        _ => true,
+    }
+}
+
 /// Bounded AST walk that flags the first test-shaped registration the
 /// extractor did not index. Intentionally a separate, shallower walk than the
 /// extractor: it only needs enough recursion to reach realistic dropped shapes
@@ -6540,6 +6562,10 @@ struct UnextractedTestFinder<'a> {
     undefined_bound: usize,
     /// Stored function values stay dormant throughout an invoked argument body.
     evaluated_only: bool,
+    /// Inside a suite whose callee names a skipped suite, in a file that hands
+    /// the runner around so the skip is not established. A runner found by scope
+    /// alone raises nothing here (#20184).
+    named_skip: bool,
     gap: Option<(usize, &'static str, String)>,
 }
 
@@ -6669,6 +6695,53 @@ impl UnextractedTestFinder<'_> {
             && self
                 .admission
                 .name_bound_only_by_relative_import(callee.name.as_str())
+    }
+
+    fn record_gap(&mut self, call: &oxc_ast::ast::CallExpression<'_>, shape: &'static str) {
+        let (start, end) = (call.span.start as usize, call.span.end as usize);
+        self.gap = Some((
+            self.source.line_for_offset(start),
+            shape,
+            snippet_for_span(self.source, start, end),
+        ));
+    }
+
+    /// An active registration through a runner this file binds, whose body is
+    /// written inline or forwarded (`vIt(label, body)`, `vIt(...args)`). A
+    /// title alone (a todo) or a literal in the body's place registers nothing
+    /// that runs.
+    fn runner_binding_registers(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        !self.named_skip
+            && self.bindings.binds_test_runner(&call.callee)
+            && (matches!(call.arguments.first(), Some(Argument::SpreadElement(_)))
+                || call.arguments.iter().skip(1).any(argument_may_be_function))
+            && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
+    }
+
+    /// The test runner itself as a value: by name, as one side of a choice
+    /// (`flag ? vIt : vIt.skip`), or inside an object or array literal
+    /// (`{ it: vIt }`).
+    fn value_carries_test_runner(&self, value: &Expression<'_>) -> bool {
+        match value.get_inner_expression() {
+            Expression::ObjectExpression(object) => object.properties.iter().any(|property| {
+                matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                    if self.value_carries_test_runner(&property.value))
+            }),
+            Expression::ArrayExpression(array) => array.elements.iter().any(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|value| self.value_carries_test_runner(value))
+            }),
+            Expression::ConditionalExpression(choice) => {
+                self.value_carries_test_runner(&choice.consequent)
+                    || self.value_carries_test_runner(&choice.alternate)
+            }
+            Expression::LogicalExpression(choice) => {
+                self.value_carries_test_runner(&choice.left)
+                    || self.value_carries_test_runner(&choice.right)
+            }
+            value => self.bindings.names_test_runner(value),
+        }
     }
 
     fn call_is_active_declaration(
@@ -6830,16 +6903,7 @@ impl UnextractedTestFinder<'_> {
                 }
             }
             Statement::WithStatement(with_stmt) => self.visit_statement(&with_stmt.body),
-            Statement::VariableDeclaration(decl) => {
-                for declarator in &decl.declarations {
-                    if let Some(init) = &declarator.init {
-                        self.visit_expression(init, false);
-                    }
-                    if self.gap.is_some() {
-                        return;
-                    }
-                }
-            }
+            Statement::VariableDeclaration(decl) => self.visit_variable_declaration(decl),
             Statement::FunctionDeclaration(func) => {
                 if !self.evaluated_only {
                     self.visit_function(func);
@@ -6861,10 +6925,26 @@ impl UnextractedTestFinder<'_> {
                 match export_named.declaration.as_ref() {
                     Some(Declaration::FunctionDeclaration(func)) => self.visit_function(func),
                     Some(Declaration::ClassDeclaration(class)) => self.visit_class(class),
+                    Some(Declaration::VariableDeclaration(decl)) => {
+                        self.visit_variable_declaration(decl);
+                    }
                     _ => {}
                 }
             }
             _ => {}
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, decl: &oxc_ast::ast::VariableDeclaration<'_>) {
+        for init in decl
+            .declarations
+            .iter()
+            .filter_map(|decl| decl.init.as_ref())
+        {
+            self.visit_expression(init, false);
+            if self.gap.is_some() {
+                return;
+            }
         }
     }
 
@@ -7082,6 +7162,47 @@ impl UnextractedTestFinder<'_> {
             }
             return;
         }
+        // A wrapper that hands the runner itself to its callback parameter
+        // (`fn(vIt)`) registers whatever the callback passes it. A wrapper the
+        // expansion read is covered, so one reached here was refused (#20184).
+        if self.gap.is_none() && self.callee_is_parameter(&call.callee) {
+            for value in call.arguments.iter().filter_map(Argument::as_expression) {
+                if !self.named_skip && self.value_carries_test_runner(value) {
+                    self.record_gap(call, "test runner passed to a callback");
+                    return;
+                }
+                // `fn({ it: (label, body) => vIt(label, body) })`: the shared
+                // argument walk leaves object literals out.
+                if let Expression::ObjectExpression(object) = value.get_inner_expression() {
+                    for property in &object.properties {
+                        if let ObjectPropertyKind::ObjectProperty(property) = property {
+                            self.visit_expression(&property.value, false);
+                        }
+                        if self.gap.is_some() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        // A registration through a runner this file binds is one wherever its
+        // value goes (`return vIt(label, body)`); a global that only has a
+        // runner's name is trusted in statement position alone, below.
+        if !statement_position
+            && self.gap.is_none()
+            && self.runner_binding_registers(call)
+            && !self.extracted_starts.contains(&(call.span.start as usize))
+            && !self.title_less_call_of_local_helper(call)
+        {
+            self.record_gap(call, "test/it call in loop/callback/nested body");
+            return;
+        }
+        if !self.named_skip && self.bindings.names_skipped_suite(&call.callee) {
+            self.named_skip = true;
+            self.visit_call_with_arguments(call, statement_position, evaluated_arguments);
+            self.named_skip = false;
+            return;
+        }
         if statement_position && self.gap.is_none() && !self.callee_is_parameter(&call.callee) {
             if !evaluated_arguments && self.relative_callback_suite(call) {
                 self.gap = Some((
@@ -7118,15 +7239,7 @@ impl UnextractedTestFinder<'_> {
             // example Pathe's vIt). The nested call is still missing from the
             // test index. Preserve the callback-parameter, skip and option
             // fences, and use the lexical runner binding for the alias.
-            let runner_alias = matches!(&call.callee, Expression::Identifier(_))
-                && matches!(
-                    call.arguments.get(declaration_callback_index(call)),
-                    Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))
-                )
-                && self
-                    .bindings
-                    .active(&call.callee, TestDeclarationRoot::Test)
-                && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined());
+            let runner_alias = self.runner_binding_registers(call);
             if !self.extracted_starts.contains(&(call.span.start as usize))
                 && !self.title_less_call_of_local_helper(call)
                 && (runner_alias

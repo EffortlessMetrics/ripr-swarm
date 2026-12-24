@@ -411,6 +411,7 @@ mod probe_shape;
 mod property_read;
 mod reexports;
 mod related_tests;
+mod replaced_checks;
 mod repo;
 mod returned_dict_local;
 mod route_apps;
@@ -511,6 +512,7 @@ mod template_registration;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
+mod unrelated_patch;
 use static_limits::{
     PrefixScan, PythonStaticLimit, has_identifier_boundary, line_prefix_before,
     python_callee_start_has_boundary, python_prefix_hides_code,
@@ -1126,6 +1128,14 @@ struct PythonAssertion {
     /// non-exception assertion or a cached fact written before this field.
     #[serde(default)]
     exception_body_end: Option<usize>,
+    /// How many items the `with` header that holds this exception assertion
+    /// lists (`with pytest.raises(E), open(path):` lists two). Another item
+    /// runs before the body and can raise the expected error itself
+    /// (#20167). `None` for an assertion outside a `with` header or a cached
+    /// fact written before this field, which the class-build credit reads as
+    /// unknown and withholds on.
+    #[serde(default)]
+    exception_with_items: Option<usize>,
     /// The call a callable-form exception assertion makes
     /// (`assertRaisesRegex(E, 'm', check, 20, n=3)` calls `check(20, n=3)`;
     /// RIPR-SPEC-0238 rule 13), with every argument it passes on.
@@ -2089,7 +2099,11 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
-        collection_config::apply_collection_config(&mut all_tests, &options.root);
+        collection_config::apply_collection_config(
+            &mut all_tests,
+            &workspace_read.sources,
+            &options.root,
+        );
         // Project-relative names (#13675) are indexed before the re-export
         // pass so a nested project's initializer may name its modules by them
         // (`from pkg.core import limit`, #13737).
@@ -3299,6 +3313,8 @@ mod import_adds_binding_tests;
 mod loop_walk_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod replaced_checks_tests;
 #[cfg(test)]
 mod table_readers_tests;
 #[cfg(test)]
