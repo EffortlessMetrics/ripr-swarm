@@ -1,5 +1,5 @@
 fn applies(observed: u32, expected: u32) -> bool {
-    observed <= expected
+    observed == expected
 }
 
 #[test]
