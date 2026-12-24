@@ -81,19 +81,21 @@ pub(super) fn pass_through_wrapper_names(
 pub(super) fn replace_identifier(text: &str, from: &str, to: &str) -> String {
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(from) {
-        let before = rest[..at].chars().next_back();
-        let after = rest[at + from.len()..].chars().next();
-        out.push_str(&rest[..at]);
+    let mut copied = 0;
+    for (at, _) in text.match_indices(from) {
+        // The neighbours come from the whole text, so a match right after
+        // an earlier one (`checkoutcheckout`) still sees that it is glued.
+        let before = text[..at].chars().next_back();
+        let after = text[at + from.len()..].chars().next();
+        out.push_str(&text[copied..at]);
         if before.is_some_and(is_ident) || after.is_some_and(is_ident) {
             out.push_str(from);
         } else {
             out.push_str(to);
         }
-        rest = &rest[at + from.len()..];
+        copied = at + from.len();
     }
-    out.push_str(rest);
+    out.push_str(&text[copied..]);
     out
 }
 

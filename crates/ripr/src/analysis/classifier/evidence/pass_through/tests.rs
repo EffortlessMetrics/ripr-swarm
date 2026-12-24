@@ -19,4 +19,9 @@ fn replace_identifier_renames_whole_identifiers_only() {
         replace_identifier("checkout_all(1) + precheckout(2)", "checkout", "discount"),
         "checkout_all(1) + precheckout(2)"
     );
+    // A match glued to the end of an earlier one is part of one identifier.
+    assert_eq!(
+        replace_identifier("checkoutcheckout(1)", "checkout", "discount"),
+        "checkoutcheckout(1)"
+    );
 }
