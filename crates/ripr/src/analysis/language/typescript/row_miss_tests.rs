@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Row-local related-test miss controls (#5495, RIPR-SPEC-0224).
 //!
 //! Each case writes a real owner module and test file under a temporary
@@ -9,6 +10,12 @@
 use super::tests::ts_unique_tempdir;
 use super::*;
 use crate::domain::{ExposureClass, RelatedTestMiss};
+
+mod witness_parity_tests;
+
+const BELOW_EXACT: &str = "test('below', () => {\n  expect(applyDiscount(50)).toBe(50);\n});\n";
+const AT_WEAK: &str =
+    "test('at boundary weak', () => {\n  expect(applyDiscount(100)).toBeTruthy();\n});\n";
 
 const OWNER_FILE: &str = "src/pricing.ts";
 const TEST_FILE: &str = "tests/pricing.test.ts";
@@ -548,9 +555,7 @@ fn missing_input_is_withheld_for_every_unclosed_shape() -> Result<(), String> {
 /// keeps its reason beside a weak row that does supply the boundary.
 #[test]
 fn boundary_input_from_another_row_is_not_borrowed() -> Result<(), String> {
-    let source = format!(
-        "{IMPORT}test('below', () => {{\n  expect(applyDiscount(50)).toBe(50);\n}});\ntest('at boundary weak', () => {{\n  expect(applyDiscount(100)).toBeTruthy();\n}});\n"
-    );
+    let source = format!("{IMPORT}{BELOW_EXACT}{AT_WEAK}");
     let finding = classify(&PREDICATE_CHANGE, &source)?;
     weakly(&finding);
     assert_eq!(
@@ -688,6 +693,8 @@ fn class_gate_withholds_every_row_miss() -> Result<(), String> {
                     changed_field: None,
                     changed_fields: &[],
                     unchanged_shorthand: None,
+                    changed_return: None,
+                    key_change: None,
                 },
                 discriminator: None,
                 error_facts: &ErrorChangeFacts::default(),
@@ -789,6 +796,8 @@ impl<'a> TsRowMissContext<'a> {
                 changed_field: None,
                 changed_fields: &[],
                 unchanged_shorthand: None,
+                changed_return: None,
+                key_change: None,
             },
             discriminator: None,
             error_facts,

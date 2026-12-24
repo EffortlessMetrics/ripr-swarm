@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_stub"))]
 use super::*;
 use crate::analysis::new_test_target::NewTestProposalProvenance;
 use crate::analysis::seams::ExpectedSink;
@@ -65,7 +66,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
             offset: close,
         }
     );
-    assert_eq!(stub.test_name, "price_boundary_discriminator");
+    assert_eq!(stub.test_name, "price_boundary_test");
     assert_eq!(
         stub.derived_inputs,
         vec!["amount = 100".to_string(), "threshold = 100".to_string()]
@@ -74,7 +75,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
     // ripr: discriminate `amount >= threshold` in `price` (src/lib.rs:2).
     #[test]
     #[allow(unreachable_code)] // delete with the last todo!()
-    fn price_boundary_discriminator() {
+    fn price_boundary_test() {
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
@@ -125,7 +126,7 @@ fn recomputed_stub_for_the_same_seam_is_flagged_already_present() -> Result<(), 
     )?;
     let first = rust_test_stub(&seam, None, PRICE, None).map_err(|r| r.reason().to_string())?;
     assert!(!first.already_present);
-    assert_eq!(first.test_name, "price_boundary_discriminator");
+    assert_eq!(first.test_name, "price_boundary_test");
     // Simulate the first `--write`: the insertion is the stub text at the
     // placement offset.
     let close = PRICE.rfind('}').ok_or("module close brace")?;
@@ -145,7 +146,7 @@ fn recomputed_stub_for_the_same_seam_is_flagged_already_present() -> Result<(), 
         "the byte-identical recompute must be detected as already present"
     );
     assert_eq!(
-        second.test_name, "price_boundary_discriminator",
+        second.test_name, "price_boundary_test",
         "no `_2` suffix for ripr's own earlier write"
     );
     Ok(())
@@ -165,7 +166,7 @@ fn same_named_but_different_test_still_suffixes() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn price_boundary_discriminator() {
+    fn price_boundary_test() {
         assert_eq!(price(100, 100), 90);
     }
 }
@@ -179,7 +180,7 @@ mod tests {
     )?;
     let stub =
         rust_test_stub(&seam, None, with_other_test, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "price_boundary_discriminator_2");
+    assert_eq!(stub.test_name, "price_boundary_test_2");
     assert!(
         !stub.already_present,
         "a genuinely different test with the same name is not an already-written stub"
@@ -204,7 +205,7 @@ mod tests {
         "the second run must find ripr's own `_2` write under the suffixed name, not suffix a `_3`"
     );
     assert_eq!(
-        second.test_name, "price_boundary_discriminator_2",
+        second.test_name, "price_boundary_test_2",
         "the already-written report names the test on disk"
     );
     // The library still renders the stub text; the no-edit guarantee is the
@@ -249,7 +250,7 @@ fn commented_stub_does_not_count_as_written_or_named() -> Result<(), String> {
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
         assert_eq!(
-            stub.test_name, "price_boundary_discriminator",
+            stub.test_name, "price_boundary_test",
             "a commented-out stub does not occupy the base name: {embedded}"
         );
         assert!(
@@ -482,7 +483,7 @@ pub fn count(n: u8) -> Option<Vec<u8>> { if n > 2 { Some(vec![n]) } else { None 
 
 #[test]
 fn existing_test_name_gets_a_numbered_suffix() -> Result<(), String> {
-    let source = PRICE.replace("fn price_works()", "fn price_boundary_discriminator()");
+    let source = PRICE.replace("fn price_works()", "fn price_boundary_test()");
     let seam = seam_at(
         "src/lib.rs",
         &source,
@@ -491,7 +492,66 @@ fn existing_test_name_gets_a_numbered_suffix() -> Result<(), String> {
         boundary("amount == threshold"),
     )?;
     let stub = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "price_boundary_discriminator_2");
+    assert_eq!(stub.test_name, "price_boundary_test_2");
+    Ok(())
+}
+
+/// A free helper or inherent method that writes through a `&mut Formatter`
+/// gets a named refusal, never a `let mut f: Formatter = todo!()` no test
+/// can fill in (#18827). A `&mut String` out-parameter and the `Display::fmt`
+/// method itself keep their stubs.
+#[test]
+fn formatter_parameter_outside_a_fmt_trait_method_is_refused() -> Result<(), String> {
+    let refused = [
+        "use core::fmt;\npub fn lower(s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "pub fn lower(s: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "use std::fmt::Formatter;\npub fn lower<'a>(s: &str, f: &'a mut Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "extern crate alloc;\npub fn lower(s: &str, f: &mut ::alloc::fmt::Formatter<'_>) -> core::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "use core::fmt;\npub struct W(pub u8);\nimpl W { pub fn put(&self, s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } } }\n",
+        // #19004 review: `&mut` before a line break, and a spaced path.
+        "use core::fmt;\npub fn lower(\n    s: &str,\n    f: &mut\n        fmt::Formatter<'_>,\n) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "pub fn lower(s: &str, f: &mut std :: fmt :: Formatter) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+    ];
+    for source in refused {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            "s.len() > 3",
+            SeamKind::PredicateBoundary,
+            boundary(""),
+        )?;
+        assert_eq!(
+            rust_test_stub(&seam, None, source, None),
+            Err(TestStubRefusal::FormatterParameter),
+            "{source}"
+        );
+    }
+    assert!(
+        TestStubRefusal::FormatterParameter
+            .reason()
+            .contains("`Display::fmt`")
+    );
+    assert_eq!(
+        TestStubRefusal::FormatterParameter.as_str(),
+        "formatter_parameter"
+    );
+
+    let kept = [
+        "pub fn lower(s: &str, out: &mut String) -> bool { if s.len() > 3 { out.push('l'); true } else { false } }\n",
+        "use core::fmt;\npub struct W(pub u8);\nimpl fmt::Display for W { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { if self.0 > 3 { write!(f, \"long\") } else { write!(f, \"short\") } } }\n",
+    ];
+    for (source, needle) in kept.into_iter().zip(["s.len() > 3", "self.0 > 3"]) {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(""),
+        )?;
+        let stub = rust_test_stub(&seam, None, source, None)
+            .map_err(|refusal| format!("{source}: {}", refusal.reason()))?;
+        assert!(!stub.text.contains("Formatter ="), "{}", stub.text);
+    }
     Ok(())
 }
 
@@ -2061,7 +2121,7 @@ fn field_of_the_returned_struct_literal_asserts_the_whole_return_value() -> Resu
         field("minor: self.minor + 1"),
     )?;
     let stub = rust_test_stub(&seam, None, VERSION, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "next_minor_field_discriminator");
+    assert_eq!(stub.test_name, "next_minor_field_test");
     assert!(
         stub.text
             .contains("assert_eq!(subject.next_minor(), expected);"),
@@ -3723,6 +3783,225 @@ impl Machine {
                 );
             }
             None => assert!(derived.is_empty(), "{arm}: {derived:?} {}", stub.text),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn old_predicate_prompt_preserves_existing_written_stub() -> Result<(), String> {
+    let seam = seam_at(
+        "src/lib.rs",
+        PRICE,
+        "amount >= threshold",
+        SeamKind::PredicateBoundary,
+        boundary("amount == threshold"),
+    )?;
+    let first = rust_test_stub(&seam, None, PRICE, None).map_err(|r| r.reason().to_string())?;
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    let previous = first
+        .text
+        .replace(PREDICATE_CHANGE_HINT, " before the predicate change");
+    if previous == first.text {
+        return Err("fixture must contain the predicate prompt".to_string());
+    }
+    let (head, tail) = PRICE
+        .split_at_checked(offset)
+        .ok_or("invalid placement offset")?;
+    let source = format!("{head}{previous}{tail}");
+    let second = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+    if !second.already_present || second.test_name != first.test_name {
+        return Err(format!(
+            "old predicate prompt would create a duplicate: {}",
+            second.test_name
+        ));
+    }
+    Ok(())
+}
+
+/// A stub with one prompt per mutable output carries the previous wording
+/// once per prompt; matching it must replace every occurrence, or `--write`
+/// adds `_2` beside the stub an older ripr already wrote (#19158 review).
+#[test]
+fn old_predicate_prompts_for_two_outputs_preserve_the_written_stub() -> Result<(), String> {
+    const TWO_OUTPUTS: &str = "pub fn split(x: u32, a: &mut u32, b: &mut u32) {
+    if x >= 10 { *a = 1; *b = 2; } else { *a = 0; *b = 0; }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn split_works() {
+        let (mut a, mut b) = (0, 0);
+        split(1, &mut a, &mut b);
+        assert_eq!(a + b, 0);
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        TWO_OUTPUTS,
+        "x >= 10",
+        SeamKind::PredicateBoundary,
+        boundary("x == 10"),
+    )?;
+    let first =
+        rust_test_stub(&seam, None, TWO_OUTPUTS, None).map_err(|r| r.reason().to_string())?;
+    if first.text.matches(PREDICATE_CHANGE_HINT).count() < 2 {
+        return Err(format!(
+            "fixture must carry one prompt per mutable output:\n{}",
+            first.text
+        ));
+    }
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    let previous = first
+        .text
+        .replace(PREDICATE_CHANGE_HINT, " before the predicate change");
+    let (head, tail) = TWO_OUTPUTS
+        .split_at_checked(offset)
+        .ok_or("invalid placement offset")?;
+    let source = format!("{head}{previous}{tail}");
+    let second = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+    if !second.already_present || second.test_name != first.test_name {
+        return Err(format!(
+            "two old prompts would create a duplicate: {}",
+            second.test_name
+        ));
+    }
+    Ok(())
+}
+
+/// The known-result comparison reads integer spellings inside a tuple or a
+/// prelude wrapper too (#19158 review): `Some(0x78_u32)` at `x == 120` is
+/// `Some(120)` under both operators, while `Some(121)` still discriminates.
+#[test]
+fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), String> {
+    for (ret, body, refused) in [
+        (
+            "Option<u32>",
+            "if x > 120 { Some(0x78_u32) } else { Some(x) }",
+            true,
+        ),
+        (
+            "Option<u32>",
+            "if x > 120 { Some(121) } else { Some(x) }",
+            false,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 1_u32) } else { (x, 1) }",
+            true,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 2) } else { (x, 1) }",
+            false,
+        ),
+        (
+            "&'static str",
+            "if x > 120 { \"0x78\" } else { \"120\" }",
+            false,
+        ),
+        (
+            "Option<&'static str>",
+            "if x > 120 { Some(\"1_0\") } else { Some(\"10\") }",
+            false,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"same\") } else { (x, \"same\") }",
+            true,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"a\\\"0x1\") } else { (x, \"a\\\"1\") }",
+            false,
+        ),
+        (
+            "(u32, char)",
+            "if x > 120 { (0x78_u32, 'a') } else { (x, 'a') }",
+            true,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"bar\") } else { (x, \"bar\") }",
+            true,
+        ),
+        (
+            "(u32, char)",
+            "if x > 120 { (0x78_u32, '1') } else { (x, '2') }",
+            false,
+        ),
+    ] {
+        let source = format!("pub fn cap(x: u32) -> {ret} {{ {body} }}");
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "x > 120",
+            SeamKind::PredicateBoundary,
+            boundary("x == 120"),
+        )?;
+        match rust_test_stub(&seam, None, &source, None) {
+            Err(reason) if refused && reason.as_str() == "same_boundary_output" => {}
+            Ok(stub) if !refused && stub.derived_inputs.iter().any(|input| input == "x = 120") => {}
+            result => return Err(format!("{body}: unexpected stub result: {result:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// Integer normalization touches only integer tokens: quoted contents,
+/// escapes and lifetimes are copied as written, and text the scan cannot
+/// delimit is not normalized.
+#[test]
+fn integer_spellings_normalized_leaves_quoted_text_alone() {
+    use super::expected_value::integer_spellings_normalized as norm;
+    let cases: [(&str, Option<&str>); 12] = [
+        ("Some(0x78_u32)", Some("Some(120)")),
+        ("(0x78, \"0x78\")", Some("(120, \"0x78\")")),
+        ("(1_0, \"a\\\"0x1\")", Some("(10, \"a\\\"0x1\")")),
+        ("(0x78, 'a')", Some("(120, 'a')")),
+        ("(0b1, '1')", Some("(1, '1')")),
+        ("(0x78, '\\'')", Some("(120, '\\'')")),
+        ("Wrap<'a>(0x10)", Some("Wrap<'a>(16)")),
+        ("(0x78, \"bar\")", Some("(120, \"bar\")")),
+        ("(0x78, \"r#\")", Some("(120, \"r#\")")),
+        ("(1, r\"2\")", None),
+        ("(1, r#\"2\"#)", None),
+        ("(1, \"open)", None),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(norm(text).as_deref(), expected, "{text}");
+    }
+}
+
+/// The same equality input can either distinguish a strict boundary or make
+/// both arms return the same value. A missing neighboring result is neither.
+#[test]
+fn boundary_stub_requires_a_discriminating_known_return() -> Result<(), String> {
+    for (body, refused) in [
+        ("if x > 120 { 120 } else { x }", true),
+        ("if x > 120 { 0x78_u32 } else { x }", true),
+        ("if x > 120 { 121 } else { x }", false),
+        ("if x > 120 { x + 1 } else { x }", false),
+    ] {
+        let source = format!("pub fn cap(x: u32) -> u32 {{ {body} }}");
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "x > 120",
+            SeamKind::PredicateBoundary,
+            boundary("x == 120"),
+        )?;
+        match rust_test_stub(&seam, None, &source, None) {
+            Err(reason) if refused && reason.as_str() == "same_boundary_output" => {}
+            Ok(stub) if !refused && stub.derived_inputs.iter().any(|input| input == "x = 120") => {}
+            result => return Err(format!("{body}: unexpected stub result: {result:?}")),
         }
     }
     Ok(())

@@ -1,3 +1,31 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+#[test]
+fn statement_list_guard_ignores_quoted_with_and_refuses_real_routes() {
+    let ok = "const rows = [[999, \"silver\"], [1000, \"gold\"]];\n\
+              for (const [points, tier] of rows) {\n\
+                test('works with spaces', () => { expect(f(points)).toBe(tier); });\n\
+              }";
+    assert!(!super::statement_list_has_dynamic_code(ok), "{ok}");
+    for bad in [
+        "eval(\"rows[0][0]=1\"); const rows = [[1, 2]];",
+        "with ({}) { const rows = [[1, 2]]; }",
+        "const \\u0078 = 1; const rows = [[1, 2]];",
+        // A quoted or computed destructuring key binds the same function as
+        // `globalThis["eval"]` (#12669 review).
+        "const {\"eval\": run} = globalThis; run(\"rows[0][0]=1\"); const rows = [[1, 2]];",
+        "const {[\"eval\"]: run} = globalThis; run(\"rows[0][0]=1\"); const rows = [[1, 2]];",
+        "let run; ({\"eval\": run} = globalThis); run(\"rows[0][0]=1\"); const rows = [[1, 2]];",
+    ] {
+        assert!(super::statement_list_has_dynamic_code(bad), "{bad}");
+    }
+    // An ordinary quoted key is not a route.
+    let quoted_label = "const {\"label\": title} = meta; const rows = [[1, 2]];";
+    assert!(
+        !super::statement_list_has_dynamic_code(quoted_label),
+        "{quoted_label}"
+    );
+}
+
 #[test]
 fn row_text_guard_refuses_hidden_mutation_routes_outside_quotes() {
     for ok in [
@@ -41,9 +69,13 @@ fn row_text_guard_refuses_hidden_mutation_routes_outside_quotes() {
         "test(\"x\", (t) => { expect(f(t.a, globalThis.eval(\"1\"))).toBe(t.out); })",
         "test(\"x\", (t) => { expect(f(t.a, this.x)).toBe(t.out); }) // with",
         "test(\"x\", function (t) { return arguments.length; })",
+        "(t) => { const {\"eval\": run} = globalThis; run(\"t.out=1\"); expect(f(t.a)).toBe(t.out); }",
+        "(t) => { const {\"Function\": F} = globalThis; F(\"return 1\")(); expect(f(t.a)).toBe(t.out); }",
     ] {
         assert!(!super::row_text_is_inert(bad), "{bad}");
     }
+    let quoted_label = "(t) => { const {\"label\": title} = t; expect(f(t.a)).toBe(t.out); }";
+    assert!(super::row_text_is_inert(quoted_label), "{quoted_label}");
 }
 
 use super::*;
@@ -128,4 +160,65 @@ fn substitute_row_replaces_plain_reads_only() {
         .as_deref(),
         Some("{ expect(f(\"points\", 1000 == 1)).toBe(\"gold\"); // points\n}")
     );
+}
+
+#[test]
+fn each_row_bodies_substitute_an_inline_literal_table_only() {
+    let registration = "it.each([\n  [5, false, \"base5\"],\n  [6, true, \"vip\"],\n])(\"%i\", (p, vip, want) => {\n  expect(tier(p, vip)).toBe(want);\n})";
+    assert_eq!(
+        super::each_row_bodies(registration),
+        Some(vec![
+            "{\n  expect(tier(5, false)).toBe(\"base5\");\n}".to_string(),
+            "{\n  expect(tier(6, true)).toBe(\"vip\");\n}".to_string(),
+        ])
+    );
+    for (name, text) in [
+        (
+            "an ordinary registration",
+            "it(\"t\", () => {\n  expect(tier(5, false)).toBe(\"base5\");\n})".to_string(),
+        ),
+        (
+            "a table variable",
+            registration.replace(
+                "[\n  [5, false, \"base5\"],\n  [6, true, \"vip\"],\n]",
+                "rows",
+            ),
+        ),
+        (
+            "a non-literal cell",
+            registration.replace("[6, true, \"vip\"]", "[six, true, \"vip\"]"),
+        ),
+        (
+            "a row of another width",
+            registration.replace("[6, true, \"vip\"]", "[6, true]"),
+        ),
+        (
+            "a third argument",
+            registration.replace("\n})", "\n}, 500)"),
+        ),
+        ("a computed title", registration.replace("\"%i\"", "title")),
+        (
+            "a rewritten parameter",
+            registration.replace("  expect(", "  vip = true;\n  expect("),
+        ),
+        (
+            "a shadowed parameter",
+            registration.replace("  expect(", "  const vip = true;\n  expect("),
+        ),
+        (
+            "a destructured parameter",
+            registration.replace("(p, vip, want)", "([p, vip, want])"),
+        ),
+        (
+            "a nested receiver",
+            registration.replace("it.each", "it.concurrent.each"),
+        ),
+        (
+            "vitest test.for",
+            registration.replace("it.each", "test.for"),
+        ),
+        ("two statements", format!("{registration};\ntier(1, true)")),
+    ] {
+        assert_eq!(super::each_row_bodies(&text), None, "{name}");
+    }
 }

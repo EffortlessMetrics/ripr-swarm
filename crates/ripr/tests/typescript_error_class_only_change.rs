@@ -1,6 +1,9 @@
 //! RIPR-SPEC-0243 rule 4 / #17989: a change of the thrown built-in error
 //! class alone keeps the message, so an assertion that reads only the message
 //! passes on both versions and is not an exact error check for that change.
+//!
+//! #19522: one-line exported owners skip the changed throw by file line, not
+//! line text, so a `{ message: ... }` pin is not blocked by a false other site.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -29,6 +32,26 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
             .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
     }
     fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+fn ripr_check_json(root: &Path) -> Result<Value, String> {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check exited {}:\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
 }
 
 /// One seeded change of the owner's throw line and the test body read
@@ -104,23 +127,7 @@ impl Case<'_> {
 
     fn report(&self, owner: &str, diff: &str) -> Result<Value, String> {
         let workspace = self.workspace(owner, diff)?;
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .current_dir(&workspace.0)
-            .args(["check", "--quiet", "--format", "json", "--root"])
-            .arg(&workspace.0)
-            .arg("--diff")
-            .arg(workspace.0.join("change.diff"))
-            .output()
-            .map_err(|error| format!("spawn ripr check: {error}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "ripr check exited {}:\nstdout:\n{}\nstderr:\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+        ripr_check_json(&workspace.0)
     }
 
     /// The finding's class and the oracle kind its verdict was read from.
@@ -280,5 +287,88 @@ fn a_message_assertion_still_pins_a_changed_message() -> Result<(), String> {
             assert_eq!(case.read()?, exact(), "{new_throw} {body}");
         }
     }
+    Ok(())
+}
+
+/// #19522: one-line export with `node:test` message pin against `parse.mjs`.
+struct OneLineExportCase<'a> {
+    label: &'a str,
+    owner: &'a str,
+    diff: &'a str,
+    test_body: &'a str,
+}
+
+impl OneLineExportCase<'_> {
+    fn workspace(&self) -> Result<Workspace, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-ts-one-line-throw-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let workspace = Workspace(root);
+        let root = &workspace.0;
+        write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+        write_file(
+            root,
+            "package.json",
+            r#"{"name":"probe","type":"module","scripts":{"test":"node --test"}}"#,
+        )?;
+        write_file(root, "src/parse.mjs", self.owner)?;
+        write_file(
+            root,
+            "test/parse.test.mjs",
+            &format!(
+                "import {{ test }} from 'node:test';\nimport assert from 'node:assert';\nimport {{ parse }} from '../src/parse.mjs';\n\n{}\n",
+                self.test_body
+            ),
+        )?;
+        write_file(root, "change.diff", self.diff)?;
+        Ok(workspace)
+    }
+
+    fn read_classification(&self) -> Result<String, String> {
+        let workspace = self.workspace()?;
+        let json =
+            ripr_check_json(&workspace.0).map_err(|error| format!("{}: {error}", self.label))?;
+        json.get("findings")
+            .and_then(|findings| findings.as_array())
+            .and_then(|findings| findings.first())
+            .and_then(|finding| finding.get("classification"))
+            .and_then(|class| class.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| format!("{}: missing finding classification in {json}", self.label))
+    }
+}
+
+#[test]
+fn one_line_export_message_change_reads_exposed_when_the_test_pins_new() -> Result<(), String> {
+    let owner = "export function parse() { throw new Error('new'); }\n";
+    let diff = "diff --git a/src/parse.mjs b/src/parse.mjs\n--- a/src/parse.mjs\n+++ b/src/parse.mjs\n@@ -1 +1 @@\n-export function parse() { throw new Error('old'); }\n+export function parse() { throw new Error('new'); }\n";
+    let test = "test('parse throws new', () => {\n  assert.throws(() => parse(), { message: 'new' });\n});";
+    let case = OneLineExportCase {
+        label: "exposed-new",
+        owner,
+        diff,
+        test_body: test,
+    };
+    assert_eq!(case.read_classification()?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn one_line_export_with_two_throws_on_the_line_stays_weak_for_pinned_old() -> Result<(), String> {
+    let owner =
+        "export function parse(a) { if (a) throw new Error('old'); throw new Error('new'); }\n";
+    let diff = "diff --git a/src/parse.mjs b/src/parse.mjs\n--- a/src/parse.mjs\n+++ b/src/parse.mjs\n@@ -1 +1 @@\n-export function parse(a) { if (a) throw new Error('old'); throw new Error('old'); }\n+export function parse(a) { if (a) throw new Error('old'); throw new Error('new'); }\n";
+    let test = "test('parse throws old on true', () => {\n  assert.throws(() => parse(true), { message: 'old' });\n});";
+    let case = OneLineExportCase {
+        label: "weak-duplicate",
+        owner,
+        diff,
+        test_body: test,
+    };
+    assert_eq!(case.read_classification()?, "weakly_exposed");
     Ok(())
 }
