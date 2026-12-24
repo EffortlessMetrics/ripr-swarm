@@ -16,6 +16,17 @@ Updated:
 ## Pending — javascript_node_test_unselected_spec_file (2)
 
 Reason:
+RIPR-SPEC-0122 #19440: the finding reads static_unknown and its Next step asks for a hand check, so the no-repair-start line ends with that hand check instead of asking for a stronger test; check.json unchanged
+
+Command:
+`cargo xtask goldens bless javascript_node_test_unselected_spec_file --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — javascript_node_test_unselected_spec_file (3)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

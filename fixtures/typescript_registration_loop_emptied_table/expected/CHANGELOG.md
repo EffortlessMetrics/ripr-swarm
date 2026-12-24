@@ -29,6 +29,17 @@ Updated:
 ## Pending — typescript_registration_loop_emptied_table (3)
 
 Reason:
+RIPR-SPEC-0122 #19440: the finding reads static_unknown and its Next step asks for a hand check, so the no-repair-start line ends with that hand check instead of asking for a stronger test; check.json unchanged
+
+Command:
+`cargo xtask goldens bless typescript_registration_loop_emptied_table --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_registration_loop_emptied_table (4)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

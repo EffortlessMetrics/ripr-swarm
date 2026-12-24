@@ -828,6 +828,17 @@ Updated:
 ## Pending — typescript_monorepo_package_local (49)
 
 Reason:
+RIPR-SPEC-0088: nested TypeScript package verify carries cwd (#18019); command unchanged
+
+Command:
+`cargo xtask goldens bless typescript_monorepo_package_local --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — typescript_monorepo_package_local (50)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

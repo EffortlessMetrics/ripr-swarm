@@ -83,6 +83,17 @@ Updated:
 ## Pending — typescript_built_class_entry_reach (8)
 
 Reason:
+RIPR-SPEC-0122: the no-repair-start line of a static_unknown TypeScript/JavaScript finding asks for the hand check its Next step names, not a new assertion (#19440)
+
+Command:
+`cargo xtask goldens bless typescript_built_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_built_class_entry_reach (9)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

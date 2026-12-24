@@ -352,7 +352,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    non-discriminating patterns; this reading applies only when the raised
    class is `BaseException` itself or another builtin exception other than
    `KeyError` that neither the owner module nor the owner's own scope binds,
-   so `str()` of the exception is its one message argument, and only when no
+   or a class the owner module binds exactly once, at top level, with no
+   decorator or keyword, one base and a body of only `pass`, `...` or a
+   docstring, whose base is such a builtin or another such class
+   (`class ParseError(ValueError): pass`, #17973), in a module that assigns
+   no dunder attribute, so `str()` of the exception is its one message argument, and only when no
    `try` or `with` block of the owner encloses the changed raise, which could
    re-raise its message wrapped in text the pattern matches, and the raise is
    not inside a nested `def` or `class` of the owner, which such a block could
@@ -2465,6 +2469,39 @@ mutant calibrates the rule; ripr reports only the static shape.
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
     `addopts`) withholds credit for its scope. The detailed report directs the
     reader to check collection with `python -m pytest --collect-only -q`.
+    With no `python_files` option, the module's own name decides (#20122):
+    pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
+    class in `test*.py` or a package's `__init__.py`, unless every base of
+    that class is `object` or a plain class of the module and no `TestCase` in
+    the module inherits it. A test in any other
+    module, such as `tests/size_cases.py`, takes
+    `pytest.collection(module name)`, unless another workspace Python file
+    names the module together with the test's class or function, star-imports
+    it, or names it beside a unittest loader call, or a `Makefile`, `tox.ini`,
+    `noxfile.py`, `setup.cfg` or `pyproject.toml` above it names the module. Those keep the
+    prior reading; they do not establish that the test runs. An
+    `if __name__ == "__main__"` guard is not a runner. Known limits: a module
+    that only a pattern selects (`discover -p "*_cases.py"` in a `Makefile`,
+    `tox.ini` or `load_tests`) or only a CI workflow file names reads this
+    control although it runs, and a docstring that names the module and the
+    class keeps the prior reading.
+    A class that replaces the check is controlled too (#20122): when the
+    test's class, or a base in the same module that Python looks up before
+    `TestCase`, defines an assertion the test uses, `fail` or another method
+    that records its failure, or `run`, `__call__` or `_callTestMethod`, the
+    test takes `test class that replaces the check or run method`. The
+    definition keeps the credit when it always hands the values it received to
+    `super()` or `unittest.TestCase`, is an `assertEqual` that asserts its
+    two values equal or raises `AssertionError` when they differ, or is a
+    `fail` that raises it (or `self.failureException`). A definition that
+    compares item by item in a loop takes the control although it checks. A
+    test's own helper methods are followed. A member bound under an `if`, a
+    nested class, `setattr`, a base in another module, a write to
+    `self.assertEqual` or `self.fail` in a method,
+    `failureException = unittest.SkipTest`, `__getattribute__` and a `run` that
+    patches the changed function around `super().run(result)` keep the prior
+    reading. So does a test whose assertions all read as smoke checks, which
+    hold no credit to withhold (a replaced `assertTrue`, #17331).
     A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an
@@ -2867,6 +2904,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     so withdrawing credit for every edit would mark a discriminating test
     weak. Reading which indices or digits an edit touches is left open on
     #17968.
+    `list(...)`, `tuple(...)`, `sorted(...)`, `set(...)` and `frozenset(...)`
+    directly over the owner's result are coarse when the edit changes only
+    the container type of the whole returned value (#17642): it adds, removes
+    or swaps one `list(...)` or `tuple(...)` around that value, or turns a
+    `[...]` display with a top-level comma into a `(...)` display or back.
+    The wrapper discards that type, so `assert list(tail(2, xs)) == [2, 1]`
+    passes on `seq[-n:]` and `tuple(seq[-n:])` alike. Adding `set`,
+    `frozenset` or `sorted` in the edit is not type-only (they dedupe or
+    reorder). A conversion of part of the value (`list(x) + [1]`), of a local
+    or of a yielded element is not read, since code around it or the
+    assertion can still see the type. Any other edit keeps the wrappers
+    transparent.
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner
@@ -3063,11 +3112,27 @@ mutant calibrates the rule; ripr reports only the static shape.
     old side cannot be paired (the restored old source does not parse, or
     its comparisons do not match the new ones), reads `weakly_exposed` the
     same way. Removing `1` while `True` stays alters nothing, so a row
-    passing `1` never hits it. Not engaged, so the existing verdict stands:
+    passing `1` never hits it. A subject that is a local the owner binds
+    once, before the comparison, to `os.environ.get(...)`, `os.getenv(...)`
+    or `os.environ[...]` (optionally followed by a method chain, and with
+    nothing else on the right-hand side) takes the value tests set through
+    `monkeypatch.setenv` or `mock.patch.dict(os.environ, ...)`, which no
+    owner call carries. When members are altered and at least one is kept,
+    the related tests' text (bodies, decorators, attached fixtures and
+    same-file helpers) is read for the altered members as literals, ignoring
+    letter case. A member no test spells, and the read's own default does not
+    supply, is named and the change reads `weakly_exposed` (#17643). When a
+    value reaches the test from text this read does not follow (a named
+    table, `HTTPStatus.X`, an imported builder, a computed value), the change
+    reads `weakly_exposed` and no member is named. When every altered member
+    is spelled the rule does not engage, so writing the advised case clears
+    the finding (#17706). Not engaged, so the existing verdict stands:
     a whole-collection replacement (no member kept) with nothing else on the
     line changed, a non-literal or computed display (`TRUTHY + ("t",)`, a
-    named constant), a subject that is not a parameter or one of the
-    transforms above (an alias bound from the parameter, `self.attr`,
+    named constant), a binding whose right-hand side can select a value
+    other than the environment read (`os.getenv("X") if from_env else
+    supplied`, `or`, an operator), a subject that is not a parameter, such an
+    environment-read local, or one of the transforms above (an alias bound from the parameter, `self.attr`,
     `cfg["key"]`), and an owner source that does not parse. The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.

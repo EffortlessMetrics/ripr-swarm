@@ -316,6 +316,7 @@ mod class_attr_pin;
 mod class_attr_reader;
 mod classify;
 mod coarse_projection;
+mod computed_argument;
 mod conditional_defs;
 mod conditional_expression;
 mod constructor_store;
@@ -339,6 +340,7 @@ mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
+mod local_receivers;
 mod loop_entry;
 mod loop_walk;
 mod match_alternatives;
@@ -411,6 +413,7 @@ mod probe_shape;
 mod property_read;
 mod reexports;
 mod related_tests;
+mod replaced_checks;
 mod repo;
 mod returned_dict_local;
 mod route_apps;
@@ -511,6 +514,7 @@ mod template_registration;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
+mod unrelated_patch;
 use static_limits::{
     PrefixScan, PythonStaticLimit, has_identifier_boundary, line_prefix_before,
     python_callee_start_has_boundary, python_prefix_hides_code,
@@ -947,6 +951,10 @@ struct PythonTest {
     /// Receivers the test's class builds once in a setup hook (`self.stock =
     /// Stock(5)`); empty outside an unambiguous class (#9417).
     setup_receivers: Vec<setup_receivers::SetupReceiver>,
+    /// Plain classes the test's module defines, with their own method names
+    /// (#17644); shared by every test of the module.
+    #[serde(default)]
+    module_classes: std::sync::Arc<Vec<local_receivers::TestModuleClass>>,
     /// Definitions the `fixtures` parameters resolve to, in the test's module
     /// or a `conftest.py` up its directory chain. Filled by the workspace
     /// pass (`fixtures.rs`); empty until then.
@@ -2097,7 +2105,11 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
-        collection_config::apply_collection_config(&mut all_tests, &options.root);
+        collection_config::apply_collection_config(
+            &mut all_tests,
+            &workspace_read.sources,
+            &options.root,
+        );
         // Project-relative names (#13675) are indexed before the re-export
         // pass so a nested project's initializer may name its modules by them
         // (`from pkg.core import limit`, #13737).
@@ -3222,6 +3234,8 @@ mod receiver_attribute_call_tests;
 mod same_class_caller_reach_tests;
 
 #[cfg(test)]
+mod computed_argument_tests;
+#[cfg(test)]
 mod constructor_store_tests;
 #[cfg(test)]
 mod imported_literal_tests;
@@ -3307,6 +3321,8 @@ mod import_adds_binding_tests;
 mod loop_walk_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod replaced_checks_tests;
 #[cfg(test)]
 mod table_readers_tests;
 #[cfg(test)]

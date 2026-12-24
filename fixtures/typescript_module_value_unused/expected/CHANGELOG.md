@@ -289,6 +289,17 @@ Updated:
 ## Pending — typescript_module_value_unused (25)
 
 Reason:
+RIPR-SPEC-0122 #19440: the finding reads static_unknown and its Next step asks for a hand check, so the no-repair-start line ends with that hand check instead of asking for a stronger test; check.json unchanged
+
+Command:
+`cargo xtask goldens bless typescript_module_value_unused --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_module_value_unused (26)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:

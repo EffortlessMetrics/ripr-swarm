@@ -133,6 +133,17 @@ Updated:
 ## Pending — ts_cross_module_reach_chain (12)
 
 Reason:
+RIPR-SPEC-0122: the no-repair-start line of a static_unknown TypeScript/JavaScript finding asks for the hand check its Next step names, not a new assertion (#19440)
+
+Command:
+`cargo xtask goldens bless ts_cross_module_reach_chain --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — ts_cross_module_reach_chain (13)
+
+Reason:
 RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
 
 Command:
