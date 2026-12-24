@@ -17,10 +17,7 @@ fn aggregate_deadline_clamps_each_child_and_refuses_exhaustion() -> Result<(), S
         .checked_sub(Duration::from_secs(1_171))
         .ok_or("clock underflow")?;
     let expired = NativeDeadline { started };
-    expired
-        .timeout(Duration::from_secs(30))
-        .err()
-        .ok_or("expired deadline accepted")?;
+    assert!(expired.timeout(Duration::from_secs(30)).is_err());
     Ok(())
 }
 
@@ -60,12 +57,8 @@ fn windows_prefixes_are_rooted_before_inspection() -> Result<(), String> {
         unc.first(),
         Some(&std::path::PathBuf::from(r"\\server\share\"))
     );
-    inspection_paths(Path::new(r"C:relative\file"))
-        .err()
-        .ok_or("drive-relative path accepted")?;
-    inspection_paths(Path::new(r"\relative\file"))
-        .err()
-        .ok_or("unqualified path accepted")?;
+    assert!(inspection_paths(Path::new(r"C:relative\file")).is_err());
+    assert!(inspection_paths(Path::new(r"\relative\file")).is_err());
     Ok(())
 }
 
@@ -393,20 +386,13 @@ fn pending_gate_accepts_only_its_original_ledger_once() -> Result<(), String> {
     for change in [2, 4] {
         let mut altered = commands.clone();
         altered[change].command.push_str(" other");
-        pending
-            .enumerate(&altered, &mut capture)
-            .err()
-            .ok_or("altered declaration accepted")?;
+        assert!(pending.enumerate(&altered, &mut capture).is_err());
     }
     assert_eq!(
         pending.enumerate(&commands, &mut capture)?.len(),
         split.gate.len()
     );
-    pending
-        .enumerate(&commands, &mut capture)
-        .err()
-        .ok_or("second invocation accepted")?;
-    assert_eq!(calls, 1);
+    assert!(pending.enumerate(&commands, &mut capture).is_err());
     assert_eq!(pending.rows.get().map(Vec::len), Some(split.gate.len()));
     let expired = NativeDeadline {
         started: std::time::Instant::now()
@@ -414,15 +400,9 @@ fn pending_gate_accepts_only_its_original_ledger_once() -> Result<(), String> {
             .ok_or("clock underflow")?,
     };
     let expired = PendingReceipt::new(&split, expired)?;
-    let mut executed = false;
-    expired
-        .enumerate(&commands, |_| {
-            executed = true;
-            Ok(Vec::new())
-        })
-        .err()
-        .ok_or("expired gate ran")?;
-    assert!(!executed);
+    let expired_result = expired.enumerate(&commands, &mut capture);
+    assert!(expired_result.is_err());
+    assert_eq!(calls, 1);
     assert!(expired.rows.get().is_none());
     Ok(())
 }
@@ -441,19 +421,13 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
         for i in 0..selectors.len() {
             let mut partial = listed(selectors);
             partial.remove(i);
-            rows(side, selectors, &partial)
-                .err()
-                .ok_or("missing row accepted")?;
+            assert!(rows(side, selectors, &partial).is_err());
             let mut changed = listed(selectors);
             changed[i].selector.command.push_str(" neighbor");
-            rows(side, selectors, &changed)
-                .err()
-                .ok_or("changed command accepted")?;
+            assert!(rows(side, selectors, &changed).is_err());
             let mut foreign = listed(selectors);
             foreign[i].host = FilePolicyHost::Macos;
-            rows(side, selectors, &foreign)
-                .err()
-                .ok_or("foreign host accepted")?;
+            assert!(rows(side, selectors, &foreign).is_err());
             for selected in [
                 Some(vec![]),
                 Some(vec!["duplicate".into(), "duplicate".into()]),
@@ -461,46 +435,29 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
             ] {
                 let mut wrong = listed(selectors);
                 wrong[i].selected = selected;
-                rows(side, selectors, &wrong)
-                    .err()
-                    .ok_or("invalid test selection accepted")?;
+                assert!(rows(side, selectors, &wrong).is_err());
             }
         }
-        let mut incomplete = listed(selectors);
-        incomplete[0].listing = None;
-        rows(side, selectors, &incomplete)
-            .err()
-            .ok_or("missing raw test listing accepted")?;
-        let mut neighbor = listed(selectors);
-        neighbor[0].selected = Some(vec!["similar_case".into()]);
-        rows(side, selectors, &neighbor)
-            .err()
-            .ok_or("substituted packet subject accepted")?;
-        let mut skipped = listed(selectors);
-        skipped[0].package_unreached = true;
-        rows(side, selectors, &skipped)
-            .err()
-            .ok_or("unreached package accepted")?;
-        let mut local = listed(selectors);
-        local[0].resolved_in_source = true;
-        rows(side, selectors, &local)
-            .err()
-            .ok_or("source-only resolution accepted")?;
+        let mutations: [fn(&mut TestCoverageObservation); 4] = [
+            |row| row.listing = None,
+            |row| row.selected = Some(vec!["similar_case".into()]),
+            |row| row.package_unreached = true,
+            |row| row.resolved_in_source = true,
+        ];
+        for change in mutations {
+            let mut bad = listed(selectors);
+            change(&mut bad[0]);
+            assert!(rows(side, selectors, &bad).is_err());
+        }
     }
     commands.push(commands[2].clone());
-    partition(&commands)
-        .err()
-        .ok_or("duplicate declaration accepted")?;
+    assert!(partition(&commands).is_err());
     commands.pop();
     commands[1].host = None;
-    partition(&commands)
-        .err()
-        .ok_or("wrong packet host accepted")?;
+    assert!(partition(&commands).is_err());
     commands[1].host = Some(FilePolicyHost::Unix);
     commands[2].command = "cargo test -p xtask --test".into();
-    partition(&commands)
-        .err()
-        .ok_or("malformed selector accepted")?;
+    assert!(partition(&commands).is_err());
     Ok(())
 }
 

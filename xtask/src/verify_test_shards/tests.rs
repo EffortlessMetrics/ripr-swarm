@@ -1122,17 +1122,10 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
     let root = crate::tests::temp_dir("packed-native-producer");
     let options = Options {
         dir: root.clone(),
-        artifact: "control".into(),
-        attempt: "2".into(),
-        repository: "o/r".into(),
-        sha: "a".repeat(40),
-        run_id: "7".into(),
-        shards: 2,
-        out: root.join("out"),
-        all_features: false,
         require_native_list_supervision: true,
         producer_id: Some("a".repeat(64)),
         plan_digest: Some("e".repeat(64)),
+        ..attempt_options(&root, 2)
     };
     let units = r#"[{"package_id":"pkg","executable":"/target/test","profile":{"test":true},"fresh":false}]"#;
     let bins = r#"{"rust-binaries":{"suite":{"binary-id":"suite","package-id":"pkg","binary-path":"/target/test"}}}"#;
@@ -1174,29 +1167,26 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
     assert!(!verify(&pin));
     fs::write(&graph, "{}").map_err(|e| e.to_string())?;
     let mut online = manifest.clone();
-    online["package_cli"]["cargo_argv"] = serde_json::json!([
-        "build",
-        "--locked",
-        "-p",
-        "ripr",
-        "--bin",
-        "ripr",
-        "--message-format=json-render-diagnostics"
-    ]);
-    fs::write(&manifest_file, online.to_string()).map_err(|e| e.to_string())?;
-    assert!(!verify(&sha(online.to_string().as_bytes())));
+    let check = |value: &serde_json::Value| -> Result<bool, String> {
+        let encoded = value.to_string();
+        fs::write(&manifest_file, &encoded).map_err(|e| e.to_string())?;
+        Ok(verify(&sha(encoded.as_bytes())))
+    };
+    let argv = online["package_cli"]["cargo_argv"]
+        .as_array_mut()
+        .ok_or("missing argv")?;
+    argv.retain(|arg| arg != "--offline");
+    assert!(!check(&online)?);
     for key in ["cargo_argv", "units", "cargo_exit", "sha256"] {
         let mut missing = manifest.clone();
         missing["package_cli"][key] = serde_json::Value::Null;
-        fs::write(&manifest_file, missing.to_string()).map_err(|e| e.to_string())?;
-        assert!(!verify(&sha(missing.to_string().as_bytes())));
+        assert!(!check(&missing)?);
     }
     for (areas, cfgs) in [("none", vec![]), ("", vec!["ripr_lib_test_skip=\"cli\""])] {
         let mut narrowed = manifest.clone();
         narrowed["subject"]["build_settings"]["RIPR_LIB_TEST_AREAS"] = areas.into();
         narrowed["ripr_library_cfgs"] = cfgs.into();
-        fs::write(&manifest_file, narrowed.to_string()).map_err(|e| e.to_string())?;
-        assert!(!verify(&sha(narrowed.to_string().as_bytes())));
+        assert!(!check(&narrowed)?);
     }
     // Recompute both pins: these refusals must come from the unit-to-binary
     // relation, not a stale outer hash. Fully cached native units still count.
@@ -1211,12 +1201,7 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
         let mut bound = manifest.clone();
         bound["compiler_artifacts_sha256"] = sha(changed.as_bytes()).into();
         fs::write(&units_file, &changed).map_err(|e| e.to_string())?;
-        fs::write(&manifest_file, bound.to_string()).map_err(|e| e.to_string())?;
-        assert_eq!(
-            verify(&sha(bound.to_string().as_bytes())),
-            accepted,
-            "{changed}"
-        );
+        assert_eq!(check(&bound)?, accepted, "{changed}");
     }
     fs::write(&manifest_file, manifest.to_string()).map_err(|e| e.to_string())?;
     fs::write(&units_file, units).map_err(|e| e.to_string())?;
@@ -1229,12 +1214,10 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
     assert!(!verify(&pin));
     fs::write(&units_file, units).map_err(|e| e.to_string())?;
     manifest["subject"]["plan_digest"] = serde_json::json!("f".repeat(64));
-    fs::write(&manifest_file, manifest.to_string()).map_err(|e| e.to_string())?;
-    assert!(!verify(&sha(manifest.to_string().as_bytes())));
+    assert!(!check(&manifest)?);
     manifest["subject"]["plan_digest"] = serde_json::json!(options.plan_digest);
     manifest["subject"]["attempt"] = serde_json::json!("99");
-    fs::write(&manifest_file, manifest.to_string()).map_err(|e| e.to_string())?;
-    assert!(!verify(&sha(manifest.to_string().as_bytes())));
+    assert!(!check(&manifest)?);
     fs::remove_dir_all(root).map_err(|e| e.to_string())
 }
 

@@ -1576,6 +1576,11 @@ pub(crate) fn ripr_fixture_binary_at(binary: PathBuf) -> Result<String, String> 
 }
 
 pub(crate) fn ripr_fixture_binary() -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(binary) = crate::test_binary::packed_ripr_binary()? {
+        crate::tests::fixture_cache::build_contention_fixture()?;
+        return Ok(binary);
+    }
     // Without CARGO_TARGET_DIR, Cargo builds into the workspace root's
     // `target/` whatever the working directory, but Cargo runs xtask unit
     // tests from `xtask/`; anchor that default before either branch makes it
