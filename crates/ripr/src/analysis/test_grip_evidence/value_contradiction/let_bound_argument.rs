@@ -83,7 +83,7 @@ fn bound_integer_literal(body: &str, masked: &str, name: &str) -> Option<String>
 }
 
 /// The byte offsets of the whole-identifier occurrences of `name` in `text`.
-fn name_offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub(super) fn name_offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
     text.match_indices(name).filter_map(move |(at, _)| {
         let bytes = text.as_bytes();
         let starts = at == 0 || !bytes.get(at - 1).copied().is_some_and(is_ident_byte);

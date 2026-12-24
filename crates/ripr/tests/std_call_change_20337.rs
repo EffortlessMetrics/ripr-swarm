@@ -1,0 +1,341 @@
+//! Public-API controls for a changed literal in a std method argument or a
+//! format spec (#20337).
+//!
+//! Each row is an owner's signature, the changed and the baseline tail, a test
+//! that passes on both versions (the finding must not read `exposed`) and one
+//! that fails on the baseline (it must keep `exposed`). Every pair was compiled
+//! and run on both versions.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-std-call-change-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let scratch = Self(path);
+        for directory in ["src", "tests"] {
+            std::fs::create_dir(scratch.0.join(directory)).map_err(|error| error.to_string())?;
+        }
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The owner `f`, with anything else its file declares.
+struct Owner<'a> {
+    prelude: &'a str,
+    signature: &'a str,
+    changed: &'a str,
+    baseline: &'a str,
+}
+
+/// The `return_value` finding for `owner` under a test whose body is `test`.
+fn finding(owner: &Owner<'_>, test: &str) -> Result<Value, String> {
+    let scratch = Scratch::create()?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(scratch.0.join(path), text).map_err(|error| error.to_string())
+    };
+    let Owner {
+        prelude,
+        signature,
+        changed,
+        baseline,
+    } = owner;
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+    )?;
+    write(
+        "src/lib.rs",
+        &format!("pub fn f{signature} {{\n    {changed}\n}}\n{prelude}"),
+    )?;
+    write(
+        "tests/t.rs",
+        &format!("use demo::f;\n\n#[test]\nfn t() {{\n    {test}\n}}\n"),
+    )?;
+    write(
+        "change.diff",
+        &format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n-    {baseline}\n+    {changed}\n"
+        ),
+    )?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(scratch.0.join("change.diff")),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .find(|finding| finding["probe"]["family"] == "return_value")
+        .cloned()
+        .ok_or_else(|| format!("no return_value finding: {json}"))
+}
+
+fn expect(owner: &Owner<'_>, test: &str, expected: &str) -> Result<(), String> {
+    let finding = finding(owner, test)?;
+    let class = finding["classification"].as_str().unwrap_or_default();
+    if class != expected {
+        return Err(format!(
+            "expected {expected} for `{}` under `{test}`, found {class}: {finding}",
+            owner.changed
+        ));
+    }
+    let same_value = finding.to_string().contains("evaluate to the same value");
+    if same_value != (expected == "weakly_exposed") {
+        return Err(format!("the reason does not match {expected}: {finding}"));
+    }
+    Ok(())
+}
+
+/// Signature, changed tail, baseline tail, agreeing test, separating test.
+type Pair<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
+
+fn expect_pairs(pairs: &[Pair<'_>]) -> Result<(), String> {
+    for (signature, changed, baseline, agreeing, separating) in pairs {
+        let owner = Owner {
+            prelude: "",
+            signature,
+            changed,
+            baseline,
+        };
+        expect(
+            &owner,
+            &format!("assert_eq!({agreeing});"),
+            "weakly_exposed",
+        )?;
+        expect(&owner, &format!("assert_eq!({separating});"), "exposed")?;
+    }
+    Ok(())
+}
+
+const TAKE: Owner<'_> = Owner {
+    prelude: "",
+    signature: "(v: &[i32]) -> Vec<i32>",
+    changed: "v.iter().copied().take(3).collect()",
+    baseline: "v.iter().copied().take(2).collect()",
+};
+
+#[test]
+fn a_changed_slice_or_iterator_argument_needs_an_input_that_shows_it() -> Result<(), String> {
+    expect_pairs(&[
+        (
+            TAKE.signature,
+            TAKE.changed,
+            TAKE.baseline,
+            "f(&[1]), vec![1]",
+            "f(&[1, 2, 3]), vec![1, 2, 3]",
+        ),
+        (
+            "(v: &[i32]) -> Vec<i32>",
+            "v.iter().copied().skip(3).collect()",
+            "v.iter().copied().skip(2).collect()",
+            "f(&[1]), vec![]",
+            "f(&[1, 2, 3]), vec![]",
+        ),
+        (
+            "(v: &[i32]) -> Vec<i32>",
+            "v.iter().copied().step_by(3).collect()",
+            "v.iter().copied().step_by(2).collect()",
+            "f(&[1]), vec![1]",
+            "f(&[1, 2, 3]), vec![1]",
+        ),
+        (
+            "(v: &[i32]) -> Option<i32>",
+            "v.iter().copied().nth(3)",
+            "v.iter().copied().nth(2)",
+            "f(&[1]), None",
+            "f(&[1, 2, 3, 4]), Some(4)",
+        ),
+        (
+            "(v: &[i32]) -> Option<i32>",
+            "v.get(3).copied()",
+            "v.get(2).copied()",
+            "f(&[1]), None",
+            "f(&[1, 2, 3, 4]), Some(4)",
+        ),
+        (
+            "(v: &[i32]) -> i32",
+            "v.iter().take(3).sum()",
+            "v.iter().take(2).sum()",
+            "f(&[1, 1, 0]), 2",
+            "f(&[1, 1, 1]), 3",
+        ),
+    ])
+}
+
+#[test]
+fn a_changed_text_argument_needs_an_input_that_shows_it() -> Result<(), String> {
+    expect_pairs(&[
+        (
+            "(v: &[&str]) -> String",
+            "v.join(\";\")",
+            "v.join(\",\")",
+            "f(&[\"a\"]), \"a\"",
+            "f(&[\"a\", \"b\"]), \"a;b\"",
+        ),
+        (
+            "(s: &str) -> Vec<String>",
+            "s.split(';').map(String::from).collect()",
+            "s.split(',').map(String::from).collect()",
+            "f(\"a\"), vec![\"a\"]",
+            "f(\"a;b\"), vec![\"a\", \"b\"]",
+        ),
+        (
+            "(s: &str) -> String",
+            "s.replace('y', \"\")",
+            "s.replace('x', \"\")",
+            "f(\"a\"), \"a\"",
+            "f(\"ya\"), \"a\"",
+        ),
+        (
+            "(s: &str) -> String",
+            "s.replace('x', \"2\")",
+            "s.replace('x', \"1\")",
+            "f(\"a\"), \"a\"",
+            "f(\"xa\"), \"2a\"",
+        ),
+        (
+            "(s: &str) -> &str",
+            "s.trim_matches('y')",
+            "s.trim_matches('x')",
+            "f(\"a\"), \"a\"",
+            "f(\"ya\"), \"a\"",
+        ),
+        (
+            "(s: &str) -> String",
+            "s.repeat(3)",
+            "s.repeat(2)",
+            "f(\"\"), \"\"",
+            "f(\"a\"), \"aaa\"",
+        ),
+    ])
+}
+
+#[test]
+fn a_changed_integer_method_argument_needs_an_input_that_shows_it() -> Result<(), String> {
+    expect_pairs(&[
+        (
+            "(n: i32) -> Option<i32>",
+            "n.checked_mul(3)",
+            "n.checked_mul(2)",
+            "f(0), Some(0)",
+            "f(1), Some(3)",
+        ),
+        (
+            "(n: i32) -> i32",
+            "n.wrapping_mul(3)",
+            "n.wrapping_mul(2)",
+            "f(0), 0",
+            "f(1), 3",
+        ),
+        (
+            "(n: i32) -> Option<i32>",
+            "n.checked_div(30)",
+            "n.checked_div(20)",
+            "f(5), Some(0)",
+            "f(60), Some(2)",
+        ),
+    ])
+}
+
+#[test]
+fn a_changed_format_spec_needs_a_value_that_shows_it() -> Result<(), String> {
+    expect_pairs(&[
+        (
+            "(n: i32) -> String",
+            "format!(\"{n:>4}\")",
+            "format!(\"{n:>3}\")",
+            "f(12345), \"12345\"",
+            "f(1), \"   1\"",
+        ),
+        (
+            "(n: i32) -> String",
+            "format!(\"{:04}\", n)",
+            "format!(\"{:03}\", n)",
+            "f(12345), \"12345\"",
+            "f(1), \"0001\"",
+        ),
+        (
+            "(x: &str) -> String",
+            "format!(\"{x:.4}\")",
+            "format!(\"{x:.3}\")",
+            "f(\"ab\"), \"ab\"",
+            "f(\"abcde\"), \"abcd\"",
+        ),
+        (
+            "(n: u32) -> String",
+            "format!(\"{:*<4}\", n)",
+            "format!(\"{:*<3}\", n)",
+            "f(12345), \"12345\"",
+            "f(1), \"1***\"",
+        ),
+    ])
+}
+
+#[test]
+fn every_call_of_the_test_is_read_through_its_bindings() -> Result<(), String> {
+    for agreeing in [
+        "let v = vec![1];\n    assert_eq!(f(&v), vec![1]);",
+        "let got = f(&[1]);\n    assert_eq!(got, vec![1]);",
+        "assert_eq!(f(&[1]), vec![1]);\n    assert_eq!(f(&[]), vec![]);",
+        "assert_eq!(f(&[7; 2]), vec![7, 7]);",
+        // A comment or a message that spells a separating call is prose.
+        "// f(&[1, 2, 3])\n    assert_eq!(f(&[1]), vec![1], \"f(&[1, 2, 3])\");",
+    ] {
+        expect(&TAKE, agreeing, "weakly_exposed")?;
+    }
+    for unread in [
+        // One of two calls separates the versions.
+        "assert_eq!(f(&[1]), vec![1]);\n    assert_eq!(f(&[1, 2, 3]), vec![1, 2, 3]);",
+        // The binding may have changed before the call.
+        "let mut v = vec![1];\n    v.push(2);\n    v.push(3);\n    assert_eq!(f(&v), vec![1, 2, 3]);",
+        "let v = vec![1];\n    let v = [v, vec![2, 3]].concat();\n    assert_eq!(f(&v), vec![1, 2, 3]);",
+    ] {
+        expect(&TAKE, unread, "exposed")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rewrite_or_a_local_meaning_of_the_name_is_left_alone() -> Result<(), String> {
+    let equivalent = Owner {
+        prelude: "",
+        signature: "(n: u32) -> String",
+        // Integers align right by default.
+        changed: "format!(\"{:>4}\", n)",
+        baseline: "format!(\"{:4}\", n)",
+    };
+    expect(&equivalent, "assert_eq!(f(1), \"   1\");", "exposed")?;
+    // `String` by value reaches the file's own `repeat` before `str::repeat`.
+    let rival = Owner {
+        prelude: "trait Rep {\n    fn repeat(self, n: usize) -> String;\n}\nimpl Rep for String {\n    fn repeat(self, n: usize) -> String {\n        n.to_string()\n    }\n}\n",
+        signature: "(s: &str) -> String",
+        changed: "s.to_string().repeat(3)",
+        baseline: "s.to_string().repeat(2)",
+    };
+    expect(&rival, "assert_eq!(f(\"\"), \"3\");", "exposed")
+}

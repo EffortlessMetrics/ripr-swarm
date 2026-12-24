@@ -5751,6 +5751,49 @@ call in a row is admitted only when its same-scope helper takes no arguments
 and has a literal tail with no statements. An earlier macro that may rebind
 an immutable input leaves that input unread.
 
+#### Through std methods and `format!` (#20337)
+
+The integer fold reads no slice, text or `Option`, so a changed literal in a
+std method argument kept `yes` whatever the input: `take(2)` raised to
+`take(3)` under `assert_eq!(f(&[1]), vec![1])`, `replace('x', "")` changed to
+`replace('y', "")` under `f("a")`, `{n:>3}` widened to `{n:>4}` under
+`f(12345)`. When no reading above answers, the owner's body is run on the
+values the test spells, once per version. The stage reads `weak`, with the
+equal-value summary, when all of the following hold:
+
+1. The owner is a free or associated function without a receiver, not `async`
+   and without type parameters. Its parameters are integers up to 64 bits,
+   `bool`, `char`, `str`, `String`, and slices, arrays, `Vec` or `Option` of
+   those, by value or by shared reference.
+2. Its body is plain immutable `let` statements and a tail made of literals,
+   comparisons, `Some`/`Ok`/`Err`, `String::from`, `vec!`, `format!`,
+   one-parameter closures and a listed set of integer, `char`, text, slice,
+   iterator and `Option` methods
+   (`test_grip_evidence/value_contradiction/std_value/methods.rs`).
+   `format!` reads literal fill, alignment, sign, zero flag, width and
+   precision, and the `x`, `X`, `o` and `b` types; not `{:?}`, `#` or a `$`
+   width.
+3. Every mention of the owner in the code of every related test that names it
+   is a call whose arguments are literals, `vec!` or array expressions,
+   listed conversions, or names one immutable `let` binds to such a value.
+4. Both versions return the same value at each of those calls.
+5. A sample input, built from the parameter types and from the lengths,
+   characters and texts both versions spell, makes them return different
+   values. An equivalent rewrite (`{:4}` to `{:>4}` for an integer) has none
+   and keeps its reading.
+6. The owner's file does not redefine a name the reading takes from std, and
+   declares no trait with a method the owner's body calls.
+
+A value that may panic or overflow, a float, a pointer-sized integer outside
+the range a 32-bit target holds, and any other method or expression leave the
+finding as it was. An extension trait imported from another file is not looked
+for. Conditions 2 and 5 of the reading above apply unchanged. Like the rest of
+this section, this only downgrades.
+
+Proof: `crates/ripr/tests/std_call_change_20337.rs`, the unit rows in
+`value_contradiction/std_value/tests.rs`, and the
+`invisible_change_iterator_take` and `invisible_change_format_width` fixtures.
+
 #### Through one forwarding wrapper (#15034)
 
 Condition 2 declines whenever another function holds the owner, because that

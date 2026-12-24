@@ -1,0 +1,30 @@
+# Registers the #20337 std method argument and format spec fixtures and the
+# public-API test under RIPR-SPEC-0197 and the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/std_call_change_20337.rs::a_changed_slice_or_iterator_argument_needs_an_input_that_shows_it",
+  "crates/ripr/tests/std_call_change_20337.rs::a_changed_text_argument_needs_an_input_that_shows_it",
+  "crates/ripr/tests/std_call_change_20337.rs::a_changed_integer_method_argument_needs_an_input_that_shows_it",
+  "crates/ripr/tests/std_call_change_20337.rs::a_changed_format_spec_needs_a_value_that_shows_it",
+  "crates/ripr/tests/std_call_change_20337.rs::every_call_of_the_test_is_read_through_its_bindings",
+  "crates/ripr/tests/std_call_change_20337.rs::a_rewrite_or_a_local_meaning_of_the_name_is_left_alone",
+]
+fixtures = [
+  "fixtures/invisible_change_format_width",
+  "fixtures/invisible_change_iterator_take",
+  "fixtures/invisible_change_iterator_take_control",
+]
+outputs = [
+  "fixtures/invisible_change_format_width/expected/check.json",
+  "fixtures/invisible_change_iterator_take/expected/check.json",
+  "fixtures/invisible_change_iterator_take_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/invisible_change_format_width",
+  "fixtures/invisible_change_iterator_take",
+  "fixtures/invisible_change_iterator_take_control",
+]
