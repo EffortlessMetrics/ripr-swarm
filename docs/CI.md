@@ -1391,9 +1391,8 @@ preflight for the admitted head`, on the admitted PR preview (#17709).
 It checks out the preview at depth two to verify its second parent, then runs
 `cargo fmt --check` followed by `cargo run --locked -p repo-policy -- preflight`.
 It checks workflow and agent-skill policy without restoring a product cache
-or building RIPR or native tests. Product-scoped G still runs full
-`xtask ci-policy`, including native file-policy coverage. Docs-only G retains
-its selected docs qualification.
+or building RIPR or native tests. Product-scoped G requires complete policy
+and native file-policy coverage. Docs-only G retains its selected qualification.
 H does not claim either qualification passed. On the Docs route, deletion, rename, unreadable input or invalid UTF-8
 forfeits the unaffected-change-set listing skip. A skipped listing supplies no fresh evidence.
 Its Result requires current metadata verdicts, that preflight to succeed and all
@@ -1551,13 +1550,17 @@ cold recomputation. #7827 pins these domains and mandatory consumers; #7685 owns
 contamination controls. Hit rates, persistence and cold cost require native proof;
 restore errors remain infrastructure failures.
 
-Required Rust qualification runs `cargo xtask ci-policy` before product proof.
-It owns dependency, process and network checks once, retaining their original
-diagnostics and failure propagation; the summary reports the grouped outcome.
-Its other policy gates run before `check-file-policy`, whose
-test-valued `covered_by` enumeration builds the `ripr` and xtask test binaries
-(about 11 minutes hosted), so a cheap gate failure ejects a queue entry before
-that build (#17438). Local `precommit` keeps file policy first.
+Rust qualification runs dependency, process and network checks once. Their
+original diagnostics and exit statuses remain authoritative. Cheap policy
+checks precede native enumeration in the gates job (#17438). Local `precommit`
+keeps file policy first.
+
+The standalone `cargo xtask ci-policy` checks the complete inventory. With
+packed qualification, `ci-policy-native gate` checks the independent targets
+and reports `full_proof_pending`. The packed job runs
+`target/debug/xtask ci-policy-native ripr` against its prepared workspace.
+Result requires both receipts for the same plan, tree and attempt before
+accepting coverage (#13705).
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses `precommit` with the
