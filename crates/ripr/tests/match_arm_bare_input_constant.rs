@@ -1015,6 +1015,78 @@ fn importing_the_library_root_itself_keeps_the_exemption() -> Result<(), String>
     assert_exposed("library root import", &classes)
 }
 
+/// #20056 item 3: a macro the established parent (`src/a.rs`, neither the owner's
+/// file nor the test file) defines and invokes at module level may
+/// generate the constant, or the import of it, so the bare input is not read
+/// as the variant. A macro that is only defined, or a different macro that
+/// is invoked instead, keeps the reading.
+#[test]
+fn a_macro_generated_parent_binding_is_not_read_as_the_variant() -> Result<(), String> {
+    let lib = "use Kind::*;\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\npub mod consts;\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    let constant_test =
+        "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    for (label, a) in [
+        (
+            "macro generates the constant",
+            "use super::*;\nmacro_rules! d {\n    () => {\n        #[allow(non_upper_case_globals)]\n        pub const Beta: Kind = Kind::Alpha;\n    };\n}\nd!();\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "macro generates the import",
+            "use super::*;\nmacro_rules! d {\n    () => {\n        pub use super::consts::Beta;\n    };\n}\nd!();\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "macro invoked through a path",
+            "use super::*;\nmacro_rules! d {\n    () => {\n        #[allow(non_upper_case_globals)]\n        pub const Beta: Kind = Kind::Alpha;\n    };\n}\nself::d!();\n#[cfg(test)]\nmod tests;\n",
+        ),
+    ] {
+        let classes = changed_arm_classes_with(
+            lib,
+            diff,
+            11,
+            "",
+            &[
+                ("src/a.rs", a),
+                ("src/a/tests.rs", constant_test),
+                ("src/consts.rs", CONSTS_FILE),
+            ],
+        )?;
+        assert_not_exposed(label, &classes)?;
+    }
+    // Control: the same macro, defined in the parent but never invoked,
+    // generates nothing, so the variant input keeps its reading.
+    let defined_only = "use super::*;\nmacro_rules! d {\n    () => {\n        #[allow(non_upper_case_globals)]\n        pub const Beta: Kind = Kind::Alpha;\n    };\n}\n#[cfg(test)]\nmod tests;\n";
+    let variant_test =
+        "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 7);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[
+            ("src/a.rs", defined_only),
+            ("src/a/tests.rs", variant_test),
+            ("src/consts.rs", CONSTS_FILE),
+        ],
+    )?;
+    assert_exposed("defined but uninvoked macro", &classes)?;
+    // Control: the parent defines `d` but invokes a different macro, so the
+    // defined macro expands nothing here and the reading also stands.
+    let other_invoked = "use super::*;\nmacro_rules! d {\n    () => {\n        #[allow(non_upper_case_globals)]\n        pub const Beta: Kind = Kind::Alpha;\n    };\n}\nother!();\n#[cfg(test)]\nmod tests;\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[
+            ("src/a.rs", other_invoked),
+            ("src/a/tests.rs", variant_test),
+            ("src/consts.rs", CONSTS_FILE),
+        ],
+    )?;
+    assert_exposed("defined macro, different macro invoked", &classes)
+}
+
 /// #19663: tuple scrutinee `(k, n)` with a changed `(Kind::Beta, _) => 7`
 /// arm (line 10). A test-side constant named like the variant, or a name
 /// token in the other tuple position, must not credit that arm.

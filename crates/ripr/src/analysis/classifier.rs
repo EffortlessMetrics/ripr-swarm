@@ -498,6 +498,24 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    // Read only for a sole-change float probe: it scans the owner file.
+    context.owner_file_attributes_inert = changed_file
+        .zip(owner_fn)
+        .filter(|_| {
+            context.owner_sole_change.is_some()
+                && matches!(
+                    probe.family,
+                    crate::domain::ProbeFamily::ReturnValue | crate::domain::ProbeFamily::MatchArm
+                )
+        })
+        .is_some_and(|(changed, owner)| {
+            index.files().get(&owner.file).is_some_and(|facts| {
+                super::classify::attributes_inert(facts.data().source.as_ref())
+            }) && changed
+                .removed_lines
+                .iter()
+                .all(|removed| super::classify::attributes_inert(&removed.text))
+        });
     // #19067: a moved comparison threshold reads its boundary at an input
     // that separates the old and the new line.
     context.moved_threshold_probe = owner_fn

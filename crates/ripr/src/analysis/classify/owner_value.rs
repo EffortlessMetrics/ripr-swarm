@@ -276,9 +276,38 @@ enum Cond {
     /// decided from the call's literal arguments (see
     /// [`ClosedOwner::run_str`]).
     ParamEq(usize, usize),
+    /// `<rebuilt parameter>.len() <op> <bound>` in the `&str` reading
+    /// (#19534): the parameter's position, the operator and the bound. Only
+    /// a parameter rebuilt by [`Parser::str_rebuild_let`] may take it, and
+    /// its truth is decided from the rebuilt value's byte length (see
+    /// [`ClosedOwner::run_str`]).
+    LenCmp(usize, &'static str, i128),
     Not(Box<Cond>),
     And(Box<Cond>, Box<Cond>),
     Or(Box<Cond>, Box<Cond>),
+}
+
+fn compare_len(length: i128, operator: &str, bound: i128) -> Option<bool> {
+    Some(match operator {
+        "==" => length == bound,
+        "!=" => length != bound,
+        "<=" => length <= bound,
+        ">=" => length >= bound,
+        "<" => length < bound,
+        ">" => length > bound,
+        _ => return None,
+    })
+}
+
+fn cond_uses_len(cond: &Cond) -> bool {
+    match cond {
+        Cond::LenCmp(..) => true,
+        Cond::Not(inner) => cond_uses_len(inner),
+        Cond::And(left, right) | Cond::Or(left, right) => {
+            cond_uses_len(left) || cond_uses_len(right)
+        }
+        Cond::Compare(..) | Cond::Empty(_) | Cond::ParamEq(..) => false,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,6 +352,9 @@ pub(super) struct ClosedOwner {
     /// owner's run for a call is read from its string-literal contents, not
     /// their lengths (`&str` reading only).
     param_eq: bool,
+    /// A guard is a [`Cond::LenCmp`] over a rebuilt parameter, likewise read
+    /// from its rebuilt contents' byte length (`&str` reading only).
+    len_guard: bool,
 }
 
 struct Parser<'a> {
@@ -552,6 +584,101 @@ impl<'a> Parser<'a> {
         }
         let ret = self.str_literal()?;
         (self.eat_sym(";") && self.eat_sym("}")).then_some((Cond::ParamEq(left, right), ret))
+    }
+
+    /// `if COND { return LIT; }` where `COND` joins `<rebuilt p>.len() <op> K`
+    /// and `<parameter>.is_empty()` with `!`, `&&`, `||` and parentheses
+    /// (#19534). A `.len()` comparison on a parameter that was not rebuilt
+    /// is not this shape: the plain `&str` grammar still refuses it.
+    fn str_len_guard(&mut self, rebuilt: &[bool]) -> Option<(Cond, Ret)> {
+        if !self.eat_ident("if") {
+            return None;
+        }
+        let cond = self.len_or(rebuilt)?;
+        if !(self.eat_sym("{") && self.eat_ident("return")) {
+            return None;
+        }
+        let ret = self.str_literal()?;
+        (self.eat_sym(";") && self.eat_sym("}")).then_some((cond, ret))
+    }
+
+    fn len_or(&mut self, rebuilt: &[bool]) -> Option<Cond> {
+        let mut left = self.len_and(rebuilt)?;
+        while self.eat_sym("||") {
+            left = Cond::Or(Box::new(left), Box::new(self.len_and(rebuilt)?));
+        }
+        Some(left)
+    }
+
+    fn len_and(&mut self, rebuilt: &[bool]) -> Option<Cond> {
+        let mut left = self.len_unary(rebuilt)?;
+        while self.eat_sym("&&") {
+            left = Cond::And(Box::new(left), Box::new(self.len_unary(rebuilt)?));
+        }
+        Some(left)
+    }
+
+    fn len_unary(&mut self, rebuilt: &[bool]) -> Option<Cond> {
+        if self.eat_sym("!") {
+            return Some(Cond::Not(Box::new(self.len_negated(rebuilt)?)));
+        }
+        if self.eat_sym("(") {
+            let inner = self.len_or(rebuilt)?;
+            return self.eat_sym(")").then_some(inner);
+        }
+        let Some(Token::Ident(parameter)) = self.peek().cloned() else {
+            return None;
+        };
+        let position = self
+            .parameters
+            .iter()
+            .position(|known| *known == parameter)?;
+        self.at += 1;
+        if !self.eat_sym(".") {
+            return None;
+        }
+        if self.eat_ident("is_empty") {
+            return (self.eat_sym("(") && self.eat_sym(")")).then_some(Cond::Empty(position));
+        }
+        if rebuilt.get(position).copied() != Some(true) || !self.eat_ident("len") {
+            return None;
+        }
+        if !(self.eat_sym("(") && self.eat_sym(")")) {
+            return None;
+        }
+        let operator = ["==", "!=", "<=", ">=", "<", ">"]
+            .into_iter()
+            .find(|operator| self.eat_sym(operator))?;
+        let Some(Token::Int(digits)) = self.peek().cloned() else {
+            return None;
+        };
+        self.at += 1;
+        let bound: i128 = digits.parse().ok()?;
+        Some(Cond::LenCmp(position, operator, bound))
+    }
+
+    /// The operand of `!` in a length guard: a parenthesised condition, a
+    /// further negation, or a bare `p.is_empty()` (a bool, so `!` negates
+    /// it directly). A bare `!p.len() < K` is a bitwise not of the length
+    /// followed by a comparison, not `!(p.len() < K)`, so it refuses.
+    fn len_negated(&mut self, rebuilt: &[bool]) -> Option<Cond> {
+        if self.eat_sym("!") {
+            return Some(Cond::Not(Box::new(self.len_negated(rebuilt)?)));
+        }
+        if self.eat_sym("(") {
+            let inner = self.len_or(rebuilt)?;
+            return self.eat_sym(")").then_some(inner);
+        }
+        let Some(Token::Ident(parameter)) = self.peek().cloned() else {
+            return None;
+        };
+        let position = self
+            .parameters
+            .iter()
+            .position(|known| *known == parameter)?;
+        self.at += 1;
+        (self.eat_sym(".") && self.eat_ident("is_empty") && self.eat_sym("(") && self.eat_sym(")"))
+            .then_some(Cond::Empty(position))
     }
 
     /// `if COND { return LIT; }`.
@@ -862,6 +989,7 @@ impl ClosedOwner {
             int_guards: false,
             rebuilt: Vec::new(),
             param_eq: false,
+            len_guard: false,
         })
     }
 
@@ -933,10 +1061,16 @@ impl ClosedOwner {
         let mut guards = Vec::new();
         while parser.at < body.len() {
             let start = parser.at;
-            let guard = parser.str_guard().or_else(|| {
-                parser.at = start;
-                parser.str_eq_guard(&rebuilt)
-            });
+            let guard = parser
+                .str_guard()
+                .or_else(|| {
+                    parser.at = start;
+                    parser.str_eq_guard(&rebuilt)
+                })
+                .or_else(|| {
+                    parser.at = start;
+                    parser.str_len_guard(&rebuilt)
+                });
             match guard {
                 Some(guard) => guards.push(guard),
                 None => {
@@ -952,6 +1086,7 @@ impl ClosedOwner {
         let param_eq = guards
             .iter()
             .any(|(cond, _)| matches!(cond, Cond::ParamEq(..)));
+        let len_guard = guards.iter().any(|(cond, _)| cond_uses_len(cond));
         let floats = guards
             .iter()
             .any(|(_, ret)| matches!(ret, Ret::Lit(Lit::Float(_))));
@@ -972,6 +1107,7 @@ impl ClosedOwner {
             int_guards: false,
             rebuilt,
             param_eq,
+            len_guard,
         })
     }
 
@@ -1091,6 +1227,7 @@ impl ClosedOwner {
             int_guards: true,
             rebuilt: Vec::new(),
             param_eq: false,
+            len_guard: false,
         })
     }
 
@@ -1179,7 +1316,7 @@ impl ClosedOwner {
         Ok(match cond {
             // A rebuilt-parameter equality is read from string contents, not
             // integer arguments: no arithmetic-panic evidence.
-            Cond::ParamEq(..) => return Err(None),
+            Cond::ParamEq(..) | Cond::LenCmp(..) => return Err(None),
             // The `&str` reading's conditions hold no arithmetic.
             Cond::Empty(position) => *arguments.get(*position).ok_or(None)? == 0,
             Cond::Not(inner) => !self.strict_holds(inner, arguments)?,
@@ -1303,7 +1440,7 @@ impl ClosedOwner {
         overflowed: &mut bool,
     ) -> Option<bool> {
         Some(match cond {
-            Cond::ParamEq(..) => return None,
+            Cond::ParamEq(..) | Cond::LenCmp(..) => return None,
             // The `&str` reading holds no arithmetic to wrap: not read here.
             Cond::Empty(_) => return None,
             Cond::Not(inner) => !self.wrapped_holds(inner, arguments, overflowed)?,
@@ -1375,7 +1512,7 @@ impl ClosedOwner {
     fn holds(&self, cond: &Cond, arguments: &[i128]) -> Option<bool> {
         Some(match cond {
             // Lengths cannot decide a rebuilt-parameter equality.
-            Cond::ParamEq(..) => return None,
+            Cond::ParamEq(..) | Cond::LenCmp(..) => return None,
             Cond::Empty(position) => *arguments.get(*position)? == 0,
             Cond::Not(inner) => !self.holds(inner, arguments)?,
             Cond::Compare(left, operator, right) => {
@@ -1443,6 +1580,11 @@ impl ClosedOwner {
         Some(match cond {
             Cond::Empty(position) => values.get(*position)?.is_empty(),
             Cond::ParamEq(left, right) => values.get(*left)? == values.get(*right)?,
+            Cond::LenCmp(position, operator, bound) => compare_len(
+                i128::try_from(values.get(*position)?.len()).ok()?,
+                operator,
+                *bound,
+            )?,
             Cond::Not(inner) => !self.str_holds(inner, values)?,
             // Both sides are read even when the first decides, as in `holds`.
             Cond::And(left, right) => {
@@ -1622,6 +1764,13 @@ impl ClosedChange {
     /// owes (see `owner_pin::param_eq_owner_established`).
     pub(super) fn reads_param_eq(&self) -> bool {
         self.after.param_eq
+    }
+
+    /// Whether this is the rebuilt-parameter length-guard part of the
+    /// `&str` reading (#19534), whose guards compare a rebuilt
+    /// parameter's `.len()`.
+    pub(super) fn reads_len_guards(&self) -> bool {
+        self.after.len_guard
     }
 
     /// Whether any parameter is rebuilt by the admitted `let` shape, so
@@ -3009,8 +3158,11 @@ mod str_guard_tests;
 
 #[cfg(test)]
 mod float_guard_tests;
+
 #[cfg(test)]
 mod int_guard_tests;
+#[cfg(test)]
+mod len_guard_tests;
 
 #[cfg(test)]
 mod tests;

@@ -367,7 +367,7 @@ fn a_test_local_zero_is_a_zero_multiplier() {
         "let z = 0u32; let z = 1u32; assert_eq!(over(q) as u32 * z, e);",
         "let z = 1u32; assert_eq!(over(q) as u32 * z, e);",
         "let z = zero(); assert_eq!(over(q) as u32 * z, e);",
-        "const Z: u32 = 1 - 1; assert_eq!(over(q) as u32 * Z, e);",
+        "const Z: u32 = 2 - 1; assert_eq!(over(q) as u32 * Z, e);",
         "for z in [0u32] { assert_eq!(over(q) as u32 * z, e); }",
     ] {
         assert!(bindings(body).zero.is_empty(), "{body}");
@@ -421,6 +421,53 @@ fn a_constant_integer_method_discards_the_call() {
     ] {
         assert!(!collapses_owner_call(operand, "over", &none), "{operand}");
     }
+}
+
+/// #19988: a closed literal fold (`1 - 1`, `2 - 2`, `4 + 4` for a shift)
+/// is the constant it folds to; a fold naming a value, dividing by zero or
+/// using floats is not read.
+#[test]
+fn a_closed_literal_fold_is_the_constant_it_folds_to() {
+    let none = Bindings::default();
+    for operand in [
+        "over(q) as u32 * (1 - 1)",
+        "over(q) as u32 * (2 - 2)",
+        "(1 - 1) * over(q) as u32",
+        "over(q) as u32 * ((1 - 1) * 5)",
+        "over(q) as u32 % (2 - 1)",
+        "(over(q) as u32).pow(1 - 1)",
+        "(over(q) as u32).wrapping_mul(2 - 2)",
+        "(over(q) as u32).min(1 - 1)",
+        "(over(q) as u32).clamp(1 - 1, 2 - 2)",
+        "(over(q) as u8).checked_shl(4 + 4)",
+    ] {
+        assert!(collapses_owner_call(operand, "over", &none), "{operand}");
+    }
+    for operand in [
+        "over(q) as u32 * (2 - 1)",
+        "over(q) as u32 * (1 - 0)",
+        "over(q) as u32 * (1 / 0)",
+        "over(q) as u32 * (1 - q)",
+        "(over(q) as u32).pow(2 - 1)",
+        "(over(q) as u32).clamp(1 - 1, 5)",
+        "(over(q) as u8).checked_shl(8 - 1)",
+        "over(q) as f64 * (1.0 - 1.0)",
+        "over(q) as u64 * ((-1i32 as u32) as u64 + 1)",
+        "over(q) as u32 * (256 as u8)",
+    ] {
+        assert!(!collapses_owner_call(operand, "over", &none), "{operand}");
+    }
+    let folded_const = bindings("const Z: u32 = 1 - 1; assert_eq!(over(q) as u32 * Z, e);");
+    assert_eq!(folded_const.zero, ["Z"]);
+    assert!(collapses_owner_call(
+        "over(q) as u32 * Z",
+        "over",
+        &folded_const
+    ));
+    let folded_let = bindings("let z = 1 - 1; assert_eq!(over(q) as u32 * z, e);");
+    assert_eq!(folded_let.zero, ["z"]);
+    let kept_const = bindings("const Z: u32 = 2 - 1; assert_eq!(over(q) as u32 * Z, e);");
+    assert!(kept_const.zero.is_empty());
 }
 
 /// #20053 review: a zero declared in a sibling block, or read before its
