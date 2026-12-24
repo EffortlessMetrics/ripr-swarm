@@ -8291,6 +8291,8 @@ fn status_attempt_with_a_malformed_id_names_status_not_agent_status() -> Result<
 
 #[path = "task_first_facade/brief_line_ranges.rs"]
 mod brief_line_ranges;
+#[path = "task_first_facade/no_tests_layout_stub_route.rs"]
+mod no_tests_layout_stub_route;
 /// #11584: `ripr repair --json` prints the packet envelope with the additive
 /// `repair_attempt.attempt_id` on stdout and nothing but that document; a
 /// repeated start prints the existing attempt's status document; without
