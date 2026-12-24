@@ -8,10 +8,10 @@
 //! The reading fails closed. Every `__all__` binding on both sides must be a
 //! top-level literal list or tuple of strings (or a `+=` of one) on lines of
 //! its own, no old name may be missing from the new list, an annotation must
-//! stay as it was, and the file may not mention `__all__` anywhere else, because code that reads the list can
-//! act on a new entry. A file that gains its first `__all__` keeps its finding
-//! unless the file itself is new: the list can hide names that a star import
-//! used to bind.
+//! stay as it was, and the file may not mention `__all__` anywhere else,
+//! because code that reads the list can act on a new entry. A file that gains
+//! its first `__all__` keeps its finding unless the file itself is new: the
+//! list can hide names that a star import used to bind.
 
 use super::reexports::literal_export_statements;
 use super::related_tests::is_python_identifier_char;
