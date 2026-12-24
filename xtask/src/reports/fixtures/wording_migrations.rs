@@ -24,6 +24,10 @@
 //! replaced by one of `new`. Every other line must still be identical (after
 //! the plain entries above), so a rule cannot hide unrelated drift.
 //!
+//! Lift rule (#20589): a selected gap's `Next step` line moved up into the
+//! place of the pointer line that named it. The new line is another line of
+//! the same golden, so `next_step_lift.rs` rewrites the block itself.
+//!
 //! Split rules (#17363): the Python verify-command migration cannot be a
 //! plain or line rule because the command carries both a fixture root and a
 //! test selector, and one old line becomes two output lines. The narrow
@@ -226,6 +230,28 @@ fn matches_with(
     if surface.ends_with(".json") {
         return false;
     }
+    if matches_tables(migrations, line_migrations, surface, expected, actual) {
+        return true;
+    }
+    // #20589: on the default human surface a selected gap's `Next step` took
+    // the place of the pointer line that used to send the reader to it. The
+    // lifted golden is compared exactly first and only then through the
+    // tables: a plain entry whose old text some runs still print (#17336)
+    // would otherwise rewrite a line that needs no change.
+    surface == "human.txt"
+        && super::next_step_lift::lift_next_steps(expected).is_some_and(|lifted| {
+            lifted == actual
+                || matches_tables(migrations, line_migrations, surface, &lifted, actual)
+        })
+}
+
+fn matches_tables(
+    migrations: &[WordingMigration],
+    line_migrations: &[LineMigration],
+    surface: &str,
+    expected: &str,
+    actual: &str,
+) -> bool {
     let plain_migrated = migrate_with(migrations, expected);
     let split_migrations = if matches!(surface, "human.txt" | "human-full.txt") {
         VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
@@ -617,6 +643,63 @@ mod tests {
             "agent-context.md",
             &expected,
             &actual
+        ));
+    }
+
+    /// #20589: an old golden's pointer line and lower `Next step` match the
+    /// new output on `human.txt` only, alone or with a plain entry, and the
+    /// old layout coming back is drift.
+    #[test]
+    fn next_step_lift_applies_on_the_default_human_surface_only() {
+        let pointer = super::super::next_step_lift::POINTER_LINE;
+        let expected = format!(
+            "Start here:\n{pointer}\n  File: ./a.rs:2\n  Next step: Add a test\n  Evidence: reach yes\n\n  no repair start offered: ({OLD})\n"
+        );
+        let actual = format!(
+            "Start here:\n  Next step: Add a test\n  File: ./a.rs:2\n  Evidence: reach yes\n\n  no repair start offered: ({NEW})\n"
+        );
+        assert!(matches_with(ONE, &[], "human.txt", &expected, &actual));
+        let lift_only_expected = expected.replace(OLD, NEW);
+        assert!(matches_with(
+            &[],
+            &[],
+            "human.txt",
+            &lift_only_expected,
+            &actual
+        ));
+        assert!(!matches_with(
+            ONE,
+            &[],
+            "human-full.txt",
+            &expected,
+            &actual
+        ));
+        assert!(!matches_with(ONE, &[], "check.json", &expected, &actual));
+        assert!(!matches_with(
+            &[],
+            &[],
+            "human.txt",
+            &lift_only_expected,
+            &lift_only_expected
+        ));
+        // A plain entry whose old text the output still prints must not
+        // stop a golden that needs only the lift.
+        let still_old = actual.replace(NEW, OLD);
+        let still_old_expected = expected.clone();
+        assert!(matches_with(
+            ONE,
+            &[],
+            "human.txt",
+            &still_old_expected,
+            &still_old
+        ));
+        let other_drift = actual.replace("./a.rs:2", "./a.rs:3");
+        assert!(!matches_with(
+            ONE,
+            &[],
+            "human.txt",
+            &expected,
+            &other_drift
         ));
     }
 
