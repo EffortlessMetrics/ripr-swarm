@@ -96,6 +96,51 @@ fn a_removed_call_keeps_the_line_it_was_cut_from() {
     assert_eq!(kept(old, new), (vec![3], vec![2]));
 }
 
+/// The `=>` line carries the finding of its arm (RIPR-SPEC-0122), so it stays
+/// wherever in the arm the edit is. An arm that only moved keeps nothing.
+#[test]
+fn an_edit_in_a_wrapped_match_arm_keeps_the_arm_head() {
+    let arms = |arms: &str| {
+        format!("fn f(x: i32) -> i32 {{\n    match x {{\n{arms}        _ => 0,\n    }}\n}}\n")
+    };
+    let old = arms("        0 => 10,\n");
+    assert_eq!(
+        kept(&old, &arms("        0 =>\n            20,\n")),
+        (vec![3, 4], vec![3])
+    );
+    assert_eq!(
+        kept(&old, &arms("        1 =>\n            10,\n")),
+        (vec![3], vec![3])
+    );
+    assert_eq!(
+        kept(&old, &arms("        0 =>\n            10,\n")),
+        (vec![], vec![])
+    );
+    // The body starts on the `=>` line, but the edit is below it.
+    let block = arms("        0 => {\n            20\n        }\n");
+    assert_eq!(
+        kept(&arms("        0 => { 10 }\n"), &block),
+        (vec![3, 4], vec![3])
+    );
+    let call = arms("        0 => g(\n            20,\n        ),\n");
+    assert_eq!(
+        kept(&arms("        0 => g(10),\n"), &call),
+        (vec![3, 4], vec![3])
+    );
+    // The edit is in the pattern, above the `=>` line.
+    let pattern = arms("        1\n        | 4\n        | 3 => 10,\n");
+    assert_eq!(
+        kept(&arms("        1 | 2 | 3 => 10,\n"), &pattern),
+        (vec![4, 5], vec![3])
+    );
+    // Only the arm that holds the edit, however far down its body.
+    let old = arms("        0 => a(),\n        1 => b().c(),\n");
+    let new = arms(
+        "        0 =>\n            a(),\n        1 =>\n            b()\n                .d()\n                .c(),\n",
+    );
+    assert_eq!(kept(&old, &new), (vec![5, 7], vec![]));
+}
+
 #[test]
 fn neighbouring_statements_are_compared_one_by_one() {
     let old = "fn f(a: &str, b: &str) {\n    let a = a.chars().rev().count();\n    let b = b.chars().rev().count();\n    use_both(a, b);\n}\n";
