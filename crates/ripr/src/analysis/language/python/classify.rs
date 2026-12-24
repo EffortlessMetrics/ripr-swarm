@@ -3105,6 +3105,7 @@ fn classify_change_for_owner_inner<'a>(
         )
     };
     let missing_branch = if class == ExposureClass::WeaklyExposed
+        && !focus.feeds_only_a_raise()
         && static_limit.is_none()
         && let Some(old) = old_line_text
         && (family == ProbeFamily::ErrorPath
@@ -3696,6 +3697,10 @@ fn classify_change_for_owner_inner<'a>(
             flow_sink.as_ref(),
         ) {
             vec![fact]
+        } else if focus.feeds_only_a_raise() {
+            // The line's own shape would name a returned value, a call effect
+            // or a boundary; `missing` already asks for the exception (#20284).
+            Vec::new()
         } else {
             python_missing_discriminators(
                 &family,

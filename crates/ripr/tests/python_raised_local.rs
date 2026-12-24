@@ -152,6 +152,39 @@ fn the_finding_asks_for_an_assertion_on_the_exception() -> Result<(), String> {
     Ok(())
 }
 
+/// The line's own shape must not add advice that contradicts the exception.
+#[test]
+fn no_other_kind_of_assertion_is_suggested_beside_the_exception() -> Result<(), String> {
+    for (name, value) in [
+        ("a format call", "\"OLD {}\".format(size)"),
+        ("a method of a text", "\"OLD\".strip()"),
+        ("a joined list", "\", \".join([\"OLD\", \"b\"])"),
+        ("a comparison", "size == \"OLD\""),
+        ("a choice", "\"OLD\" if size is None else \"zero\""),
+    ] {
+        let source = format!(
+            "def limit(size):\n    if not size:\n        msg = {value}\n        raise ValueError(msg)\n    return 1\n"
+        );
+        let finding = finding(&source, RETURNS)?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{name}");
+        let missing = finding["missing"].to_string();
+        assert!(
+            missing.contains("only in a raised exception"),
+            "{name}\n{missing}"
+        );
+        let text = finding.to_string();
+        for other in [
+            "call-effect assertion",
+            "boundary assertion",
+            "return-value assertion",
+            "fallback value",
+        ] {
+            assert!(!text.contains(other), "{name}: {other}\n{text}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn an_exact_message_assertion_still_observes_it() -> Result<(), String> {
     let source = "def limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise ValueError(msg)\n";
@@ -220,6 +253,22 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
         (
             "added to later",
             "def limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    msg += \" more\"\n    raise ValueError(msg)\n",
+        ),
+        (
+            "read after a brace inside a string of an f-string",
+            "def limit(size):\n    msg = \"OLD\"\n    if not size:\n        raise ValueError(msg)\n    return 1 if f\"{'x}' + msg}\" else 2\n",
+        ),
+        (
+            "read through locals in an f-string",
+            "def limit(size):\n    msg = \"OLD\"\n    if not size:\n        raise ValueError(msg)\n    return 1 if f\"{locals()}\" else 2\n",
+        ),
+        (
+            "caught by the function that called itself",
+            "def limit(size):\n    if size:\n        try:\n            return limit(size - 1)\n        except ValueError as error:\n            return 1 if str(error) else 2\n    msg = \"OLD\"\n    raise ValueError(msg)\n",
+        ),
+        (
+            "raised through a helper that may store it",
+            "def limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise limit.error(msg)\n",
         ),
         (
             "a module name",

@@ -19,9 +19,12 @@
 //! The answer only withholds, and any unread form gives `false`, which keeps
 //! the existing reading: a `try` body, `finally` or `with` around the
 //! assignment or the raise (the function itself may catch it and return the
-//! text), a function that declares a `global` or `nonlocal` name or holds a
-//! `lambda` or nested `def`, a value or raised expression outside
-//! [`inert_names`], or an old line that was something else.
+//! text), a function with a `try` that also names itself (its caller may be
+//! itself), a function inside another one (the outer one may catch it), a
+//! function that declares a `global` or `nonlocal` name or holds a `lambda` or
+//! nested `def`, a value or raised expression outside [`inert_names`], a raised
+//! call that is not a class by its spelling (`self.error(msg)` may store the
+//! text), or an old line that was something else.
 
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
@@ -95,48 +98,73 @@ impl Words {
             dynamic: false,
         };
         let mut defs = 0;
+        let mut own_name = None;
+        let mut own_mentions = 0;
+        let mut catches = false;
         for token in lex(function, Mode::Module) {
             match token.ok()?.0 {
                 Tok::Name { name: word } => {
-                    words.mentions += usize::from(word == name);
-                    words.dynamic |= matches!(word.as_str(), "locals" | "vars" | "eval" | "exec");
+                    words.read(&word, name);
+                    // The first name after the first `def` is the function's.
+                    if defs > 0 && own_name.is_none() {
+                        own_name = Some(word.clone());
+                    }
+                    own_mentions += usize::from(own_name.as_ref() == Some(&word));
                 }
                 Tok::String {
                     value,
                     kind: StringKind::FString | StringKind::RawFString,
                     ..
                 } => {
-                    words.mentions += replacement_fields(&value)
+                    for word in replacement_fields(&value)
                         .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                        .filter(|word| *word == name)
-                        .count();
+                    {
+                        words.read(word, name);
+                        own_mentions += usize::from(own_name.as_deref() == Some(word));
+                    }
                 }
+                Tok::Try => catches = true,
                 Tok::Global | Tok::Nonlocal | Tok::Lambda => words.escapes = true,
                 Tok::Def => defs += 1,
                 _ => {}
             }
         }
-        words.escapes |= defs > 1;
+        words.escapes |= defs > 1 || (catches && own_mentions > 1);
         Some(words)
+    }
+
+    fn read(&mut self, word: &str, name: &str) {
+        self.mentions += usize::from(word == name);
+        self.dynamic |= matches!(word, "locals" | "vars" | "eval" | "exec");
     }
 }
 
 /// The text of an f-string inside its `{...}` fields, without the literal
-/// text around them.
+/// text around them. A brace inside a string within a field ends nothing, so
+/// from the first quote in a field on, all of the text counts: a name may be
+/// counted that nothing reads, but no read is missed.
 fn replacement_fields(text: &str) -> String {
     let mut depth = 0_usize;
-    text.replace("{{", " ")
-        .chars()
-        .map(|ch| {
-            match ch {
-                '{' => depth += 1,
-                '}' => depth = depth.saturating_sub(1),
-                _ if depth > 0 => return ch,
-                _ => {}
+    let mut quoted = false;
+    let mut fields = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' if depth == 0 && chars.peek() == Some(&'{') => {
+                chars.next();
             }
-            ' '
-        })
-        .collect()
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '"' | '\'' if depth > 0 => quoted = true,
+            _ if depth > 0 || quoted => {
+                fields.push(ch);
+                continue;
+            }
+            _ => {}
+        }
+        fields.push(' ');
+    }
+    fields
 }
 
 /// The changed assignment, the function that runs it, and the statements that
@@ -167,6 +195,13 @@ fn changed_assignment<'a>(
         changed_assignment(block(blocks)?, source, line, function, after)
     };
     match stmt {
+        // Around a function inside a function, the outer one may catch the
+        // raise and return its text.
+        Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+            if function.is_some() =>
+        {
+            None
+        }
         Stmt::FunctionDef(def) => changed_assignment(&def.body, source, line, Some(stmt), &[]),
         Stmt::AsyncFunctionDef(def) => changed_assignment(&def.body, source, line, Some(stmt), &[]),
         Stmt::ClassDef(def) => changed_assignment(&def.body, source, line, None, &[]),
@@ -296,8 +331,8 @@ fn carry<'a>(
     Some(false)
 }
 
-/// The names a `raise` reads. The exception call itself, `Kind(...)`, may be
-/// any name.
+/// The names a `raise` reads. An exception call, `Kind(...)`, must be spelled
+/// as a class: a helper such as `self.error(msg)` may store the text.
 fn raised_names(raise: &ast::StmtRaise) -> Option<Vec<&str>> {
     let mut names = Vec::new();
     if let Some(cause) = raise.cause.as_deref() {
@@ -305,6 +340,14 @@ fn raised_names(raise: &ast::StmtRaise) -> Option<Vec<&str>> {
     }
     match raise.exc.as_deref() {
         Some(Expr::Call(call)) => {
+            let kind = match call.func.as_ref() {
+                Expr::Name(name) => name.id.as_str(),
+                Expr::Attribute(read) => read.attr.as_str(),
+                _ => return None,
+            };
+            if !kind.trim_start_matches('_').starts_with(char::is_uppercase) {
+                return None;
+            }
             inert_names(&call.func)?;
             names.extend(argument_names(call)?);
         }
