@@ -242,7 +242,9 @@ fn render_report(
             // non-terminal line.
             let awaiting = awaiting_test_findings(&limited, output);
             limited.sort_by_key(|finding| !awaiting.iter().any(|row| row.id == finding.id));
-            let terminal = if awaiting.is_empty() {
+            // A startable guided repair keeps its own line: `next=` below
+            // is that start, and the line must say so.
+            let terminal = if awaiting.is_empty() || repair_start.is_some() {
                 let terminal = terminal_line(&triage, output, drill_in);
                 if terminal == UNTRACED_LIMIT_STOP
                     && output.verification().closable_limits.is_some()

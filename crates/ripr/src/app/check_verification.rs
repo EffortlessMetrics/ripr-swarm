@@ -128,11 +128,8 @@ fn is_test_unclosable_limit(
     // #20302: when the run knows which tests its diff adds, a current limit
     // finishes the loop only through a test this diff added. A test that
     // was already there pinned the function before the change and says
-    // nothing about the changed line. A changed line that another finding
-    // already reads `exposed` on keeps the diff-blind rule: a test
-    // demonstrably notices that line.
-    let added = added
-        .filter(|_| finding.is_candidate_actionable() && !has_exposed_sibling(finding, replaced));
+    // nothing about the changed line.
+    let added = added.filter(|_| takes_the_added_test_rule(finding, replaced));
     let contributing = || {
         finding
             .related_tests
@@ -210,6 +207,18 @@ fn is_test_unclosable_limit(
 /// unasserted call to another, and by the producer's full test identity
 /// (name, file, start line) so same-named tests in different inline modules
 /// stay distinct (#14821 review).
+/// Whether `finding` is a limit the added-test rule governs (#20302): a
+/// current finding on a function, with no named static limit, on a line no
+/// other finding reads `exposed` on. A named limit says tests cannot settle
+/// it, so asking for a test there would be wrong; it keeps the diff-blind
+/// rule, as does a module-level owner, which no test "calls".
+fn takes_the_added_test_rule(finding: &Finding, exposed: &ReplacedLines<'_>) -> bool {
+    finding.is_candidate_actionable()
+        && finding.static_limit_kind.is_none()
+        && finding.probe.owner.is_some()
+        && !has_exposed_sibling(finding, exposed)
+}
+
 /// Whether another finding of this run reads `exposed` at `finding`'s own
 /// owner, file and line (`exposed`, the [`ReplacedLines`] set).
 fn has_exposed_sibling(finding: &Finding, exposed: &ReplacedLines<'_>) -> bool {
@@ -431,13 +440,12 @@ impl CheckOutput {
                             | ExposureClass::PropagationUnknown
                     )
                     && finding.language_status != Some(LanguageStatus::Preview)
-                    && finding.static_limit_kind.is_none()
+                    && takes_the_added_test_rule(finding, &exposed)
                     && finding
                         .probe
                         .owner
                         .as_ref()
                         .is_some_and(|owner| !attempted.contains(owner.0.as_str()))
-                    && !has_exposed_sibling(finding, &exposed)
             })
             .collect()
     }
