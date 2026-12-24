@@ -1741,6 +1741,14 @@ jobs:
           path: ${{ runner.temp }}/policy
           merge-multiple: true
           digest-mismatch: error
+      - name: Read the workspace listing used for shard verification
+        id: policy-list
+        if: always() && steps.policy-download.outcome == 'success' && needs.rust-github-tests.outputs.shard-1-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.rust-github-tests.outputs.shard-1-id }}
+          path: ${{ runner.temp }}/policy-list
+          digest-mismatch: error
       - name: Collect the current attempt job listing
         id: native
         if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification'
@@ -1764,7 +1772,7 @@ jobs:
         env:
           PR_HEAD: ${{ needs.admission.outputs.head }}
           NATIVE_FRAME: ${{ steps.native.outcome }}
-          NATIVE_DOWNLOAD: ${{ steps.policy-download.outcome }}
+          NATIVE_DOWNLOAD: ${{ steps.policy-download.outcome == steps.policy-list.outcome && steps.policy-download.outcome || 'failure' }}
           GATE_RECEIPT: ${{ needs.rust-github.outputs.native-inventory }}
           RIPR_RECEIPT: ${{ needs.rust-github-tests.outputs.native-inventory }}
           CLI_BINDING: ${{ needs.rust-github.outputs.cli-binding }}

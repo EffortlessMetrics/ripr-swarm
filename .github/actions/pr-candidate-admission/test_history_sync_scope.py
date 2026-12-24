@@ -671,6 +671,9 @@ class IssuedPlanTests(WorkflowFixture):
         return step_block(self.source, "Match qualified jobs to the issued plan"), env
 
     def test_qualified_rust_requires_exact_attempt_and_disjoint_native_outputs(self):
+        listing = self.source.partition("id: policy-list\n")[2].split("\n      - ", 1)[0]
+        self.assertIn("artifact-ids: ${{ needs.rust-github-tests.outputs.shard-1-id }}\n          path: ${{ runner.temp }}/policy-list", listing)
+        self.assertIn("digest-mismatch: error", listing)
         script, env = self.qualification()
         status, summary, log = execute(script, env)
         self.assertEqual(status, 0, log)

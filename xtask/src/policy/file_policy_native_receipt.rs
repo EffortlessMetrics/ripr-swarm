@@ -31,7 +31,7 @@ use prepared::{Prepared, ripr_target};
 mod tests;
 
 const RECEIPT_NAME: &str = "file-policy-native-receipt.json";
-const SCHEMA: &str = "ripr.file-policy-native-receipt.v2";
+const SCHEMA: &str = "ripr.file-policy-native-receipt.v3";
 const LEDGER: &str = "policy/non-rust-allowlist.toml";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,8 @@ struct Row {
     command: String,
     declared_host: &'static str,
     selected: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listing: Option<String>,
 }
 
 fn declaration(selector: &FilePolicyTestCommand) -> (usize, &str, &'static str) {
@@ -136,6 +138,7 @@ fn rows(
             || observation.host != FilePolicyHost::Linux
             || observation.resolved_in_source
             || observation.package_unreached
+            || observation.listing.is_some() != observation.selected.is_some()
             || observation.selected.is_some()
                 != selector
                     .host
@@ -163,6 +166,11 @@ fn rows(
             command: command.to_string(),
             declared_host,
             selected: observation.selected.clone(),
+            listing: if side == Side::Gate {
+                observation.listing.clone()
+            } else {
+                None
+            },
         });
     }
     if !packet_seen {

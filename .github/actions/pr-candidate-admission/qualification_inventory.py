@@ -94,6 +94,56 @@ def bounded(path):
     return raw
 
 
+def execution_list(directory, env):
+    # This is the same immutable partition upload consumed by verify-test-shards.
+    ci = directory.parent / "policy-list" / "nextest" / "ci"
+    require(all(p.is_dir() and not p.is_symlink() for p in (ci, ci.parent, ci.parent.parent)),
+            "missing independent workspace listing")
+    context = bounded(ci / "run-context.txt").decode().splitlines()
+    identity = [f"repository={env['GITHUB_REPOSITORY']}", f"checkout_sha={env['GITHUB_SHA']}",
+                f"run_id={env['GITHUB_RUN_ID']}", f"run_attempt={env['GITHUB_RUN_ATTEMPT']}",
+                "profile=ci", "shard=1/2", f"producer_sha256={env['PRODUCER']}"]
+    require(context[:len(identity)] == identity and context[-1:] == ["nextest_exit=0"],
+            "foreign or unsuccessful workspace listing")
+    cases = {}
+    for line in bounded(ci / "list-all.txt").decode().splitlines():
+        binary, _, name = line.partition(" ")
+        seen = cases.setdefault(binary, set())
+        require(binary and name.strip() and name not in seen, "bad workspace test identity")
+        seen.add(name)
+    return cases
+
+
+def check_selector(command, names, observed, execution):
+    # Mirror the ledger's Cargo target plus optional libtest substring. Reject
+    # new shapes until the consumer can interpret them without guessing.
+    words = [w for w in command.split()[2:] if w not in ("--locked", "--offline")]
+    require(len(words) >= 2 and words[0] in ("-p", "--manifest-path"), "unknown selector root")
+    root, args = tuple(words[:2]), iter(words[2:])
+    kind, binary, pattern = "", "", ""
+    for arg in args:
+        if not kind and arg in ("--test", "--bin", "--example", "--lib"):
+            kind = arg
+            binary = root[1] if kind == "--lib" else next(args, "")
+            require(binary and not binary.startswith("-"), "missing selector target")
+        else:
+            require(not pattern and not arg.startswith("-"), "unknown native selector")
+            pattern = arg
+    actual = set(names)
+    require(all(pattern in name for name in actual), "listed test outside native selector")
+    if execution is not None:
+        key = "ripr" if kind == "--lib" else "ripr::" + binary
+        require({n for n in execution.get(key, ()) if pattern in n} == actual,
+                "policy subjects differ from workspace listing")
+    # Incompatible gate products have their own names, never the default
+    # workspace list. Every pair of filters must agree on their intersection.
+    previous = observed.setdefault((root, kind, binary), {})
+    for other, prior in previous.items():
+        require({n for n in prior if pattern in n} == {n for n in actual if other in n},
+                "inconsistent native listings for one target")
+    previous[pattern] = actual
+
+
 def verify(ledger, directory, env):
     ids = [env[key] for key in ("ARTIFACT_ID", "ONE", "TWO", "GATE_UPLOAD", "RIPR_UPLOAD")]
     ids.append(env["VERIFIED"].split(":")[-1])
@@ -102,7 +152,7 @@ def verify(ledger, directory, env):
     require(digest(ledger) == env["LEDGER_SHA"] and re.fullmatch("[a-f0-9]{64}", env["LOCK_SHA"]),
             "wrong policy source")
     rows, targets = partition(ledger)
-    shared = dict(schema="ripr.file-policy-native-receipt.v2", repository=env["GITHUB_REPOSITORY"],
+    shared = dict(schema="ripr.file-policy-native-receipt.v3", repository=env["GITHUB_REPOSITORY"],
                   checkout=env["GITHUB_SHA"], tree=env["PLAN_TREE"], run=env["GITHUB_RUN_ID"],
                   attempt=env["GITHUB_RUN_ATTEMPT"], plan_digest=env["PLAN_SHA"],
                   ledger_sha256=env["LEDGER_SHA"], lock_sha256=env["LOCK_SHA"])
@@ -110,6 +160,7 @@ def verify(ledger, directory, env):
         shared[side + "_count"] = len(declared)
         encoded = json.dumps(declared, ensure_ascii=False, separators=(",", ":")).encode()
         shared[side + "_sha256"] = digest(encoded)
+    execution = execution_list(directory, env)
     toolchains = set()
     products = None
     for side, declared in rows.items():
@@ -124,6 +175,7 @@ def verify(ledger, directory, env):
         require(doc["cargo"].startswith("cargo ") and doc["rustc"].startswith("rustc "),
                 "missing compiler identity")
         toolchains.add((doc["cargo"], doc["rustc"]))
+        observed = {}
         packet, packet_host, subjects = PACKET[side]
         require(sum(c == packet for _, c, _ in declared) == 1, "missing or duplicate packet selector")
         for row, (line, command, host) in zip(doc["rows"], declared, strict=True):
@@ -135,6 +187,12 @@ def verify(ledger, directory, env):
             else:
                 require(type(names) is list and names and all(isinstance(x, str) and x.strip() for x in names)
                         and len(names) == len(set(names)), "empty or ambiguous test selection")
+                if side == "gate":
+                    listing = row.get("listing")
+                    require(isinstance(listing, str) and names == [
+                        line[:-6] for line in listing.splitlines() if line.endswith(": test")
+                    ], "subjects differ from gate listing")
+                check_selector(command, names, observed, execution if side == "ripr" else None)
             if command == packet:
                 require(host == packet_host and subjects.issubset(names)
                         and not any(re.search(r"[,\[\];\s]", n) for n in names), "wrong packet subjects")

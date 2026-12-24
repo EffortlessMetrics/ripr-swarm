@@ -315,14 +315,14 @@ fn listed(commands: &[FilePolicyTestCommand]) -> Vec<TestCoverageObservation> {
                 PACKET_NATIVE_COMMAND => &PACKET_NATIVE_SUBJECTS,
                 _ => &["case"],
             };
-            let selected = selector
+            let active = selector
                 .host
-                .is_none_or(|h| h.applies_to(FilePolicyHost::Linux))
-                .then(|| tests.iter().map(|s| (*s).to_owned()).collect());
+                .is_none_or(|h| h.applies_to(FilePolicyHost::Linux));
             TestCoverageObservation {
                 selector: selector.clone(),
                 host: FilePolicyHost::Linux,
-                selected,
+                selected: active.then(|| tests.iter().map(|s| (*s).to_owned()).collect()),
+                listing: active.then(|| tests.join(": test\n") + ": test\n"),
                 resolved_in_source: false,
                 package_unreached: false,
             }
@@ -466,6 +466,11 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
                     .ok_or("invalid test selection accepted")?;
             }
         }
+        let mut incomplete = listed(selectors);
+        incomplete[0].listing = None;
+        rows(side, selectors, &incomplete)
+            .err()
+            .ok_or("missing raw test listing accepted")?;
         let mut neighbor = listed(selectors);
         neighbor[0].selected = Some(vec!["similar_case".into()]);
         rows(side, selectors, &neighbor)
