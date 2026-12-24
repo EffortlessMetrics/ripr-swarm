@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 mod all_errors;
+mod bare_word;
 mod deprecation;
 mod diagnostic;
 mod inert_sections;
@@ -1428,6 +1429,7 @@ pub(crate) fn config_error_summary(error: &str) -> String {
                 .iter()
                 .any(|(key, table)| line == misplaced_key_hint_line(key, table))
             || VALUE_SHAPES.iter().any(|shape| line == shape.next)
+            || line == bare_word::HINT
     };
     let hint = error
         .lines()
