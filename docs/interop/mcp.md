@@ -291,6 +291,9 @@ and in receipts, so it names both. Only for such a group:
   `line`, at most 20) and `next`. The other single-item tools serve the first
   item without that block, and name it in `finding_id` where they name one.
 
+The `brief` text mode prints `finding_id=` on those list rows and a
+`shared canonical_id` line on that gap read.
+
 A finding id is valid for the snapshot that listed it: a source edit can
 renumber its `.2` suffix, so read the list again after a refresh.
 

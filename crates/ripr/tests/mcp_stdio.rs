@@ -10391,6 +10391,27 @@ fn shared_canonical_id_rows_are_addressable_and_counted_per_item() -> Result<(),
         assert_eq!(resource["item"]["location"]["line"], *line, "{resource}");
     }
 
+    // A text-only host sees the addresses and the group too.
+    let mut brief = SequentialStdio::spawn_with_env(&root, &[("RIPR_MCP_TEXT_CONTENT", "brief")])?;
+    shared_id_call(&mut brief, "refresh", "ripr_refresh", base.clone())?;
+    let timeout = Duration::from_secs(60);
+    let list_reply = brief.call_tool("list", "ripr_list_gaps", json!({}), timeout)?;
+    let gap_reply = brief.call_tool(
+        "gap",
+        "ripr_get_gap",
+        json!({ "canonical_id": canonical }),
+        timeout,
+    )?;
+    for reply in [&list_reply, &gap_reply] {
+        let text = reply
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("brief reply without text: {reply}"))?;
+        for (finding, _) in &rows {
+            assert!(text.contains(finding.as_str()), "{text}");
+        }
+    }
+
     let again = shared_id_call(&mut session, "again", "ripr_refresh", base)?;
     let since = &again["since_previous"];
     assert_eq!(since["unchanged"], 2, "{again}");
@@ -10431,7 +10452,10 @@ fn shared_canonical_id_rows_are_addressable_and_counted_per_item() -> Result<(),
         json!({ "canonical_id": canonical }),
     )?;
     assert!(gap.get("shared_id").is_none(), "{gap}");
-    assert_eq!(gap["item"]["links"]["gap"], format!("ripr://gap/{canonical}"));
+    assert_eq!(
+        gap["item"]["links"]["gap"],
+        format!("ripr://gap/{canonical}")
+    );
     Ok(())
 }
 

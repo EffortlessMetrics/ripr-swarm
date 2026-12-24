@@ -4735,7 +4735,10 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
         snapshot_id: id.to_string(),
         base: base.map(str::to_string),
         source: RefreshSource::Committed,
-        items: items.into_iter().map(|(id, item)| (id, vec![item])).collect(),
+        items: items
+            .into_iter()
+            .map(|(id, item)| (id, vec![item]))
+            .collect(),
     };
     let before = vec![
         ("gone".to_string(), item("weakly_exposed", Some(1), None)),

@@ -603,7 +603,8 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
         owner: entry.seam.owner().to_string(),
         ..base
     });
-    let session = session_with_finding_and_binding(finding, binding_for(&entry, &canonical_id))?;
+    let binding = binding_for(&entry, &finding.id);
+    let session = session_with_finding_and_binding(finding, binding)?;
     // The durable attempt store read needs a real directory; an empty
     // temp root inventories as zero attempts.
     let root = temp_root()?;
@@ -756,7 +757,7 @@ fn card_cli_routes_carry_the_snapshot_explicit_base() -> Result<(), String> {
     std::fs::create_dir_all(&root).map_err(|error| format!("create temp root: {error}"))?;
     let read = |base: Option<&str>| -> Result<Vec<String>, String> {
         let mut session =
-            session_with_finding_and_binding(finding.clone(), binding_for(&entry, &canonical_id))?;
+            session_with_finding_and_binding(finding.clone(), binding_for(&entry, &finding.id))?;
         if let Some(snapshot) = session.last_good.as_mut().and_then(Arc::get_mut) {
             snapshot.base = base.map(str::to_string);
         }
@@ -1026,7 +1027,7 @@ fn prepare_checks_a_bound_item_fix_site_outside_the_seam_evidence() -> Result<()
         config: RiprConfig::default(),
         consumed_sources: consumed,
         repository_head: "abc123".to_string(),
-        bindings: vec![binding_for(&entry, "gap:test:1")],
+        bindings: vec![binding_for(&entry, "finding:test:1")],
         candidate_seams: vec![entry.clone()],
         completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
     });
@@ -1097,7 +1098,7 @@ fn seam_binding_requires_the_gap_owner_match() -> Result<(), String> {
     let output = output(std::slice::from_ref(&super::super::gaps::test_finding()?))?;
     let mut snapshot =
         Snapshot::from_output(&output, Some("root:sha256:a")).map_err(|failure| failure.detail)?;
-    // The binding names the snapshot item itself (`gap:test:1`), so the
+    // The binding names the snapshot item itself (`finding:test:1`), so the
     // read proceeds past binding selection and the fail-closed result
     // can only come from the owner discrimination: the fixture finding's
     // gap owner (`checkout`) is not the seam's owner
@@ -1107,7 +1108,7 @@ fn seam_binding_requires_the_gap_owner_match() -> Result<(), String> {
         config: RiprConfig::default(),
         consumed_sources: Default::default(),
         repository_head: "abc123".to_string(),
-        bindings: vec![binding_for(&entry, "gap:test:1")],
+        bindings: vec![binding_for(&entry, "finding:test:1")],
         candidate_seams: vec![entry.clone()],
         completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
     });
@@ -1392,7 +1393,7 @@ fn nested_seam_binds_inner_and_refuses_outer_at_bind_time() -> Result<(), String
         config: RiprConfig::default(),
         consumed_sources: Default::default(),
         repository_head: "abc123".to_string(),
-        bindings: vec![binding_for(&inner, producer_id)],
+        bindings: vec![binding_for(&inner, &finding.id)],
         candidate_seams: candidates.to_vec(),
         completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
     });
@@ -1417,7 +1418,7 @@ fn nested_seam_binds_inner_and_refuses_outer_at_bind_time() -> Result<(), String
         config: RiprConfig::default(),
         consumed_sources: Default::default(),
         repository_head: "abc123".to_string(),
-        bindings: vec![binding_for(&outer, producer_id)],
+        bindings: vec![binding_for(&outer, &finding.id)],
         candidate_seams: candidates.to_vec(),
         completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
     });

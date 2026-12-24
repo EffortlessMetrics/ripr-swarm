@@ -1890,8 +1890,7 @@ impl WorkspaceSession {
         }
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
-        if let Some(attempt_id) =
-            self.live_repair_attempt(&snapshot.snapshot_id, item.address())
+        if let Some(attempt_id) = self.live_repair_attempt(&snapshot.snapshot_id, item.address())
             && let Some(links) = document
                 .pointer_mut("/item/links")
                 .and_then(Value::as_object_mut)

@@ -2202,7 +2202,7 @@ fn gap_output_schema() -> Value {
                         },
                         "required": ["related_tests_total"]
                     },
-                    "shared_id": { "type": "object" },
+                    "shared_id": {},
                     "claim_boundary": { "type": "string" },
                     "limitations": {
                         "type": "array",
