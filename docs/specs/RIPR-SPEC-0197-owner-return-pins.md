@@ -5769,7 +5769,7 @@ equal-value summary, when all of the following hold:
    comparisons, `Some`/`Ok`/`Err`, `String::from`, `vec!`, `format!`,
    one-parameter closures and a listed set of integer, `char`, text, slice,
    iterator and `Option` methods
-   (`test_grip_evidence/value_contradiction/std_value/methods.rs`).
+   (`test_grip_evidence/value_contradiction/evaluated_std_call/methods.rs`).
    `format!` reads literal fill, alignment, sign, zero flag, width and
    precision, and the `x`, `X`, `o` and `b` types; not `{:?}`, `#` or a `$`
    width.
@@ -5791,7 +5791,7 @@ for. Conditions 2 and 5 of the reading above apply unchanged. Like the rest of
 this section, this only downgrades.
 
 Proof: `crates/ripr/tests/std_call_change_20337.rs`, the unit rows in
-`value_contradiction/std_value/tests.rs`, and the
+`value_contradiction/evaluated_std_call/tests.rs`, and the
 `invisible_change_iterator_take` and `invisible_change_format_width` fixtures.
 
 #### Through one forwarding wrapper (#15034)

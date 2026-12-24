@@ -793,13 +793,13 @@ fn rebinds_a_read_name(source: &str, body: &str) -> bool {
         || parse.tree().syntax().descendants().any(|node| {
             if let Some(leaf) = ast::UseTree::cast(node.clone()) {
                 if let Some(rename) = leaf.rename() {
-                    return rename.name().is_some_and(|name| read(name.text().as_ref()));
+                    return rename.name().is_some_and(|name| read(name.text()));
                 }
                 let imports_a_read_name = leaf.use_tree_list().is_none()
                     && leaf
                         .path()
                         .and_then(|path| path.segment()?.name_ref())
-                        .is_some_and(|name| read(name.text().as_ref()));
+                        .is_some_and(|name| read(name.text()));
                 return imports_a_read_name && !imported_from_std(&leaf);
             }
             let Some(name) = ast::Name::cast(node) else {
@@ -818,9 +818,9 @@ fn rebinds_a_read_name(source: &str, body: &str) -> bool {
                 return declared
                     .ancestors()
                     .any(|item| ast::Trait::can_cast(item.kind()))
-                    && super::count_name_tokens(body, name.text().as_ref()) > 0;
+                    && super::count_name_tokens(body, name.text()) > 0;
             }
-            read(name.text().as_ref())
+            read(name.text())
         })
 }
 
