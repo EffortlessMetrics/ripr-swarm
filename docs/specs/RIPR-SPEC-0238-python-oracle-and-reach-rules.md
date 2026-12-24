@@ -2536,6 +2536,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     the test does not run under control nothing. A test inherited from a mixin
     in another module is read under the module that collects it: the setup
     code of the module that writes the body does not run for it.
+    A fixture name means the definition pytest runs: the nearest of the
+    test's class, its module and each `conftest.py` upwards. A skipping
+    fixture that a nearer one replaces controls nothing, unless its
+    replacement requests its own name (`def gate(gate):`), directly or
+    through another fixture. A parametrize value replaces the fixture of its
+    name. A definition replaces the outer ones only when nothing later in
+    its scope rebinds its name, no second decorator wraps it and its body
+    does not call `getfixturevalue`. A name that a nearer class or module may
+    bind in a way this read does not follow (an import, an `if`, an
+    assignment, a base class) replaces nothing, so the outer skip still
+    counts. `setup_module` in a conftest, `pytest_runtest_setup` in a test
+    module and `pytestmark` in a conftest have no effect in pytest and
+    control nothing.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a

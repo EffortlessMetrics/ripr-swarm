@@ -450,3 +450,293 @@ fn a_skipping_hook_of_another_class_or_another_pytest_hook_keeps_the_credit() ->
         "pytest_configure",
     )
 }
+
+/// A fixture def named `gate` under `decorator`, with parameters `args`.
+fn gate(decorator: &str, args: &str, body: &str) -> String {
+    format!("@pytest.fixture{decorator}\ndef gate({args}):\n    {body}\n\n\n")
+}
+
+/// `source` as a method of a class body.
+fn member(source: &str) -> String {
+    source
+        .replace("():", "(self):")
+        .lines()
+        .map(|line| match line {
+            "" => "\n".to_string(),
+            line => format!("    {line}\n"),
+        })
+        .collect()
+}
+
+const AUTO: &str = "(autouse=True)";
+const SKIPS: &str = "pytest.skip('no backend')";
+const RUNS: &str = "return None";
+const PYTEST: &str = "import pytest\n\n\n";
+const TEST_HEAD: &str = "import calc\nimport pytest\n\n\n";
+const PLAIN_TEST: &str = "def test_p():\n    assert calc.price(3) == 6\n";
+const GATE_TEST: &str = "def test_p(gate):\n    assert calc.price(3) == 6\n";
+const CLASS_TEST: &str = "    def test_p(self):\n        assert calc.price(3) == 6\n";
+
+/// The rows of the #18778 review: pytest runs the definition of a fixture
+/// nearest to the test, so a skipping conftest fixture it replaces never runs.
+#[test]
+fn a_skipping_fixture_that_a_nearer_one_replaces_keeps_the_credit() -> Result<(), String> {
+    let conftest = format!("{PYTEST}{}", gate(AUTO, "", SKIPS));
+    let requested = format!("{PYTEST}{}", gate("", "", SKIPS));
+    let renamed = format!("{PYTEST}{}", gate("(name='x', autouse=True)", "", SKIPS));
+    for (case, conftest, module) in [
+        (
+            "autouse in the module",
+            &conftest,
+            format!("{}{PLAIN_TEST}", gate(AUTO, "", RUNS)),
+        ),
+        (
+            "not autouse in the module",
+            &conftest,
+            format!("{}{PLAIN_TEST}", gate("", "", RUNS)),
+        ),
+        (
+            "autouse in the class",
+            &conftest,
+            format!(
+                "class TestP:\n{}{CLASS_TEST}",
+                member(&gate(AUTO, "", RUNS))
+            ),
+        ),
+        (
+            "requested by parameter",
+            &requested,
+            format!("{}{GATE_TEST}", gate("", "", RUNS)),
+        ),
+        (
+            "requested by usefixtures",
+            &requested,
+            format!(
+                "{}@pytest.mark.usefixtures('gate')\n{PLAIN_TEST}",
+                gate("", "", RUNS)
+            ),
+        ),
+        (
+            "both registered under another name",
+            &renamed,
+            format!("{}{PLAIN_TEST}", gate("(name='x', autouse=True)", "", RUNS)),
+        ),
+        (
+            "replaced by a parametrize value",
+            &conftest,
+            format!("@pytest.mark.parametrize('gate', [1])\n{GATE_TEST}"),
+        ),
+        (
+            "a unittest class",
+            &conftest,
+            format!(
+                "import unittest\n\n\n{}class TestP(unittest.TestCase):\n{CLASS_TEST}",
+                gate(AUTO, "", RUNS)
+            ),
+        ),
+    ] {
+        assert_credited(
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", &format!("{TEST_HEAD}{module}")),
+            ],
+            case,
+        )?;
+    }
+    let nearer = format!("{PYTEST}{}", gate(AUTO, "", RUNS));
+    let inner_request = format!("{TEST_HEAD}{}{PLAIN_TEST}", gate(AUTO, "gate", RUNS));
+    for (case, module) in [
+        ("replaced by a nearer conftest", TEST),
+        // The module's `gate` asks for the nearer conftest's, which stops there.
+        (
+            "a request that ends at the nearer conftest",
+            inner_request.as_str(),
+        ),
+    ] {
+        assert_credited(
+            &[
+                ("conftest.py", &conftest),
+                ("tests/conftest.py", &nearer),
+                ("tests/test_calc.py", module),
+            ],
+            case,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_skipping_fixture_that_still_runs_beside_an_override_controls_the_test() -> Result<(), String> {
+    let conftest = format!("{PYTEST}{}", gate(AUTO, "", SKIPS));
+    let quiet = format!("{PYTEST}{}", gate(AUTO, "", RUNS));
+    let through = format!(
+        "{PYTEST}{}@pytest.fixture\ndef mid(gate):\n    return None\n",
+        gate("", "", SKIPS)
+    );
+    for (case, conftest, module) in [
+        // The override is the one that skips.
+        (
+            "the override skips",
+            &quiet,
+            format!("{}{PLAIN_TEST}", gate(AUTO, "", SKIPS)),
+        ),
+        // An override that requests its own name runs the one it replaces.
+        (
+            "requests what it replaces",
+            &conftest,
+            format!("{}{PLAIN_TEST}", gate(AUTO, "gate", RUNS)),
+        ),
+        (
+            "requests what it replaces through another fixture",
+            &through,
+            format!("{}{GATE_TEST}", gate("", "mid", RUNS)),
+        ),
+        (
+            "fetches what it replaces at run time",
+            &conftest,
+            format!(
+                "{}{PLAIN_TEST}",
+                gate(AUTO, "request", "request.getfixturevalue('gate')")
+            ),
+        ),
+        // `gate` is no longer a fixture when pytest collects the module.
+        (
+            "override deleted",
+            &conftest,
+            format!("{}del gate\n\n\n{PLAIN_TEST}", gate(AUTO, "", RUNS)),
+        ),
+        (
+            "override rebound",
+            &conftest,
+            format!("{}gate = None\n\n\n{PLAIN_TEST}", gate(AUTO, "", RUNS)),
+        ),
+        (
+            "override rebound by a def",
+            &conftest,
+            format!(
+                "{}def gate():\n    return None\n\n\n{PLAIN_TEST}",
+                gate(AUTO, "", RUNS)
+            ),
+        ),
+        (
+            "override rebound through global",
+            &conftest,
+            format!(
+                "{}def drop():\n    global gate\n    gate = None\n\n\ndrop()\n\n\n{PLAIN_TEST}",
+                gate(AUTO, "", RUNS)
+            ),
+        ),
+        (
+            "override wrapped",
+            &conftest,
+            format!(
+                "def undo(f):\n    return None\n\n\n@undo\n{}{PLAIN_TEST}",
+                gate(AUTO, "", RUNS)
+            ),
+        ),
+        // Another class's fixture replaces nothing here.
+        (
+            "override in another class",
+            &conftest,
+            format!(
+                "class TestOther:\n{}{PLAIN_TEST}",
+                member(&gate(AUTO, "", RUNS))
+            ),
+        ),
+        (
+            "override in a class defined twice",
+            &conftest,
+            format!(
+                "class TestP:\n{}    size = 1\n\n\nclass TestP:\n{CLASS_TEST}",
+                member(&gate(AUTO, "", RUNS))
+            ),
+        ),
+        (
+            "indirect parametrize",
+            &conftest,
+            format!("@pytest.mark.parametrize('gate', [1], indirect=True)\n{GATE_TEST}"),
+        ),
+    ] {
+        assert_setup_skip(
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", &format!("{TEST_HEAD}{module}")),
+            ],
+            case,
+        )?;
+    }
+    // The nearer conftest is the one that skips.
+    assert_setup_skip(
+        &[
+            ("conftest.py", &quiet),
+            ("tests/conftest.py", &conftest),
+            ("tests/test_calc.py", TEST),
+        ],
+        "the nearer conftest skips",
+    )
+}
+
+/// The skipping fixture is replaced by one the read has, but a still nearer
+/// scope may define the name in a way it does not read: no credit.
+#[test]
+fn an_unread_nearer_definition_does_not_let_an_override_give_credit() -> Result<(), String> {
+    let conftest = format!("{PYTEST}{}", gate(AUTO, "", SKIPS));
+    let override_there = format!("{PYTEST}{}", gate(AUTO, "", RUNS));
+    let nested = member(&gate(AUTO, "", SKIPS)).replace("(self)", "()");
+    for (case, module) in [
+        ("import", format!("from h import gate\n\n\n{PLAIN_TEST}")),
+        ("star import", format!("from h import *\n\n\n{PLAIN_TEST}")),
+        ("under an if", format!("if True:\n{nested}\n{PLAIN_TEST}")),
+        (
+            "assigned",
+            format!("gate = pytest.fixture(autouse=True)(make)\n\n\n{PLAIN_TEST}"),
+        ),
+        (
+            "unknown decorator",
+            format!("@fixture_like\ndef gate():\n    {SKIPS}\n\n\n{PLAIN_TEST}"),
+        ),
+        (
+            "base class",
+            format!("from h import Base\n\n\nclass TestP(Base):\n{CLASS_TEST}"),
+        ),
+    ] {
+        assert_setup_skip(
+            &[
+                ("conftest.py", &conftest),
+                ("tests/conftest.py", &override_there),
+                ("tests/test_calc.py", &format!("{TEST_HEAD}{module}")),
+            ],
+            case,
+        )?;
+    }
+    Ok(())
+}
+
+/// pytest runs `setup_module` only in a test module, `pytest_runtest_setup`
+/// only in a conftest, and applies a `pytestmark` only where it is declared.
+#[test]
+fn a_hook_or_mark_in_a_file_pytest_does_not_read_it_from_keeps_the_credit() -> Result<(), String> {
+    let module_hook = format!("{PYTEST}def setup_module():\n    {SKIPS}\n");
+    let mark = format!(
+        "{PYTEST}{}pytestmark = pytest.mark.usefixtures('gate')\n",
+        gate("", "", SKIPS)
+    );
+    for (case, conftest) in [
+        ("setup_module in a conftest", &module_hook),
+        ("pytestmark in a conftest", &mark),
+    ] {
+        assert_credited(
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST),
+            ],
+            case,
+        )?;
+    }
+    let test_hook =
+        format!("{TEST_HEAD}def pytest_runtest_setup():\n    {SKIPS}\n\n\n{PLAIN_TEST}");
+    assert_credited(
+        &[("tests/test_calc.py", &test_hook)],
+        "pytest_runtest_setup in a test module",
+    )
+}

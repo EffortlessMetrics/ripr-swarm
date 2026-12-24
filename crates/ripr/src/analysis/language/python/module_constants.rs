@@ -2439,7 +2439,7 @@ fn collect_target_names(target: &Expr, out: &mut ScopeBindings) {
 }
 
 /// Every name any function or class body in the module declares global.
-fn collect_global_declarations(statements: &[Stmt], out: &mut Vec<String>) {
+pub(super) fn collect_global_declarations(statements: &[Stmt], out: &mut Vec<String>) {
     visit_statements(statements, &mut |stmt| {
         if let Stmt::Global(global) = stmt {
             out.extend(global.names.iter().map(ToString::to_string));
