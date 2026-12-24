@@ -63,6 +63,7 @@ mod admission_tests;
 mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
+mod argument_boundary;
 mod assert_strict_equality;
 #[cfg(test)]
 mod assert_strict_equality_tests;
@@ -137,6 +138,7 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
@@ -156,6 +158,9 @@ mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
 mod getter_query_guard;
+mod guard_decided_guard;
+#[cfg(test)]
+mod guard_decided_guard_tests;
 mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
@@ -228,6 +233,14 @@ mod owners;
 mod package;
 #[cfg(test)]
 mod predicate_activation_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6435-projection-slice: command and LSP consumers follow in #6367"
+    )
+)]
+mod project_facts;
 mod prototype_methods;
 #[cfg(test)]
 mod prototype_methods_tests;
@@ -261,6 +274,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_closure_count;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
@@ -303,6 +317,7 @@ mod boolean_projection_guard;
 #[cfg(test)]
 mod boolean_projection_guard_tests;
 mod close_to_guard;
+mod default_parameter_witness;
 mod implementation_tables;
 #[cfg(test)]
 mod issue16244_masker_tests;
@@ -315,6 +330,7 @@ mod issue7813_alias_member_tests;
 #[cfg(test)]
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
+mod registration_tables;
 mod rethrow_wrapper;
 mod returned_value_witness;
 #[cfg(test)]
@@ -1343,7 +1359,7 @@ impl TypeScriptAdapter {
         // (RIPR-SPEC-0095). The index enables crediting tests that reach the owner
         // through `export { N } from` / `export * from` barrel chains.
         // Sources come from the Phase-1 cache so each file is read once per run.
-        let reexport_index = ReExportIndex::build_with_known_facts(
+        let mut reexport_index = ReExportIndex::build_with_known_facts(
             &workspace_files,
             &source_cache,
             &options.root,
@@ -1361,6 +1377,7 @@ impl TypeScriptAdapter {
             &source_cache,
             &mut all_tests,
         );
+        reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
 
         // A prototype member a loaded module replaces on a class it imports
         // is replaced for every test of the loading file, exactly like a
@@ -1757,6 +1774,14 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            // #18988 evaluates one owner before and after its guard changes.
+            // Other owners may change independently, but no insertion,
+            // deletion or ambiguous pairing may move the owner's lines.
+            let replacements_only = counterparts.len() == changed.added_lines.len()
+                && counterparts.len() == changed.removed_lines.len()
+                && counterparts
+                    .iter()
+                    .all(|(&line, removed)| line == removed.line);
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`
@@ -1926,6 +1951,13 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.single_owner_replacement = replacements_only
+                                && owner.start_line <= owner.end_line
+                                && counterparts
+                                    .range(owner.start_line..=owner.end_line)
+                                    .take(2)
+                                    .count()
+                                    == 1;
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,

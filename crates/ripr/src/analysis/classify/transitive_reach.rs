@@ -21,6 +21,7 @@
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
 mod isolated_calls;
+mod reach_kind;
 
 use crate::analysis::classify::call_identity::{
     path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
@@ -203,6 +204,7 @@ impl WitnessMemo {
 }
 
 struct ReachGraph<'a> {
+    index: &'a RustIndex,
     isolated_test_uses: OnceLock<Option<isolated_calls::TestUses>>,
     all_tests: Vec<&'a TestFact>,
     /// Names of every indexed test function, filled on first use. Test
@@ -579,6 +581,7 @@ impl<'a> ReachGraph<'a> {
             functions.dedup_by(|a, b| a.id == b.id);
         }
         Self {
+            index,
             all_tests,
             isolated_test_uses: OnceLock::new(),
             test_names: OnceLock::new(),
@@ -1054,6 +1057,7 @@ impl<'a> ReachGraph<'a> {
                         function,
                         owner_fn,
                         self.by_name.values().flatten().copied(),
+                        self.index,
                     ) && let Some(ty) = super::related_tests::impl_self_type_name(&owner_fn.id.0)
                     {
                         self_types.push(ty);
@@ -1192,6 +1196,272 @@ const PRIMITIVE_TYPES: &[&str] = &[
 
 /// Trait methods Rust calls through syntax, macros or scope rather than by
 /// name, so a test reaches them with no call fact (#6297 review).
+/// #20090: the base type names formatted by the `fmt` methods on the
+/// owner's name path, when `fmt` is the only implicit-dispatch method there
+/// and every indexed `fmt` is a trait impl for a named, non-generic type.
+/// Anything else (another implicit method, a trait default `fmt`, an unknown
+/// container, a blanket `impl<T> Display for T`) returns `None`.
+fn fmt_only_dispatch_types(
+    graph: &ReachGraph<'_>,
+    owner_name: &str,
+    reaching: &HashSet<&str>,
+) -> Option<Vec<String>> {
+    let only_fmt = std::iter::once(owner_name)
+        .chain(reaching.iter().copied())
+        .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
+        .all(|name| name == "fmt");
+    if !only_fmt {
+        return None;
+    }
+    let mut types = Vec::new();
+    for function in graph.by_name.get("fmt")? {
+        let FunctionContainer::TraitImpl {
+            self_ty,
+            impl_generics,
+            ..
+        } = &function.item.container
+        else {
+            return None;
+        };
+        let base = self_ty
+            .trim_start_matches('&')
+            .trim()
+            .split(['<', ' '])
+            .next()
+            .unwrap_or("")
+            .rsplit("::")
+            .next()
+            .unwrap_or("");
+        let generic_self = impl_generics.as_deref().is_some_and(|generics| {
+            generics
+                .trim_matches(['<', '>'])
+                .split(',')
+                .any(|param| param.trim().split([':', ' ']).next() == Some(base))
+        });
+        if base.is_empty()
+            || generic_self
+            || !base
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return None;
+        }
+        if !types.iter().any(|known| known == base) {
+            types.push(base.to_string());
+        }
+    }
+    Some(types)
+}
+
+/// `types` plus every name that aliases one of them anywhere in the
+/// workspace (#20090): `use path::Version as V;` (also inside a `{..}` group)
+/// and `type V = path::Version;`, followed through alias chains. A test that
+/// names `V` formats the impl's type as surely as one that names `Version`.
+/// Over-reading a name (`x as V` in an expression) only keeps more tests
+/// reaching, which is main's behavior.
+fn with_type_aliases(mut types: Vec<String>, sources: &[&str]) -> Vec<String> {
+    // Each round adds the aliases of the names known so far; a chain longer
+    // than the bound keeps the names found, which only withholds less.
+    for _ in 0..8 {
+        let mut added = false;
+        for source in sources {
+            for alias in aliases_in(source, &types) {
+                if !types.contains(&alias) {
+                    types.push(alias);
+                    added = true;
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    types
+}
+
+/// `types` plus the name of every `const` or `static` item in the workspace
+/// (#20090 review): such an item may hold a value of a dispatch type, so a
+/// test that formats it may run the impl's `fmt`. Capitalized names are
+/// already read by [`names_capitalized_item`]; this covers a lowercase
+/// `static big_one: Version` under `#[allow(non_upper_case_globals)]`.
+/// Every such item counts, whatever its declared type: over-reading a name
+/// only keeps more tests reaching, which is main's behavior.
+fn with_value_item_names(mut types: Vec<String>, sources: &[&str]) -> Vec<String> {
+    for source in sources {
+        for name in value_item_names(source) {
+            if !types.contains(&name) {
+                types.push(name);
+            }
+        }
+    }
+    types
+}
+
+/// Names declared by `const NAME:`, `static NAME:` and `static mut NAME:`
+/// in `source`. `const fn` and a `'static` lifetime are not items of a
+/// value, and `const _:` binds no name.
+fn value_item_names(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let mut names = Vec::new();
+    for keyword in ["const", "static"] {
+        for (at, _) in source.match_indices(keyword) {
+            let end = at + keyword.len();
+            if (at > 0 && (is_ident(bytes[at - 1]) || bytes[at - 1] == b'\''))
+                || !bytes.get(end).is_some_and(u8::is_ascii_whitespace)
+            {
+                continue;
+            }
+            let rest = source[end..].trim_start();
+            let rest = rest
+                .strip_prefix("mut")
+                .filter(|after| after.starts_with(|c: char| c.is_ascii_whitespace()))
+                .map_or(rest, str::trim_start);
+            let name = leading_ident(rest);
+            let after = rest[name.len()..].trim_start();
+            if !name.is_empty()
+                && name != "_"
+                && after.starts_with(':')
+                && !after.starts_with("::")
+                && !names.iter().any(|known| known == name)
+            {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
+/// Names that `source` binds to one of `names` by `NAME as ALIAS` or by
+/// `type ALIAS = .. NAME;` / `type ALIAS<..> = .. NAME<..>;`.
+fn aliases_in(source: &str, names: &[String]) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for name in names {
+        let bytes = source.as_bytes();
+        for (at, _) in source.match_indices(name.as_str()) {
+            let end = at + name.len();
+            if (at > 0 && is_ident(bytes[at - 1])) || bytes.get(end).is_some_and(|&b| is_ident(b)) {
+                continue;
+            }
+            let rest = source[end..].trim_start();
+            if let Some(after_as) = rest.strip_prefix("as")
+                && after_as.starts_with(|c: char| c.is_ascii_whitespace())
+            {
+                let alias = leading_ident(after_as.trim_start());
+                if !alias.is_empty() && alias != "_" {
+                    aliases.push(alias.to_string());
+                }
+            }
+        }
+    }
+    for statement in source.split(';') {
+        let Some((head, rhs)) = statement.split_once('=') else {
+            continue;
+        };
+        let Some(at) = head.rfind("type") else {
+            continue;
+        };
+        let head_bytes = head.as_bytes();
+        let keyword_end = at + "type".len();
+        if (at > 0 && is_ident(head_bytes[at - 1]))
+            || !head_bytes
+                .get(keyword_end)
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            continue;
+        }
+        let alias = leading_ident(head[keyword_end..].trim_start());
+        let mut target = rhs.trim().trim_start_matches('&').trim_start();
+        // A reference alias: `&'a T`, `&mut T`.
+        if let Some(lifetime) = target.strip_prefix('\'') {
+            target = lifetime[leading_ident(lifetime).len()..].trim_start();
+        }
+        target = target.strip_prefix("mut ").unwrap_or(target).trim_start();
+        let target = target
+            .split(['<', ' ', '\n'])
+            .next()
+            .unwrap_or("")
+            .rsplit("::")
+            .next()
+            .unwrap_or("");
+        if !alias.is_empty() && names.iter().any(|name| name == target) {
+            aliases.push(alias.to_string());
+        }
+    }
+    aliases
+}
+
+fn leading_ident(text: &str) -> &str {
+    let end = text
+        .bytes()
+        .position(|byte| !is_ident(byte))
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+/// Whether `body` contains `word` as a whole identifier.
+fn names_word(body: &str, word: &str) -> bool {
+    let bytes = body.as_bytes();
+    body.match_indices(word).any(|(at, _)| {
+        let end = at + word.len();
+        (at == 0 || !is_ident(bytes[at - 1])) && bytes.get(end).is_none_or(|&byte| !is_ident(byte))
+    })
+}
+
+/// Whether `body` names a capitalized identifier outside the standard
+/// prelude (#20090 review): a `const`, `static`, glob-imported enum variant
+/// or type path such as `BIG`, `High` or `Config::default()` may hold a
+/// value of a dispatch type, so the test may run its `fmt`. Inline format
+/// arguments (`"{BIG}"`) sit in string text, which is scanned too. Reading
+/// a capitalized word in a message string as a name only keeps the
+/// earlier reach.
+fn names_capitalized_item(body: &str) -> bool {
+    const PRELUDE: &[&str] = &[
+        "Some",
+        "None",
+        "Ok",
+        "Err",
+        "Option",
+        "Result",
+        "String",
+        "Vec",
+        "Box",
+        "Self",
+        "Default",
+        "ToString",
+        "Into",
+        "From",
+        "Iterator",
+        "IntoIterator",
+        "Clone",
+        "Copy",
+        "PartialEq",
+        "Eq",
+        "PartialOrd",
+        "Ord",
+        "Debug",
+        "Display",
+        "Send",
+        "Sync",
+        "Sized",
+        "Fn",
+        "FnMut",
+        "FnOnce",
+        "AsRef",
+        "AsMut",
+        "Drop",
+        "Extend",
+        "ToOwned",
+    ];
+    body.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .any(|word| {
+            word.starts_with(|ch: char| ch.is_ascii_uppercase()) && !PRELUDE.contains(&word)
+        })
+}
+
+fn is_ident(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
 pub(super) const IMPLICIT_DISPATCH_METHODS: &[&str] = &[
     "fmt",
     "eq",
@@ -1264,15 +1534,17 @@ impl OwnerCallers<'_> {
     /// orders related tests so the one nearest the owner is named first, and
     /// an unknown call must not move a row.
     pub(in crate::analysis) fn test_calls_owner_or_caller(&self, test: &TestFact) -> bool {
+        let owner_name = self.owner_name.as_str();
         test.calls.iter().any(|call| {
-            let name = call.name.as_str();
-            // Name checks first: the declaration check formats only for a
-            // call that already names the owner or a caller.
-            (name == self.owner_name || self.reaching.contains(name))
-                && !is_macro_call(name)
-                && !(name == test.name
-                    && contains_identifier(&call.text, "fn")
-                    && call.text.contains(&format!("fn {name}")))
+            reach_kind::reach_kind_counts_for_named_caller_ranking(
+                reach_kind::reach_kind_for_test_call(
+                    owner_name,
+                    &self.reaching,
+                    call,
+                    test,
+                    |_| true,
+                ),
+            )
         })
     }
 }
@@ -1287,6 +1559,12 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// The owner is, or is reached from, a trait method the language calls
     /// without naming it, so any test may run it.
     implicit_dispatch: bool,
+    /// #20090: when every implicit-dispatch method on the owner's name path
+    /// is a formatting `fmt` of a trait impl, the base names of the types
+    /// those impls format. Formatting runs such a `fmt` only on a value of
+    /// one of them, so a test that names none of them and calls no indexed
+    /// function cannot get one. `None` keeps the blanket reading.
+    fmt_dispatch_types: Option<Vec<String>>,
     /// The owner is, or is reached from, a method of some trait impl or
     /// trait, or a function of unknown container. Code ripr does not index
     /// (std or a dependency, called by a lower-case name) reaches crate code
@@ -1808,23 +2086,57 @@ impl OwnerReach<'_, '_> {
     /// trait method leads to the owner rule it out. Macro bodies are the
     /// caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
-        if self.implicit_dispatch || self.path_untraced {
+        if self.path_untraced {
             return true;
         }
+        if self.implicit_dispatch && self.fmt_dispatch_may_run(test) {
+            return true;
+        }
+        let owner_name = self.owner_name.as_str();
         test.calls.iter().any(|call| {
             let name = call.name.as_str();
-            // The test's own `fn` line is recorded under its name.
-            let own_declaration = name == test.name
-                && contains_identifier(&call.text, "fn")
-                && call.text.contains(&format!("fn {name}"));
-            !is_macro_call(name)
-                && !own_declaration
-                && (name == self.owner_name
-                    || self.reaching.contains(name)
-                    || (!self.graph.by_name.contains_key(name)
-                        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                        && (self.trait_dispatch_reachable || self.graph.is_test_name(name))))
+            let kind = reach_kind::reach_kind_for_test_call(
+                owner_name,
+                &self.reaching,
+                call,
+                test,
+                |callee| self.graph.by_name.contains_key(callee),
+            );
+            reach_kind::reach_kind_counts_for_may_reach(
+                kind,
+                self.trait_dispatch_reachable,
+                self.graph.is_test_name(name),
+            )
         })
+    }
+
+    /// Whether implicit dispatch may run the owner under `test`. Formatting
+    /// (#20090) runs a crate `fmt` only on a value of a type it formats: the
+    /// test must name such a type, call a function the index holds (a
+    /// production function or a test helper, which may return one), or invoke
+    /// a macro ripr cannot read. `assert_eq!("123",
+    /// format!("{}", 123u64))` does none of these. Any other implicit-dispatch
+    /// method keeps the blanket reading.
+    fn fmt_dispatch_may_run(&self, test: &TestFact) -> bool {
+        let Some(types) = &self.fmt_dispatch_types else {
+            return true;
+        };
+        let body = test.body.as_str();
+        types.iter().any(|name| names_word(body, name))
+            || names_capitalized_item(body)
+            || test.calls.iter().any(|call| {
+                let name = call.name.as_str();
+                // The test's own signature line is a call fact of its name.
+                name != test.name
+                    && (self.graph.by_name.contains_key(name)
+                        || self.graph.is_test_name(name)
+                        || self
+                            .index
+                            .functions()
+                            .iter()
+                            .any(|function| function.name == name))
+            })
+            || super::reach::invokes_opaque_macro(body)
     }
 
     /// Whether `test` names a call path to the owner (#18943): it calls the
@@ -1834,14 +2146,17 @@ impl OwnerReach<'_, '_> {
     /// blind name walk (implicit dispatch, an untraced path), which would
     /// admit every test of a `Default::default` or `Clone::clone` owner.
     pub(in crate::analysis) fn test_calls_owner_reaching(&self, test: &TestFact) -> bool {
+        let owner_name = self.owner_name.as_str();
         test.calls.iter().any(|call| {
-            let name = call.name.as_str();
-            let own_declaration = name == test.name
-                && contains_identifier(&call.text, "fn")
-                && call.text.contains(&format!("fn {name}"));
-            !is_macro_call(name)
-                && !own_declaration
-                && (name == self.owner_name || self.reaching.contains(name))
+            reach_kind::reach_kind_counts_for_named_owner_path(
+                reach_kind::reach_kind_for_test_call(
+                    owner_name,
+                    &self.reaching,
+                    call,
+                    test,
+                    |callee| self.graph.by_name.contains_key(callee),
+                ),
+            )
         })
     }
 
@@ -2745,6 +3060,18 @@ impl<'a> TransitiveReachIndex<'a> {
                     })
                 })
             });
+        let fmt_dispatch_types = implicit_dispatch
+            .then(|| fmt_only_dispatch_types(graph, owner_name, &reaching))
+            .flatten()
+            .map(|types| {
+                let sources: Vec<&str> = self
+                    .index
+                    .files()
+                    .values()
+                    .map(|file| file.data().source.as_ref())
+                    .collect();
+                with_value_item_names(with_type_aliases(types, &sources), &sources)
+            });
         let trait_dispatch_reachable = std::iter::once(owner_name)
             .chain(reaching.iter().copied())
             .any(|name| {
@@ -2768,6 +3095,7 @@ impl<'a> TransitiveReachIndex<'a> {
             owner_name: owner_name.to_string(),
             reaching,
             implicit_dispatch,
+            fmt_dispatch_types,
             trait_dispatch_reachable,
             // A macro body naming the owner, or any function on a path to it
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
@@ -4653,6 +4981,13 @@ fn head_opens_nested_item(head: &str) -> bool {
     false
 }
 
+/// Whether byte offset `at` lies inside a nested item body in `masked`.
+pub(in crate::analysis) fn call_site_in_nested_item(masked: &str, at: usize) -> bool {
+    nested_item_body_ranges(masked)
+        .iter()
+        .any(|&(open, close)| at > open && at < close)
+}
+
 /// Byte ranges of nested item bodies (`fn`, `impl`, `trait`, `mod`) inside
 /// `masked`, so a `self` call in a nested item is not read as the entry's own
 /// call. The entry's own body brace is the first one and is never a range
@@ -4886,6 +5221,91 @@ fn bare_trait_identity_unique<'f>(
     declaring_modules.len() == 1
 }
 
+/// Collapse whitespace in an impl header so `impl ToText\n    for f64` reads
+/// like `impl ToText for f64` to the header parsers below.
+fn normalize_impl_header_text(header: &str) -> String {
+    header.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `header` (text after the `impl` keyword) names a trait impl.
+fn impl_header_names_trait(header: &str) -> bool {
+    normalize_impl_header_text(header)
+        .split_whitespace()
+        .any(|word| word == "for")
+}
+
+fn impl_substring_has_word_boundaries(masked: &str, at: usize, after_impl: usize) -> bool {
+    let left_ok = at == 0
+        || masked[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+    let right_ok = after_impl >= masked.len()
+        || masked[after_impl..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+    left_ok && right_ok
+}
+
+/// Headers of trait `impl` blocks in `masked` source (`impl Trait for Type`).
+fn trait_impl_headers_in_source(masked: &str) -> Vec<String> {
+    let mut headers = Vec::new();
+    let mut search = 0usize;
+    while search < masked.len() {
+        let Some(relative) = masked[search..].find("impl") else {
+            break;
+        };
+        let at = search + relative;
+        let after_impl = at + 4;
+        if !impl_substring_has_word_boundaries(masked, at, after_impl) {
+            search = after_impl;
+            continue;
+        }
+        let rest = &masked[after_impl..];
+        let mut depth = 0usize;
+        let mut header_end = None;
+        for (index, ch) in rest.char_indices() {
+            match ch {
+                '<' => depth = depth.saturating_add(1),
+                '>' => depth = depth.saturating_sub(1),
+                '{' | ';' if depth == 0 => {
+                    header_end = Some(index);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = header_end else {
+            search = after_impl;
+            continue;
+        };
+        let header = rest[..end].trim();
+        if impl_header_names_trait(header) {
+            let normalized = normalize_impl_header_text(header);
+            headers.push(format!("impl {normalized}"));
+        }
+        search = after_impl + end + 1;
+    }
+    headers
+}
+
+/// Whether any indexed file spells a concrete (non-blanket) `impl entry_trait for ..`.
+fn concrete_entry_trait_impl_in_index(index: &RustIndex, entry_trait: &str) -> bool {
+    index.files().values().any(|file_facts| {
+        let masked = crate::analysis::extract::mask_comments_and_strings(&file_facts.source);
+        trait_impl_headers_in_source(&masked)
+            .into_iter()
+            .any(|header| {
+                header_trait_path(&header)
+                    .as_deref()
+                    .and_then(bare_trait_name)
+                    .is_some_and(|name| name == entry_trait)
+                    && blanket_impl_type_param(&header).is_none()
+            })
+    })
+}
+
 /// Whether the blanket impl `entry` provably dispatches to `owner`'s impl:
 /// the bound on the blanket's type parameter is the owner's trait written the
 /// same bare way (so a module-qualified bound, a different type argument, or a
@@ -4897,6 +5317,7 @@ fn blanket_trait_binding_established<'f>(
     entry: &FunctionSummary,
     owner: &FunctionSummary,
     functions: impl Iterator<Item = &'f FunctionSummary> + Clone,
+    index: &RustIndex,
 ) -> bool {
     let (Some(entry_header), Some(owner_header)) =
         (blanket_impl_header(entry), blanket_impl_header(owner))
@@ -4944,6 +5365,11 @@ fn blanket_trait_binding_established<'f>(
     {
         return false;
     }
+    // A concrete `impl ToText for f64 {}` that inherits a trait default emits
+    // no function fact, so the rival scan below would miss it (#19033).
+    if concrete_entry_trait_impl_in_index(index, entry_trait) {
+        return false;
+    }
     // Any other function with the entry method's name may be what the test's
     // call runs: Rust picks a concrete `impl ToText for f64` over the blanket,
     // and an unrelated trait's method matches the same spelling. Only the
@@ -4988,13 +5414,14 @@ fn blanket_impl_entry_reaches_owner<'f>(
     entry: &FunctionSummary,
     owner: &FunctionSummary,
     functions: impl Iterator<Item = &'f FunctionSummary> + Clone,
+    index: &RustIndex,
 ) -> bool {
     // The cheap structural rejection runs first: masking every function body
     // before the header check made the scan O(tests x functions x body size)
     // (#13041 review).
     blanket_impl_header(entry).is_some_and(|header| blanket_impl_type_param(&header).is_some())
         && blanket_impl_body_calls_self_method(entry, owner.name.as_str())
-        && blanket_trait_binding_established(entry, owner, functions)
+        && blanket_trait_binding_established(entry, owner, functions, index)
 }
 
 /// For every method name that a blanket trait impl entry calls on `self`, the
@@ -5067,7 +5494,7 @@ pub(in crate::analysis) fn test_reaches_trait_owner_through_blanket_impl(
     let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
     index.functions().iter().any(|entry| {
         entry.id != owner.id
-            && blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter())
+            && blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter(), index)
             && {
                 // The entry's own trait is the dispatch trait of the test's
                 // call, so a qualified `ToText::to_text(&-0.0f64)` or
@@ -5082,7 +5509,8 @@ pub(in crate::analysis) fn test_reaches_trait_owner_through_blanket_impl(
                     // must not combine with a discarded site that resolves to
                     // the owner (#13041 review).
                     super::related_tests::method_call_sites(&masked, entry.name.as_str()).any(|at| {
-                        !super::related_tests::call_site_in_let_closure(&masked, at)
+                        !call_site_in_nested_item(&masked, at)
+                            && !super::related_tests::call_site_in_let_closure(&masked, at)
                             && !super::related_tests::call_site_in_dropped_future(&masked, at)
                             && !super::related_tests::call_site_in_discarded_macro(&masked, at)
                             && super::related_tests::method_call_site_resolves_to_impl_type_and_trait_in(
@@ -5168,8 +5596,16 @@ fn only_declares(line: &str, name: &str) -> bool {
 /// Returns true when the callee name looks like a macro invocation - i.e. it
 /// contains `!`. Lexical call extraction in ripr may or may not retain the
 /// bang; we check containment to fail closed.
-fn is_macro_call(name: &str) -> bool {
+pub(super) fn is_macro_call(name: &str) -> bool {
     name.contains('!')
+}
+
+/// Whether `call` is the test function's own `fn` line indexed as a call.
+pub(super) fn test_call_is_own_fn_declaration(test: &TestFact, call: &CallFact) -> bool {
+    let name = call.name.as_str();
+    name == test.name
+        && contains_identifier(&call.text, "fn")
+        && call.text.contains(&format!("fn {name}"))
 }
 
 /// The `static_limit_kind` a transitive witness names (RIPR-SPEC-0118): an

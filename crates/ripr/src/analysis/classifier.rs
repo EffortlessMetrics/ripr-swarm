@@ -22,7 +22,7 @@ use super::classify::{
     same_file_const_readers, shares_module_scope,
 };
 use super::probes::parser_expression_for_probe;
-use super::rust_index::{RustIndex, TestSummary, find_file_facts};
+use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
 use crate::domain::*;
 
 #[cfg(test)]
@@ -117,6 +117,113 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
 ) -> (Finding, Option<bool>) {
     let read_trace = super::probe_read_trace::Scope::begin(probe);
     let owner_fn = resolve_owner_function(probe, index);
+    // RIPR-SPEC-0197 generated owners (#9478): an ownerless one-line edit of
+    // an owner-macro invocation is classified as the edit of the generated
+    // function's tail it expands to, then reported on the invocation.
+    let generated = owner_fn
+        .is_none()
+        .then(|| generated_owner_probe(probe, index, candidate_index, changed_file))
+        .flatten();
+    if let Some((generated_probe, generated)) = &generated {
+        let (mut finding, direct) = classify_with_owner(
+            read_trace,
+            generated_probe,
+            Some(&generated.owner.function),
+            index,
+            workspace_complete,
+            dependency_edges,
+            candidate_index,
+            transitive_reach,
+            propagation_origin,
+            value_origins,
+            // The generated probe is synthesized from the invocation edit, not
+            // a parser-paired arm of a whole-function line.
+            None,
+            changed_file,
+        );
+        finding.probe = probe.clone();
+        return (finding, direct);
+    }
+    classify_with_owner(
+        read_trace,
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        dependency_edges,
+        candidate_index,
+        transitive_reach,
+        propagation_origin,
+        value_origins,
+        whole_function_arm,
+        changed_file,
+    )
+}
+
+/// The generated-function reading of an ownerless probe on an owner-macro
+/// invocation (`facts::generated_owner_change`): the probe becomes a
+/// `return_value` probe on the generated function's changed tail. Only a diff
+/// whose one change in the file is that line, replaced in place, qualifies,
+/// since the old side is read against the current definition.
+fn generated_owner_probe(
+    probe: &Probe,
+    index: &RustIndex,
+    candidate_index: &RelatedTestCandidateIndex,
+    changed_file: Option<&crate::analysis::diff::ChangedFile>,
+) -> Option<(Probe, crate::analysis::facts::GeneratedOwnerChange)> {
+    let changed_file = changed_file?;
+    let line = probe.location.line;
+    let ([added], [removed]) = (
+        changed_file.added_lines.as_slice(),
+        changed_file.removed_lines.as_slice(),
+    ) else {
+        return None;
+    };
+    if added.line != line || removed.new_side_line != line {
+        return None;
+    }
+    let file = candidate_index.probe_index_file(probe, index)?;
+    let facts = find_file_facts(index, &file)?;
+    if facts.used_lexical_fallback {
+        return None;
+    }
+    let change =
+        crate::analysis::facts::generated_owner_change(&file, &facts.source, line, &removed.text)?;
+    let family = ProbeFamily::ReturnValue;
+    let generated = Probe {
+        id: probe.id.clone(),
+        location: probe.location.clone(),
+        owner: Some(change.owner.function.id.clone()),
+        delta: DeltaKind::Value,
+        before: Some(change.before_tail.clone()),
+        after: Some(change.tail.clone()),
+        before_condition: None,
+        expression: change.tail.clone(),
+        expected_sinks: super::probes::expected_sinks(&change.tail, &family),
+        required_oracles: super::probes::required_oracles(&change.tail, &family),
+        family,
+    };
+    Some((generated, change))
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "classification inputs plus explicit run-local origin context"
+)]
+fn classify_with_owner(
+    read_trace: super::probe_read_trace::Scope,
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+    workspace_complete: bool,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidate_index: &RelatedTestCandidateIndex,
+    transitive_reach: &TransitiveReachIndex<'_>,
+    propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
+    value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    whole_function_arm: Option<super::probes::WholeFunctionArm>,
+    changed_file: Option<&crate::analysis::diff::ChangedFile>,
+) -> (Finding, Option<bool>) {
     if probe.after.is_some()
         && owner_fn.is_some_and(|owner| {
             owner.source_role == crate::analysis::facts::FunctionSourceRole::TestInputGenerator
@@ -134,15 +241,21 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     // stage and the activation rows (single authority, single scan).
     // Empty-hop chains stay off the relation/activation path (fail closed)
     // but the uniqueness stop is kept so #7080 can abstain as unknown.
-    let resolved_chain = owner_fn
-        .map(|owner| super::classify::resolve_chain(&owner.name, index, workspace_complete, &[]));
+    let (mut resolved_chain, private_rule_fired) = match owner_fn {
+        Some(owner) => {
+            let (chain, fired) = super::classify::resolve_chain_noting_private_rule(
+                &owner.name,
+                index,
+                workspace_complete,
+            );
+            (Some(chain), fired)
+        }
+        None => (None, false),
+    };
     // An `async fn` hop is not executed by a test that only constructs its
     // future (#7415, #11151): the chain is cut at the first non-synchronous
     // hop unless the test provably polls it (`hop_polling`).
-    let super::classify::PolledHops {
-        related: mut related_tests,
-        chain: helper_chain,
-    } = super::classify::related_through_polled_hops(
+    let mut polled = super::classify::related_through_polled_hops(
         probe,
         owner_fn,
         index,
@@ -151,6 +264,33 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         dependency_edges,
         candidate_index,
     );
+    // #15932 / #5334: ignoring an integration test's call of a lone private
+    // production function's name may let the chain progress to a real
+    // relation. When it relates no test, the finding is the reading without
+    // the rule, so the rule never turns an honest abstention into a verdict.
+    if private_rule_fired
+        && polled.related.is_empty()
+        && let Some(owner) = owner_fn
+    {
+        resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
+            &owner.name,
+            index,
+            workspace_complete,
+        ));
+        polled = super::classify::related_through_polled_hops(
+            probe,
+            owner_fn,
+            index,
+            workspace_complete,
+            resolved_chain.clone(),
+            dependency_edges,
+            candidate_index,
+        );
+    }
+    let super::classify::PolledHops {
+        related: mut related_tests,
+        chain: helper_chain,
+    } = polled;
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing
@@ -464,6 +604,24 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    // Read only for a sole-change float probe: it scans the owner file.
+    context.owner_file_attributes_inert = changed_file
+        .zip(owner_fn)
+        .filter(|_| {
+            context.owner_sole_change.is_some()
+                && matches!(
+                    probe.family,
+                    crate::domain::ProbeFamily::ReturnValue | crate::domain::ProbeFamily::MatchArm
+                )
+        })
+        .is_some_and(|(changed, owner)| {
+            index.files().get(&owner.file).is_some_and(|facts| {
+                super::classify::attributes_inert(facts.data().source.as_ref())
+            }) && changed
+                .removed_lines
+                .iter()
+                .all(|removed| super::classify::attributes_inert(&removed.text))
+        });
     // #19067: a moved comparison threshold reads its boundary at an input
     // that separates the old and the new line.
     context.moved_threshold_probe = owner_fn

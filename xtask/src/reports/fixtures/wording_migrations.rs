@@ -60,6 +60,25 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
         new: "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this JavaScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints",
     },
+    // #18905: a reach-family static limitation's own `Next:` replaces the
+    // generic `transitive_reach_unresolved` line in `Stop reasons:`.
+    WordingMigration {
+        issue: 18905,
+        old: "(transitive_reach_unresolved)\n    Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.\n",
+        new: "(transitive_reach_unresolved)\n",
+    },
+    // #18347: a finding with no test path asks for inspection of existing test
+    // calls first, as its Next step does.
+    WordingMigration {
+        issue: 18347,
+        old: "no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
+        new: "no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
+    },
+    WordingMigration {
+        issue: 18347,
+        old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
+        new: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
+    },
 ];
 
 /// One approved wording change whose old line holds a path. The expected

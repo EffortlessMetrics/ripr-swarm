@@ -960,11 +960,15 @@ const OLD_VARIANT_PINS: [&str; 3] = [
 fn issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one() -> Result<(), String> {
     // Parity: the same shape pinned on the NEW variant is the reading the
     // old-variant pins must match.
-    let (new_class, _, _) = swap_class("assert_eq!(pay(0), Err(PayError::Code(8)))")?;
+    let (new_class, _, new_exposed) = swap_class("assert_eq!(pay(0), Err(PayError::Code(8)))")?;
     assert_eq!(new_class, ExposureClass::Exposed, "new-variant control");
+    // #20036: every finding on the line, not only `error_path`: the same
+    // line's `return_value` finding reads the swap too.
+    assert_eq!(new_exposed.len(), 2, "new-variant control: {new_exposed:?}");
     for assertion in OLD_VARIANT_PINS {
-        let (class, oracles, _) = swap_class(assertion)?;
+        let (class, oracles, exposed) = swap_class(assertion)?;
         assert_eq!(class, new_class, "{assertion}: {oracles:?}");
+        assert_eq!(exposed, new_exposed, "{assertion}");
     }
     Ok(())
 }
@@ -1069,7 +1073,7 @@ fn issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed
 #[test]
 fn issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin()
 -> Result<(), String> {
-    let (new_class, _, _) = swap_reading(
+    let (new_class, _, new_exposed) = swap_reading(
         SWAP_TO_UNIT_SOURCE,
         SWAP_CHANGED_LINE,
         SWAP_TO_UNIT_OLD_LINE,
@@ -1082,7 +1086,7 @@ fn issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_varian
         "assert_eq!(pay(0), Err(PayError::Code(8)))",
         "assert!(matches!(pay(0), Err(PayError::Code(8))))",
     ] {
-        let (class, oracles, _) = swap_reading(
+        let (class, oracles, exposed) = swap_reading(
             SWAP_TO_UNIT_SOURCE,
             SWAP_CHANGED_LINE,
             SWAP_TO_UNIT_OLD_LINE,
@@ -1090,6 +1094,7 @@ fn issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_varian
             assertion,
         )?;
         assert_eq!(class, new_class, "{assertion}: {oracles:?}");
+        assert_eq!(exposed, new_exposed, "{assertion} (#20036)");
     }
     Ok(())
 }

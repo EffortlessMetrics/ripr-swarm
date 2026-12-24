@@ -663,6 +663,7 @@ test.only("discount boundary", () => {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -709,7 +710,7 @@ test("chained mock registration", () => {
         tests[0]
             .mocks_in_file
             .iter()
-            .any(|mock| mock == "../src/pricing"),
+            .any(|mock| mock.specifier() == "../src/pricing"),
         "a registration chained after jest.mock(...) must be collected, got {:?}",
         tests[0].mocks_in_file
     );
