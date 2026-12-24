@@ -6134,6 +6134,28 @@ fn unresolved_boundary_input(
             );
         }
         return Some(match unknown_operands {
+            // #20297: a loop makes this value anew on each pass, so no
+            // literal test input sits on either side of the boundary.
+            [unmapped] if loop_operand::operand_is_loop_bound(&owner.body, unmapped) => format!(
+                "boundary operand `{unmapped}` is {} in `{}` and changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                loop_operand::LOOP_BOUND_MARK,
+                owner.name
+            ),
+            _ if unknown_operands
+                .iter()
+                .any(|operand| loop_operand::operand_is_loop_bound(&owner.body, operand)) =>
+            {
+                format!(
+                    "boundary operands {} read a value {} in `{}` that changes on each pass, which ripr does not follow, so it cannot tell which side of the boundary a test reaches",
+                    unknown_operands
+                        .iter()
+                        .map(|operand| format!("`{operand}`"))
+                        .collect::<Vec<_>>()
+                        .join(" and "),
+                    loop_operand::LOOP_BOUND_MARK,
+                    owner.name
+                )
+            }
             [unmapped] => format!(
                 "boundary operand `{unmapped}` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches"
             ),
@@ -14580,6 +14602,7 @@ fn looks_like_builder_method(line: &str) -> bool {
 }
 
 mod earlier_exit;
+pub(in crate::analysis::classify) mod loop_operand;
 mod unread_argument;
 pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
 
