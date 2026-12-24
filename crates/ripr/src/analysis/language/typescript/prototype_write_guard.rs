@@ -66,7 +66,7 @@ pub(crate) fn prototype_written_dynamically(source: &str) -> bool {
 /// ([`prototype_writes`] or [`source_prototype_member_writes`]).
 ///
 /// A scan asks the question at every call or member write it visits, and
-/// each answer reads the whole source, so a bundled file with thousands of
+/// each answer may read the whole source, so a bundled file with thousands of
 /// `Object.create(` calls read its megabytes once per call. The answer
 /// depends on `source` and the name alone, so the first one stands for the
 /// scan.
@@ -176,7 +176,7 @@ pub(crate) fn source_prototype_member_writes(source: &str) -> PrototypeWrites {
     writes.dynamic = called
         || indexed
         || prototype_destructured(source)
-        || prototype_escapes(source, &rebound, aliases.as_slice());
+        || prototype_escapes(source, &rebound, &aliases);
     writes
 }
 

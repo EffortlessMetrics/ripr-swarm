@@ -244,8 +244,8 @@ fn a_scan_reads_the_source_once_per_name_whatever_the_call_count() {
 #[test]
 fn a_scan_asks_each_distinct_name_once_across_its_sub_scans() {
     // `Object`, `Reflect` and `assert` rebound, `Cart` declared: four
-    // questions, although the call scan and the escape scan both ask the
-    // first three.
+    // questions, although the call scan and the escape scan both ask about
+    // `Object` and `assert`.
     let source = repeated_question_source(5, "");
     let (reads, _) = counted(|| source_prototype_member_writes(&source));
     assert_eq!(reads, 4);
@@ -287,9 +287,11 @@ fn a_remembered_answer_is_the_answer_of_the_source_it_was_read_from() {
         };
         assert_eq!(named, expected, "{first} asked first");
     }
-    // The same for the rebound question: `Reflect` is rebound, `Object` is
-    // not, so only the `Reflect.ownKeys` call may write.
-    let one_rebound = "class Cart {}\nObject.keys(Cart.prototype);\nconst Reflect = fake;\n";
+    // The same for the rebound question: `Reflect` is rebound and asked
+    // first, `Object` is not, so `Object.keys` keeps its exemption and only a
+    // `Reflect.ownKeys` call on the prototype may write.
+    let one_rebound = "class Cart {}\nReflect.ownKeys(x);\nObject.keys(Cart.prototype);\n\
+                       const Reflect = fake;\n";
     assert!(!source_prototype_member_writes(one_rebound).dynamic);
     let other_rebound = "class Cart {}\nObject.keys(Cart.prototype);\n\
                          Reflect.ownKeys(Cart.prototype);\nconst Reflect = fake;\n";
