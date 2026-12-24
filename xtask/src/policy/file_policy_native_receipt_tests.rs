@@ -510,16 +510,50 @@ fn authorization_rejects_an_ordinary_pr_or_foreign_group() {
     assert!(!authorized("pull_request", &payload, &sha));
     payload["pull_request"]["labels"] = json!([{"name":"merge-ready"},{"name":"history-sync"}]);
     assert!(authorized("pull_request", &payload, &sha));
-    assert!(!authorized(
-        "workflow_dispatch",
-        &json!({"ref":"foreign"}),
-        &sha
-    ));
-    assert!(authorized(
-        "workflow_dispatch",
-        &json!({"ref":"main"}),
-        &sha
-    ));
+    for reference in ["main", "refs/heads/main", "master", "refs/heads/master"] {
+        assert!(
+            authorized("workflow_dispatch", &json!({"ref":reference}), &sha),
+            "{reference}"
+        );
+    }
+    for reference in ["foreign", "refs/tags/main", "refs/heads/master-test", ""] {
+        assert!(
+            !authorized("workflow_dispatch", &json!({"ref":reference}), &sha),
+            "{reference}"
+        );
+    }
+}
+
+#[test]
+fn authorization_preserves_explicit_non_main_qualification_only() -> Result<(), String> {
+    let sha = "2".repeat(40);
+    let repo = "fixture/swarm";
+    let request = json!({
+        "action":"labeled", "label":{"name":"merge-ready"}, "repository":{"full_name":repo},
+        "pull_request":{
+            "labels":[{"name":"merge-ready"}],
+            "head":{"repo":{"full_name":repo}},
+            "base":{"repo":{"full_name":repo},"ref":"maintenance"}
+        }
+    });
+    assert!(authorized("pull_request", &request, &sha));
+    for (field, value) in [
+        ("/action", json!("synchronize")),
+        ("/label/name", json!("other")),
+        ("/pull_request/base/ref", json!("main")),
+        ("/pull_request/base/ref", json!("refs/heads/main")),
+        ("/pull_request/base/ref", json!(" ")),
+        ("/pull_request/base/ref", json!("")),
+        ("/pull_request/base/ref", Value::Null),
+        ("/pull_request/head/repo/full_name", json!("foreign/fork")),
+        ("/pull_request/base/repo/full_name", json!("foreign/fork")),
+        ("/pull_request/labels", json!([])),
+    ] {
+        let mut changed = request.clone();
+        *changed.pointer_mut(field).ok_or("fixture field missing")? = value;
+        assert!(!authorized("pull_request", &changed, &sha), "{field}");
+    }
+    Ok(())
 }
 
 #[test]

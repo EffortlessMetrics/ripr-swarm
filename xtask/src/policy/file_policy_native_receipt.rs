@@ -233,14 +233,33 @@ fn authorized(event: &str, body: &Value, sha: &str) -> bool {
             body["merge_group"]["head_sha"] == sha
                 && body["merge_group"]["base_ref"] == "refs/heads/main"
         }
-        "workflow_dispatch" => body["ref"] == "main" || body["ref"] == "refs/heads/main",
-        "pull_request" => body["pull_request"]["labels"]
-            .as_array()
-            .is_some_and(|labels| {
-                ["history-sync", "merge-ready"]
-                    .iter()
-                    .all(|name| labels.iter().any(|l| l["name"] == *name))
-            }),
+        "workflow_dispatch" => matches!(
+            body["ref"].as_str(),
+            Some("main" | "refs/heads/main" | "master" | "refs/heads/master")
+        ),
+        "pull_request" => {
+            let pr = &body["pull_request"];
+            let labeled = |name: &str| {
+                pr["labels"]
+                    .as_array()
+                    .is_some_and(|labels| labels.iter().any(|label| label["name"] == name))
+            };
+            // Only history sync and explicit requests against a non-main
+            // base use full PR qualification. Ordinary main H stays cheap.
+            let repo = &body["repository"]["full_name"];
+            let stacked = body["action"] == "labeled"
+                && body["label"]["name"] == "merge-ready"
+                && pr["base"]["ref"].as_str().is_some_and(|r| {
+                    !r.is_empty()
+                        && r != "main"
+                        && !r.starts_with("refs/")
+                        && !r.contains(char::is_whitespace)
+                })
+                && repo.as_str().is_some_and(|r| !r.is_empty())
+                && pr["base"]["repo"]["full_name"] == *repo
+                && pr["head"]["repo"]["full_name"] == *repo;
+            labeled("merge-ready") && (labeled("history-sync") || stacked)
+        }
         _ => false,
     }
 }
