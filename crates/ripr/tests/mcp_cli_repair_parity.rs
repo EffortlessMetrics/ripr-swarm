@@ -1188,6 +1188,173 @@ fn prepare_keeps_the_manual_route_for_an_unbound_rust_gap() -> Result<(), String
     Ok(())
 }
 
+/// Argv words of a projected command line: whitespace-separated, with the
+/// quotes the shared renderer puts around a word removed.
+fn command_argv(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    for character in command.chars() {
+        match quote {
+            Some(open) if character == open => quote = None,
+            Some(_) => word.push(character),
+            None if character == '\'' || character == '"' => quote = Some(character),
+            None if character.is_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            None => word.push(character),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+const WEAK_TESTS: &str = "#[test]\nfn below() { assert_eq!(discounted_total(50,100),50); }\n#[test]\nfn above() { assert_eq!(discounted_total(10000,100),9990); }\n";
+
+/// #20435: an agent that follows only the prepare packet reaches a durable
+/// receipt. The projected command carries the gap id and the analyzed base
+/// (the resolved default, or the caller's explicit one), runs as printed from
+/// the repository root, starts the attempt for the same item, and that
+/// attempt's receipt reads `improved` after the focused test edit.
+#[test]
+fn ready_prepare_packet_command_reaches_a_durable_receipt() -> Result<(), String> {
+    for (refresh_arguments, base) in [(json!({}), "main"), (json!({ "base": "HEAD~1" }), "HEAD~1")]
+    {
+        let fixture = Fixture::rust("durable-route", Some(WEAK_TESTS))?;
+        let mut mcp = Mcp::spawn(&fixture.0)?;
+        let refresh = mcp.tool("ripr_refresh", refresh_arguments.clone())?;
+        assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
+        let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+        let id = gaps["items"][0]["canonical_id"]
+            .as_str()
+            .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
+        let prepare = mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))?;
+        assert_eq!(prepare["repair_packet_ready"], true, "{prepare}");
+        let route = &prepare["next"]["cli_repair_route"];
+        assert_eq!(route["gap_id"], id, "{prepare}");
+        assert_eq!(route["base"], base, "{prepare}");
+        assert_eq!(route["phase"], "before", "{prepare}");
+        assert_eq!(route["run_from"], "the repository root", "{prepare}");
+        let limitation = prepare["command_route_limitation"]
+            .as_str()
+            .ok_or("missing limitation")?;
+        assert!(
+            limitation.contains("next.cli_repair_route.command"),
+            "{limitation}"
+        );
+
+        let command = route["command"].as_str().ok_or("missing command")?;
+        let argv = command_argv(command);
+        assert_eq!(
+            argv,
+            [
+                "ripr", "agent", "repair", "--gap-id", id, "--base", base, "--root", ".",
+                "--phase", "before"
+            ],
+            "{command}"
+        );
+        let run = |args: &[String]| {
+            ripr()
+                .current_dir(&fixture.0)
+                .args(args)
+                .output()
+                .map_err(|e| e.to_string())
+        };
+        let started = run(&argv[1..])?;
+        assert!(
+            started.status.success(),
+            "projected command did not start:\n{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let held = mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))?;
+        assert_eq!(
+            held["ineligibility"]["reason"], "durable_attempt_awaiting",
+            "the CLI attempt must be the one for this item: {held}"
+        );
+        assert!(held["next"].get("cli_repair_route").is_none(), "{held}");
+        let attempt = held["existing_attempt"]["attempt_id"]
+            .as_str()
+            .ok_or("missing attempt id")?;
+
+        fixture.write_all(&[(
+            "tests/p.rs",
+            format!(
+                "use fx::discounted_total;\n{WEAK_TESTS}#[test]\nfn boundary() {{ assert_eq!(discounted_total(100, 100), 100); }}\n"
+            ),
+        )])?;
+        let finished = run(&["continue", "--root", ".", "--attempt", attempt].map(str::to_string))?;
+        assert!(
+            finished.status.success(),
+            "{}",
+            String::from_utf8_lossy(&finished.stderr)
+        );
+        let mut recheck = refresh_arguments.clone();
+        recheck["source"] = json!("worktree");
+        let refreshed = mcp.tool("ripr_refresh", recheck)?;
+        assert_eq!(refreshed["attempt"]["state"], "completed", "{refreshed}");
+        let receipt = mcp.tool("ripr_get_receipt_status", json!({ "receipt_id": attempt }))?;
+        assert_eq!(receipt["status"], "improved", "{receipt}");
+    }
+    Ok(())
+}
+
+/// #20435 controls: the command follows a saved-worktree snapshot only while
+/// the CLI could start from it, and is withheld once HEAD has left the
+/// analyzed commit or an uncommitted production edit would refuse the start.
+#[test]
+fn prepare_withholds_the_durable_command_when_it_cannot_vouch_for_it() -> Result<(), String> {
+    let fixture = Fixture::rust("durable-route-withheld", Some(WEAK_TESTS))?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let prepare = |mcp: &mut Mcp, arguments: Value| -> Result<Value, String> {
+        let refresh = mcp.tool("ripr_refresh", arguments)?;
+        assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
+        let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+        let id = gaps["items"][0]["canonical_id"]
+            .as_str()
+            .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
+        mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))
+    };
+    let withheld = |packet: &Value, reason: &str| {
+        assert!(packet["next"].get("cli_repair_route").is_none(), "{packet}");
+        let limitation = packet["command_route_limitation"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(limitation.contains(reason), "{reason}: {packet}");
+    };
+
+    let saved = prepare(&mut mcp, json!({ "source": "worktree" }))?;
+    assert_eq!(saved["repair_packet_ready"], true, "{saved}");
+    assert_eq!(saved["next"]["cli_repair_route"]["base"], "main", "{saved}");
+
+    // A production edit saved but not committed: the CLI start refuses it.
+    fixture.write_all(&[(
+        "src/lib.rs",
+        format!("{}// saved, uncommitted\n", rust_source(">")),
+    )])?;
+    let dirty = prepare(&mut mcp, json!({ "source": "worktree" }))?;
+    assert_eq!(dirty["repair_packet_ready"], true, "{dirty}");
+    withheld(&dirty, "uncommitted src/lib.rs");
+    fixture.write_all(&[("src/lib.rs", rust_source(">"))])?;
+
+    let refresh = mcp.tool("ripr_refresh", json!({}))?;
+    assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let id = gaps["items"][0]["canonical_id"]
+        .as_str()
+        .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
+    fixture.write_all(&[("NOTES.md", "later commit\n".to_string())])?;
+    fixture.git(&["add", "-A"])?;
+    fixture.git(&["commit", "-qm", "later"])?;
+    let moved = mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))?;
+    assert_eq!(moved["repair_packet_ready"], true, "{moved}");
+    withheld(&moved, "HEAD is not the commit this snapshot analyzed");
+    Ok(())
+}
+
 /// The first object tagged `"kind": "proposed"` anywhere in a card document.
 fn proposed_target(value: &Value) -> Option<&Value> {
     match value {

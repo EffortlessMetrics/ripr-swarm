@@ -19,13 +19,16 @@ use super::gaps::{GapItem, RepairFixSite};
 use super::workspace::{
     AttemptFailure, RECOVERY_REPAIR_TOO_LARGE, WorkspaceSession, bounded_document,
 };
+use crate::app::agent_brief::AgentBriefPolicy;
 use crate::app::diff_source::{DiffSourceRequest, select_live_diff_source};
+use crate::app::gap_bound_repair::gap_bound_start_command;
 use crate::app::repair_attempt::{
     AttemptTerminalReceipt, RepairAttemptInventoryEntry, RepairAttemptState,
     find_manifest_artifact_by_role, find_terminal_artifact_by_role, inventory_repair_attempts_from,
     load_attempt_terminal_receipt, repair_attempt_baseline_reading, repair_attempt_head_reading,
     repair_attempt_state_label,
 };
+use crate::app::task_first::{RefusalRoot, RepairSubjectOutcome, resolve_repair_subject_in};
 use crate::app::{FindingNavigation, GapRepairRoute};
 use crate::domain::ReceiptId;
 use crate::output::agent_receipt::AgentReceiptReading;
@@ -353,7 +356,7 @@ fn session_attempt_document(transaction: &RepairTransaction) -> Value {
         },
         "claim_boundary": "One session repair transaction bound to one committed snapshot and one canonical item. The server prepared evidence only: it never edits source, never launches a process, and never executes verification or mutation commands.",
         "limitations": [
-            "the transaction is in-memory: restarting the server drops it; the durable CLI before phase (`ripr agent repair --phase before`) owns cross-session attempts",
+            "the transaction is in-memory: restarting the server drops it; the durable CLI before phase owns cross-session attempts (its command is `packet.next.cli_repair_route` when projected)",
             "command routes stay unprojected until a producer publishes typed CommandSpec routes on a durable packet",
         ],
     })
@@ -1265,6 +1268,88 @@ fn cli_gap_repair_route(
     Some(route)
 }
 
+/// The before-phase start that can give one ready item a durable receipt
+/// (#20435), spelled by the shared gap-bound start owner with the portable
+/// root `.` (#10009). `Err` names why no runnable command is projected. The
+/// CLI resolves the gap id itself, so the command is offered only when that
+/// resolution reaches the seam this packet is bound to, over the revisions
+/// the snapshot analyzed. MCP runs nothing.
+fn ready_cli_start(
+    root: &Path,
+    snapshot: &super::workspace::Snapshot,
+    item: &GapItem,
+    seam_id: &str,
+) -> Result<Value, String> {
+    let gap_id = item.canonical_id.as_str();
+    if !gap_id.starts_with("gap:rust:") {
+        return Err("this item has no Rust canonical gap id".into());
+    }
+    let producers = snapshot
+        .card_producers
+        .as_ref()
+        .ok_or("the snapshot carries no seam inventory")?;
+    let entry = match resolve_repair_subject_in(
+        &producers.candidate_seams,
+        AgentBriefPolicy::from_config(&producers.config),
+        gap_id,
+        RefusalRoot::implicit(None),
+    ) {
+        RepairSubjectOutcome::Seam(resolved) if resolved == seam_id => producers
+            .candidate_seams
+            .iter()
+            .find(|entry| entry.seam.id().as_str() == seam_id),
+        _other => None,
+    }
+    .ok_or("the gap id does not resolve to this item's one repair seam")?;
+    let revisions = snapshot
+        .analyzed_revisions
+        .as_ref()
+        .ok_or("the snapshot records no analyzed base")?;
+    // The caller's own spelling when one was given, as the refresh route
+    // does; otherwise the default base the loader resolved.
+    let base = snapshot.base.as_deref().unwrap_or(&revisions.base_ref);
+    let head = revisions.head_commit.as_ref();
+    let base_commit = revisions.base_commit.as_ref();
+    if head.is_none() || crate::agent::artifact::current_git_head(root).ok().as_ref() != head {
+        return Err("HEAD is not the commit this snapshot analyzed; run ripr_refresh".into());
+    }
+    if base_commit.is_none()
+        || crate::agent::artifact::resolve_commit_rev(root, base)
+            .ok()
+            .as_ref()
+            != base_commit
+    {
+        return Err(
+            "the base no longer names the commit this snapshot analyzed; run ripr_refresh".into(),
+        );
+    }
+    if crate::edit_cage::exact_git_top_level_above(root).is_some() {
+        return Err("a repair attempt cannot start below the Git top-level".into());
+    }
+    // The before phase's own dirty premise, as `ripr check` reads it before
+    // printing a start.
+    match crate::app::repair_attempt::seam_start_refused_files(root, None, entry) {
+        Ok(files) if files.is_empty() => {}
+        Ok(files) => {
+            return Err(format!(
+                "the before phase refuses to start over uncommitted {}; commit or restore it, then run ripr_refresh",
+                files.join(", ")
+            ));
+        }
+        Err(_unread) => return Err("the tracked working-tree changes could not be read".into()),
+    }
+    let portable_root =
+        crate::agent::loop_commands::root_display(crate::agent::command_specs::PORTABLE_ROOT);
+    Ok(json!({
+        "command": gap_bound_start_command(&portable_root, "", gap_id, base),
+        "run_from": "the repository root",
+        "gap_id": gap_id,
+        "base": base,
+        "phase": "before",
+        "note": "for a durable receipt, run this before editing the test, then edit, run the `ripr continue` command it prints, and read ripr_get_receipt_status with its attempt id",
+    }))
+}
+
 /// The seam a ready item's durable attempt would be filed under. Fail closed
 /// (#15244): an item that cannot be mapped to a seam refuses instead of
 /// creating a session attempt that might be a rival the store would have
@@ -1325,6 +1410,10 @@ impl DurableLookup {
             snapshot_id: self.snapshot.snapshot_id.clone(),
             reading,
             custody_notes,
+            cli_start: self
+                .seam_id
+                .as_deref()
+                .map(|seam_id| ready_cli_start(root, &self.snapshot, item, seam_id)),
             cli_gap_route: cli_gap_repair_route(root, &self.snapshot, item)
                 .map(|route| (self.snapshot, route)),
         })
@@ -1340,6 +1429,9 @@ pub(crate) struct DurableCheck {
     /// What [`prepare_custody`] could not establish for this snapshot's item;
     /// produced only by [`DurableLookup::read`] after custody passed.
     custody_notes: Vec<String>,
+    /// The ready item's [`ready_cli_start`]; `None` when the item is not
+    /// ready in the admitted snapshot.
+    cli_start: Option<Result<Value, String>>,
     cli_gap_route: Option<(Arc<super::workspace::Snapshot>, GapRepairRoute)>,
 }
 
@@ -1571,6 +1663,7 @@ impl WorkspaceSession {
                         DurableReading::NotNeeded
                     },
                     custody_notes,
+                    cli_start: None,
                     cli_gap_route: None,
                 })
             }
@@ -1734,6 +1827,7 @@ impl WorkspaceSession {
             return stale_marked_within_bound(document, self);
         }
 
+        let cli_start = durable.as_ref().and_then(|check| check.cli_start.clone());
         // A live durable attempt for this seam wins over a session one: the
         // CLI refuses a second attempt, and a session transaction would be
         // superseded by the very refresh the flow prescribes after editing
@@ -1830,7 +1924,18 @@ impl WorkspaceSession {
             .pointer("/changed_behavior")
             .cloned()
             .unwrap_or(Value::Null);
-        let next = ready_next(snapshot, item);
+        let mut next = ready_next(snapshot, item);
+        let command_route_limitation = match cli_start
+            .unwrap_or_else(|| Err("the workspace root is unavailable".into()))
+        {
+            Ok(route) => {
+                next["cli_repair_route"] = route;
+                "`command_routes` is empty: this session executes nothing, issues no receipt, and its attempt reads `superseded` after the refresh. For a durable receipt run `next.cli_repair_route.command` from the repository root before editing".to_string()
+            }
+            Err(reason) => format!(
+                "`command_routes` is empty: this session executes nothing and issues no receipt. No durable start command is projected ({reason}); run `ripr pilot --root .` from the repository root to list repair IDs with their exact commands"
+            ),
+        };
         let packet = json!({
             "schema_version": REPAIR_PACKET_SCHEMA_VERSION,
             "snapshot_id": snapshot_id,
@@ -1876,7 +1981,7 @@ impl WorkspaceSession {
             },
             "next": next,
             "command_routes": Value::Array(Vec::new()),
-            "command_route_limitation": "concrete typed CommandSpec routes are published only by the durable CLI before phase (`ripr agent repair --phase before`); this session never executes commands and never reconstructs argv from display prose",
+            "command_route_limitation": command_route_limitation,
             "limitations": prepare_limitations(&fix_site)
                 .into_iter()
                 .map(str::to_string)
@@ -2122,7 +2227,7 @@ fn prepare_limitations(fix_site: &RepairFixSite) -> Vec<&'static str> {
     let mut limitations = vec![if fix_site.new_test_kind.is_none() {
         "the seam-pipeline target-admission authority has not run in this session; the fix site is the strongest producer test grip, not an admitted seam target"
     } else {
-        "the fix site is the new-test proposal the shared repair gate admitted; the file-exists, symlink and owning-manifest preflight runs at the CLI start (`ripr agent repair --phase before`), not in this session"
+        "the fix site is the new-test proposal the shared repair gate admitted; the file-exists, symlink and owning-manifest preflight runs at the durable CLI before phase, not in this session"
     }];
     limitations.push("the transaction is in-memory: restarting the server drops it; durable attempts survive under the CLI repair workflow and are readable here with ripr_get_repair_attempt");
     limitations

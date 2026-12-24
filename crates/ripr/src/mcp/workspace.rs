@@ -616,6 +616,10 @@ pub(crate) struct Snapshot {
     pub(crate) card_producers: Option<super::repair_card::SnapshotCardProducers>,
     /// The committed check input for the separate, on-demand CLI gap route.
     pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
+    /// The revisions this snapshot's diff analyzed, so a projected CLI start
+    /// names the same base (#20435). Host facts for that route only: not part
+    /// of the snapshot identity.
+    pub(super) analyzed_revisions: Option<crate::analysis::AnalyzedRevisions>,
     pub(crate) budget: DiagnosticBudget,
     pub(crate) selection: DiagnosticBudgetResult,
     /// The producer's RIPR-SPEC-0112 working-tree facts bound at commit time
@@ -850,6 +854,7 @@ impl Snapshot {
             findings: output.findings.clone(),
             card_producers: None,
             gap_repair_output: None,
+            analyzed_revisions: output.analyzed_revisions.clone(),
             budget,
             selection,
             scope,

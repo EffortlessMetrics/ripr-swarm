@@ -193,6 +193,18 @@ read-only and without execution authority (ADR 0022):
   the server does not lock workspace files, so an edit landing after the
   check is caught only by a later call. The transaction is
   in-memory like the snapshot: a restart drops it.
+- Durable start on the ready packet (#20435): the session transaction gets no
+  receipt, so a ready packet's `next.cli_repair_route` carries the complete
+  before-phase `command` (`ripr agent repair --gap-id <canonical_id> --base
+  <base> --root . --phase before`), spelled by the shared gap-bound start
+  owner, with `run_from`, `gap_id`, `base`, `phase` and an ordering `note`.
+  `base` is the refresh's explicit base, or else the default base the analysis
+  resolved. The route is projected only when the CLI's own resolution of the
+  gap id reaches the seam the packet is bound to, `HEAD` and the base still
+  name the analyzed commits, the root is not below the Git top-level, and no
+  uncommitted tracked file would make the before phase refuse the start;
+  otherwise it is omitted and `command_route_limitation` names why. MCP runs
+  nothing.
 - Single attempt per seam (#15244): when the shared CLI rule
   (`reusable_awaiting_attempt`: an ordinary durable attempt for the item's
   seam, awaiting its edit at the current HEAD) finds a live durable attempt,
@@ -454,6 +466,9 @@ read-only and without execution authority (ADR 0022):
   legacy normalization and field priority, incomplete/missing-status guards,
   and near-token refusal. They do not establish producer or retention
   authenticity for those compatibility inputs.
+- `crates/ripr/tests/mcp_cli_repair_parity.rs::ready_prepare_packet_command_reaches_a_durable_receipt`
+  and `::prepare_withholds_the_durable_command_when_it_cannot_vouch_for_it`
+  (#20435).
 - `crates/ripr/src/mcp/gaps.rs::tests` — the committed producer
   repair-readiness evaluation and its fail-closed gates.
 - `crates/ripr/tests/mcp_stdio.rs`
