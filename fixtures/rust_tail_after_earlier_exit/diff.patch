@@ -1,13 +1,8 @@
 diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -2,6 +2,11 @@
- pub enum E { Invalid(usize), Other }
- 
- pub fn parse(s: &str) -> Result<u32, E> {
-+    if s.starts_with('-') {
-+        return Err(E::Invalid(0));
-+    }
+@@ -7,4 +7,6 @@ pub fn parse(s: &str) -> Result<u32, E> {
+     }
      s.parse().ok()
          .ok_or(E::Invalid(0))
 +        .ok()

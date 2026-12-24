@@ -2,10 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_tail_after_earlier_exit/input
 
-Summary: 5 changed behaviors checked on 4 candidate lines: 0 appear noticed by tests, 4 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 5 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked: 0 appear noticed by tests, 2 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 5 changed line(s), 4 candidate line(s), 5 changed behavior(s) checked, 5 finding(s)
+  Counts: 1 changed file(s), 2 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -22,14 +22,17 @@ Analysis outcome: findings below (analysis complete)
 Start here:
   State: a test gap to inspect or repair
   Safe next action: follow the Next step below; this is static advisory evidence only
-  File: ./src/lib.rs:6
+  File: ./src/lib.rs:10
   Static exposure: weak (severity: warning, confidence 0.92)
   Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:rust:src/lib.rs:parse:error_variant:error_path:err_e_invalid_0
-  Changed behavior: return Err(E::Invalid(0))
-  Missing check: No exact error variant discriminator was detected
+  Gap ID (for scripts): gap:rust:src/lib.rs:parse:return_value:return_value:.ok
+  Changed behavior: .ok()
+  Missing check: No assertion was tied to the changed value
   Related test: tests/t.rs:4 negative_is_invalid (ripr could not confirm that this assertion observes the changed behavior)
-  Next step: Assert the exact error variant or payload instead of only is_err()
+  Next step: The related test `negative_is_invalid` already has an exact assertion; this does not
+    establish observation of the returned value. Check whether the change can affect the returned
+    value. If it can, add a separating input and assert the exact returned value. If it cannot, test
+    the changed effect separately; another input cannot distinguish unchanged returns
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     - reach yes: Related tests appear to reach parse: negative_is_invalid
     - infection yes: Reachable tests can plausibly activate this changed behavior
@@ -37,20 +40,16 @@ Start here:
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_tail_after_earlier_exit/input --diff <cwd>/fixtures/rust_tail_after_earlier_exit/diff.patch --mode fast probe:src_lib.rs:error_path:8091b247
-  ripr context --root <cwd>/fixtures/rust_tail_after_earlier_exit/input --diff <cwd>/fixtures/rust_tail_after_earlier_exit/diff.patch --mode fast --at probe:src_lib.rs:error_path:8091b247
-  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
+  ripr explain --root <cwd>/fixtures/rust_tail_after_earlier_exit/input --diff <cwd>/fixtures/rust_tail_after_earlier_exit/diff.patch --mode fast probe:src_lib.rs:return_value:319d969c
+  ripr context --root <cwd>/fixtures/rust_tail_after_earlier_exit/input --diff <cwd>/fixtures/rust_tail_after_earlier_exit/diff.patch --mode fast --at probe:src_lib.rs:return_value:319d969c
+  no repair start offered: ripr found 4 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_tail_after_earlier_exit/input --at src/lib.rs:6 --kind error_path
+  ripr agent stub --root <cwd>/fixtures/rust_tail_after_earlier_exit/input --at src/lib.rs:10 --kind return_value
 
 Hidden:
-  4 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:5 (unknown: infection unclear); kind: predicate; reason: No detected boundary input for the changed predicate
-    - ./src/lib.rs:6 (weak); kind: return_value; reason: No strong assertion was detected
-    - ./src/lib.rs:10 (weak); kind: return_value; reason: No assertion was tied to the changed value
-    - ./src/lib.rs:11 (weak); kind: return_value; reason: same as above
+  1 lower-priority finding(s) omitted from default human output.
+    - ./src/lib.rs:11 (weak); kind: return_value; reason: No assertion was tied to the changed value
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
-    unknown: infection unclear = ripr could not tell what input makes the change take effect
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
