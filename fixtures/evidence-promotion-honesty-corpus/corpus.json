@@ -523,6 +523,34 @@
       ]
     },
     {
+      "id": "python_moved_bound_new_constant_input",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_moved_bound_new_constant_input",
+      "vector": "moved_constant_input_at_the_new_bound_does_not_promote",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "python_moved_bound_separating_input",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_moved_bound_separating_input",
+      "vector": "input_between_the_old_and_new_bound_keeps_credit",
+      "control": "must_stay_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "python_boundary_float_coercion",
       "language": "python",
       "tier": "pure",
@@ -3774,6 +3802,34 @@
         {
           "type": "must_not_emit_repair_packet"
         }
+      ]
+    },
+    {
+      "id": "python_owner_attribute_stand_in",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_owner_attribute_stand_in",
+      "vector": "test_body_assigns_a_stand_in_over_the_changed_function_does_not_promote",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "static_unknown"}
+      ]
+    },
+    {
+      "id": "python_owner_other_attribute_assigned",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_owner_other_attribute_assigned",
+      "vector": "assignment_to_another_attribute_keeps_credit",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     },
     {
@@ -7183,6 +7239,26 @@
       "tier": "pure",
       "source_fixture": "fixtures/rust_float_pin_digit_run_not_credited",
       "vector": "float_pin_sharing_only_a_digit_run_with_the_changed_float_literal",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_float_neither_version_pin_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_float_neither_version_pin_not_credited",
+      "vector": "exact_pin_of_a_float_neither_version_of_a_returned_literal_returns",
       "probe_family": "return_value",
       "assertions": [
         {
