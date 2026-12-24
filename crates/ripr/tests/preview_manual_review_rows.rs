@@ -229,13 +229,13 @@ fn an_unreached_typescript_change_names_the_class_and_changed_line() -> Result<(
         ],
         &[(
             "src/calc.ts",
-            "export function isBig(n: number): boolean {\n  return n >= 10;\n}\n",
+            "export function isBig(n: number): boolean {\n  return n >= 10 || n < -10;\n}\n",
         )],
     )?;
     let comment = seen.comment.ok_or("no summary comment")?;
     assert!(comment.contains(&format!("{LABEL}: 1.")), "{comment}");
     assert!(comment.contains("no_static_path in isBig: "), "{comment}");
-    assert!(comment.contains("return n >= 10"), "{comment}");
+    assert!(comment.contains("return n >= 10 || n < -10"), "{comment}");
     assert!(!comment.contains("No repair card"), "{comment}");
     Ok(())
 }

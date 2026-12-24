@@ -320,9 +320,14 @@ fn expression_code(raw: &str) -> String {
 
 /// A limitation label as a code span. It is bounded where it is built, so it
 /// is not cut at the table-cell limit; `<` and `>` are kept as in
-/// `expression_code`.
+/// `expression_code`. It is not in a table, so `|` is kept too: a changed
+/// `||` must not read as `//`.
 fn label_code(raw: &str) -> String {
-    format!("`{}`", clean_within(raw, true, MAX_LABEL_CHARS))
+    let parts: Vec<String> = raw
+        .split('|')
+        .map(|part| clean_within(part, true, MAX_LABEL_CHARS))
+        .collect();
+    format!("`{}`", parts.join("|"))
 }
 
 /// Cleaned plain text for a table cell outside a code span: the emphasis,
