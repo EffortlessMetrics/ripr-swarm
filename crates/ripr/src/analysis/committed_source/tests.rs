@@ -678,6 +678,7 @@ fn missing_on_disk_disclosure_names_bounded_paths() {
         untracked: BTreeSet::new(),
         snapshot_inputs: BTreeSet::new(),
         parent_snapshot_config_changed: false,
+        head_regular_files: OnceLock::new(),
         entries: BTreeMap::from([
             ("gone.rs".to_string(), Some(b"x".to_vec())),
             ("never.rs".to_string(), None),
@@ -1222,4 +1223,71 @@ fn toolchain_files_are_cargo_authority_inputs() {
     for path in ["rust-toolchain.md", "docs/toolchain.toml", "README.md"] {
         assert!(!cargo_authority_input(path.as_bytes()), "{path}");
     }
+}
+
+/// #20414: unchanged paths are answered from one `HEAD` listing. It must give
+/// each path the answer a per-path `ls-tree` gave, at a top-level and a
+/// nested root, and a name that is not UTF-8 must not spoil the others.
+#[test]
+fn head_presence_of_unchanged_paths_reads_the_committed_listing() -> Result<(), String> {
+    let repo = fixture_root("head-listing")?;
+    let root = repo.0.as_path();
+    write(root, ".gitignore", "node_modules/\n")?;
+    write(root, "src/lib.rs", "pub fn one() {}\n")?;
+    write(root, "pkg/src/index.ts", "export const one = 1;\n")?;
+    write(root, "pkg/tsconfig.json", "{}\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::os::unix::fs::symlink("src/lib.rs", root.join("link.rs"))
+            .map_err(|error| error.to_string())?;
+        // Some filesystems refuse such a name; the rest of the test holds.
+        let _refused = std::fs::write(
+            root.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt")),
+            "x\n",
+        );
+    }
+    commit_all(root, "base")?;
+    write(root, "node_modules/dep/index.js", "module.exports = 1;\n")?;
+
+    for (selected, cases) in [
+        (
+            root.to_path_buf(),
+            &[
+                ("src/lib.rs", true),
+                ("pkg/tsconfig.json", true),
+                ("src", false),
+                ("src/missing.rs", false),
+                ("tsconfig.json", false),
+                ("link.rs", false),
+                ("node_modules/dep/index.js", false),
+            ][..],
+        ),
+        (
+            root.join("pkg"),
+            &[
+                ("src/index.ts", true),
+                ("tsconfig.json", true),
+                ("src", false),
+                ("jsconfig.json", false),
+                ("pkg/tsconfig.json", false),
+            ][..],
+        ),
+    ] {
+        write(&selected, "node_modules/dep/index.js", "module.exports = 1;\n")?;
+        let overlay = probe(&selected, DEADLINE)
+            .map_err(|error| error.to_string())?
+            .ok_or("an ignored directory must install the overlay")?;
+        with_overlay(Some(Arc::new(overlay)), || {
+            for (path, expected) in cases {
+                assert_eq!(
+                    head_regular_file_present(&selected, &selected.join(path)),
+                    Some(*expected),
+                    "{path} under {}",
+                    selected.display()
+                );
+            }
+        });
+    }
+    Ok(())
 }

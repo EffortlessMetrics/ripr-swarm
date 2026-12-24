@@ -26,7 +26,7 @@ use crate::core_error::CoreError;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Upper bound on the bytes kept from one probe or blob invocation. A larger
@@ -65,6 +65,9 @@ pub(crate) struct CommittedSourceOverlay {
     /// A runner config in an ancestor shared by all tests under this root
     /// differs from HEAD. Its name is outside the overlay's source namespace.
     parent_snapshot_config_changed: bool,
+    /// Root-relative paths of every regular file at `HEAD`, listed once on
+    /// first use (#20414). `None` inside the cell means the listing failed.
+    head_regular_files: OnceLock<Option<HashSet<String>>>,
 }
 
 #[derive(Debug, Default)]
@@ -205,6 +208,7 @@ impl CommittedSourceOverlay {
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
             parent_snapshot_config_changed: false,
+            head_regular_files: OnceLock::new(),
             unsupported_head: BTreeSet::new(),
             entries: entries
                 .into_iter()
@@ -218,6 +222,18 @@ impl CommittedSourceOverlay {
     pub(crate) fn with_snapshot_inputs(mut self, paths: &[&str]) -> Self {
         self.snapshot_inputs = paths.iter().map(|path| path.to_string()).collect();
         self
+    }
+
+    /// Whether the unchanged path `key` is a regular file at `HEAD`, or
+    /// `None` when `HEAD` cannot be listed. Name-only layout walks ask this
+    /// for many paths, many times each, so the whole listing is read by one
+    /// git call and kept for the overlay's lifetime rather than one call per
+    /// question (#20414).
+    fn regular_file_at_head(&self, key: &str) -> Option<bool> {
+        self.head_regular_files
+            .get_or_init(|| regular_files_at_head(&self.root))
+            .as_ref()
+            .map(|files| files.contains(key))
     }
 
     fn serves(&self, root: &Path) -> bool {
@@ -555,7 +571,7 @@ pub(crate) fn head_regular_file_present(workspace_root: &Path, file: &Path) -> O
         if let Some(content) = overlay.entries.get(&key) {
             return Some(content.is_some());
         }
-        return regular_file_at_head_snapshot(workspace_root, relative);
+        return overlay.regular_file_at_head(&key);
     }
     match lookup(workspace_root, relative) {
         CommittedSourceRead::Committed(_) => Some(true),
@@ -573,27 +589,20 @@ fn worktree_regular_file_present(workspace_root: &Path, relative: &Path) -> Opti
     }
 }
 
-fn regular_file_at_head_snapshot(workspace_root: &Path, relative: &Path) -> Option<bool> {
-    let key = normalized_key(relative)?;
-    let listing = git_bytes(
-        workspace_root,
-        &[
-            "--literal-pathspecs",
-            "ls-tree",
-            "-z",
-            "HEAD",
-            "--",
-            key.as_str(),
-        ],
-        None,
+/// Paths of the regular files `HEAD` holds under `root`, relative to it. A
+/// path that is not UTF-8 is left out: no lookup key can name it, so it must
+/// not fail the answer for every other path.
+fn regular_files_at_head(root: &Path) -> Option<HashSet<String>> {
+    let listing = git_bytes(root, &["ls-tree", "-r", "-z", "HEAD"], None).ok()?;
+    Some(
+        listing
+            .split(|byte| *byte == 0)
+            .filter_map(|record| std::str::from_utf8(record).ok())
+            .filter_map(|record| record.split_once('\t'))
+            .filter(|(meta, _)| meta.split(' ').next().is_some_and(is_regular_file_mode))
+            .map(|(_, path)| path.to_string())
+            .collect(),
     )
-    .ok()?;
-    for (path, entry) in parse_ls_tree_z(&listing).ok()? {
-        if path == key {
-            return Some(is_regular_file_mode(&entry.mode));
-        }
-    }
-    Some(false)
 }
 
 fn read_selected_bytes(
@@ -794,6 +803,7 @@ pub(crate) fn probe(
         snapshot_inputs,
         #[cfg(any(test, feature = "lang-typescript"))]
         parent_snapshot_config_changed,
+        head_regular_files: OnceLock::new(),
     }))
 }
 
