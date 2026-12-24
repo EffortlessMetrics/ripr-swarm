@@ -966,6 +966,13 @@ fn stub_body(
     let mut written_inputs: Vec<(String, String)> = Vec::new();
     let mut receiver_setup = None;
     let mut boundary = boundary_inputs(seam, signature);
+    // #20286: a boundary input is the parameter's value only where the
+    // compared name still holds it. A `let amount = amount * 2;`, a `mut`
+    // parameter or an assignment before the comparison moves the boundary
+    // away from the value written here, and a constant the owner declares
+    // in its own body is a name no test can spell.
+    boundary
+        .retain(|(binding, value)| boundary_names_hold(source, seam.byte_offset(), binding, value));
     if matches!(path_scope, PathScope::Integration(_)) {
         // A `tests/` file sees crate-root `pub const` items through
         // `use crate_name::*;`. Private, `pub(crate)`, nested-module, and
@@ -1614,6 +1621,34 @@ fn boundary_inputs(seam: &RepoSeam, signature: &OwnerSignature) -> Vec<(String, 
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// Whether `binding` is still the owner's parameter where the comparison at
+/// `offset` reads it (no `mut`, rebinding, assignment or local item of the
+/// name before it), and `value`, when it names something rather than being
+/// a literal, is not an item or binding of the owner's own body. Fails
+/// closed when the source does not parse or no `fn` holds the offset.
+fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) -> bool {
+    let Some(parse) = parse_clean_source_file(source) else {
+        return false;
+    };
+    let Ok(at) = ra_ap_syntax::TextSize::try_from(offset) else {
+        return false;
+    };
+    let Some(owner) = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.syntax().text_range().contains(at))
+        .max_by_key(|function| function.syntax().text_range().start())
+    else {
+        return false;
+    };
+    let value = value.trim_start_matches('-');
+    let literal = value.starts_with(|c: char| c.is_ascii_digit());
+    !match_inputs::unstable_before_offset(&owner, binding, at)
+        && (literal || !match_inputs::unstable_before_offset(&owner, value, at))
 }
 
 /// True when `name` is a crate-root `pub const` in `source`. Nested-module,
