@@ -36,14 +36,16 @@ use super::{
 use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names, nested_blocks};
 use crate::analysis::language::python::call_chain::signature_runs_code;
 use crate::analysis::language::python::module_constants::{
-    visit_exprs_in_statements, visit_statements, walk_expr,
+    mentions_identifier, visit_exprs_in_statements, visit_statements, walk_expr,
 };
 use crate::analysis::language::python::related_tests::{
     import_source_module_matches_owner, python_text_hides_code,
 };
+use crate::analysis::language::python::sink_alignment::blank_quoted_strings;
 use crate::analysis::language::python::source_facts::parse_module_result;
+use crate::analysis::language::python::source_utils::text_for_range;
 use crate::analysis::language::python::{OwnerKind, PythonParameter};
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 
 /// Rows read from constructor calls, or None when the owner is not a
@@ -1385,7 +1387,7 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
                     .is_some_and(|decorator| {
                         standard_dataclass_decorator(&module, decorator.trim())
                     })
-                && post_init_body_runs(definition)
+                && post_init_body_runs(definition, owner_source)
         }
         _ => false,
     }
@@ -1396,7 +1398,15 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
 /// `yield` or `yield from` anywhere in it. An `async def` or a generator
 /// returns a coroutine or generator unrun, so its raise never happens on
 /// construction. A `yield` in a nested scope withholds too (fail-closed).
-fn post_init_body_runs(definition: &ast::StmtClassDef) -> bool {
+///
+/// The class body must not name `__post_init__` anywhere else, and the
+/// `def` carries no decorator (#20167 item 2). A later
+/// `__post_init__ = lambda self: None`, a `del __post_init__`, a second
+/// `def` under an `if`, or a decorator rebinds the name the generated
+/// `__init__` looks up, so the body read here may never run. Any other
+/// mention outside quoted text withholds (fail-closed), including one a
+/// rebinding check would let pass.
+fn post_init_body_runs(definition: &ast::StmtClassDef, owner_source: &str) -> bool {
     let mut definitions = definition.body.iter().filter(|statement| match statement {
         Stmt::FunctionDef(function) => function.name.as_str() == "__post_init__",
         Stmt::AsyncFunctionDef(function) => function.name.as_str() == "__post_init__",
@@ -1405,6 +1415,19 @@ fn post_init_body_runs(definition: &ast::StmtClassDef) -> bool {
     let (Some(Stmt::FunctionDef(function)), None) = (definitions.next(), definitions.next()) else {
         return false;
     };
+    if !function.decorator_list.is_empty() {
+        return false;
+    }
+    let named_elsewhere = definition.body.iter().any(|statement| {
+        !matches!(statement, Stmt::FunctionDef(other) if std::ptr::eq(other, function))
+            && mentions_identifier(
+                &blank_quoted_strings(&text_for_range(owner_source, statement.range())),
+                "__post_init__",
+            )
+    });
+    if named_elsewhere {
+        return false;
+    }
     let mut yields = false;
     visit_exprs_in_statements(&function.body, &mut |expression| {
         yields |= matches!(expression, Expr::Yield(_) | Expr::YieldFrom(_));
