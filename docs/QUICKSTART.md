@@ -263,11 +263,12 @@ ripr check --format json
 ```
 
 For a coding agent, use `--format agent` for the short report, or
-`--format json-terse` for the same findings as `json` with repeated text written
-once and without the per-finding commands. On one real edit with two findings,
-`json` was 39 kB, `json-terse` 18 kB and `agent` under 1 kB.
+`--format json-terse` for the same findings as `json` in a shorter form. On one
+real edit with two findings, `json` was 39 kB, `json-terse` 18 kB and `agent`
+under 1 kB. Both shorter forms can leave out an available `ripr repair` command,
+so look for it in the default output or in `json`.
 
-If `check` offers a finding but no `ripr repair` start, run
+If the default `check` output offers a finding but no `ripr repair` start, run
 `ripr pilot --root .`: it ranks the whole repository differently and may name a
 supported repair that `check` did not.
 
