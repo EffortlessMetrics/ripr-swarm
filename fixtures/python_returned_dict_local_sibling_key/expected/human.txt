@@ -40,7 +40,8 @@ Start here:
   Suggested test file: tests/test_report.py
   Suggested test: test_build
   Test node: tests/test_report.py::test_build
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_returned_dict_local_sibling_key/input && python -m pytest tests/test_report.py::test_build) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_returned_dict_local_sibling_key/input && python -m pytest tests/test_report.py::test_build)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `build`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `items = [value * 3 for value in values]`

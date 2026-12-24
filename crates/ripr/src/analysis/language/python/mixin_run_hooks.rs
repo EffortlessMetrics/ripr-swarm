@@ -258,6 +258,8 @@ fn calls_the_parent_hook(call: &ast::ExprCall) -> bool {
         && call.keywords.is_empty()
         && SETUP_HOOKS.contains(&method.attr.as_str())
         && matches!(parent.func.as_ref(), Expr::Name(name) if name.id.as_str() == "super")
+        && parent.keywords.is_empty()
+        && !parent.args.iter().any(may_end_the_test)
 }
 
 /// The members of `class` whose value this read cannot settle without running

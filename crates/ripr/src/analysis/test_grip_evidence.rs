@@ -53,9 +53,11 @@ pub(in crate::analysis) use value_contradiction::{
     change_is_invisible_to_every_assertion, change_is_invisible_with_module_constants,
     every_call_zeroes_a_factor_of_the_product, every_owner_call_separates, fold_owner_body_at,
     owner_change_visibility, owner_change_visibility_at_receiver, range_change_visibility,
-    reached_tail_pin_operands, return_seam_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached,
+    reached_tail_pin_operands, return_seam_tail_reached_by_call,
+    returned_tuple_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
 };
+
+pub(in crate::analysis) use value_contradiction::FoldHelpers;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(crate) use related_tests::CompactGripContext;
@@ -71,12 +73,12 @@ pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, call_text_may_call_free_function,
-    direct_collection_mutation_receiver, is_ignored, observed_owner_call_rows_on_line,
-    owner_call_text, predicate_line_arms_all_agree, predicate_line_bool_guards,
-    qualified_owner_calls_resolve, reach_evidence as classify_reach_evidence,
-    related_tests_reach_owner_indirectly, relation_establishes_reach, test_calls_free_function,
-    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
-    whole_signature_parameters,
+    calls_only_a_module_function, direct_collection_mutation_receiver, free_function_call_text,
+    is_ignored, observed_owner_call_rows_on_line, owner_call_text, predicate_line_arms_all_agree,
+    predicate_line_bool_guards, qualified_owner_calls_resolve,
+    reach_evidence as classify_reach_evidence, related_tests_reach_owner_indirectly,
+    relation_establishes_reach, test_calls_free_function, test_count_pins_pushed_collection,
+    test_counts_pushed_collection_argument, whole_signature_parameters,
 };
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
@@ -4215,11 +4217,30 @@ fn observed_value_facts_for_test(
     let env = super::value_resolution::ValueEnv::new(seam, value_facts);
     let mut expanded_lines: Vec<usize> = Vec::new();
     for call in indexed.test.body_calls() {
-        if call.name != owner_name || expanded_lines.contains(&call.line) {
+        if expanded_lines.contains(&call.line) {
             continue;
         }
-        let Some(argument_rows) = owner_call_rows_for_seam(call, indexed.test, context, owner_fn)
-        else {
+        let is_alias = call.name != owner_name;
+        // The alias names a free function. An associated owner resolves its
+        // own calls through its type; a free alias of the same name must not
+        // lend it arguments (#14508 review).
+        if is_alias && owner_fn.impl_context != FunctionImplContext::Free {
+            continue;
+        }
+        if is_alias && !context.is_direct_owner_alias(indexed, owner_name, &owner_fn.file, call) {
+            continue;
+        }
+        let argument_rows = if is_alias {
+            // The alias names a free function, so only a free-call spelling
+            // reaches it; `Rival::dt(..)` calls an associated function on
+            // another type and must not lend its arguments (#14508 review).
+            free_function_call_text(&call.text, &call.name)
+                .and_then(|text| call_arguments(text, &call.name))
+                .map(|args| vec![args])
+        } else {
+            owner_call_rows_for_seam(call, indexed.test, context, owner_fn)
+        };
+        let Some(argument_rows) = argument_rows else {
             continue;
         };
         if argument_rows.len() > 1 {
@@ -4315,6 +4336,14 @@ fn owner_call_rows_for_seam(
     owner_fn: &FunctionSummary,
 ) -> Option<Vec<Vec<String>>> {
     let owner_name = owner_fn.name.as_str();
+    // A renaming import is written as its path (#14558), so a free function's
+    // `crate::owner(..)` also names a same-named associated owner's call. It
+    // lends that owner nothing (#14508).
+    if owner_fn.impl_context != FunctionImplContext::Free
+        && calls_only_a_module_function(&call.text, owner_name)
+    {
+        return None;
+    }
     let first =
         owner_call_text(&call.text, owner_fn).and_then(|text| call_arguments(text, owner_name))?;
     let mut rows = vec![first];
@@ -4843,12 +4872,30 @@ fn boundary_equality_overlap_score(
 
     let mut score = 0;
     for call in indexed.test.body_calls() {
-        if call.name != owner_fn.name {
+        let is_alias = call.name != owner_fn.name;
+        // The alias names a free function; an associated owner's boundary
+        // can only be closed by its own calls (#14508 review).
+        if is_alias && owner_fn.impl_context != FunctionImplContext::Free {
             continue;
         }
-        let Some(args) = owner_call_text(&call.text, owner_fn)
-            .and_then(|text| call_arguments(text, &owner_fn.name))
-        else {
+        if is_alias && !context.is_direct_owner_alias(indexed, &owner_fn.name, &owner_fn.file, call)
+        {
+            continue;
+        }
+        let call_name = if is_alias {
+            call.name.as_str()
+        } else {
+            owner_fn.name.as_str()
+        };
+        let Some(args) = (if is_alias {
+            // Same free-call authority as the observed-value loop: a
+            // qualified `Rival::dt(..)` is not the aliased free function
+            // (#14508 review).
+            free_function_call_text(&call.text, call_name)
+                .and_then(|text| call_arguments(text, call_name))
+        } else {
+            owner_call_text(&call.text, owner_fn).and_then(|text| call_arguments(text, call_name))
+        }) else {
             continue;
         };
         let Some(left_arg) = args.get(left_operand.index) else {

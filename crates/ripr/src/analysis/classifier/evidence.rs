@@ -19,10 +19,11 @@ use crate::analysis::classify::{
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
-    owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
-    propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, removed_exit_guard, returned_array_construction_plain,
-    returned_comparison_view, reveal_outcome, same_test_pairing_missing_summary,
+    owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
+    parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
+    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
+    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
+    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
     setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
@@ -37,6 +38,7 @@ use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Evidence line for a finding kept out of `reachable_unrevealed` because its
 /// related tests are proximity guesses and a production caller chain leads to
@@ -723,6 +725,14 @@ impl ClassifiedProbeEvidence {
         } else {
             Default::default()
         };
+        // #18353: the helpers the invisibility fold may evaluate, read only
+        // for a return-value probe, the one family that fold serves.
+        let fold_helpers = context
+            .owner_fn
+            .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
+            .map(|owner| {
+                crate::analysis::test_grip_evidence::FoldHelpers::for_owner(owner, context.index)
+            });
         // #17347: an owner that casts its enum receiver is folded at each
         // asserted variant's declared discriminant.
         let receiver_discriminants = context
@@ -775,6 +785,7 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                fold_helpers: fold_helpers.as_ref(),
                 owner_file_source: context
                     .owner_fn
                     .zip(context.owner_file_changed_lines.as_deref())
@@ -820,6 +831,7 @@ impl ClassifiedProbeEvidence {
                     before,
                     &context.probe.expression,
                     &test_summaries,
+                    fold_helpers.as_ref(),
                 )
                 .unwrap_or(infect)
             }
@@ -1142,7 +1154,9 @@ impl ClassifiedProbeEvidence {
         // #15104: the changed whole-body constant tail is the owner's return,
         // but a `cfg` gate may compile this owner out for a twin the tests
         // run instead (the shared owner's gate decision). No direct-return
-        // edge on it completes, whichever witness proposed one.
+        // edge on it completes, whichever witness proposed one. #15198: the
+        // same gate covers sibling whole-body direct-return tails (`format!`,
+        // `concat!`, `Ok(..)`, admitted `Result::map`, scalar early returns).
         // #13037: the bare-name tail sink reads only the new-side owner too,
         // so its direct return does not complete when the diff removes more
         // of the owner than the tail line; an old owner that held more (a
@@ -1808,6 +1822,9 @@ impl ClassifiedProbeEvidence {
             .as_deref()
             .filter(|_| matches!(context.probe.family, ProbeFamily::Predicate))
             .and_then(|line| predicate_initialized_field(line, &context.probe.expression));
+        let pairing_returned_tuple = matches!(context.probe.family, ProbeFamily::Predicate)
+            .then(|| returned_tuple_holding_predicate(context.probe, context.owner_fn))
+            .flatten();
         // #13037: an exact pin of a bare owner call whose literal arguments
         // statically run the owner into the branch returning the changed
         // expression observes that expression's value. Same execution,
@@ -1848,7 +1865,11 @@ impl ClassifiedProbeEvidence {
             })
         };
         let reached_tail_pin = |test: &TestSummary, assertion: &OracleFact| {
-            matches!(context.probe.family, ProbeFamily::ReturnValue)
+            let tuple_text = pairing_returned_tuple
+                .as_ref()
+                .filter(|returned| returned.may_be_bypassed)
+                .map(|returned| returned.text.as_str());
+            (matches!(context.probe.family, ProbeFamily::ReturnValue) || tuple_text.is_some())
                 && owner_name_unique
                 && owner_types_are_primitive()
                 && bool_field_pin_admitted(test, assertion)
@@ -1864,30 +1885,49 @@ impl ClassifiedProbeEvidence {
                             test,
                             owner,
                         );
-                    crate::analysis::test_grip_evidence::return_seam_tail_reached_by_call(
-                        owner,
-                        &context.probe.expression,
-                        context.probe.location.line,
-                        &assertion.text,
-                        qualified_owner_path.as_deref(),
-                        test,
-                        &|name| {
-                            // Only a top-level owner reads the file's
-                            // top-level constants by bare name; a nested
-                            // module resolves the name through its own
-                            // imports (#14950 review).
-                            owner_constants
-                                .as_deref()
-                                .filter(|source| {
-                                    owner
-                                        .start_line
-                                        .checked_sub(1)
-                                        .and_then(|index| source.lines().nth(index))
-                                        .is_some_and(|line| !line.starts_with(char::is_whitespace))
-                                })
-                                .and_then(|source| top_level_constant(source, name))
-                        },
-                    )
+                    let constant = |name: &str| {
+                        // Only a top-level owner reads the file's
+                        // top-level constants by bare name; a nested
+                        // module resolves the name through its own
+                        // imports (#14950 review).
+                        owner_constants
+                            .as_deref()
+                            .filter(|source| {
+                                owner
+                                    .start_line
+                                    .checked_sub(1)
+                                    .and_then(|index| source.lines().nth(index))
+                                    .is_some_and(|line| !line.starts_with(char::is_whitespace))
+                            })
+                            .and_then(|source| top_level_constant(source, name))
+                    };
+                    // #16006: a returned tuple a call may bypass is read by
+                    // the tuple reader; every other seam is one branch of an
+                    // `if` tail.
+                    match tuple_text {
+                        Some(text) => {
+                            crate::analysis::test_grip_evidence::returned_tuple_tail_reached_by_call(
+                                owner,
+                                text,
+                                context.probe.location.line,
+                                &assertion.text,
+                                qualified_owner_path.as_deref(),
+                                test,
+                                &constant,
+                            )
+                        }
+                        None => {
+                            crate::analysis::test_grip_evidence::return_seam_tail_reached_by_call(
+                                owner,
+                                &context.probe.expression,
+                                context.probe.location.line,
+                                &assertion.text,
+                                qualified_owner_path.as_deref(),
+                                test,
+                                &constant,
+                            )
+                        }
+                    }
                 })
         };
         // #16968: an integration test pins the owner through the package's
@@ -2626,12 +2666,22 @@ impl ClassifiedProbeEvidence {
             })
             .flatten();
         // #19139: a moved threshold pairs at its separating input, not at
-        // the new threshold; the two pairing views above are `return_value`
-        // probes, which have no moved-threshold stand-in.
-        let pairing_probe = returned_comparison_pairing
+        // the new threshold. #19799: the returned-comparison view pairs at
+        // the stand-in the classifier built from it.
+        let moved_return_view = returned_comparison_pairing
             .as_ref()
-            .or(adaptor_return_pairing.as_ref())
-            .unwrap_or(context.boundary_probe());
+            .and(context.moved_threshold_probe.as_ref())
+            .and_then(returned_comparison_view)
+            .map(|mut view| {
+                view.family = ProbeFamily::Predicate;
+                view
+            });
+        let pairing_probe = match &returned_comparison_pairing {
+            Some(view) => moved_return_view.as_ref().unwrap_or(view),
+            None => adaptor_return_pairing
+                .as_ref()
+                .unwrap_or(context.boundary_probe()),
+        };
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
@@ -2733,6 +2783,32 @@ impl ClassifiedProbeEvidence {
                                 )
                             },
                         )
+                        && !pairing_returned_tuple
+                            .as_ref()
+                            .zip(context.owner_fn)
+                            .is_some_and(|(returned, owner)| {
+                                owner_tuple_component_read_masked_anywhere(
+                                    test,
+                                    &assertion.text,
+                                    &owner.name,
+                                    returned.component_index,
+                                    &|helper| {
+                                        context.index.files().get(&test.file).is_some_and(
+                                            |facts| {
+                                                let source = facts.data().source.as_ref();
+                                                crate::analysis::classify::helper_ignores_its_argument(
+                                                    source, helper,
+                                                ) || crate::analysis::classify::helper_tuple_projection_masks_kept_component(
+                                                    source,
+                                                    helper,
+                                                    returned.component_index,
+                                                )
+                                            },
+                                        )
+                                    },
+                                ) || (returned.may_be_bypassed
+                                    && !reached_tail_pin(test, assertion))
+                            })
                 },
                 // The same owner-pin decision and binding defeats reveal
                 // applied, so pairing cannot credit a pin reveal refused.
@@ -3900,6 +3976,38 @@ fn transitive_caller_names(
     owner: &FunctionSummary,
     index: &crate::analysis::facts::RustIndex,
 ) -> std::collections::BTreeSet<(Option<String>, String)> {
+    transitive_caller_names_with(owner, index, &callers_by_call_name(index))
+}
+
+/// Positions in `index.functions()` of the functions holding a call fact of
+/// each name, ascending. `call_names_function` is false unless the call's
+/// name equals the callee's, so only these functions can reach a callee of
+/// that name. Built once per index and shared by every owner's walk (#13754).
+type CallersByCallName = std::collections::HashMap<String, Vec<usize>>;
+
+fn callers_by_call_name(index: &RustIndex) -> CallersByCallName {
+    let mut by_name = CallersByCallName::new();
+    for (position, function) in index.functions().iter().enumerate() {
+        for call in &function.calls {
+            let positions = by_name.entry(call.name.clone()).or_default();
+            if positions.last() != Some(&position) {
+                positions.push(position);
+            }
+        }
+    }
+    by_name
+}
+
+/// [`transitive_caller_names`] over a prebuilt [`callers_by_call_name`] of
+/// the same `index`. Each depth visits only functions that hold a call
+/// named like a frontier function, in index order, so the callers and the
+/// order they are found in match a scan of every function.
+fn transitive_caller_names_with(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    by_call_name: &CallersByCallName,
+) -> std::collections::BTreeSet<(Option<String>, String)> {
+    let functions = index.functions();
     let mut callers = std::collections::BTreeSet::new();
     let mut visited = std::collections::HashSet::from([&owner.id]);
     let mut frontier = vec![owner];
@@ -3916,8 +4024,19 @@ fn transitive_caller_names(
                 .or_default()
                 .push(callee);
         }
+        let mut candidates = frontier_by_name
+            .keys()
+            .filter_map(|name| by_call_name.get(*name))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        candidates.sort_unstable();
+        candidates.dedup();
         let mut next = Vec::new();
-        for function in index.functions().iter() {
+        for function in candidates
+            .into_iter()
+            .filter_map(|position| functions.get(position))
+        {
             if visited.contains(&function.id) {
                 continue;
             }
@@ -3953,12 +4072,39 @@ fn transitive_caller_names(
 /// index, or a query against another index, is computed fresh and never
 /// cached, so a key can only ever name the same caller set.
 /// Caller sets by owner slot — the memo payload for `OwnerCallerNames`.
-type OwnerCallerSets = BTreeMap<usize, BTreeSet<(Option<String>, String)>>;
+type OwnerCallerSets = BTreeMap<usize, Arc<CallersByName>>;
+
+/// One owner's transitive callers: the impl types each caller name was found
+/// under. Every related test's every call asks for one name, and an owner in
+/// a large workspace has thousands of callers, so a query must not scan the
+/// set (#19968: that scan ran for an hour on one large code move).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::analysis) struct CallersByName(BTreeMap<String, BTreeSet<Option<String>>>);
+
+impl CallersByName {
+    fn from_set(callers: BTreeSet<(Option<String>, String)>) -> Self {
+        let mut by_name: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
+        for (ty, name) in callers {
+            by_name.entry(name).or_default().insert(ty);
+        }
+        Self(by_name)
+    }
+
+    /// Whether a caller named `name`, of type `ty` when one is given, is held.
+    fn contains(&self, ty: Option<&str>, name: &str) -> bool {
+        self.0.get(name).is_some_and(|types| {
+            ty.is_none_or(|ty| types.iter().any(|held| held.as_deref() == Some(ty)))
+        })
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct OwnerCallerNames {
     index_identity: SyncMemo<Option<(usize, usize, u64)>>,
     by_owner_slot: SyncMemo<OwnerCallerSets>,
+    /// [`callers_by_call_name`] of the bound index, built on the first walk
+    /// and shared by every later walk against that index (#13754).
+    by_call_name: SyncMemo<Option<std::sync::Arc<CallersByCallName>>>,
     /// Walks the memo ran, so a test can tell a hit from a recompute.
     #[cfg(test)]
     walks: SyncMemo<usize>,
@@ -3966,8 +4112,8 @@ pub(in crate::analysis) struct OwnerCallerNames {
 
 impl OwnerCallerNames {
     /// Whether a caller named `name` (optionally of type `ty`) reaches
-    /// `owner`: a cache hit scans the cached set under its borrow and never
-    /// clones. Misses walk once, then cache by move.
+    /// `owner`. A hit is one name lookup, made outside the lock so workers
+    /// asking about the same owner do not wait for each other.
     pub(in crate::analysis) fn caller_reaches(
         &self,
         index: &RustIndex,
@@ -3975,19 +4121,21 @@ impl OwnerCallerNames {
         ty: Option<&str>,
         name: &str,
     ) -> bool {
-        let matches = |caller: &(Option<String>, String)| {
-            caller.1 == name && ty.is_none_or(|ty| caller.0.as_deref() == Some(ty))
-        };
         let Some(slot) = self.slot_key(index, owner) else {
-            return transitive_caller_names(owner, index).iter().any(matches);
+            return CallersByName::from_set(transitive_caller_names(owner, index))
+                .contains(ty, name);
         };
-        if let Some(cached) = self.by_owner_slot.borrow().get(&slot) {
-            return cached.iter().any(matches);
-        }
-        let callers = self.walk(owner, index);
-        let found = callers.iter().any(matches);
-        self.by_owner_slot.borrow_mut().insert(slot, callers);
-        found
+        self.callers_at(slot, owner, index).contains(ty, name)
+    }
+
+    fn callers_at(
+        &self,
+        slot: usize,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+    ) -> Arc<CallersByName> {
+        self.by_owner_slot
+            .get_or_build(&slot, || CallersByName::from_set(self.walk(owner, index)))
     }
 
     /// `transitive_caller_names(owner, index)`, computed once per owner per run.
@@ -4000,14 +4148,11 @@ impl OwnerCallerNames {
         let Some(slot) = self.slot_key(index, owner) else {
             return transitive_caller_names(owner, index);
         };
-        if let Some(cached) = self.by_owner_slot.borrow().get(&slot) {
-            return cached.clone();
-        }
-        let callers = self.walk(owner, index);
-        self.by_owner_slot
-            .borrow_mut()
-            .insert(slot, callers.clone());
-        callers
+        self.callers_at(slot, owner, index)
+            .0
+            .iter()
+            .flat_map(|(name, types)| types.iter().map(move |ty| (ty.clone(), name.clone())))
+            .collect()
     }
 
     /// The cache cells, so tests can inspect them between queries. A guard
@@ -4027,7 +4172,20 @@ impl OwnerCallerNames {
         {
             *self.walks.borrow_mut() += 1;
         }
-        transitive_caller_names(owner, index)
+        // Only reached after `slot_key` bound this memo to `index`, so the
+        // shared reverse map always describes the index being walked.
+        let cached = self.by_call_name.borrow().clone();
+        let by_call_name = match cached {
+            Some(by_call_name) => by_call_name,
+            None => {
+                let built = std::sync::Arc::new(callers_by_call_name(index));
+                self.by_call_name
+                    .borrow_mut()
+                    .get_or_insert_with(|| std::sync::Arc::clone(&built))
+                    .clone()
+            }
+        };
+        transitive_caller_names_with(owner, index, &by_call_name)
     }
 
     /// How many times the memo walked callers instead of serving a hit.
@@ -4227,6 +4385,7 @@ fn forwarding_wrapper_invisibility(
     before: &str,
     after: &str,
     test_summaries: &[&TestSummary],
+    fold_helpers: Option<&crate::analysis::test_grip_evidence::FoldHelpers>,
 ) -> Option<StageEvidence> {
     let (wrapper, arguments) = sole_forwarding_wrapper(index, owner, test_summaries)?;
     if crate::analysis::classify::owner_uses_rebound_integer_name(owner, index)
@@ -4286,6 +4445,7 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
         test_summaries,
+        fold_helpers,
         !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
         Some(index),
     )? {
