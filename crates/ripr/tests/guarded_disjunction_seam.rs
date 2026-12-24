@@ -192,8 +192,8 @@ fn a_condition_the_rule_cannot_read_keeps_its_seam_reading() -> Result<(), Strin
 }
 
 /// A suite with no boundary row keeps its missing boundary value even when
-/// a comment spells a boundary call another operand decides: the rule
-/// replaces a credited row and nothing else.
+/// a comment, a string or another crate's same-named function passes the
+/// boundary value: the rule replaces a credited row and nothing else.
 #[test]
 fn a_suite_without_the_boundary_value_keeps_its_missing_boundary() -> Result<(), String> {
     expect_grip(
@@ -207,6 +207,33 @@ fn a_suite_without_the_boundary_value_keeps_its_missing_boundary() -> Result<(),
                 "flag || price >= 100",
                 "price >= 100",
                 "assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);",
+            ),
+            // Before the real call on its line.
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "/* cut(100, true) */ assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);",
+            ),
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "let _m = \"cut(100, true)\"; assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);",
+            ),
+            // Another crate's function and method of the same name.
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);\n    assert_eq!(otherdep::cut(100, true), 1);",
+            ),
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);\n    assert_eq!(otherdep::Helper::new().cut(100, true), 1);",
+            ),
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "let h = otherdep::Helper::new();\n    assert_eq!(h.cut(100, true), 1);\n    assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);",
             ),
         ],
         "weakly_gripped",
