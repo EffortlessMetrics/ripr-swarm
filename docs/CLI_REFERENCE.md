@@ -133,7 +133,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr policy waiver-aging`](#policy-waiver-aging) | Project waiver-aging health from the PR evidence ledger. | public |
 | [`ripr pr-comments`](#pr-comments) | Show the PR comments surface. | public |
 | [`ripr pr-comments existing`](#pr-comments-existing) | Turn a pull request's paginated review comments into existing RIPR comment metadata. | public |
-| [`ripr pr-comments plan`](#pr-comments-plan) | Plan create/update/keep/delete operations for PR comments. | public |
+| [`ripr pr-comments plan`](#pr-comments-plan) | Plan create/update/keep/delete/resolve operations for PR comments. | public |
 | [`ripr pr-comments requests`](#pr-comments-requests) | Write the GitHub API requests that publish a safe inline-comment plan. | public |
 | [`ripr pr-comments summary`](#pr-comments-summary) | Write the request that posts or updates the one PR summary comment. | public |
 | [`ripr pr-evidence`](#pr-evidence) | Write the diff-scoped PR evidence packet for one base and head. | public |
@@ -1754,18 +1754,22 @@ Options:
                            Apply a suppressions TOML (same schema as
                            .ripr/suppressions.toml) to the findings-based
                            formats (human, human-full, json, json-compact,
-                           github, missed-txt) and to sarif and
+                           github, missed-txt, agent) and to sarif and
                            sarif-compact. exposure_gap entries select
                            findings by finding_id, by path + function, or by
                            a path glob (with optional static_class
                            narrowing). Suppressed findings stay visible in
                            JSON with suppressed: true and in SARIF with a
                            suppressions entry; per-class summary counts cover
-                           unsuppressed findings only. Relative PATH
-                           resolves against --root; a missing or malformed
-                           policy fails the run. Every other format (agent,
-                           json-terse, badge and repo formats) refuses the
-                           flag as a usage error. Without the flag, sarif,
+                           unsuppressed findings only. `--format agent`
+                           keeps unsuppressed findings in the bounded body
+                           and records the explicit policy on `policy=`,
+                           `suppressed=` and `policy_warning=` lines.
+                           Relative PATH resolves against --root; a missing
+                           or malformed policy fails the run. Every other
+                           format (json-terse, badge and repo formats)
+                           refuses the flag as a usage error. Without the
+                           flag, sarif,
                            sarif-compact, badge-json, badge-shields and the
                            badge-plus formats read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
@@ -2315,7 +2319,7 @@ Examples:
 ```text
 Diagnose the local ripr setup (workspace, config, toolchains, paths).
 
-Usage: ripr doctor [--root PATH] [--json] [--timings]
+Usage: ripr doctor [--root PATH] [--json] [--timings] [--quiet]
                    [--profile analysis|source-build]
 
 Options:
@@ -2329,6 +2333,8 @@ Options:
                 that changed nothing: timing fields are omitted. The human
                 screen always prints its run-time summary; --timings only
                 affects --json.
+  --quiet       Suppress stderr progress lines (same as RIPR_QUIET=1). Does not
+                change stdout or exit status.
   --profile NAME  Select the doctor profile: analysis (default; checks the
                   installed binary) or source-build (prerequisites for
                   building RIPR from source).
@@ -4068,7 +4074,7 @@ Plan options:
 
 The PR comments plan is a read-only advisory projection over existing
 `ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
+create/update/keep/delete/resolve/skip/blocked operations for a later explicit
 publisher, but it never posts comments, calls GitHub, edits source, generates
 tests, runs mutation testing, changes gate authority, or makes CI blocking by
 default.
@@ -4181,7 +4187,7 @@ Run `ripr help pr-comments` for every pr-comments subcommand.
 `ripr help pr-comments plan`
 
 ```text
-Plan create/update/keep/delete operations for PR comments.
+Plan create/update/keep/delete/resolve operations for PR comments.
 
 Usage:
   ripr pr-comments plan [--root PATH] [--pr-guidance PATH]
@@ -4222,7 +4228,7 @@ Plan options:
 
 The PR comments plan is a read-only advisory projection over existing
 `ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
+create/update/keep/delete/resolve/skip/blocked operations for a later explicit
 publisher, but it never posts comments, calls GitHub, edits source, generates
 tests, runs mutation testing, changes gate authority, or makes CI blocking by
 default.

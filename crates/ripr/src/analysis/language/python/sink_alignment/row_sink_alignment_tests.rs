@@ -51,6 +51,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
         generated_machine_reach: Vec::new(),
     }
 }
@@ -77,9 +78,12 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
         value_helpers: Vec::new(),
+        replacing_helpers: Vec::new(),
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
+        module_classes: Default::default(),
+        collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,
         name: name.to_string(),

@@ -39,7 +39,7 @@ Preview actionability
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `expect(buildProfile("bo", 18)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `t.is(buildProfile("bo", 18), expected)`
   raw evidence: src/profile.ts:4 (typescript_preview_probe) source=probe:src_profile.ts:typescript_preview:e289b930 owner=buildProfile
 
 Static exposure
@@ -72,7 +72,7 @@ TypeScript preview card (advisory)
   verify: npx --no-install ava tests/profile.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `expect(buildProfile("bo", 18)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `t.is(buildProfile("bo", 18), expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -82,10 +82,10 @@ TypeScript repair packet (advisory)
   canonical gap: gap:typescript:typescript_preview:e289b930
   source: buildProfile at src/profile.ts:4
   related test: tests/profile.test.ts::profile records adulthood
-  oracle: expect(buildProfile("bo", 18)).toBe(expected)
+  oracle: t.is(buildProfile("bo", 18), expected)
   edit surface: tests/profile.test.ts
   verify: npx --no-install ava tests/profile.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:e289b930 --verify-command 'npx --no-install ava tests/profile.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-e289b930.json
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:e289b930 --verify-command 'npx --no-install ava tests/profile.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Ae289b930.json'
   must not change:
     - Do not edit production code unless the focused proof exposes a real product defect.
     - Do not broaden the change beyond this GapRecord and its repair route.

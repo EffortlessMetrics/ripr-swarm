@@ -131,6 +131,17 @@ jobs:
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
 
+      # #20129: the `other` leg links one `ripr` copy into each integration test
+      # binary, and on runner image 20261214 that build filled the runner disk
+      # (linker SIGBUS, "No space left on device", the runner agent losing its
+      # log). Remove the same unused preinstalled SDKs as the test shards
+      # (#19809). It only adds disk; a failed removal only warns.
+      - name: Free runner disk for the test build
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#20129)"
+          df -h /
+
       # The same bounded swap recipe as rust-test-shards.yml (#12719): the `ripr`
       # lib test build peaks near the runner's 16 GB.
       - name: Add swap headroom for the test build

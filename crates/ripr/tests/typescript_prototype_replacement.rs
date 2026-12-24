@@ -37,14 +37,14 @@ struct OwnerFinding {
 
 /// Writes `files` plus a diff that changes line `line` of `owner_file` from
 /// `old` to its current text, runs the check, and returns the finding whose
-/// owner ends with `owner_name`.
+/// owner ends with `owner_name`, or `None` when the report has none.
 fn owner_finding(
     label: &str,
     files: &[(&str, &str)],
     owner_file: &str,
     (line, old): (usize, &str),
     owner_name: &str,
-) -> Result<OwnerFinding, String> {
+) -> Result<Option<OwnerFinding>, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-proto-replace-{label}-{}-{}",
@@ -100,19 +100,25 @@ fn owner_finding(
     let findings = report["findings"]
         .as_array()
         .ok_or_else(|| format!("{label}: no findings array"))?;
-    let finding = findings
-        .iter()
-        .find(|finding| {
-            finding["probe"]["owner"]
-                .as_str()
-                .is_some_and(|owner| owner.ends_with(owner_name))
-        })
-        .ok_or_else(|| format!("{label}: expected a finding for `{owner_name}` in {findings:?}"))?;
+    let Some(finding) = findings.iter().find(|finding| {
+        finding["probe"]["owner"]
+            .as_str()
+            .is_some_and(|owner| owner.ends_with(owner_name))
+    }) else {
+        let limitations = report["analysis_outcome"]["outcome"]["limitations"].to_string();
+        return if limitations.contains("member-assigned function") {
+            Ok(None)
+        } else {
+            Err(format!(
+                "{label}: no finding for `{owner_name}` and no member-assigned function disclosure in {report}"
+            ))
+        };
+    };
     let class = finding["classification"]
         .as_str()
         .ok_or_else(|| format!("{label}: finding has no classification"))?
         .to_string();
-    Ok(OwnerFinding { class })
+    Ok(Some(OwnerFinding { class }))
 }
 
 const OWNER: &str = "class Negotiator {\n  constructor(list) { this.list = list; }\n  first() { var set = this.list; return set && set[1]; }\n  other() { return 1; }\n}\nmodule.exports = Negotiator;\n";
@@ -134,7 +140,8 @@ fn class_of(label: &str, prelude: &str) -> Result<String, String> {
         "src/negotiator.js",
         (3, OLD_LINE),
         "first",
-    )?;
+    )?
+    .ok_or_else(|| format!("{label}: expected a finding for `first`"))?;
     Ok(found.class)
 }
 
@@ -255,6 +262,127 @@ fn controls_without_a_prototype_write_keep_exposed() -> Result<(), String> {
         let class = class_of(label, prelude)?;
         if class != "exposed" {
             return Err(format!("{label}: expected exposed, got {class}"));
+        }
+    }
+    Ok(())
+}
+
+const PROTOTYPE_OWNER: &str = "function Negotiator(list) { this.list = list; }\nNegotiator.prototype.first = function first() { var set = this.list; return set && set[1]; };\nNegotiator.prototype.other = function other() { return 1; };\nmodule.exports = Negotiator;\n";
+const PROTOTYPE_OLD_LINE: &str =
+    "Negotiator.prototype.first = function first() { var set = this.list; return set && set[0]; };";
+
+/// The class of the `first` finding for the prototype-form owner followed by
+/// `source_tail`, with `prelude` ahead of the test; `None` when the method is
+/// not owned and the file keeps its `member-assigned function` disclosure.
+fn prototype_form_class(
+    label: &str,
+    source_tail: &str,
+    prelude: &str,
+) -> Result<Option<String>, String> {
+    let owner = format!("{PROTOTYPE_OWNER}{source_tail}");
+    let test = format!(
+        "const test = require('node:test');\nconst assert = require('node:assert');\nconst Negotiator = require('../src/negotiator');\n{prelude}\n{CALL}"
+    );
+    let found = owner_finding(
+        label,
+        &[
+            ("package.json", "{\"name\":\"p\",\"version\":\"1.0.0\"}\n"),
+            ("src/negotiator.js", &owner),
+            ("test/n.test.js", &test),
+        ],
+        "src/negotiator.js",
+        (2, PROTOTYPE_OLD_LINE),
+        "first",
+    )?;
+    Ok(found.map(|found| found.class))
+}
+
+/// Rows 4 and 5 of #18227 and their siblings: the source file itself replaces
+/// the prototype method through a spelling that is not
+/// `Negotiator.prototype.first =`. Jest and Vitest pass the test on the old
+/// and the new body for each row, so the method must not be owned.
+#[test]
+fn a_prototype_reached_indirectly_in_the_source_owns_no_method() -> Result<(), String> {
+    for (label, tail) in [
+        (
+            "exports-computed",
+            "var k = 'first'; module.exports.prototype[k] = function () { return 'a'; };\n",
+        ),
+        (
+            "constructor-prototype",
+            "delete Negotiator.prototype.first; Negotiator.prototype.constructor.prototype = { first: function () { return 'a'; } };\n",
+        ),
+        (
+            "exports-assign",
+            "Object.assign(module.exports.prototype, { first: function () { return 'a'; } });\n",
+        ),
+        (
+            "this-constructor",
+            "Negotiator.prototype.other = function other() { var k = 'first'; this.constructor.prototype[k] = function () { return 'a'; }; return 1; };\nnew Negotiator([]).other();\n",
+        ),
+        (
+            "get-prototype-of",
+            "var k = 'first'; Object.getPrototypeOf(new Negotiator([]))[k] = function () { return 'a'; };\n",
+        ),
+        (
+            "named-export",
+            "exports.Negotiator = Negotiator; var k = 'first'; exports.Negotiator.prototype[k] = function () { return 'a'; };\n",
+        ),
+    ] {
+        if let Some(class) = prototype_form_class(label, tail, "")? {
+            return Err(format!("{label}: expected no owned method, got {class}"));
+        }
+    }
+    Ok(())
+}
+
+/// The prototype spelling shares the class-method gates: rows 1 to 3 of
+/// #18227 withhold the relation, and plain prototype reads of other objects
+/// in the source keep `exposed`.
+#[test]
+fn the_prototype_spelling_shares_the_replacement_gates_and_keeps_its_controls() -> Result<(), String>
+{
+    for (label, prelude) in [
+        (
+            "top",
+            "Negotiator.prototype.first = function () { return 'a'; };",
+        ),
+        (
+            "hook",
+            "const { beforeEach } = require('node:test');\nbeforeEach(() => { Negotiator.prototype.first = () => 'a'; });",
+        ),
+        (
+            "alias",
+            "const proto = Negotiator.prototype; proto.first = () => 'a';",
+        ),
+    ] {
+        let class = prototype_form_class(label, "", prelude)?;
+        if class.as_deref() != Some("no_static_path") {
+            return Err(format!("{label}: expected no_static_path, got {class:?}"));
+        }
+    }
+    for (label, tail) in [
+        ("plain", ""),
+        (
+            "other-constructor",
+            "function Other() {}\nOther.prototype.go = function go() { return 2; };\nmodule.exports.Other = Other;\n",
+        ),
+        (
+            "intrinsic-prototype-read",
+            "var slice = Array.prototype.slice;\nNegotiator.version = slice.call([1]).length;\n",
+        ),
+        (
+            "borrowed-has-own",
+            "var has = Object.prototype.hasOwnProperty;\nNegotiator.has = function (o, k) { return has.call(o, k); };\n",
+        ),
+        (
+            "namespaced-prototype-read",
+            "var EE = require('events'); Negotiator.on = EE.EventEmitter.prototype.on;\n",
+        ),
+    ] {
+        let class = prototype_form_class(label, tail, "")?;
+        if class.as_deref() != Some("exposed") {
+            return Err(format!("{label}: expected exposed, got {class:?}"));
         }
     }
     Ok(())

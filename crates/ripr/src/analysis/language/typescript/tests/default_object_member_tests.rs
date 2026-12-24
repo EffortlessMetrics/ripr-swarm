@@ -140,6 +140,87 @@ fn default_export_object_key_ties_boundary_credit_to_the_called_member() -> Resu
 }
 
 #[test]
+fn an_assign_target_declared_as_export_function_credits_its_member() -> Result<(), String> {
+    // #17493: the sindresorhus/is shape - the Object.assign target is an
+    // `export function`, reached through the default export's member.
+    const LINE: &str = "  return value >= 0;";
+    let declaration = format!("export function isInRange(value: number) {{\n{LINE}\n}}\n");
+    for (label, export) in [
+        (
+            "assigned-exported-target",
+            "export default Object.assign(isInRange, { inRange: isInRange });",
+        ),
+        (
+            "assigned-const-exported-target",
+            "const api = Object.assign(isInRange, { inRange: isInRange }); export default api;",
+        ),
+    ] {
+        for (argument, expected) in [
+            ("0", ExposureClass::Exposed),
+            ("3", ExposureClass::WeaklyExposed),
+        ] {
+            let root = ts_unique_tempdir(label)?;
+            ts_write_file(
+                &root.join("src/utils.ts"),
+                &format!("{declaration}{export}"),
+            )?;
+            ts_write_file(
+                &root.join("test/utils.test.ts"),
+                &test_with(&format!("expect(utils.inRange({argument})).toBe(true);")),
+            )?;
+            let result = TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed_with_lines("src/utils.ts", &[(2, LINE)])],
+            )?;
+            let _ = std::fs::remove_dir_all(&root);
+            let finding = result
+                .findings
+                .iter()
+                .find(|f| {
+                    f.probe
+                        .owner
+                        .as_ref()
+                        .is_some_and(|o| o.0.ends_with("::isInRange"))
+                })
+                .ok_or_else(|| format!("missing boundary: {label}"))?;
+            assert_eq!(finding.class, expected, "{label}, argument {argument}");
+        }
+    }
+    // A specifier export of the target is a second live binding the
+    // reading does not follow, so that shape credits nothing.
+    let root = ts_unique_tempdir("assigned-specifier-target")?;
+    ts_write_file(
+        &root.join("src/utils.ts"),
+        &format!(
+            "function isInRange(value: number) {{\n{LINE}\n}}\nexport {{ isInRange }};\nexport default Object.assign(isInRange, {{ inRange: isInRange }});"
+        ),
+    )?;
+    ts_write_file(
+        &root.join("test/utils.test.ts"),
+        &test_with("expect(utils.inRange(0)).toBe(true);"),
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/utils.ts", &[(2, LINE)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result
+        .findings
+        .iter()
+        .find(|f| {
+            f.probe
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.0.ends_with("::isInRange"))
+        })
+        .ok_or_else(|| "missing boundary: assigned-specifier-target".to_string())?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn renamed_default_member_compound_return_requires_a_separating_assertion() -> Result<(), String> {
     const OLD: &str = "  return value >= 0 && value <= max;";
     const NEW: &str = "  return value > 0 && value <= max;";

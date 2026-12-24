@@ -49,8 +49,10 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// carry `testing_module_receivers` (#18085 body form). `22`: module entries
 /// carry `exported_class`, and members of exported classes reach the helpers
 /// they call (#17560). `23`: test-file mocks carry declaring call sites
-/// (`file`, line) for `mocked_module` limitation samples (#17574).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "23";
+/// (`file`, line) for `mocked_module` limitation samples (#17574). `24`:
+/// owners carry rebound export slot names separately from
+/// `commonjs_whole_function` (#19408).
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "24";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips

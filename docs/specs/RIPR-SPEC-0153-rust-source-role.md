@@ -201,7 +201,8 @@ with an edge the walk cannot follow (a `cfg_attr` or macro-made `#[path]`,
 a non-literal `include!`, a path that leaves the analyzed workspace, which
 is then not read), with a file that is a target root of its own
 (a bench, an example, another test, a build script, or the shadowed root
-itself when another explicit target names its path), with a changed file,
+itself when another explicit target names its path and that target runs),
+with a changed file,
 or with a file that only
 a library, a binary, a bench, an example, a switched-off test, another
 package's `#[path]`/`include!` or an incomplete walk keeps is not
@@ -211,12 +212,65 @@ indexed. A test-holding file that nothing outside such trees names is
 still dropped whenever the walk proves it unreached (#19642). A `#[path]`
 or `include!` declared in a tree file still compiles its target when a
 target of a package also loads that file, or no package walk can rule
-that out; only a file the shadowed root alone loads declares nothing. An incomplete walk
+that out; only a file the shadowed root alone loads declares nothing. The
+same tree rule covers an integration-test root libtest does not run for a
+manifest or root reason (#19999): a `[[test]]` table of any name that places
+a `harness = false`, `test = false` or default-unmet `required-features`
+target on a `tests/<name>/main.rs` (no running table on the same file), a
+`tests/<name>/main.rs` that discovery leaves unbuilt (`autotests = false`
+with no running declared target on it), and a root that declares
+`#![no_main]`. A test-holding file of such a root's tree is dropped unless a
+running integration-test, library or binary target of the package loads it;
+a running table on the same file, a met `required-features`, and a plain
+discovered or `#[path]`-loading root keep their files' credit. An incomplete walk
 keeps the file, and so does the production-like opt-in for a changed
 file, since it still seeds probes. The production-like opt-in still wins. Evidence-role files remain fully indexed:
 functions stay available for owner relations, activation input,
 sink/oracle evidence, and selectors. `TestFact` semantics are untouched
 — source role never registers a helper as an executable test selector.
+
+A literal `#[path] mod` declared in a block (a function body, a `const` or
+`static` initializer, a closure) compiles its file, but libtest cannot name
+a test inside a block, so no test of that file, or of a file only it
+loads, is credited (#19920). The file such a declaration names is the one
+rustc loads: beside the declaring file when no inline module encloses the
+block, and below `<module directory>/<inline modules>/` when inline modules
+do, where the module directory is the one the file's default `mod name;`
+children live in (#19984). A block below an inline module that carries a
+`#[path]` of its own is not placed and records nothing. A block in an
+`include!`d fragment that is not an indexed Rust file (`include!("frag.inc")`)
+loads its file the same way: the target gets a block-level edge from the
+including file, a literal outside inline modules resolving beside the
+fragment and one inside them below the includer's module directory or the
+fragment's own directory, and every module walk follows such a nested block
+too (#20044). A production file only such a block loads therefore keeps its
+finding, and because the fragment is part of its includer's compilation
+unit, a call the fragment spells counts as a naming of the called function
+for unseen-reach, exactly as if the fragment were written in the includer:
+the file reads as it does when the same block is written directly in the
+including file.
+A block-level declaration removes no credit from a file libtest certainly
+runs (#19985).
+Within one source file, a block naming a file that an item-level
+declaration of that source file also loads records nothing: the two are
+compared by the file they name, not by their spelling, and an item-level
+declaration inside an inline module, with or without a `#[path]`, counts
+only when neither it nor a module around it carries a `cfg` other than a
+plain `#[cfg(test)]` or a `cfg_attr` that can add a `cfg` or a `path`.
+A top-level declaration is compared this way only with a block outside
+every inline module; against a block inside one, where the file's module
+directory decides whether the two name one file, the pair is left to the
+rule across files, so outside a proven integration-test root it stays
+withheld.
+Across files, the block is set aside only when the run is proven by an
+integration-test root Cargo discovers and runs (`tests/<name>.rs`, or
+`tests/<name>/main.rs` with no `tests/<name>.rs` beside it): an
+item-level declaration of such a root loads the file, or the file is such
+a root itself, and every block naming it sits below that root's `tests/`
+directory. The file, and the files its item-level copy loads, then read as
+they do without the block. An item-level loader in any other file (a
+module, a file nothing loads, a switched-off target, another package)
+proves no run, so the withholding stays.
 
 The suspect prefilter ignores `mod` declarations inside comments and string
 literals (#6979); those mentions cannot spare an unchanged test file the
@@ -621,6 +675,22 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   target; a module the package's library also loads keeps the files its
   `#[path]` compiles in another package, and a shadowed root naming a file
   above the workspace causes no read of it.
+- Block-level loaders (#19920, #19984, #19985): `tests/real.rs` with
+  `mod m { fn f() { #[path = "strong.rs"] mod strong; } }` gives the tests
+  of `tests/m/strong.rs` no credit; with `mod m { #[path = "x/s.rs"] mod a; }`
+  and `fn f() { #[path = "x/s.rs"] mod b; }` the block-only `tests/x/s.rs`
+  gets none either, since the item-level declaration loads
+  `tests/m/x/s.rs`; a `tests/N/strong.rs` that `tests/real.rs` loads from a
+  block and `tests/other.rs` loads at item level stays `exposed`, and so
+  does a `tests/other.rs` target another target names from a block.
+- Non-running `main.rs` roots (#19999): `tests/m/c.rs` declared by a
+  `tests/m/main.rs` that a renamed `[[test]] name = "mm" path =
+  "tests/m/main.rs"` table keeps from libtest (`harness = false`,
+  `test = false`, or an unmet `required-features`), a `tests/c/main.rs`
+  holding its test under `autotests = false`, and `tests/h/c.rs` loaded by a
+  `#![no_main]` `tests/b.rs` are not evidence, while the same layouts with a
+  running table on the file, a default-met `required-features`, a declared
+  target under `autotests = false`, or no `#![no_main]` keep their relation.
 - Comment/string module mentions (#6979): an unchanged orphan named only
   inside a block comment, nested block comment, doc comment, plain string or
   raw string supplies no related test; real `cfg(test)` and renamed

@@ -342,3 +342,200 @@ fn a_same_file_zero_constant_is_a_zero_multiplier() {
             .is_empty()
     );
 }
+
+/// #19988: a test-local zero, bound once by `let` or declared as a body
+/// `const`, is a zero multiplier; a mutable or rebound one, a non-zero one and
+/// a body `const` that shadows a file zero are not.
+#[test]
+fn a_test_local_zero_is_a_zero_multiplier() {
+    let let_zero = bindings("let z = 0u32; assert_eq!(over(q) as u32 * z, e);");
+    assert_eq!(let_zero.zero, ["z"]);
+    assert!(collapses_owner_call(
+        "over(q) as u32 * z",
+        "over",
+        &let_zero
+    ));
+    let const_zero = bindings("const Z: u32 = 0; assert_eq!(over(q) as u32 * Z, e);");
+    assert_eq!(const_zero.zero, ["Z"]);
+    assert!(collapses_owner_call(
+        "Z * over(q) as u32",
+        "over",
+        &const_zero
+    ));
+    for body in [
+        "let mut z = 0u32; z += 1; assert_eq!(over(q) as u32 * z, e);",
+        "let z = 0u32; let z = 1u32; assert_eq!(over(q) as u32 * z, e);",
+        "let z = 1u32; assert_eq!(over(q) as u32 * z, e);",
+        "let z = zero(); assert_eq!(over(q) as u32 * z, e);",
+        "const Z: u32 = 2 - 1; assert_eq!(over(q) as u32 * Z, e);",
+        "for z in [0u32] { assert_eq!(over(q) as u32 * z, e); }",
+    ] {
+        assert!(bindings(body).zero.is_empty(), "{body}");
+    }
+    let source = "const ZERO: u32 = 0;\n#[test]\nfn t() {}\n";
+    let scope = FoldScope::of_source(source, 2);
+    let shadowed = "const ZERO: u32 = 5; assert_eq!(over(q) as u32 * ZERO, e);";
+    assert!(
+        result_bindings(shadowed, "over", false, scope)
+            .zero
+            .is_empty()
+    );
+}
+
+/// #19988: an integer method that answers one value for every receiver
+/// discards the call; the same method with a keeping argument, on a float
+/// cast or on an uncast value does not.
+#[test]
+fn a_constant_integer_method_discards_the_call() {
+    let none = Bindings::default();
+    for operand in [
+        "(over(q) as u32).wrapping_mul(0)",
+        "(over(q) as i64).saturating_mul(0)",
+        "(over(q) as u8).checked_mul(0)",
+        "(over(q) as u16).overflowing_mul(0x0)",
+        "(over(q) as u32).pow(0)",
+        "(over(q) as i32).checked_pow(0)",
+        "(over(q) as u32).clamp(5, 5)",
+        "(over(q) as i32).clamp(-5, -5)",
+        "(over(q) as u32).min(0)",
+        "(over(q) as u8).checked_shl(8)",
+        "(over(q) as u32).checked_shr(40)",
+        "(over(q) as u32).pow(0) + 1",
+    ] {
+        assert!(collapses_owner_call(operand, "over", &none), "{operand}");
+    }
+    for operand in [
+        "(over(q) as u32).wrapping_mul(1)",
+        "(over(q) as u32).pow(1)",
+        "(over(q) as u32).clamp(0, 5)",
+        "(over(q) as i32).clamp(-5, 5)",
+        "(over(q) as u32).clamp(5, 5u32)",
+        "(over(q) as i32).min(0)",
+        "(over(q) as u32).max(0)",
+        "(over(q) as u8).checked_shl(7)",
+        "(over(q) as usize).checked_shl(64)",
+        "(over(q) as f64).clamp(5.0, 5.0)",
+        "over(q).pow(0)",
+        "(over(q) as u32).pow::<u32>(0)",
+        "(over(q) as u32).pow(z)",
+    ] {
+        assert!(!collapses_owner_call(operand, "over", &none), "{operand}");
+    }
+}
+
+/// #19988: a closed literal fold (`1 - 1`, `2 - 2`, `4 + 4` for a shift)
+/// is the constant it folds to; a fold naming a value, dividing by zero or
+/// using floats is not read.
+#[test]
+fn a_closed_literal_fold_is_the_constant_it_folds_to() {
+    let none = Bindings::default();
+    for operand in [
+        "over(q) as u32 * (1 - 1)",
+        "over(q) as u32 * (2 - 2)",
+        "(1 - 1) * over(q) as u32",
+        "over(q) as u32 * ((1 - 1) * 5)",
+        "over(q) as u32 % (2 - 1)",
+        "(over(q) as u32).pow(1 - 1)",
+        "(over(q) as u32).wrapping_mul(2 - 2)",
+        "(over(q) as u32).min(1 - 1)",
+        "(over(q) as u32).clamp(1 - 1, 2 - 2)",
+        "(over(q) as u8).checked_shl(4 + 4)",
+    ] {
+        assert!(collapses_owner_call(operand, "over", &none), "{operand}");
+    }
+    for operand in [
+        "over(q) as u32 * (2 - 1)",
+        "over(q) as u32 * (1 - 0)",
+        "over(q) as u32 * (1 / 0)",
+        "over(q) as u32 * (1 - q)",
+        "(over(q) as u32).pow(2 - 1)",
+        "(over(q) as u32).clamp(1 - 1, 5)",
+        "(over(q) as u8).checked_shl(8 - 1)",
+        "over(q) as f64 * (1.0 - 1.0)",
+        "over(q) as u64 * ((-1i32 as u32) as u64 + 1)",
+        "over(q) as u32 * (256 as u8)",
+    ] {
+        assert!(!collapses_owner_call(operand, "over", &none), "{operand}");
+    }
+    let folded_const = bindings("const Z: u32 = 1 - 1; assert_eq!(over(q) as u32 * Z, e);");
+    assert_eq!(folded_const.zero, ["Z"]);
+    assert!(collapses_owner_call(
+        "over(q) as u32 * Z",
+        "over",
+        &folded_const
+    ));
+    let folded_let = bindings("let z = 1 - 1; assert_eq!(over(q) as u32 * z, e);");
+    assert_eq!(folded_let.zero, ["z"]);
+    let kept_const = bindings("const Z: u32 = 2 - 1; assert_eq!(over(q) as u32 * Z, e);");
+    assert!(kept_const.zero.is_empty());
+}
+
+/// #20053 review: a zero declared in a sibling block, or read before its
+/// `let`, describes nothing at the assertion.
+#[test]
+fn a_test_local_zero_holds_only_in_its_own_block() {
+    for body in [
+        "{ const Z: u32 = 0; let _ = Z; } assert_eq!(over(q) as u32 * Z, e);",
+        "{ let z = 0u32; let _ = z; } assert_eq!(over(q) as u32 * z, e);",
+        "assert_eq!(over(q) as u32 * z, e); let z = 0u32;",
+    ] {
+        assert!(bindings(body).zero.is_empty(), "{body}");
+    }
+    // A zero inside a loop body describes the uses in that body.
+    let looped = bindings("for q in [9] { let z = 0u32; assert_eq!(over(q) as u32 * z, 0); }");
+    assert_eq!(looped.zero, ["z"]);
+}
+
+/// #20053 review: every owner site must be discarded, and an integer name
+/// that the file shadows is no primitive cast.
+#[test]
+fn a_fold_needs_every_owner_site_and_a_real_primitive() {
+    let none = Bindings::default();
+    assert!(!collapses_owner_call(
+        "(over(q) as u32).min(0) + over(q) as u32",
+        "over",
+        &none
+    ));
+    assert!(!collapses_owner_call(
+        "over(q) as u32 * 0 + over(q) as u32",
+        "over",
+        &none
+    ));
+    assert!(collapses_owner_call(
+        "(over(q) as u32).min(0) + over(q) as u32 * 0",
+        "over",
+        &none
+    ));
+    for source in [
+        "type u8 = u16;\n#[test]\nfn t() {}\n",
+        "use other::u8;\n#[test]\nfn t() {}\n",
+        "use other::wide as u8;\n#[test]\nfn t() {}\n",
+        "struct u8;\n#[test]\nfn t() {}\n",
+    ] {
+        let scope = FoldScope::of_source(source, 2);
+        let bound = result_bindings(
+            "assert_eq!((over(q) as u8).checked_shl(8), e);",
+            "over",
+            false,
+            scope,
+        );
+        assert!(bound.primitive_shadowed, "{source}");
+        assert!(
+            !collapses_owner_call("(over(q) as u8).checked_shl(8)", "over", &bound),
+            "{source}"
+        );
+    }
+    let plain = FoldScope::of_source("#[test]\nfn t() {}\n", 1);
+    let bound = result_bindings(
+        "assert_eq!((over(q) as u8).checked_shl(8), e);",
+        "over",
+        false,
+        plain,
+    );
+    assert!(!bound.primitive_shadowed);
+    assert!(collapses_owner_call(
+        "(over(q) as u8).checked_shl(8)",
+        "over",
+        &bound
+    ));
+}

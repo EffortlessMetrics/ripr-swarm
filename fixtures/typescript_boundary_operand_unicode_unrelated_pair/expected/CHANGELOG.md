@@ -80,3 +80,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_boundary_operand_unicode_unrelated_pair (8)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_unicode_unrelated_pair --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
