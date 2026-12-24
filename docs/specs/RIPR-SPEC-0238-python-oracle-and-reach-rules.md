@@ -1398,6 +1398,23 @@ This order is the existing behavior and is normative:
      non-literal `return_value`, another mock name in the body, or an
      edit to the patched call's arguments keeps the limit. The substituted
      calls are not read as unresolved imports (`time.time()`).
+   - `mocked_module` also applies when the assertion that would credit the
+     edit sits in a test whose body replaces the changed owner itself, so
+     it reads the stand-in (#17969). It only takes that credit away: a
+     finding another rule already keeps off `exposed`, such as a method
+     replaced on its receiver, keeps its class. The forms are: a
+     statement that assigns an attribute spelled like the owner
+     (`a.make = ...`, `A.make = ...`; for a module function only through a
+     name the test imports, `m.price = ...`, since `item.price = 3` on a
+     data object replaces nothing); a `setattr(` or `__setattr__(` call on any receiver
+     (builtin, a `monkeypatch` fixture under another name,
+     `MonkeyPatch.context()`) whose arguments spell the owner's name as a
+     string; a store into `__dict__["<owner>"]`; and a call of `patch`
+     imported from a mock module under another name. An owner decorated
+     `@property`, `@<name>.setter` or `@<name>.deleter` is excluded from
+     the three store forms, because the store runs the owner. Not read: a
+     helper that performs the substitution for the test, and a store whose
+     attribute name is computed.
    - `mocked_module` also applies when code the test does not spell runs
      around it and substitutes: an autouse fixture in the test's module,
      its class or a `conftest.py` up the directory chain; a fixture the
@@ -1553,7 +1570,17 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    stored value reads `name` before a later rebinding of `name` that does
    not read `name` itself, or that the branches of a later condition naming
    `name` store, including when the read sits only on a continuation line
-   of the store's parenthesized right-hand side, #19558, #18730, #18742; a key the changed line writes does not
+   of the store's parenthesized right-hand side, #19558, #18730, #18742. A
+   wrapped value is read to its own end and no further (the bracket that
+   closes it, the `,` that ends a display entry, or the end of its
+   statement), so a later entry of the same display is another key's value;
+   on its continuation lines only a load of the local counts, not a string
+   literal that spells the name, an attribute (`self.mode`) or a call keyword
+   (`dict(mode=1)`); and a wrapped store that a later plain store into the
+   same key replaces before any exit selects nothing (#19881 review). A
+   condition header's `:` is told from a lambda's by the `lambda` keyword
+   alone, so a name such as `lambda_count` or a string holding those letters
+   does not hide the branch stores. A key the changed line writes does not
    count when a later write replaces it before the owner can return: a
    later duplicate key in the same display, or a later plain
    `name[KEY] = ...` or `name.attr = ...` store into the name the changed

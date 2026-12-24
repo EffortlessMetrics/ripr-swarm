@@ -4239,6 +4239,9 @@ enum Value {
     Bool(bool),
 }
 
+type TailReachFold<'fold> =
+    dyn Fn(&str, &BTreeMap<String, i128>, &BTreeMap<String, bool>) -> Option<Value> + 'fold;
+
 struct Parser<'a> {
     tokens: &'a [Token],
     position: usize,
@@ -5325,8 +5328,220 @@ pub(in crate::analysis) fn return_seam_tail_reached_by_call(
     };
     tail_reach(
         owner,
-        seam_expression,
+        SeamTail::IfBranch(seam_expression),
         seam_line,
+        oracle_text,
+        test_body,
+        constant,
+    )
+    .unwrap_or(false)
+}
+
+fn fold_body_let(
+    let_stmt: &ast::LetStmt,
+    fold: &TailReachFold<'_>,
+    ints: &mut BTreeMap<String, i128>,
+    bools: &mut BTreeMap<String, bool>,
+) -> Option<()> {
+    let ast::Pat::IdentPat(ident) = let_stmt.pat()? else {
+        return None;
+    };
+    if ident.pat().is_some() || ident.mut_token().is_some() || let_stmt.let_else().is_some() {
+        return None;
+    }
+    let name = ident.name()?.text().to_string();
+    let text = let_stmt.initializer()?.syntax().text().to_string();
+    match fold(&text, ints, bools)? {
+        Value::Int(value) => {
+            bools.remove(&name);
+            ints.insert(name, value);
+        }
+        Value::Bool(value) => {
+            ints.remove(&name);
+            bools.insert(name, value);
+        }
+    }
+    Some(())
+}
+
+fn return_tuple_expr_on_seam(
+    return_expr: &ast::ReturnExpr,
+    target: &str,
+    seam_body_line: usize,
+    body: &str,
+) -> Option<ast::TupleExpr> {
+    let value = return_expr.expr()?;
+    let ast::Expr::TupleExpr(tuple) = value else {
+        return None;
+    };
+    if line_of_offset(body, usize::from(return_expr.syntax().text_range().start()))
+        != seam_body_line
+    {
+        return None;
+    }
+    (normalized_expression(&tuple.syntax().text().to_string()) == target).then_some(tuple)
+}
+
+fn if_then_return_tuple_on_seam(
+    guard: &ast::IfExpr,
+    target: &str,
+    seam_body_line: usize,
+    body: &str,
+) -> Option<String> {
+    if guard.else_branch().is_some() {
+        return None;
+    }
+    let then = guard.then_branch()?;
+    let return_expr = then.tail_expr().and_then(|expr| match expr {
+        ast::Expr::ReturnExpr(return_expr) => Some(return_expr),
+        _ => None,
+    });
+    let return_expr = if let Some(return_expr) = return_expr {
+        return_expr
+    } else {
+        let mut statements = then.statements();
+        let (Some(statement), None) = (statements.next(), statements.next()) else {
+            return None;
+        };
+        let ast::Stmt::ExprStmt(expr_stmt) = statement else {
+            return None;
+        };
+        let ast::Expr::ReturnExpr(return_expr) = expr_stmt.expr()? else {
+            return None;
+        };
+        return_expr
+    };
+    return_tuple_expr_on_seam(&return_expr, target, seam_body_line, body)?;
+    Some(guard.condition()?.syntax().text().to_string())
+}
+
+fn pat_matches_folded_value(pattern: &ast::Pat, value: &Value) -> Option<bool> {
+    match pattern {
+        ast::Pat::LiteralPat(literal) => match value {
+            Value::Int(int) => {
+                let folded =
+                    fold_expression(&literal.syntax().text().to_string(), &BTreeMap::new())?;
+                Some(folded == *int)
+            }
+            Value::Bool(boolean) => {
+                let text = literal.syntax().text().to_string();
+                Some((text == "true" && *boolean) || (text == "false" && !*boolean))
+            }
+        },
+        ast::Pat::WildcardPat(_) => Some(true),
+        _ => None,
+    }
+}
+
+fn match_arm_return_tuple_reached(
+    matched: &ast::MatchExpr,
+    target: &str,
+    seam_body_line: usize,
+    body: &str,
+    fold: &TailReachFold<'_>,
+    ints: &BTreeMap<String, i128>,
+    bools: &BTreeMap<String, bool>,
+) -> Option<bool> {
+    let scrut_text = matched.expr()?.syntax().text().to_string();
+    let scrut_value = fold(&scrut_text, ints, bools)?;
+    for arm in matched.match_arm_list()?.arms() {
+        if arm.guard().is_some() {
+            return None;
+        }
+        let pattern = arm.pat()?;
+        if !pat_matches_folded_value(&pattern, &scrut_value)? {
+            continue;
+        }
+        let expr = arm.expr()?;
+        let return_expr = match expr {
+            ast::Expr::ReturnExpr(return_expr) => return_expr,
+            ast::Expr::BlockExpr(block) => match block.tail_expr() {
+                Some(ast::Expr::ReturnExpr(return_expr)) => return_expr,
+                _ => return Some(false),
+            },
+            _ => return Some(false),
+        };
+        return Some(
+            return_tuple_expr_on_seam(&return_expr, target, seam_body_line, body).is_some(),
+        );
+    }
+    None
+}
+
+/// #16006: whether a call reaches a tuple returned from a statement before the
+/// body tail (`if guard { return .. }`, a `match` arm `return`, etc.).
+fn statement_returned_tuple_reach(
+    block: &ast::BlockExpr,
+    target: &str,
+    seam_body_line: usize,
+    body: &str,
+    fold: &TailReachFold<'_>,
+    ints: &mut BTreeMap<String, i128>,
+    bools: &mut BTreeMap<String, bool>,
+) -> Option<bool> {
+    for statement in block.statements() {
+        match statement {
+            ast::Stmt::LetStmt(let_stmt) => fold_body_let(&let_stmt, fold, ints, bools)?,
+            ast::Stmt::ExprStmt(expr_stmt) => match expr_stmt.expr()? {
+                ast::Expr::IfExpr(guard) => {
+                    if let Some(condition) =
+                        if_then_return_tuple_on_seam(&guard, target, seam_body_line, body)
+                    {
+                        return bool_value(fold(&condition, ints, bools)?);
+                    }
+                    if guard.else_branch().is_some() {
+                        return None;
+                    }
+                    let condition = guard.condition()?.syntax().text().to_string();
+                    if bool_value(fold(&condition, ints, bools)?)? {
+                        return Some(false);
+                    }
+                }
+                ast::Expr::MatchExpr(matched) => {
+                    if let Some(reached) = match_arm_return_tuple_reached(
+                        &matched,
+                        target,
+                        seam_body_line,
+                        body,
+                        fold,
+                        ints,
+                        bools,
+                    ) {
+                        return Some(reached);
+                    }
+                    return None;
+                }
+                _ => return None,
+            },
+            ast::Stmt::Item(_) => return None,
+        }
+    }
+    None
+}
+
+/// #16006: [`return_seam_tail_reached_by_call`] for an owner whose body tail
+/// is one tuple holding the changed comparison: whether the oracle's call
+/// statically passes every earlier guard and returns that tuple. The rules
+/// are the same, except that no `if` chain selects the tail and an expected
+/// tuple literal is read component by component.
+pub(in crate::analysis) fn returned_tuple_tail_reached_by_call(
+    owner: &FunctionSummary,
+    tuple_text: &str,
+    tuple_line: usize,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+    constant: &dyn Fn(&str) -> Option<(String, String)>,
+) -> bool {
+    let spelled = spell_owner_bare(owner, oracle_text, qualified_owner_path, test);
+    let (oracle_text, test_body) = match &spelled {
+        Some((oracle, body)) => (oracle.as_str(), body.as_str()),
+        None => (oracle_text, test.body.as_str()),
+    };
+    tail_reach(
+        owner,
+        SeamTail::Tuple(tuple_text),
+        tuple_line,
         oracle_text,
         test_body,
         constant,
@@ -5463,9 +5678,36 @@ fn spell_path_bare(text: &str, path: &str, name: &str) -> Option<String> {
     rewrote.then_some(bare)
 }
 
+/// The body tail [`tail_reach`] looks for.
+#[derive(Clone, Copy)]
+enum SeamTail<'a> {
+    /// The tail of one branch of the `if` chain that ends the body.
+    IfBranch(&'a str),
+    /// The tuple that ends the body.
+    Tuple(&'a str),
+}
+
+/// Whether `text` is a value the test writes out itself.
+fn is_fixed_value(text: &str) -> bool {
+    matches!(text, "true" | "false") || fold_expression(text, &BTreeMap::new()).is_some()
+}
+
+/// Whether `text` is a tuple literal of [`is_fixed_value`] components.
+fn is_fixed_tuple(text: &str) -> bool {
+    text.strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|inside| {
+            let components = super::split_top_level_commas(inside);
+            components.len() > 1
+                && components
+                    .iter()
+                    .all(|component| is_fixed_value(component.trim()))
+        })
+}
+
 fn tail_reach(
     owner: &FunctionSummary,
-    seam_expression: &str,
+    seam: SeamTail<'_>,
     seam_line: usize,
     oracle_text: &str,
     test_body: &str,
@@ -5488,8 +5730,8 @@ fn tail_reach(
     for operand in assertion_operands(oracle_text, test_body) {
         let text = operand.text.trim();
         if owner_call_arguments(text, &owner.name).is_none()
-            && !matches!(text, "true" | "false")
-            && fold_expression(text, &BTreeMap::new()).is_none()
+            && !is_fixed_value(text)
+            && !(matches!(seam, SeamTail::Tuple(_)) && is_fixed_tuple(text))
         {
             return None;
         }
@@ -5579,16 +5821,41 @@ fn tail_reach(
     let fold = |text: &str, ints: &BTreeMap<String, i128>, bools: &BTreeMap<String, bool>| {
         fold_typed(text, ints, bools, constant, Some(range))
     };
-    // The seam is the tail of one branch of the `if` chain that is itself the
-    // body's tail expression.
-    let ast::Expr::IfExpr(tail_if) = block.tail_expr()? else {
-        return None;
-    };
-    let target = normalized_expression(seam_expression);
     let body = owner.body.as_str();
     let seam_body_line = seam_line.checked_sub(owner.start_line)? + 1;
+    // The seam is the body's own tuple tail, or the tail of one branch of the
+    // `if` chain that is itself the body's tail expression.
+    let (target, tail_if) = match (seam, block.tail_expr()?) {
+        (SeamTail::IfBranch(text), ast::Expr::IfExpr(tail_if)) => {
+            (normalized_expression(text), Some(tail_if))
+        }
+        (SeamTail::Tuple(text), tail_expr) => {
+            let target = normalized_expression(text);
+            let tuple_on_tail = match tail_expr {
+                ast::Expr::TupleExpr(tuple) => {
+                    normalized_expression(&tuple.syntax().text().to_string()) == target
+                        && line_of_offset(body, usize::from(tuple.syntax().text_range().start()))
+                            == seam_body_line
+                }
+                _ => false,
+            };
+            if !tuple_on_tail {
+                return statement_returned_tuple_reach(
+                    &block,
+                    &target,
+                    seam_body_line,
+                    body,
+                    &fold,
+                    &mut ints,
+                    &mut bools,
+                );
+            }
+            (target, None)
+        }
+        _ => return None,
+    };
     let mut chain = Vec::new();
-    let mut current = Some(tail_if);
+    let mut current = tail_if;
     while let Some(if_expr) = current.take() {
         chain.push(if_expr.clone());
         if let Some(ast::ElseBranch::IfExpr(inner)) = if_expr.else_branch() {
@@ -5620,7 +5887,9 @@ fn tail_reach(
             return None;
         }
     }
-    let (seam_position, through_then) = seam_branch?;
+    if seam_branch.is_none() && !chain.is_empty() {
+        return None;
+    }
     // Statements before the tail: folded in order, each binding what it lets.
     for statement in block.statements() {
         match statement {
@@ -5662,6 +5931,9 @@ fn tail_reach(
             ast::Stmt::Item(_) => return None,
         }
     }
+    let Some((seam_position, through_then)) = seam_branch else {
+        return Some(true);
+    };
     // The chain's conditions before the seam's branch are not taken; its own
     // is taken (`then`) or not taken (the final `else`).
     for (position, if_expr) in chain.iter().enumerate().take(seam_position + 1) {

@@ -54,6 +54,7 @@ mod expected_binding;
 mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
+pub(super) mod float_tail;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -191,6 +192,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// every such operand at its chain's identity value runs both versions
     /// to the same result, so it withholds the credit.
     guard_operands: Option<short_circuit::GuardOperandChange>,
+    /// #20124: the changed tail is the owner's only exit and one float
+    /// literal in both versions, so a pinned float equal to neither returned
+    /// value fails on both versions.
+    float_tail: Option<float_tail::FloatTailChange>,
     /// #13005: set only while [`Self::literal_check_withholds`] asks whether
     /// the current-owner literal check is the one gate refusing an assertion.
     skip_current_literal_check: Cell<bool>,
@@ -214,6 +219,12 @@ struct TupleChange {
 #[derive(Debug, Default)]
 struct StdRootedCalls {
     calls: BTreeSet<String>,
+    /// Crate-qualified drop-in assertion calls (`pretty_assertions::assert_eq`,
+    /// #19683) the escape scan admits on file-local evidence.
+    drop_in_calls: BTreeSet<String>,
+    /// The spellings in `drop_in_calls` whose root the file leaves unrebound
+    /// with no glob import.
+    drop_in_unrebound: BTreeSet<String>,
     matches_calls: BTreeSet<String>,
     /// The spellings in `proved` whose root the file leaves unrebound.
     unrebound: BTreeSet<String>,
@@ -398,6 +409,14 @@ impl StdRootedCalls {
         };
         let root = file.tree().syntax().clone();
         let calls = std_rooted_assert_eq_calls(&root);
+        let drop_in_calls = qualified_drop_in_assertion_calls(&root);
+        let drop_in_unrebound = drop_in_calls
+            .iter()
+            .filter(|path| {
+                crate::analysis::syntax::ra::assertion_root_binding_is_unrebound(path, &root)
+            })
+            .cloned()
+            .collect();
         let matches_calls = qualified_matches_paths(&root);
         let asked: BTreeSet<String> = calls
             .iter()
@@ -419,6 +438,8 @@ impl StdRootedCalls {
             .collect();
         Self {
             calls,
+            drop_in_calls,
+            drop_in_unrebound,
             matches_calls,
             unrebound,
             proved,
@@ -1764,6 +1785,24 @@ impl OwnerPinSyntax {
             })
     }
 
+    /// #20124 review: whether no visible binding rebinds `assert_eq!` or
+    /// `debug_assert_eq!` for `assertion` (a `macro_rules! assert_eq` may
+    /// compare anything), under the same reading as
+    /// [`Self::admits_assertion_context`].
+    pub(in crate::analysis) fn admits_equality_macros(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> bool {
+        self.context_ambiguities(test, assertion.line, index, None)
+            .is_ok_and(|ambiguous| {
+                !["assert_eq", "debug_assert_eq"]
+                    .iter()
+                    .any(|name| ambiguous.contains(*name))
+            })
+    }
+
     /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro call
     /// that `assertion` names, in a plain test of its own file. A doc example,
     /// a property test or a lexically read file holds none.
@@ -2992,6 +3031,19 @@ impl OwnerPinSyntax {
             .iter()
             .filter_map(|name| std_rooted_macro_path(&assertion.text, name))
             .chain(rooted.calls.iter().cloned())
+            // A qualified drop-in is admitted only in a test's own body
+            // (helpers refuse it), so only a test that spells the crate
+            // root needs the file's drop-in calls proved.
+            .chain(
+                rooted
+                    .drop_in_calls
+                    .iter()
+                    .filter(|path| {
+                        crate::analysis::syntax::qualified_drop_in_root(path)
+                            .is_some_and(|root| test.body.contains(root))
+                    })
+                    .cloned(),
+            )
             .collect();
         if matches_context {
             qualified.extend(rooted.matches_calls.iter().filter_map(|path| {
@@ -2999,8 +3051,11 @@ impl OwnerPinSyntax {
                     .map(|root| format!("{root}assert"))
             }));
         }
+        // #19683: a `pretty_assertions::assert_eq!` gets the same whole-file
+        // treatment; `targeted_macro_binding_is_unambiguous` checks that the
+        // crate name resolves to the registry package (`drop_in_manifests`).
         if let Some(path) = qualified.into_iter().find(|path| {
-            !(rooted.is_unrebound(path, &facts.source)
+            !((rooted.is_unrebound(path, &facts.source) || rooted.drop_in_unrebound.contains(path))
                 && self.targeted_macro_binding_is_unambiguous_skipping(
                     test,
                     assertion.line,
@@ -3183,7 +3238,16 @@ impl OwnerPinSyntax {
         if let Some(path) = ADMITTED_ASSERTION_MACROS
             .iter()
             .find_map(|name| std_rooted_macro_path(&assertion.text, name))
-            .or_else(|| StdRootedCalls::of(source).calls.into_iter().next())
+            .or_else(|| {
+                // No manifest check runs for a doc example's own crate, so a
+                // drop-in crate's qualified call stays refused there (#19683).
+                let rooted = StdRootedCalls::of(source);
+                rooted
+                    .calls
+                    .into_iter()
+                    .next()
+                    .or_else(|| rooted.drop_in_calls.into_iter().next())
+            })
         {
             return Some(AssertionRefusal::Syntax(
                 AssertionContextRefusal::OpaqueMacro(path),
@@ -6311,6 +6375,20 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #20124 review: the one-exit float tail holds only for the diff's
+    /// strict sole change of the owner (see
+    /// [`float_tail::FloatTailChange::holds_for_sole_change`]).
+    pub(in crate::analysis) fn with_float_tail_sole_change(
+        mut self,
+        sole_change: Option<&str>,
+    ) -> Self {
+        self.float_tail = self
+            .float_tail
+            .take()
+            .filter(|tail| tail.holds_for_sole_change(sole_change));
+        self
+    }
+
     /// #14387: bind a guard-return pin to the diff's real old owner. The
     /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
     /// one-line tail `if` when its condition changed beside the arm. Every
@@ -6745,6 +6823,18 @@ impl OwnerReturnPin {
                     before,
                 )
             });
+        // #20124: read only for the one-exit tail, where the changed float is
+        // every call's returned value.
+        let float_tail = matches!(path, ReturnPathGate::Any)
+            .then(|| {
+                float_tail::FloatTailChange::read(
+                    probe,
+                    owner,
+                    declared_return_type(&owner.body).as_deref(),
+                    owner_file_changed_lines,
+                )
+            })
+            .flatten();
         Some(Self {
             name: name.to_string(),
             call,
@@ -6785,6 +6875,7 @@ impl OwnerReturnPin {
             identity,
             closed_owner,
             guard_operands,
+            float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
         })
@@ -6902,6 +6993,7 @@ impl OwnerReturnPin {
             tuple_change: None,
             closed_owner: None,
             guard_operands: None,
+            float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
             awaited: declares_async(owner, index),
@@ -7044,6 +7136,7 @@ impl OwnerReturnPin {
             tuple_change: None,
             closed_owner: None,
             guard_operands: None,
+            float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
             awaited: declares_async(owner, index),
@@ -7153,6 +7246,7 @@ impl OwnerReturnPin {
             tuple_change: None,
             closed_owner: None,
             guard_operands: None,
+            float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
             awaited: declares_async(owner, index),
@@ -8478,6 +8572,24 @@ impl OwnerReturnPin {
         {
             return false;
         }
+        // #20124: the same for a one-exit float literal tail, which the closed
+        // subset does not read: every call returns the old or the new literal,
+        // so an exact pin of a float equal to neither fails on both versions.
+        if helper.is_none()
+            && substituted.is_none()
+            && !unwrapped
+            && !renders
+            && !indexes
+            && !tuple_projected
+            && tolerance_reading.is_none()
+            && call_text.is_some()
+            && self
+                .float_tail
+                .as_ref()
+                .is_some_and(|tail| tail.pin_cannot_notice(expected))
+        {
+            return false;
+        }
         // #14387: a guard-return pin holds only where the two versions
         // provably return different values for this call's literal arguments
         // and the pin names one of them.
@@ -9295,6 +9407,27 @@ struct FreeOwnerBinding<'a> {
 }
 
 impl FreeOwnerBinding<'_> {
+    /// Whether `scope`, read from `file`, holds a twin of the owner. When the
+    /// owner is generated by an owner-macro invocation (no `fn` item spells
+    /// it; `syntax::generated_owner_invocation_start`), that invocation in the
+    /// owner's own file is the owner and is not counted.
+    fn scope_has_owner_twin(&self, scope: &ModuleScope, file: &Path, index: &RustIndex) -> bool {
+        if !scope.has_twin(self.name) {
+            return false;
+        }
+        if file != self.owner_file.as_path() {
+            return true;
+        }
+        let own_invocation = index.files().get(file).and_then(|facts| {
+            crate::analysis::syntax::generated_owner_invocation_start(
+                &facts.data().source,
+                self.owner_start_line,
+                self.name,
+            )
+        });
+        own_invocation.is_none_or(|start| scope.has_twin_beside(self.name, Some(start)))
+    }
+
     /// #6974: whether `prefix::name` can only name the owner. The path must
     /// resolve to exactly the module that declares the owner. An explicit
     /// `fn` there takes the value name from every glob, and any other item
@@ -9542,7 +9675,7 @@ impl FreeOwnerBinding<'_> {
         // glob or lexical resolution, and an explicit `use` takes it from
         // a glob. Ancestor items are invisible without a glob, which the
         // glob rule below places.
-        if scope.has_twin(self.name) {
+        if self.scope_has_owner_twin(scope, &test.file, index) {
             return false;
         }
         let (bindings, globs) = partition_name_uses(&scope.uses, self.name);
@@ -10074,7 +10207,7 @@ impl FreeOwnerBinding<'_> {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
-        if scope.has_twin(self.name) {
+        if self.scope_has_owner_twin(scope, scope_file, index) {
             return true;
         }
         let context = ScopeContext {
@@ -10512,7 +10645,9 @@ fn guard_owner_established(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    if change.reads_param_eq() || change.reads_rebuilt() {
+    // A rebuilt owner (the equality and the length reading alike) owes the
+    // rebuilt gate: it refuses a file binding `String` or `char`.
+    if change.reads_param_eq() || change.reads_len_guards() || change.reads_rebuilt() {
         param_eq_owner_established(owner, index)
     } else if change.reads_strings() {
         str_guard_owner_established(owner, index)
@@ -15189,7 +15324,36 @@ pub(in crate::analysis) fn is_plain_macro(text: &str, macro_name: &str) -> bool 
 /// credits the qualified form only when [`OwnerPinSyntax`] proves the root
 /// unrebound (#7857).
 fn is_plain_or_std_macro(text: &str, macro_name: &str) -> bool {
-    is_plain_macro(text, macro_name) || std_rooted_macro_path(text, macro_name).is_some()
+    is_plain_macro(text, macro_name)
+        || std_rooted_macro_path(text, macro_name).is_some()
+        || drop_in_rooted_assert_eq(text, macro_name)
+}
+
+/// One `pretty_assertions::assert_eq!(..)` invocation (#19683). Admission
+/// credits it only when every such call in the file passes the root proof
+/// and the crate's manifest check ([`StdRootedCalls::drop_in_calls`]).
+fn drop_in_rooted_assert_eq(text: &str, macro_name: &str) -> bool {
+    if macro_name != "assert_eq" {
+        return false;
+    }
+    let masked = mask_comments_and_strings(text);
+    let invocations = macro_invocations(&masked);
+    let [(name, _)] = invocations.as_slice() else {
+        return false;
+    };
+    let Some(offset) = masked.find(macro_name) else {
+        return false;
+    };
+    let root: String = masked[..offset]
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    *name == macro_name
+        && crate::analysis::syntax::qualified_drop_in_root(&format!("{root}{macro_name}")).is_some()
+        && matches!(
+            root.as_str(),
+            "pretty_assertions::" | "::pretty_assertions::"
+        )
 }
 
 /// The whitespace-free path of every `std`/`core`-rooted `assert_eq!` call
@@ -15206,6 +15370,26 @@ fn std_rooted_assert_eq_calls(root: &ra_ap_syntax::SyntaxNode) -> BTreeSet<Strin
                 .collect::<String>()
         })
         .filter(|path| STD_ROOTED_ASSERT_EQ.contains(&path.as_str()))
+        .collect()
+}
+
+/// Whitespace-free crate-qualified drop-in assertion paths the file calls
+/// (`pretty_assertions::assert_eq`, `::pretty_assertions::assert_ne`).
+fn qualified_drop_in_assertion_calls(root: &ra_ap_syntax::SyntaxNode) -> BTreeSet<String> {
+    root.descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter_map(|call| call.path())
+        .map(|path| {
+            path.syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect::<String>()
+        })
+        .filter(|path| {
+            crate::analysis::syntax::qualified_drop_in_root(path).is_some()
+                && crate::analysis::syntax::ra::drop_in_assertion_leaf(path).is_some()
+        })
         .collect()
 }
 
@@ -15966,7 +16150,9 @@ struct ModuleScope {
     uses: Vec<UsePath>,
     conditional_uses: Vec<UsePath>,
     twins: Vec<String>,
-    macro_args: Vec<String>,
+    /// Item-position invocations' token trees, with the invocation's start
+    /// offset.
+    macro_args: Vec<(u32, String)>,
     macro_defs: Vec<String>,
 }
 
@@ -16222,7 +16408,10 @@ impl ModuleScope {
             // only the token tree counts, never the macro's own name.
             ast::Item::MacroCall(call) => {
                 if let Some(tree) = call.token_tree() {
-                    self.macro_args.push(tree.syntax().text().to_string());
+                    self.macro_args.push((
+                        call.syntax().text_range().start().into(),
+                        tree.syntax().text().to_string(),
+                    ));
                 }
             }
             // A definition may hardcode the twin; its text decides, as for
@@ -16248,12 +16437,20 @@ impl ModuleScope {
     /// macro invocation mentioning it, or a macro definition spelling a
     /// twin declaration of it.
     fn has_twin(&self, name: &str) -> bool {
+        self.has_twin_beside(name, None)
+    }
+
+    /// [`Self::has_twin`] that does not count the invocation starting at
+    /// `own_invocation`: the owner-macro invocation that generates the owner
+    /// itself (RIPR-SPEC-0197 generated owners, #9478) is the owner, not a
+    /// twin of it.
+    fn has_twin_beside(&self, name: &str, own_invocation: Option<u32>) -> bool {
         let name = strip_raw(name);
         self.twins.iter().any(|twin| twin == name)
-            || self
-                .macro_args
-                .iter()
-                .any(|text| contains_as_whole_word(&mask_comments_and_strings(text), name))
+            || self.macro_args.iter().any(|(start, text)| {
+                Some(*start) != own_invocation
+                    && contains_as_whole_word(&mask_comments_and_strings(text), name)
+            })
             || self
                 .macro_defs
                 .iter()
