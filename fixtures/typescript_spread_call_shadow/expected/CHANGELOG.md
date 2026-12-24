@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_spread_call_shadow (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_spread_call_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`

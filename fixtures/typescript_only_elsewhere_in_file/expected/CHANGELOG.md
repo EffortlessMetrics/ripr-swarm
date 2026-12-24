@@ -36,3 +36,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_only_elsewhere_in_file (4)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_only_elsewhere_in_file --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

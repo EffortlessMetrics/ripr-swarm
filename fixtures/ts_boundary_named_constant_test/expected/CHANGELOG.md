@@ -545,3 +545,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_boundary_named_constant_test (41)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_boundary_named_constant_test --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

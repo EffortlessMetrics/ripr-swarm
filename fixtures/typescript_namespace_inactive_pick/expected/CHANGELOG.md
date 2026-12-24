@@ -245,3 +245,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_namespace_inactive_pick (21)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_namespace_inactive_pick --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

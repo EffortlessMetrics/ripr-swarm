@@ -34,3 +34,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_node_assert_user_error_instance (4)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_node_assert_user_error_instance --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -46,3 +46,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_table_loop_quoted_words_credited (5)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_table_loop_quoted_words_credited --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

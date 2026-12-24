@@ -48,3 +48,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — javascript_boundary_flip_returns_other_value (5)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless javascript_boundary_flip_returns_other_value --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

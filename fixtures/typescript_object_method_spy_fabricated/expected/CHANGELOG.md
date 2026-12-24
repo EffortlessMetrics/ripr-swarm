@@ -25,3 +25,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_object_method_spy_fabricated (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_object_method_spy_fabricated --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

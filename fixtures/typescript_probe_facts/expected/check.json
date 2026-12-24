@@ -82,7 +82,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": null,
@@ -220,7 +220,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": null,
@@ -346,7 +346,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": null,
@@ -491,7 +491,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "mock interaction mockSend called with payload",
@@ -641,7 +641,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "amount == threshold",
@@ -792,7 +792,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "return value == amount - discount",
@@ -943,7 +943,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "profile.status == status",
@@ -1094,7 +1094,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "call audit.record includes status",
@@ -1245,7 +1245,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "log contains \"status-ready\"",
@@ -1396,7 +1396,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "status == \"ready\"",

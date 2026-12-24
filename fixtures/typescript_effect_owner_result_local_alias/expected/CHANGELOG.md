@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_effect_owner_result_local_alias (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_effect_owner_result_local_alias --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

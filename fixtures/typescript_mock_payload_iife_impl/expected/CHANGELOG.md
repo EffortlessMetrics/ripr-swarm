@@ -338,3 +338,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_mock_payload_iife_impl (28)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_mock_payload_iife_impl --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

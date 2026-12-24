@@ -24,3 +24,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — javascript_hook_require_binding_linked (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless javascript_hook_require_binding_linked --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

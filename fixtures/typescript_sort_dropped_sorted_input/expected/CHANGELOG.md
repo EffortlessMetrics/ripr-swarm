@@ -24,3 +24,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_sort_dropped_sorted_input (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_sort_dropped_sorted_input --reason "..."`
+
+Updated:
+- `expected/check.json`

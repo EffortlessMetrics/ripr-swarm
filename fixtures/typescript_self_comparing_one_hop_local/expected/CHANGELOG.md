@@ -327,3 +327,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_self_comparing_one_hop_local (27)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_self_comparing_one_hop_local --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

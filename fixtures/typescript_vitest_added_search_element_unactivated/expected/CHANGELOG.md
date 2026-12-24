@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_vitest_added_search_element_unactivated (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_added_search_element_unactivated --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

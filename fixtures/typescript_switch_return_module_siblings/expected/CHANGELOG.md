@@ -35,3 +35,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_switch_return_module_siblings (4)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_switch_return_module_siblings --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

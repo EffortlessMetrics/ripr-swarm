@@ -46,3 +46,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_nullish_guarded_param_boundary_unwitnessed (4)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_nullish_guarded_param_boundary_unwitnessed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

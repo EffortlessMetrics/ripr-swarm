@@ -767,3 +767,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_commonjs_require (46)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_commonjs_require --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

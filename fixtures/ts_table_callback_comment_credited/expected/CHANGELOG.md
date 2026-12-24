@@ -32,3 +32,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_table_callback_comment_credited (4)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_table_callback_comment_credited --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

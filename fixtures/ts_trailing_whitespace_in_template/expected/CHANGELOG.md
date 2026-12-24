@@ -114,3 +114,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_trailing_whitespace_in_template (11)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_trailing_whitespace_in_template --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

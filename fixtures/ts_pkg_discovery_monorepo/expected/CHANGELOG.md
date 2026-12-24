@@ -728,3 +728,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_pkg_discovery_monorepo (41)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_pkg_discovery_monorepo --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

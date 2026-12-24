@@ -536,3 +536,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_repair_packet_boundary_literal_guarded (46)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_literal_guarded --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

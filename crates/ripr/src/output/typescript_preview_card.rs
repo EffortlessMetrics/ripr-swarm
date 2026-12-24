@@ -936,7 +936,7 @@ fn limits(repair_packet_ready: bool) -> Vec<String> {
     };
     vec![
         "Syntax-first TypeScript/JavaScript preview evidence only.".to_string(),
-        "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.".to_string(),
+        "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.".to_string(),
         card_boundary.to_string(),
     ]
 }

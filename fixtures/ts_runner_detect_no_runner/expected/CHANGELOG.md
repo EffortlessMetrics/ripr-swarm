@@ -598,3 +598,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_runner_detect_no_runner (38)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_runner_detect_no_runner --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

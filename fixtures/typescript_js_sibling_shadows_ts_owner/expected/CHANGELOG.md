@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_js_sibling_shadows_ts_owner (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_js_sibling_shadows_ts_owner --reason "..."`
+
+Updated:
+- `expected/check.json`

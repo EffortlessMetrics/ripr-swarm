@@ -801,3 +801,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_pkg_discovery_no_package (47)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_pkg_discovery_no_package --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

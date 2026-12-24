@@ -377,3 +377,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_enum_wrong_export (31)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_enum_wrong_export --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

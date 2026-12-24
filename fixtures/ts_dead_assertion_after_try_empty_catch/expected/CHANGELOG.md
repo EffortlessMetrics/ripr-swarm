@@ -416,3 +416,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_dead_assertion_after_try_empty_catch (34)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless ts_dead_assertion_after_try_empty_catch --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

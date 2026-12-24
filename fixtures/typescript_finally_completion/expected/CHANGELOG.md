@@ -352,3 +352,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_finally_completion (29)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_finally_completion --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

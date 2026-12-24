@@ -23,3 +23,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_node_test_unselected_spec_file (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless javascript_node_test_unselected_spec_file --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_esm_rebound_export_dual_alias (3)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral preview card limits line (#19729)
+
+Command:
+`cargo xtask goldens bless typescript_esm_rebound_export_dual_alias --reason "..."`
+
+Updated:
+- `expected/check.json`
