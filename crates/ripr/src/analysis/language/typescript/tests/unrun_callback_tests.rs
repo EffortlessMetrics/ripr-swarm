@@ -36,9 +36,9 @@ fn finding(
         ),
     )?;
     let mut file = changed_with_lines("src/m.ts", &[(line, changed.as_str())]);
-    file.removed_lines = vec![ChangedLine {
+    file.removed_lines = vec![crate::analysis::diff::ChangedLine {
         line,
-        new_side_line: None,
+        new_side_line: line,
         text: removed,
     }];
     let result = TypeScriptAdapter.analyze_diff(
