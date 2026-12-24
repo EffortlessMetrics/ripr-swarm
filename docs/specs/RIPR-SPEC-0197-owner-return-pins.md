@@ -5535,8 +5535,17 @@ unmet condition keeps today's reading:
    one flat argument list) or as the whole initializer of another plain `let`
    (`let b = a;`), which is read through to the literal for up to four
    copies. Any other spelling leaves the fold unread (#17956, #20188), and so
-   does a `let` under a `cfg` attribute, which may be compiled out. A module
-   `const` argument is not resolved.
+   does a `let` under a `cfg` attribute, which may be compiled out. An
+   argument that is a const-style name (`price(A, A)`) resolves to the
+   literal of the test file's `const` only when the file's text settles what
+   the name is: the file declares the name exactly once in any role, as an
+   unattributed `const A: <integer type> = <decimal literal>;` that is a
+   direct item of the scope holding the test `fn`, or of the file when that
+   scope is a direct `mod` of the file whose own items include
+   `use super::*;` and no macro call; no `use` in the file spells the name;
+   the test `fn` holds no item of its own and invokes only standard assertion
+   and formatting macros; and the file defines no `macro_rules!` macro. Any
+   other const argument leaves the fold unread (#20188).
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter

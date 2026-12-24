@@ -1077,6 +1077,9 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
             // `owner(0)`.
             let call_arguments =
                 let_bound_argument::with_let_bound_literals(test.body.as_str(), call_arguments);
+            // #20188: `const A: u32 = 2;` beside `owner(A, A)` is `owner(2, 2)`.
+            let call_arguments =
+                test_const_argument::with_test_file_constants(test, index, call_arguments);
             // An argument neither version flattens may be a bound spelling of
             // an absorbing zero (#17988). `None` leaves the call to the row
             // table reading below.
@@ -3466,6 +3469,7 @@ pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 mod let_bound_argument;
 mod module_const_inline;
 mod owner_fold;
+mod test_const_argument;
 mod transformed_call;
 mod tuple_guard;
 mod zero_factor;
