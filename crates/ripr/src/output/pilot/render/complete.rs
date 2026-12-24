@@ -1962,6 +1962,9 @@ enum CurrentChangeLabel {
         /// #16230: what `ripr check` reads on the other changed spots the
         /// inventory reads as gripped, with the bound check command.
         check: Option<(CheckFollowUp, String)>,
+        /// #16230: how many other changed spots pilot withholds while
+        /// `ripr check` reads a gap there, with the bound check command.
+        withheld: Option<(usize, String)>,
     },
     Elsewhere {
         base: Option<String>,
@@ -2052,6 +2055,11 @@ fn current_change_label(
         CurrentChangeLabel::PartOfChange {
             base,
             check: change_check_follow_up(context),
+            withheld: change
+                .seams()
+                .map(|seams| seams.check_reads_withheld_gap)
+                .filter(|count| *count > 0)
+                .map(|count| (count, bound_check_command(context, change))),
         }
     } else {
         CurrentChangeLabel::Elsewhere {
@@ -2165,6 +2173,9 @@ impl CurrentChangeLabel {
             unanalyzed,
             check_reads_open,
             check_unconfirmed,
+            // The part-of-change label owns this count (#16230); this
+            // sentence already says the withheld spots are not listed.
+            check_reads_withheld_gap: _,
         } = seams;
         let lines = |count| Self::changed_lines(base, code, count);
         // Seams past the inventory limit were never classified, so a reason
@@ -2278,12 +2289,43 @@ impl CurrentChangeLabel {
         }
     }
 
+    /// #16230: pilot withholds a changed spot it cannot judge, so it never
+    /// ranks it, while `ripr check` reads a gap on the changed lines there and
+    /// can lead with it. Printed only when the gripped-spot clause above is
+    /// silent, so the line names the check command once.
+    fn check_on_withheld(
+        check: Option<&(CheckFollowUp, String)>,
+        withheld: Option<&(usize, String)>,
+        code: bool,
+    ) -> String {
+        let (Some((count, command)), None) = (withheld, check) else {
+            return String::new();
+        };
+        let command = if code {
+            format!("`{command}`")
+        } else {
+            command.clone()
+        };
+        let which = match count {
+            1 => "1 other changed spot".to_string(),
+            count => format!("{count} other changed spots"),
+        };
+        format!(
+            ". `ripr check` reads {which} as a gap, which pilot holds back because its whole-spot reading cannot tell (check reads only your changed lines), so check's Start here can name a different gap: run {command}"
+        )
+    }
+
     fn terminal(&self) -> String {
         match self {
-            Self::PartOfChange { base, check } => format!(
-                "part of it (this gap is on {}){}",
+            Self::PartOfChange {
+                base,
+                check,
+                withheld,
+            } => format!(
+                "part of it (this gap is on {}){}{}",
                 Self::changed_line(base.as_ref(), false),
-                Self::check_elsewhere(check.as_ref(), false)
+                Self::check_elsewhere(check.as_ref(), false),
+                Self::check_on_withheld(check.as_ref(), withheld.as_ref(), false)
             ),
             Self::Elsewhere {
                 base,
@@ -2299,10 +2341,15 @@ impl CurrentChangeLabel {
 
     fn markdown(&self) -> String {
         match self {
-            Self::PartOfChange { base, check } => format!(
-                "part of it (this gap is on {}){}",
+            Self::PartOfChange {
+                base,
+                check,
+                withheld,
+            } => format!(
+                "part of it (this gap is on {}){}{}",
                 Self::changed_line(base.as_ref(), true),
-                Self::check_elsewhere(check.as_ref(), true)
+                Self::check_elsewhere(check.as_ref(), true),
+                Self::check_on_withheld(check.as_ref(), withheld.as_ref(), true)
             ),
             Self::Elsewhere {
                 base,
