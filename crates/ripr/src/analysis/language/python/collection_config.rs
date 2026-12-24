@@ -19,7 +19,9 @@
 //!
 //! The reading is parse-everything-or-refuse. A form this module cannot
 //! evaluate (an unterminated quote, a character class, a computed
-//! `collect_ignore`, a collection hook, an unreadable or unparsable file,
+//! `collect_ignore`, a collection hook other than a plain
+//! `def pytest_collect_file`, which only adds collectors and is inert here
+//! (#20293), an unreadable or unparsable file,
 //! `-o`/`-c`/`--rootdir` in `addopts`) marks the whole directory scope
 //! `unevaluated`, which withholds credit. Credit is never kept by default when
 //! configuration exists in a shape that is not understood.
@@ -428,9 +430,13 @@ struct ConftestRules {
 const COLLECTION_NAMES: &[&str] = &[
     "collect_ignore",
     "pytest_ignore_collect",
-    "pytest_collect_file",
+    COLLECT_FILE_HOOK,
     "pytest_pycollect_makeitem",
 ];
+
+/// The one collection hook read as inert in its plain form
+/// ([`additive_collect_file_hook`]).
+const COLLECT_FILE_HOOK: &str = "pytest_collect_file";
 
 impl ConftestRules {
     fn unevaluated() -> Self {
@@ -478,7 +484,7 @@ impl ConftestRules {
             }
             return;
         }
-        if self.evaluate(stmt, branch) {
+        if self.evaluate(stmt, branch) || additive_collect_file_hook(stmt, source) {
             return;
         }
         if mentions_collection_name(source, range_with_decorators(stmt)) {
@@ -590,6 +596,30 @@ fn range_with_decorators(stmt: &Stmt) -> rustpython_parser::text_size::TextRange
         .min()
         .unwrap_or_else(|| range.start());
     rustpython_parser::text_size::TextRange::new(start, range.end())
+}
+
+/// A plain `def pytest_collect_file(...)` (#20293). The hook is not
+/// `firstresult`: pytest calls every implementation and collects every
+/// collector returned, pytest's own Python-module collector included, so an
+/// implementation can add items (a custom file type) and cannot keep pytest
+/// from collecting a test module. A decorated implementation is not read,
+/// because a hook wrapper sees and may replace the combined result; nor is
+/// one whose body names another collection switch.
+fn additive_collect_file_hook(stmt: &Stmt, source: &str) -> bool {
+    let Stmt::FunctionDef(node) = stmt else {
+        return false;
+    };
+    if node.name.as_str() != COLLECT_FILE_HOOK || !node.decorator_list.is_empty() {
+        return false;
+    }
+    let text = source
+        .get(usize::from(node.range.start())..usize::from(node.range.end()))
+        .unwrap_or(source);
+    COLLECTION_NAMES
+        .iter()
+        .map(|name| text.matches(name).count())
+        .sum::<usize>()
+        == 1
 }
 
 fn mentions_collection_name(source: &str, range: rustpython_parser::text_size::TextRange) -> bool {
