@@ -4671,6 +4671,17 @@ fn describe_spelling_registers_a_test(
             .registration_is_known_in(call, false, &resolved.names)
 }
 
+/// A callee `NAME.test` or `NAME.it` with a plain identifier root and no
+/// modifier: the `node:test` member spelling (#20187).
+fn node_test_member_callee(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    matches!(
+        call.callee.get_inner_expression(),
+        Expression::StaticMemberExpression(member)
+            if matches!(member.property.name.as_str(), "test" | "it")
+                && matches!(member.object.get_inner_expression(), Expression::Identifier(_))
+    )
+}
+
 fn renamed_registration_is_known(
     call: &oxc_ast::ast::CallExpression<'_>,
     registration: Option<&RegistrationScope>,
@@ -4686,9 +4697,19 @@ fn renamed_registration_is_known(
                 .context
                 .registration_is_known_in(call, false, &resolved.names);
     }
+    // #20187: `runner.test(...)` / `runner.it(...)` on `node:test`'s default
+    // export (`const runner = require('node:test')`) registers a test like
+    // `runner(...)`. Admission accepts that shape only for a `node:test`
+    // default binding, and the call owes the same skip/todo options fence.
+    if matches!(root, TestDeclarationRoot::Test) && node_test_member_callee(call) {
+        return declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+            && resolved
+                .context
+                .registration_is_known_in(call, false, &resolved.names);
+    }
     // The renamed local is the root of the callee chain (`t(...)`,
-    // `t.only(...)`); a member read off the namespace (`runner.test(...)`)
-    // is not a renamed spelling and stays unindexed as before.
+    // `t.only(...)`); any other member read off a namespace stays unindexed
+    // as before.
     let Some(local) = callee_root_name(&call.callee) else {
         return false;
     };
