@@ -1,3 +1,15 @@
+// sandbox: twelve lines added on the base branch after the pull request was opened,
+// so the merge result's line numbers differ from the pull request head (1).
+// so the merge result's line numbers differ from the pull request head (2).
+// so the merge result's line numbers differ from the pull request head (3).
+// so the merge result's line numbers differ from the pull request head (4).
+// so the merge result's line numbers differ from the pull request head (5).
+// so the merge result's line numbers differ from the pull request head (6).
+// so the merge result's line numbers differ from the pull request head (7).
+// so the merge result's line numbers differ from the pull request head (8).
+// so the merge result's line numbers differ from the pull request head (9).
+// so the merge result's line numbers differ from the pull request head (10).
+// so the merge result's line numbers differ from the pull request head (11).
 //! `ByteSize` is a semantic wrapper for byte count representations.
 //!
 //! Features:
