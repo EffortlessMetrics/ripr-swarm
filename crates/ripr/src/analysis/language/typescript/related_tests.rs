@@ -1570,7 +1570,7 @@ impl ReExportIndex {
         alias_map: Option<&TsAliasMap>,
         workspace_root: Option<&Path>,
     ) -> bool {
-        if owner.commonjs_whole_function
+        if !import_of_owner_name_reaches_declaration(&owner.name, owner)
             || !matches!(
                 owner.owner_kind,
                 OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::Component
@@ -2554,10 +2554,29 @@ fn namespace_member_replaced(body: &str, local: &str) -> bool {
     false
 }
 
+/// Whether a named import of `imported` may reach the owner's declaration.
+/// `commonjs_whole_function` and matching rebound export slots both block the
+/// same-named declaration; slots are tracked separately so an ESM local that
+/// is also exported under another name stays reachable through that alias
+/// (#19408).
+pub(crate) fn import_of_owner_name_reaches_declaration(
+    imported: &str,
+    owner: &TypeScriptOwner,
+) -> bool {
+    !owner.commonjs_whole_function
+        && !owner
+            .rebound_export_slots
+            .iter()
+            .any(|slot| slot == imported)
+}
+
 /// Whether an export resolved to `(target_module, target_name)` is `owner`:
 /// the owner's own named export, or the default export when the owner is it.
 /// A CommonJS whole-function module exports the function as its value, not as
 /// a named member, so a named hop onto it does not name the owner.
+/// `target_name` is the resolved local binding, not a public slot, so the
+/// rebound slots do not apply here: a barrel that forwards `raw` from
+/// `export { price as raw, flat as price }` still lands on `price` (#19408).
 fn lands_on_owner(
     target_module: &str,
     target_name: &str,
@@ -4282,6 +4301,7 @@ pub(crate) fn module_entry_owner(
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
+            rebound_export_slots: Vec::new(),
             constructor_callback: false,
             method_kind: member.method_kind,
             module_entries: Vec::new(),
@@ -4336,6 +4356,7 @@ pub(crate) fn module_entry_owner(
         // A CommonJS whole export is bound by `require(...)` itself (#16369).
         commonjs_default_export: entry.commonjs_whole,
         commonjs_whole_function: entry.commonjs_whole,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         method_kind: TypeScriptMethodKind::Ordinary,
         module_entries: Vec::new(),
@@ -4368,10 +4389,11 @@ pub(crate) fn module_initializer_observer_relation(
             return false;
         }
         if import.namespace {
-            return expect_actual_references_member(&test.body_text, &import.local, &owner.name);
+            return import_of_owner_name_reaches_declaration(&owner.name, owner)
+                && expect_actual_references_member(&test.body_text, &import.local, &owner.name);
         }
         import.imported.as_deref() == Some(owner.name.as_str())
-            && !owner.commonjs_whole_function
+            && import_of_owner_name_reaches_declaration(&owner.name, owner)
             && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && expect_actual_references_identifier(&test.body_text, &import.local)
     })
@@ -4412,7 +4434,7 @@ fn module_value_use_relation(
             return false;
         }
         if import.namespace {
-            if owner.commonjs_whole_function {
+            if !import_of_owner_name_reaches_declaration(&owner.name, owner) {
                 return false;
             }
             if direct && contains_member_reference(body, &import.local, &owner.name) {
@@ -4434,7 +4456,7 @@ fn module_value_use_relation(
                     ));
         }
         import.imported.as_deref().is_some_and(|imported| {
-            (imported == owner.name && !owner.commonjs_whole_function)
+            (imported == owner.name && import_of_owner_name_reaches_declaration(imported, owner))
                 || (imported == "default"
                     && owner.exported_as_default
                     && !owner.commonjs_whole_function)
@@ -7219,7 +7241,7 @@ pub(crate) fn awaited_dynamic_import_source(init: &str) -> Option<String> {
 pub(crate) fn dynamic_import_destructure_binds_owner(owner: &TypeScriptOwner) -> bool {
     !owner.exported_as_default
         && !owner.commonjs_default_export
-        && !owner.commonjs_whole_function
+        && import_of_owner_name_reaches_declaration(&owner.name, owner)
         && owner.class_name.is_none()
 }
 
@@ -7267,7 +7289,7 @@ pub(crate) fn named_import_owner_locals<'t>(
             !import.namespace
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import.imported.as_deref() == Some(owner.name.as_str())
-                && !owner.commonjs_whole_function
+                && import_of_owner_name_reaches_declaration(owner.name.as_str(), owner)
                 && contains_bare_call_in(test, test.execution_body(), &import.local)
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
@@ -7498,7 +7520,9 @@ fn direct_owner_call_has_declaration_anchor(
                 // RIPR-SPEC-0243 rule 5: a default binding anchors the bare
                 // call only when the owner IS the module's default export.
                 Some("default") => owner.exported_as_default,
-                Some(name) => name == owner.name,
+                Some(name) => {
+                    name == owner.name && import_of_owner_name_reaches_declaration(name, owner)
+                }
                 // A bare namespace binding without a default/name record is
                 // not an anchor for a bare call.
                 None => false,
@@ -7551,7 +7575,9 @@ fn dynamic_import_member_call(
         let Some(binding) = awaited_import_binding_before(body, at) else {
             continue;
         };
-        if contains_member_call_name(body, &binding, &owner.name) {
+        if import_of_owner_name_reaches_declaration(&owner.name, owner)
+            && contains_member_call_name(body, &binding, &owner.name)
+        {
             return true;
         }
     }
@@ -7701,14 +7727,14 @@ fn test_references_owner(
         }
         if import.namespace {
             // `k.triple` is a property of a CommonJS function export, not it.
-            return !owner.commonjs_whole_function
+            return import_of_owner_name_reaches_declaration(&owner.name, owner)
                 && contains_member_reference(body, &import.local, &owner.name);
         }
         // Same default-export rule as `import_references_owner_call` (#4103):
         // a default import binds the owner only when the owner is the
         // module's default export.
         import.imported.as_deref().is_some_and(|imported| {
-            (imported == owner.name && !owner.commonjs_whole_function)
+            (imported == owner.name && import_of_owner_name_reaches_declaration(imported, owner))
                 || (imported == "default"
                     && owner.exported_as_default
                     && !owner.commonjs_whole_function)
@@ -8498,7 +8524,8 @@ fn owner_name_import_binding_mismatch(
                         } else {
                             // A named binding of a CommonJS function export is
                             // a property of the function, not the owner.
-                            imported != owner.name.as_str() || owner.commonjs_whole_function
+                            imported != owner.name.as_str()
+                                || !import_of_owner_name_reaches_declaration(imported, owner)
                         }
                     })
                     .then_some(OwnerBindingMismatch::Unrelated),
@@ -8717,7 +8744,7 @@ fn import_references_owner_call(
             && !test.written_locals_in_file.contains(&import.local);
     }
     if import.namespace {
-        return !owner.commonjs_whole_function
+        return import_of_owner_name_reaches_declaration(&owner.name, owner)
             && (contains_member_call_name(body_text, &import.local, &owner.name)
                 || (destructured_namespace_binding(import, test, owner)
                     && contains_call_name(body_text, &owner.name)
@@ -8742,7 +8769,7 @@ fn import_references_owner_call(
     // local when the owner IS that default export. An anonymous default
     // already matches via `owner.name == "default"`.
     import.imported.as_deref().is_some_and(|imported| {
-        (imported == owner.name && !owner.commonjs_whole_function)
+        (imported == owner.name && import_of_owner_name_reaches_declaration(imported, owner))
             || (imported == "default"
                 && owner.exported_as_default
                 && !owner.commonjs_whole_function)
@@ -10640,6 +10667,89 @@ fn declaration_line_declares_identifier(line: &str, identifier: &str) -> bool {
     declaration_line_declarators(line)
         .iter()
         .any(|(name, _)| *name == identifier)
+}
+
+/// Initializer text for one plain `local` on a declaration line, bounded to
+/// that declarator. For `function local`, the declaration itself through its
+/// closing `}`, or the rest of the line when the body continues below.
+pub(super) fn declaration_line_local_initializer<'a>(
+    line: &'a str,
+    local: &str,
+) -> Option<&'a str> {
+    if let Some(rest) = line.strip_prefix("function ") {
+        let rest = rest.trim_start().strip_prefix(local)?.trim_start();
+        if !rest.starts_with('(') {
+            return None;
+        }
+        let end = line
+            .find('{')
+            .and_then(|open| matching_close_brace(line, open))
+            .map_or(line.len(), |close| close + 1);
+        return line.get(..end);
+    }
+    let after = ["const ", "let ", "var "]
+        .into_iter()
+        .find_map(|keyword| line.strip_prefix(keyword))?;
+    let after = &after[..top_level_semicolon(after)];
+    for declarator in split_top_level_declarators(after) {
+        if declarator_plain_name(declarator)? != local {
+            continue;
+        }
+        return initializer_from_plain_declarator(declarator);
+    }
+    None
+}
+
+fn declarator_plain_name(declarator: &str) -> Option<&str> {
+    let masked = super::tests_extract::byte_preserving_code_mask(declarator)?;
+    let is_separator = |ch: char| {
+        ch == ':' || ch == '=' || ch == '(' || ch == '<' || ch == ';' || ch.is_whitespace()
+    };
+    let name_start = masked.find(|ch: char| !is_separator(ch))?;
+    let name_len = masked[name_start..]
+        .find(is_separator)
+        .unwrap_or(masked.len() - name_start);
+    declarator.get(name_start..name_start + name_len)
+}
+
+fn initializer_from_plain_declarator(declarator: &str) -> Option<&str> {
+    let name = declarator_plain_name(declarator)?;
+    let after_name = declarator[name.len()..].trim_start();
+    if let Some(annotated) = after_name.strip_prefix(':') {
+        return initializer_after_type_annotation(annotated);
+    }
+    let rest = after_name.strip_prefix('=')?.trim_start();
+    (!rest.starts_with('=')).then_some(rest)
+}
+
+fn initializer_after_type_annotation(annotated: &str) -> Option<&str> {
+    let bytes = annotated.as_bytes();
+    bytes.iter().enumerate().find_map(|(index, byte)| {
+        let previous = index.checked_sub(1).map(|at| bytes[at]);
+        let next = bytes.get(index + 1).copied();
+        (*byte == b'='
+            && !matches!(next, Some(b'>' | b'='))
+            && !matches!(previous, Some(b'=' | b'!' | b'<' | b'>')))
+        .then(|| annotated[index + 1..].trim_start())
+    })
+}
+
+fn matching_close_brace(text: &str, open: usize) -> Option<usize> {
+    let masked = super::tests_extract::byte_preserving_code_mask(text)?;
+    let mut depth = 0usize;
+    for (offset, ch) in masked[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Every name a declaration declares through a PLAIN declarator, with the byte

@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+index 91d56ec..9298bfb 100644
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -11,4 +11,4 @@ def unit(size):
+     elif size < GB:
+         return "MB"
+     else:
+-        return "GB"
++        return "GiB"
