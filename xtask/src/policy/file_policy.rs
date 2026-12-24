@@ -1,3 +1,7 @@
+#[path = "file_policy_native_receipt.rs"]
+mod native_receipt;
+pub(crate) use native_receipt::{native_compiler_probe, run_native_policy};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -115,6 +119,9 @@ fn capture_past_lock_wait(
 /// test-valued `covered_by` selectors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CoverageEnumeration {
+    /// Only the explicit hosted join. The ordinary CI and standalone paths
+    /// continue to enumerate all applicable selectors in this process.
+    HostedGate(native_receipt::PendingReceipt),
     /// Build and list every applicable selector. Hosted `ci-policy` and the
     /// standalone `cargo xtask check-file-policy` always use this.
     Enumerate,
@@ -169,11 +176,16 @@ pub(crate) fn check_file_policy() -> Result<(), String> {
 }
 
 pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result<(), String> {
+    let report_file = if matches!(enumeration, CoverageEnumeration::HostedGate(_)) {
+        "file-policy-native-gate.md"
+    } else {
+        "file-policy.md"
+    };
     let policy_path = "policy/non-rust-allowlist.toml";
     let mut diagnostics = Vec::new();
     let report_input_error = |phase: &str, error: &str| {
         file_policy_failure_report(phase, error, &[], |body| {
-            crate::write_report("file-policy.md", body)
+            crate::write_report(report_file, body)
         })
     };
     let allowlist = match read_file_policy_allowlist(policy_path) {
@@ -201,6 +213,10 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
                 enumeration
                     .resolves_library_selectors_in_source()
                     .then_some(&in_source),
+                match &enumeration {
+                    CoverageEnumeration::HostedGate(gate) => Some(&gate.deadline),
+                    _ => None,
+                },
             )?;
             observations.extend(unreached);
             observations.sort_by_key(|row| row.selector.line);
@@ -216,13 +232,13 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
                 "coverage enumeration",
                 &error,
                 &diagnostics,
-                |body| crate::write_report("file-policy.md", body),
+                |body| crate::write_report(report_file, body),
             );
         }
     };
     let result = finish_policy_report_with_disclosures(
         PolicyReportSpec {
-            report_file: "file-policy.md",
+            report_file,
             check: "check-file-policy",
             why_it_matters: "Rust and xtask are the default implementation surface so repo automation stays typed, tested, and reviewable.",
             fix_kind: FixKind::PolicyExceptionRequired,
@@ -241,7 +257,11 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             heading: "Test-valued coverage applicability".to_string(),
             intro: "Applicable selectors must enumerate nonzero tests. Enumeration is not test execution. Host-inapplicable selectors are not enumerated and confer no coverage on this host.".to_string(),
             items: if violations.is_empty() {
-                coverage_disclosure_items(coverage.as_deref())
+                let mut items = coverage_disclosure_items(coverage.as_deref());
+                if matches!(enumeration, CoverageEnumeration::HostedGate(_)) {
+                    items.insert(0, "full_proof_pending; packed RIPR selectors require the companion native inventory on this checkout and attempt.".to_string());
+                }
+                items
             } else {
                 vec!["not_enumerated; source paths violate file policy. No covered_by build or listing ran.".to_string()]
             },
@@ -251,7 +271,9 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             items: diagnostics.iter().map(CommandDiagnostic::render).collect(),
         }],
     );
-    if retains_coverage_subject(result.is_ok(), coverage.as_deref()) {
+    if !matches!(enumeration, CoverageEnumeration::HostedGate(_))
+        && retains_coverage_subject(result.is_ok(), coverage.as_deref())
+    {
         // The sidecar only serves the Windows advisory admission step, which
         // refuses a report without it. A passing policy run must not become a
         // failure where git HEAD is unavailable (source export, no commits), so
@@ -358,6 +380,7 @@ fn coverage_for(
 ) -> Result<Option<Vec<TestCoverageObservation>>, String> {
     let commands = commands?;
     match enumeration {
+        CoverageEnumeration::HostedGate(gate) => gate.enumerate(&commands, enumerate).map(Some),
         CoverageEnumeration::Enumerate
         | CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
         | CoverageEnumeration::EnumerateReachedPackages { .. } => {
@@ -500,7 +523,7 @@ fn validate_test_covered_by(
     path: &str,
     commands: &[FilePolicyTestCommand],
 ) -> Result<Vec<TestCoverageObservation>, String> {
-    validate_test_covered_by_recorded(path, commands, &mut Vec::new(), None)
+    validate_test_covered_by_recorded(path, commands, &mut Vec::new(), None, None)
 }
 
 /// Announce a Cargo child on stderr before and after it runs. A caller that
@@ -642,6 +665,7 @@ fn validate_test_covered_by_recorded(
     commands: &[FilePolicyTestCommand],
     diagnostics: &mut Vec<CommandDiagnostic>,
     in_source: Option<SourceResolver<'_>>,
+    deadline: Option<&native_receipt::NativeDeadline>,
 ) -> Result<Vec<TestCoverageObservation>, String> {
     let host = FilePolicyHost::current()?;
     // Only local precommit supplies a resolver and a bounded build-job cap.
@@ -654,6 +678,9 @@ fn validate_test_covered_by_recorded(
     let mut envs = cap.to_vec();
     envs.push(("RIPR_LIB_TEST_AREAS", ""));
     let envs = envs.as_slice();
+    // Main's opportunistic combined preparation may fall back after a
+    // failed status. A receipt capture/cleanup error must stop all spawns.
+    let mut fatal: Option<String> = None;
     validate_test_covered_by_resolved_with(
         path,
         commands,
@@ -661,15 +688,38 @@ fn validate_test_covered_by_recorded(
         diagnostics,
         in_source,
         |spawn| {
-            announce_cargo_child(&cargo_child_label(spawn.description, &spawn.args), || {
-                capture_output_with_timeout(
-                    "cargo",
-                    &spawn.args,
-                    envs,
-                    spawn.timeout,
-                    spawn.description,
-                )
-            })
+            let capture = |timeout| {
+                announce_cargo_child(&cargo_child_label(spawn.description, &spawn.args), || {
+                    if deadline.is_some() {
+                        return crate::run::capture_output_with_timeout_typed(
+                            "cargo",
+                            &spawn.args,
+                            envs,
+                            timeout,
+                            spawn.description,
+                        )
+                        .map_err(crate::run::TimedCaptureError::into_message);
+                    }
+                    capture_output_with_timeout(
+                        "cargo",
+                        &spawn.args,
+                        envs,
+                        timeout,
+                        spawn.description,
+                    )
+                })
+            };
+            let Some(deadline) = deadline else {
+                return capture(spawn.timeout);
+            };
+            if let Some(error) = &fatal {
+                return Err(error.clone());
+            }
+            let result = deadline.capture(spawn.timeout, capture);
+            if let Err(error) = &result {
+                fatal = Some(error.clone());
+            }
+            result
         },
         |args| {
             let mut key = preparation_key(args)?;
@@ -1145,6 +1195,77 @@ fn enumeration_result(output: TimedOutput, timeout: Duration) -> (bool, String, 
     )
 }
 
+fn covered_by_listing_args(
+    path: &str,
+    selector: &FilePolicyTestCommand,
+) -> Result<Vec<String>, String> {
+    let command = &selector.command;
+    if !is_cargo_test_command(command) {
+        return Err(format!(
+            "{path}:{} unsupported test-valued `covered_by`: {command}",
+            selector.line
+        ));
+    }
+    let words: Vec<_> = command.split_whitespace().skip(2).collect();
+    let mut args = vec!["test".to_string()];
+    args.extend(words.into_iter().map(ToString::to_string));
+    args.extend([
+        "--".to_string(),
+        "--list".to_string(),
+        "--format".to_string(),
+        "terse".to_string(),
+    ]);
+    Ok(args)
+}
+
+fn validate_source_selector(path: &str, selector: &FilePolicyTestCommand) -> Result<(), String> {
+    let command = &selector.command;
+    covered_by_listing_args(path, selector)?;
+    let words: Vec<_> = command.split_whitespace().skip(2).collect();
+    for (index, word) in words.iter().enumerate() {
+        if *word == "--" {
+            break;
+        }
+        if [
+            "--package=",
+            "--bin=",
+            "--test=",
+            "--example=",
+            "--features=",
+            "--target=",
+            "--profile=",
+            "--manifest-path=",
+        ]
+        .contains(word)
+        {
+            return Err(format!(
+                "{path}:{} missing operand for `{word}` in test-valued `covered_by`: {command}",
+                selector.line
+            ));
+        }
+        if matches!(
+            *word,
+            "-p" | "--package"
+                | "--bin"
+                | "--test"
+                | "--example"
+                | "--features"
+                | "--target"
+                | "--profile"
+                | "--manifest-path"
+        ) && words
+            .get(index + 1)
+            .is_none_or(|value| value.starts_with('-'))
+        {
+            return Err(format!(
+                "{path}:{} missing operand for `{word}` in test-valued `covered_by`: {command}",
+                selector.line
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_test_covered_by_with(
     path: &str,
     commands: &[FilePolicyTestCommand],
@@ -1157,11 +1278,7 @@ fn validate_test_covered_by_with(
     let mut enumerated = BTreeMap::<Vec<String>, (bool, String, String)>::new();
     for selector in commands {
         let FilePolicyTestCommand { line, command, .. } = selector;
-        if !is_cargo_test_command(command) {
-            return Err(format!(
-                "{path}:{line} unsupported test-valued `covered_by`: {command}"
-            ));
-        }
+        let args = covered_by_listing_args(path, selector)?;
         if selector
             .host
             .is_some_and(|declared| !declared.applies_to(host))
@@ -1175,15 +1292,6 @@ fn validate_test_covered_by_with(
             });
             continue;
         }
-        let words = command.split_whitespace().skip(2);
-        let mut args = vec!["test".to_string()];
-        args.extend(words.map(ToString::to_string));
-        args.extend([
-            "--".to_string(),
-            "--list".to_string(),
-            "--format".to_string(),
-            "terse".to_string(),
-        ]);
         let (success, stdout, stderr) = match enumerated.get(&args) {
             Some(output) => output.clone(),
             None => enumerate(&args)

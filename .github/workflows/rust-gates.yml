@@ -93,6 +93,10 @@ on:
         required: false
         default: ''
         type: string
+      plan-digest:
+        description: SHA-256 of the issued plan for this qualification attempt.
+        required: true
+        type: string
       native-formatting-receipt:
         description: Successful same-attempt hosted formatting; empty retains local formatting.
         required: false
@@ -135,6 +139,12 @@ on:
         default: ''
         type: string
     outputs:
+      native-inventory:
+        description: Native gate policy inventory for Result.
+        value: ${{ jobs.rust-gates.outputs.native-inventory }}
+      native-artifact:
+        description: Uploaded gate inventory ID for this attempt.
+        value: ${{ jobs.rust-gates.outputs.native-artifact }}
       group_digest:
         description: Hosted gates checkout and admission observation for this attempt.
         value: ${{ jobs.rust-gates.outputs.group_digest }}
@@ -159,6 +169,8 @@ jobs:
       actions: read
       checks: read
     outputs:
+      native-inventory: ${{ steps.precommit.outputs.native_inventory }}
+      native-artifact: ${{ steps.native-upload.outputs.artifact-id }}
       group_digest: ${{ steps.group_receipt.outputs.digest }}
       scratch_status: ${{ steps.scratch.outputs.status }}
       scratch_message: ${{ steps.scratch.outputs.message }}
@@ -565,6 +577,8 @@ jobs:
       - name: Repository policy preflight
         id: precommit
         env:
+          RIPR_LIB_TEST_AREAS: ''
+          RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
         # Includes dependency, process (with CLI exit vocabulary), and network
         # policy. Preserve their original reports without launching them twice.
@@ -572,13 +586,22 @@ jobs:
         run: |
           set +e
           {
-            cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy
+            cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate
           } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
           outcomes=("${PIPESTATUS[@]}")
           native_exit=${outcomes[0]}
           set -e
           if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
           exit "$native_exit"
+
+      - name: Retain native gate policy inventory
+        id: native-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: policy-gate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ripr/reports/file-policy-native-gate.json
+          if-no-files-found: error
+          retention-days: 5
 
       - name: Evidence promotion honesty
         id: promotion_honesty

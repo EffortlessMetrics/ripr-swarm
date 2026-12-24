@@ -611,6 +611,15 @@ fn main() {
     // the job too. On Windows a force-terminated xtask then ends its whole tree
     // (cargo test, drivers); best effort and a no-op elsewhere.
     let _ = ripr::process_owner::bind_process_lifetime();
+    if std::env::var_os("RIPR_NATIVE_COMPILER_PROBE").is_some() {
+        if let Err(error) =
+            policy::native_compiler_probe(&std::env::args().skip(1).collect::<Vec<_>>())
+        {
+            eprintln!("xtask: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     driver::bootstrap();
     let command = XtaskCommand::parse(std::env::args().skip(1));
     let result = dispatch::execute(command);
@@ -3264,6 +3273,14 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
     if line == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy" {
         return Some(("ci-policy".to_string(), String::new()));
     }
+    if line
+        == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate"
+    {
+        return Some(("ci-policy-native".to_string(), "gate".to_string()));
+    }
+    if line == "target/debug/xtask ci-policy-native ripr" {
+        return Some(("ci-policy-native".to_string(), "ripr".to_string()));
+    }
     if line.contains("|| true") {
         return None;
     }
@@ -3275,7 +3292,7 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
         .or_else(|| line.strip_prefix("\"$xtask\" "))?;
     let mut tokens = rest.split_whitespace();
     let root = tokens.next()?.trim_matches('"');
-    if root.is_empty() || root.starts_with('$') {
+    if root.is_empty() || root.starts_with('$') || root == "ci-policy-native" {
         return None;
     }
     let subcommand = tokens
@@ -3346,9 +3363,13 @@ fn command_catalog_ci_drift_violations_for_repo(
 /// through precommit still count as CI-enforced. Advisory precommit
 /// invocations never reach the enforced set, so they expand nothing.
 fn expand_precommit_ci_invocations(enforced: &mut BTreeSet<WorkflowXtaskInvocation>) {
-    if !["precommit", "ci-policy"]
+    let native_pair = ["gate", "ripr"]
         .iter()
-        .any(|command| enforced.contains(&(command.to_string(), String::new())))
+        .all(|side| enforced.contains(&("ci-policy-native".to_string(), side.to_string())));
+    if !native_pair
+        && !["precommit", "ci-policy"]
+            .iter()
+            .any(|command| enforced.contains(&(command.to_string(), String::new())))
     {
         return;
     }

@@ -162,6 +162,8 @@ jobs:
       vscode: ${{ steps.plan.outputs.vscode }}
       docs_markdown: ${{ steps.plan.outputs.docs_markdown }}
       docs_capability: ${{ steps.plan.outputs.docs_capability }}
+      ledger_sha: ${{ steps.plan.outputs.ledger_sha }}
+      lock_sha: ${{ steps.plan.outputs.lock_sha }}
       plan_artifact: ${{ steps.issued.outputs.artifact-id }}
       formatting_receipt: ${{ steps.formatting.outputs.receipt }}
       native_admission_generation: ${{ steps.candidate.outputs.native_admission_generation }}
@@ -721,6 +723,9 @@ jobs:
           cargo run --locked -q -p repo-policy -- "${args[@]}" --out "$plan" > "$root/issued"
           "$CARGO_TARGET_DIR/debug/repo-policy" "${args[@]}" --verify "$plan" > "$root/verified"
           cmp "$root/issued" "$root/verified"
+          git show "$GITHUB_SHA:policy/non-rust-allowlist.toml" > "$RUNNER_TEMP/ledger.toml"
+          printf 'ledger_sha=%s\n' "$(sha256sum "$RUNNER_TEMP/ledger.toml" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          printf 'lock_sha=%s\n' "$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           cat "$root/verified" >> "$GITHUB_OUTPUT"
           cat "$root/verified" >> "$GITHUB_STEP_SUMMARY"
 
@@ -730,7 +735,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qualification-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/qualification.json
+          path: |
+            ${{ runner.temp }}/qualification.json
+            ${{ runner.temp }}/ledger.toml
           if-no-files-found: error
           retention-days: 14
 
@@ -937,6 +944,7 @@ jobs:
       use-scratch: false
       # The hosted gates leave the nextest step to rust-github-tests (#10507).
       test-shards: 2
+      plan-digest: ${{ needs.admission.outputs.plan_sha256 }}
       native-formatting-receipt: ${{ needs.admission.outputs.formatting_receipt }}
       pr-labels: ${{ needs.admission.outputs.labels }}
       admission-reason: ${{ needs.admission.outputs.reason }}
@@ -1707,6 +1715,19 @@ jobs:
           path: ${{ runner.temp }}/issued
           merge-multiple: true
           digest-mismatch: error
+      - name: Read both native policy inventories
+        id: policy-download
+        if: >-
+          always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' &&
+          needs.admission.outputs.docs_only == 'false' && needs.rust-github.result == 'success' &&
+          needs.rust-github-tests.result == 'success' && needs.rust-github.outputs.native-artifact != '' &&
+          needs.rust-github-tests.outputs.native-artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.rust-github.outputs.native-artifact }},${{ needs.rust-github-tests.outputs.native-artifact }}
+          path: ${{ runner.temp }}/policy
+          merge-multiple: true
+          digest-mismatch: error
       - name: Collect the current attempt job listing
         id: native
         if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification'
@@ -1730,6 +1751,13 @@ jobs:
         env:
           PR_HEAD: ${{ needs.admission.outputs.head }}
           NATIVE_FRAME: ${{ steps.native.outcome }}
+          NATIVE_DOWNLOAD: ${{ steps.policy-download.outcome }}
+          GATE_RECEIPT: ${{ needs.rust-github.outputs.native-inventory }}
+          RIPR_RECEIPT: ${{ needs.rust-github-tests.outputs.native-inventory }}
+          GATE_UPLOAD: ${{ needs.rust-github.outputs.native-artifact }}
+          RIPR_UPLOAD: ${{ needs.rust-github-tests.outputs.native-artifact }}
+          LEDGER_SHA: ${{ needs.admission.outputs.ledger_sha }}
+          LOCK_SHA: ${{ needs.admission.outputs.lock_sha }}
           PRODUCER: ${{ needs.rust-github-tests.outputs.producer }}
           ONE: ${{ needs.rust-github-tests.outputs.shard-1-id }}
           TWO: ${{ needs.rust-github-tests.outputs.shard-2-id }}
@@ -1796,9 +1824,15 @@ jobs:
             [[ "$ONE" != "$TWO" && "$ONE" != "$combined" && "$TWO" != "$combined" ]]
             test "$VERIFIED" = "verified-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$PLAN_SHA:$PRODUCER:$ONE:$TWO:$combined"
             if [[ "$ADMISSION_REASON" = candidate_current_unique_bounded ]]; then test "$EVIDENCE" = produced; fi
+            test "$NATIVE_DOWNLOAD" = success
+            path=.github/actions/pr-candidate-admission/qualification_inventory.py
+            [[ -f "$trusted/$path" && ! -L "$trusted/$path" ]]
+            test "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")"
+            python3 -I "$trusted/$path" "$RUNNER_TEMP/issued/ledger.toml" "$RUNNER_TEMP/policy"
           else
             test "$DOCS_ONLY" = true
             [[ -z "$PRODUCER$ONE$TWO$VERIFIED$EVIDENCE" ]]
+            [[ "$NATIVE_DOWNLOAD" = skipped && -z "$GATE_RECEIPT$RIPR_RECEIPT$GATE_UPLOAD$RIPR_UPLOAD" ]]
           fi
           printf 'Verified qualification plan %s\n' "$PLAN_ID" >> "$GITHUB_STEP_SUMMARY"
       # The optional observer reads the resolved step name from this attempt's
