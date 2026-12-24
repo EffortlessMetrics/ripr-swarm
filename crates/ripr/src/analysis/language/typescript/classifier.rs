@@ -12822,11 +12822,14 @@ fn classify_resolved_owner_once(
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
     // #18936: every related assertion already expects the returned literal. A
     // rule above that names the exact input to add (a collapsed conditional, a
-    // dropped operand, an unentered arm) keeps its own text.
+    // dropped operand, an unentered arm) keeps its own text, still without a
+    // discriminator every assertion already checks.
+    let literal_already_expected = returned_literal_expected.is_some();
     let returned_literal_expected = returned_literal_expected
         .filter(|_| !ladder_exposed || matches!(verdict.class, ExposureClass::Exposed));
     if ladder_exposed && let Some(change) = &returned_literal_expected {
         verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![ts_returned_literal_already_expected_missing(
             &owner.name,
@@ -13269,7 +13272,7 @@ fn classify_resolved_owner_once(
         // #18936: the changed line's own discriminator (`return value ==
         // true`) is what every assertion already checks; requesting it again
         // would be a repair that passes on both versions.
-        && returned_literal_expected.is_none()
+        && !literal_already_expected
     {
         let mut facts = typescript_missing_discriminators(
             &probe_shape,
@@ -13666,7 +13669,7 @@ fn classify_resolved_owner_once(
         post_ladder_next_step.filter(|_| matches!(class, ExposureClass::WeaklyExposed))
     {
         step
-    } else if returned_literal_expected.is_some() && matches!(class, ExposureClass::WeaklyExposed) {
+    } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
         crate::domain::RETURNED_LITERAL_NEXT_STEP.to_string()
     } else {
         match &class {

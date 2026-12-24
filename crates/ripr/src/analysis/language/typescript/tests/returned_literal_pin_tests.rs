@@ -362,6 +362,30 @@ fn a_related_test_the_diff_changes_keeps_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// The collapsed-conditional rule names the input to add, so its text stays;
+/// the discriminator every assertion already checks is still not requested.
+#[test]
+fn a_rule_that_names_the_input_keeps_its_text() -> Result<(), String> {
+    let finding = finding_for(
+        "pin-collapsed",
+        "const SCRIPT_RE = /^x/;\n\n\nexport function isScript(wide: boolean): boolean {\n  return true;\n}\n",
+        &vitest("    expect(isScript(false)).toBe(true);\n"),
+        vec![one_line(5, "  return wide ? false : true;", NEW_RETURN)],
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("collapses the conditional")),
+        "{:?}",
+        finding.missing
+    );
+    assert!(!names_the_literal(&finding));
+    assert!(finding.activation.missing_discriminators.is_empty());
+    Ok(())
+}
+
 /// A recursive owner feeds the changed result through another expression:
 /// `isScript('ab')` was `!isScript('b')`, so an expected `true` can fail.
 #[test]

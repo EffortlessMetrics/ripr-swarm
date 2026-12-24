@@ -5722,7 +5722,8 @@ keys); do not take the next number.
   named and no repair packet is ready: the changed line's own discriminator
   (`return value == true`) is what every assertion already checks.
   A rule that names the exact input to add (a collapsed conditional, a
-  dropped operand, an arm no test enters) keeps its own finding text.
+  dropped operand, an arm no test enters) keeps its own finding text, and the repair packet stays
+  not ready.
 
   The reading takes an unchanged related test to have held before the edit.
   This was decided on 2026-12-24 for PR #19473: a static check never runs
@@ -5807,6 +5808,7 @@ keys); do not take the next number.
   `a_stateful_or_unknown_module_regex_keeps_exposed`,
   `an_owner_a_test_may_know_by_another_name_keeps_the_verdict`,
   `a_check_and_an_import_over_several_lines_are_read`,
+  `a_rule_that_names_the_input_keeps_its_text`,
   `an_owner_named_again_in_its_module_keeps_exposed` and
   `a_string_literal_every_assertion_expects_is_not_exposed`. Not covered:
   an edit whose alternate result needs value evaluation (`&&` to `||`, a

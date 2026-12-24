@@ -14,6 +14,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::an_owner_call_outside_the_related_tests_keeps_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_related_test_the_diff_changes_keeps_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::an_owner_named_again_in_its_module_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_rule_that_names_the_input_keeps_its_text",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_constant_replaced_by_the_expected_literal_keeps_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_string_literal_every_assertion_expects_is_not_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::an_unchanged_test_is_taken_to_hold_before_the_edit",
