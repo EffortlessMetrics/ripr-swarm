@@ -661,6 +661,39 @@ still demotes (a false gap, never false credit). A computed or call-result
 callee (an indexed function value, `getFn()(cb)`) has no name to show, so
 the rule does not apply and the ladder result stands.
 
+**Rule 13. A callback's lines are not the owner's own, and a callback the
+tests never run keeps no `exposed` reading.** (Added 2026-12-24, #20152.) A
+changed line whose first character is inside a function nested in the owner,
+and whose last character is inside that function's body, is not the owner's
+own line. Its `return` does not run unconditionally, so no rule that credits
+an unconditional return (rules 10 and 11, the `toBeCloseTo` pin, the default
+value witness, the dropped-term and dropped-operand witnesses) may use it
+unless a tested call is shown to run it: the function is invoked in place as
+the owner's whole returned expression, or it is the callback of a `.map`,
+`.flatMap`, `.reduce` or `.reduceRight` call that is that expression, its
+parameters shadow none of the owner's, it returns first, and the call's
+literal arguments give the receiver enough elements.
+
+An `exposed` ladder result reads `weakly_exposed`, with a missing line that
+says the related tests never run the callback, when either:
+
+- the callback belongs to the `.map` call the owner returns, and every strong
+  assertion deeply compares one whole owner call with `[]`; or
+- every related test call leaves the receiver too short: empty, or below two
+  elements for `sort`, `toSorted` and `reduce` without an initial value.
+
+The receiver is followed from a literal, or from a parameter the owner binds
+and reads nowhere else, through `.split("..")`, `.filter(..)`, `.map(..)`,
+`.flatMap(..)`, `.sort`, `.toSorted`, `.reverse`, `.toReversed` and
+`.slice()`. Anything else is unknown. Rule 13 runs first after the ladder and
+only removes credit.
+
+Known limits: an unknown receiver (a local variable, an object member, a
+non-literal argument, a predicate filter on a non-empty array) keeps the
+ladder result unless the `[]` reading applies, and so does a closure that is
+returned, stored or handed to a callee other than an array method (rule 12
+reads the latter).
+
 ### Decisions
 
 The owner delegated these choices on 2026-10-04 ("make reasonable
