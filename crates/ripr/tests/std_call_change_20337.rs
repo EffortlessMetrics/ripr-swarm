@@ -95,7 +95,7 @@ fn finding(owner: &Owner<'_>, test: &str) -> Result<Value, String> {
         .ok_or_else(|| format!("no return_value finding: {json}"))
 }
 
-fn expect(owner: &Owner<'_>, test: &str, expected: &str) -> Result<(), String> {
+fn check_class(owner: &Owner<'_>, test: &str, expected: &str) -> Result<(), String> {
     let finding = finding(owner, test)?;
     let class = finding["classification"].as_str().unwrap_or_default();
     if class != expected {
@@ -122,12 +122,12 @@ fn expect_pairs(pairs: &[Pair<'_>]) -> Result<(), String> {
             changed,
             baseline,
         };
-        expect(
+        check_class(
             &owner,
             &format!("assert_eq!({agreeing});"),
             "weakly_exposed",
         )?;
-        expect(&owner, &format!("assert_eq!({separating});"), "exposed")?;
+        check_class(&owner, &format!("assert_eq!({separating});"), "exposed")?;
     }
     Ok(())
 }
@@ -306,7 +306,7 @@ fn every_call_of_the_test_is_read_through_its_bindings() -> Result<(), String> {
         // A comment or a message that spells a separating call is prose.
         "// f(&[1, 2, 3])\n    assert_eq!(f(&[1]), vec![1], \"f(&[1, 2, 3])\");",
     ] {
-        expect(&TAKE, agreeing, "weakly_exposed")?;
+        check_class(&TAKE, agreeing, "weakly_exposed")?;
     }
     for unread in [
         // One of two calls separates the versions.
@@ -315,7 +315,7 @@ fn every_call_of_the_test_is_read_through_its_bindings() -> Result<(), String> {
         "let mut v = vec![1];\n    v.push(2);\n    v.push(3);\n    assert_eq!(f(&v), vec![1, 2, 3]);",
         "let v = vec![1];\n    let v = [v, vec![2, 3]].concat();\n    assert_eq!(f(&v), vec![1, 2, 3]);",
     ] {
-        expect(&TAKE, unread, "exposed")?;
+        check_class(&TAKE, unread, "exposed")?;
     }
     Ok(())
 }
@@ -329,7 +329,7 @@ fn a_rewrite_or_a_local_meaning_of_the_name_is_left_alone() -> Result<(), String
         changed: "format!(\"{:>4}\", n)",
         baseline: "format!(\"{:4}\", n)",
     };
-    expect(&equivalent, "assert_eq!(f(1), \"   1\");", "exposed")?;
+    check_class(&equivalent, "assert_eq!(f(1), \"   1\");", "exposed")?;
     // `String` by value reaches the file's own `repeat` before `str::repeat`.
     let rival = Owner {
         prelude: "trait Rep {\n    fn repeat(self, n: usize) -> String;\n}\nimpl Rep for String {\n    fn repeat(self, n: usize) -> String {\n        n.to_string()\n    }\n}\n",
@@ -337,5 +337,5 @@ fn a_rewrite_or_a_local_meaning_of_the_name_is_left_alone() -> Result<(), String
         changed: "s.to_string().repeat(3)",
         baseline: "s.to_string().repeat(2)",
     };
-    expect(&rival, "assert_eq!(f(\"\"), \"3\");", "exposed")
+    check_class(&rival, "assert_eq!(f(\"\"), \"3\");", "exposed")
 }
