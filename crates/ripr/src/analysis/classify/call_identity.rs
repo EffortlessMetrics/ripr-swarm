@@ -111,6 +111,7 @@ mod loaded_test_file;
 mod local_macro_items;
 mod rename_spellings;
 mod sibling_forward;
+mod spelled_inherent_owner;
 mod test_file_type;
 pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
@@ -363,6 +364,21 @@ pub(crate) struct CallIdentityMemos {
     /// #19619: which indexed files may compile another file's text (`mod`,
     /// `#[path]`, `include!`), read once per index.
     test_file_mounts: std::sync::OnceLock<test_file_type::Mounts>,
+    /// #19954: what a spelled call of an owner needs to know of that owner,
+    /// by owner id.
+    spelled_owner_readings: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<spelled_inherent_owner::OwnerReading>>,
+    >,
+    /// #19954: each test file's path roots and functions, parsed once however
+    /// many of its tests spell a call.
+    spelled_caller_files: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<PathBuf, std::sync::Arc<spelled_inherent_owner::TestFileReading>>,
+    >,
+    /// #19954 review: the same chain answer for a same-crate caller, keyed by
+    /// the caller's build (`true` for a unit-test build) because a `cfg`
+    /// established for that build does not gate the chain for it.
+    owner_module_chains_for_build:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, bool), std::sync::Arc<bool>>>,
 }
 
 impl CallIdentityMemos {
@@ -4028,22 +4044,63 @@ fn library_declaration_chain_reaches_file(
     let package = package_key_in(index, file);
     declaration_chain_reaches_file(
         index,
-        &library_root_path(package.as_deref()),
         file,
-        unit_test_module,
+        &library_root_path(package.as_deref()),
+        ChainWalk::Library(unit_test_module),
         false,
     )
 }
 
-/// [`library_declaration_chain_reaches_file`] from the library root `root`
-/// (`src/lib.rs` of the file's package). With `refuse_file_cfg`, a file the
-/// walk loads (the root and every intermediate module file, not `file`
-/// itself) that carries an inner `cfg`/`cfg_attr` refuses too.
+/// How a declaration chain treats `cfg` gates on the modules it crosses.
+#[derive(Clone, Copy)]
+enum ChainWalk {
+    /// Library reading: every `cfg` refuses, except the one bare
+    /// `#[cfg(test)]` the unit-test-module form allows on its last link.
+    Library(bool),
+    /// Same-crate caller reading (#19954 review): a gate established for the
+    /// caller's build (`cfg(all())`, `cfg(test)` for a unit-test caller)
+    /// does not gate the chain for it; a gate known off for that build or
+    /// unknown still refuses.
+    CallerBuild(bool),
+}
+
+/// [`library_declaration_chain_reaches_file`] from the owner's own crate
+/// root (#19954 review): a binary root (`src/main.rs`, `src/bin/<name>.rs`)
+/// or a workspace member's library root starts the walk, not `src/lib.rs`
+/// of the workspace root package.
+pub(super) fn declaration_chain_reaches_file_for_caller(
+    index: &RustIndex,
+    file: &Path,
+    root: &Path,
+    in_test_build: bool,
+) -> bool {
+    declaration_chain_reaches_file(
+        index,
+        file,
+        root,
+        ChainWalk::CallerBuild(in_test_build),
+        false,
+    )
+}
+
+/// The strict (external-caller) chain from the owner's own crate root.
+pub(super) fn declaration_chain_reaches_file_from_root(
+    index: &RustIndex,
+    file: &Path,
+    root: &Path,
+) -> bool {
+    declaration_chain_reaches_file(index, file, root, ChainWalk::Library(false), true)
+}
+
+/// Walk from `root` (`src/lib.rs` of the file's package) to `file`. With
+/// `refuse_file_cfg`, a file the walk loads (the root and every intermediate
+/// module file, not `file` itself) that carries an inner `cfg`/`cfg_attr`
+/// refuses too.
 fn declaration_chain_reaches_file(
     index: &RustIndex,
-    root: &Path,
     file: &Path,
-    unit_test_module: bool,
+    root: &Path,
+    walk: ChainWalk,
     refuse_file_cfg: bool,
 ) -> bool {
     use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
@@ -4087,28 +4144,52 @@ fn declaration_chain_reaches_file(
         let [declaration] = same_named.as_slice() else {
             return false;
         };
-        let bare_cfg_test = unit_test_module
-            && position + 1 == segments.len()
-            && ast::HasAttrs::attrs(declaration)
-                .filter(|attr| {
-                    matches!(
-                        attr.meta(),
-                        Some(ast::Meta::CfgMeta(_) | ast::Meta::CfgAttrMeta(_))
-                    )
-                })
-                .all(|attr| {
-                    crate::analysis::cfg_predicates::attribute_is_plain_test_gate(
-                        &attr.syntax().text().to_string(),
-                    )
-                });
-        if (super::owner_pin::has_cfg_attr(declaration) && !bare_cfg_test)
+        let established_for_caller = |item: &dyn ast::HasAttrs, in_test_build: bool| {
+            ast::attrs_including_inner(item).all(|attr| {
+                crate::analysis::cfg_predicates::attribute_build_availability(
+                    &attr.syntax().text().to_string(),
+                    in_test_build,
+                ) == Some(true)
+            })
+        };
+        let gated = match walk {
+            ChainWalk::Library(unit_test_module) => {
+                let bare_cfg_test = unit_test_module
+                    && position + 1 == segments.len()
+                    && ast::HasAttrs::attrs(declaration)
+                        .filter(|attr| {
+                            matches!(
+                                attr.meta(),
+                                Some(ast::Meta::CfgMeta(_) | ast::Meta::CfgAttrMeta(_))
+                            )
+                        })
+                        .all(|attr| {
+                            crate::analysis::cfg_predicates::attribute_is_plain_test_gate(
+                                &attr.syntax().text().to_string(),
+                            )
+                        });
+                super::owner_pin::has_cfg_attr(declaration) && !bare_cfg_test
+            }
+            ChainWalk::CallerBuild(in_test_build) => {
+                !established_for_caller(declaration, in_test_build)
+            }
+        };
+        if gated
             || ast::HasAttrs::attrs(declaration)
                 .any(|attr| has_path_attribute(&attr.syntax().text().to_string()))
         {
             return false;
         }
         if let Some(items) = declaration.item_list() {
-            if unit_test_module || super::owner_pin::has_cfg_attr(&items) {
+            let inline_refused = match walk {
+                ChainWalk::Library(unit_test_module) => {
+                    unit_test_module || super::owner_pin::has_cfg_attr(&items)
+                }
+                ChainWalk::CallerBuild(in_test_build) => {
+                    !established_for_caller(&items, in_test_build)
+                }
+            };
+            if inline_refused {
                 return false;
             }
             inline_path.push(segment.clone());
@@ -4117,7 +4198,9 @@ fn declaration_chain_reaches_file(
         }
         let normalized = super::related_tests::normalize_path(&current);
         let mut directory = match normalized.rsplit_once('/') {
-            Some((directory, name)) if name == "lib.rs" || name == "mod.rs" => {
+            Some((directory, name))
+                if name == "lib.rs" || name == "mod.rs" || name == "main.rs" =>
+            {
                 directory.to_string()
             }
             Some((directory, name)) => {
@@ -4796,7 +4879,7 @@ fn site_calls_owner(
     qualifier: Option<Vec<String>>,
     is_method: bool,
 ) -> bool {
-    match qualifier {
+    let settles = match &qualifier {
         None => false,
         // A method call reaches only a method, a bare call a free function.
         Some(segments) if segments.is_empty() => match owner.item.container {
@@ -4838,8 +4921,14 @@ fn site_calls_owner(
                 _ => false,
             }
         }
-        Some(segments) => qualified_call_names_owner(index, owner, test, &segments),
+        Some(segments) => qualified_call_names_owner(index, owner, test, segments),
+    };
+    if !settles {
+        return false;
     }
+    spelled_inherent_owner::inherent_spelled_path_admits_owner(
+        index, owner, test, &qualifier, is_method,
+    )
 }
 
 /// The scopes around `test`, read once per file: where its `use` items and
@@ -5314,15 +5403,12 @@ fn owner_module_chain_is_ungated(index: &RustIndex, file: &Path) -> bool {
             {
                 return false;
             }
-            let normalized = super::related_tests::normalize_path(file);
-            let root = if normalized.starts_with("src/") {
-                "src/lib.rs".to_string()
-            } else if let Some(at) = normalized.rfind("/src/") {
-                format!("{}/src/lib.rs", &normalized[..at])
-            } else {
-                return false;
-            };
-            declaration_chain_reaches_file(index, Path::new(&root), file, false, true)
+            declaration_chain_reaches_file_from_root(
+                index,
+                file,
+                &super::owner_pin::target_root(file, index, &BTreeSet::new())
+                    .unwrap_or_else(|| PathBuf::from("src/lib.rs")),
+            )
         })
 }
 
