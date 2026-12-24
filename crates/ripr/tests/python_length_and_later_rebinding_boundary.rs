@@ -416,6 +416,17 @@ fn a_call_that_may_raise_or_pass_another_length_is_no_witness() -> Result<(), St
         let found = edited(&[step], OLD, NEW, &(expected_error.to_string() + UNREAD))?;
         assert_eq!(class(&found), "weakly_exposed", "{step}");
     }
+    // The test may handle the exception without naming a `raises` check.
+    for handled in [
+        "    with contextlib.suppress(TypeError):\n        pick([1, 2, 3, 4, 5])\n",
+        "    try:\n        pick([1, 2, 3, 4, 5])\n    except TypeError:\n        pass\n",
+    ] {
+        let tests = format!(
+            "import contextlib\n\n\ndef test_handled():\n{handled}    assert pick([1]) == \"small\"\n\n\n{UNREAD}"
+        );
+        let found = edited(&["ys = xs < 3"], OLD, NEW, &tests)?;
+        assert_eq!(class(&found), "weakly_exposed", "{handled}");
+    }
     // Nothing above this condition can raise, so the arm did.
     let raising = "def pick(xs):\n    if not xs:\n        return \"none\"\n    if len(xs) >= 5:\n        raise ValueError(\"big\")\n    return \"small\"\n";
     let found = finding(
@@ -431,7 +442,9 @@ fn a_call_that_may_raise_or_pass_another_length_is_no_witness() -> Result<(), St
             "@pytest.mark.parametrize(\"value\", [[1, 2, 3, 4, 5]])\ndef test_row(value):\n{body}    assert pick(value) == \"big\"\n\n\n"
         )
     };
-    let keyword = row("").replace("pick(value)", "pick(xs=value)");
+    let keyword = row("")
+        .replace("value", "xs")
+        .replace("pick(xs)", "pick(xs=xs)");
     let found = edited(&[], OLD, NEW, &(keyword + UNREAD))?;
     assert_eq!(class(&found), "exposed", "{}", missing(&found));
     for (body, expected) in [("", "exposed"), ("    value.pop()\n", "weakly_exposed")] {
@@ -490,6 +503,27 @@ fn a_rebinding_below_the_condition_leaves_the_argument_placeable() -> Result<(),
 
 #[test]
 fn a_condition_a_loop_reads_again_keeps_the_rebound_answer() -> Result<(), String> {
+    // A condition that binds the operand, and one whose text appears twice.
+    for (source, before, after) in [
+        (
+            "def pick(value, floor):\n    if (value := value + 1) <= floor:\n        return \"low\"\n    return \"ok\"\n",
+            "    if (value := value + 1) < floor:",
+            "    if (value := value + 1) <= floor:",
+        ),
+        (
+            "def pick(value, floor):\n    if value <= floor:\n        value = value + 1\n        if value <= floor:\n            return \"low\"\n    return \"ok\"\n",
+            "        if value < floor:",
+            "        if value <= floor:",
+        ),
+    ] {
+        let found = finding(
+            source,
+            before,
+            after,
+            &(asserts(&[("2, 2", "ok")]) + UNREAD),
+        )?;
+        assert_eq!(class(&found), "weakly_exposed", "{source}");
+    }
     let looped = "def pick(value, floor):\n    while value != 0:\n        if value <= floor:\n            return \"low\"\n        value -= 1\n    return \"ok\"\n";
     let found = finding(
         looped,

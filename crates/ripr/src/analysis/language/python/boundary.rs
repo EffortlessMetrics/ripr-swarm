@@ -557,7 +557,7 @@ fn boundary_evidence_from_test_calls(
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
                 && !guarded_rebinding::never_runs(source, owner, operand, &rows)
-                && !later_rebinding::only_after_the_condition(source, owner, operand, line_text)
+                && !later_rebinding::only_after_the_condition(source, owner, line_text)
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the

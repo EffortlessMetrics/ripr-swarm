@@ -2029,13 +2029,13 @@ guard, or a parameter value that is not a readable literal keeps the
 limitation.
 
 A rebinding below the changed condition does not count either (#20255): when
-the owner's first statement below any docstring is an `if`, the changed line
-belongs to its condition, and every store of the operand starts after that
-condition (`if value <= floor: value = floor`), the comparison read the call's
-argument. Any statement above it keeps the limitation, because it may leave,
-raise or change the other operand. So does an owner with a `match`, `try`,
-import, `del`, nested `def` or `class`, `global` or `nonlocal` statement, and a
-condition that holds a lambda, a comprehension or a walrus.
+the owner's first statement below any docstring is an `if` and the changed line
+belongs to its condition (`if value <= floor: value = floor`), the comparison
+read the call's argument. Any statement above it keeps the limitation, because
+it may leave, raise or change the other operand. So does a condition that holds
+anything but names, constants, attributes, operators, comparisons, subscripts,
+tuple, list or set displays and calls: a walrus binds, and a lambda or a
+comprehension may read the operand later.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes
@@ -2049,7 +2049,9 @@ block or a `raises` check is read only when nothing above the condition can
 raise: a docstring, a readable length condition, or a plain, `str`, `list` or
 `tuple` copy. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
-truth test, so nothing the owner does can change the length first. Only `if`
+truth test, so nothing the owner does can change the length first. The name in a string or a
+trailing comment there is not told apart from a use and refuses too. An
+`async def` owner is not read. Only `if`
 arms may enclose the condition. Each enclosing arm, each earlier arm of its
 chain and each earlier `if` that returns or raises must test the same length
 (`not items`, `len(items) == 1`), and a call one of them keeps from getting
