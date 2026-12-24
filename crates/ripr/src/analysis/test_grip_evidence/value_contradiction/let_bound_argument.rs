@@ -86,6 +86,9 @@ fn bound_integer_literal(
         Some(end) => keyword.get(end + 1..)?,
         None => keyword,
     };
+    // A closer with no opener here means that end was inside an attribute, so
+    // an earlier one is out of view.
+    scope_depth(attributes, 0)?;
     if ["cfg", "cfg_attr"]
         .iter()
         .any(|attribute| name_offsets(attributes, attribute).next().is_some())

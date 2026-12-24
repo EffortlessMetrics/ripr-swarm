@@ -147,9 +147,11 @@ fn a_local_written_anywhere_else_keeps_its_verdict() -> Result<(), String> {
             "let a = 2;\n        let a = 3;\n        assert_eq!(price(a, a), 7);",
             // The `let` is compiled out, so the call reads the module const.
             "#[cfg(any())]\n        let k = 2;\n        assert_eq!(price(k, k), 7);",
-            // The same with the attribute spelled raw, or spaced after another.
+            // The same with the attribute spelled raw, spaced after another, or before one
+            // that holds braces.
             "#[r#cfg(any())]\n        let k = 2;\n        assert_eq!(price(k, k), 7);",
             "#[allow(unused)]\n        # [cfg(any())]\n        let k = 2;\n        assert_eq!(price(k, k), 7);",
+            "#[cfg(any())]\n        #[doc = stringify!({})]\n        let k = 2;\n        assert_eq!(price(k, k), 7);",
             // The `let` is only the input of a macro, so the call reads the const.
             "let _ = stringify!(let k = 2;);\n        assert_eq!(price(k, k), 7);",
             "let _ = stringify!(let k = 2;);\n        let b = k;\n        assert_eq!(price(b, b), 7);",
