@@ -756,7 +756,8 @@ pub(super) fn evidence(
         if missing.is_none() && guard.is_witness(*length) {
             let statement = (call_counts.get(&(&row.file, row.line)) == Some(&1)).then(|| {
                 row.expansion
-                    .map_or(row.text.as_str(), |case| &row.text[..case.statement_len])
+                    .and_then(|case| row.text.get(..case.statement_len))
+                    .unwrap_or(&row.text)
             });
             observed_calls.record(&row.file, row.line, statement);
         }
