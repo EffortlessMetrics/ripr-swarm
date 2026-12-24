@@ -5704,6 +5704,14 @@ projection reads: `Row { total: a + b }` from `a - b` with
 element 1 changed, both read weak. A bare `assert!(v.big)` is read the same
 way. All of these keep the previous reading:
 
+- the two versions differ anywhere in the literal outside its leaf
+  expressions, compared token by token: a struct or variant path, a wrapper,
+  field names or their order, the element count. `E::Debit { total: a - b }`
+  changed to `E::Credit { total: a + b }` differs at every input. Items
+  declared in the body (a `use` can rebind a path) must match too;
+- the tail holds more than 32 leaf expressions (each leaf is folded as its own
+  copy of the owner, so the cost grows with the square of the count), or an
+  attribute;
 - the parameters do not share one declared integer width, which is what bounds
   the leaf arithmetic;
 - a functional update (`..rest`), a repeat array, or versions whose literals
@@ -5712,7 +5720,8 @@ way. All of these keep the previous reading:
   versions, does not fold on both (all leaves, when the change sits ahead of
   the literal);
 - a binding read in part is named anywhere but its `let` and the asserted
-  operands.
+  operands, including an inline format capture (`{v}`, `{v:?}`) in any string
+  of the test.
 
 #### A two-factor product pinned only at a zero factor (#19699)
 

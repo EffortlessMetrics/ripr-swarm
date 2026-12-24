@@ -2383,8 +2383,8 @@ fn projected_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand
 
 /// Whether every binding read in part is named nowhere in `test_body` but in
 /// its `let` and in the operands resolved through it. Another use (a second
-/// check outside an assertion, a write to a field, a helper) may read the
-/// part that did change.
+/// check outside an assertion, a write to a field, a helper, an inline format
+/// capture) may read the part that did change.
 fn projected_bindings_are_only_asserted(
     test_body: &str,
     resolved: &[Vec<ResolvedOperand>],
@@ -2397,8 +2397,20 @@ fn projected_bindings_are_only_asserted(
             let reads = operands()
                 .filter(|operand| operand.binding.as_deref() == Some(name))
                 .count();
-            code_name_tokens(test_body, name) == reads + 1
+            code_name_tokens(test_body, name) == reads + 1 && !captured_in_format(test_body, name)
         })
+}
+
+/// Whether `text` spells `{name}` or `{name:..}`, the inline capture a format
+/// string reads a binding by. The name count masks string contents, so it does
+/// not see this read. Any such spelling counts, in an assertion message too.
+fn captured_in_format(text: &str, name: &str) -> bool {
+    let open = format!("{{{name}");
+    text.match_indices(&open).any(|(start, _)| {
+        text[start + open.len()..]
+            .trim_start()
+            .starts_with(['}', ':'])
+    })
 }
 
 /// The body texts with one shared one-argument constructor (`Ok`, `Some` or

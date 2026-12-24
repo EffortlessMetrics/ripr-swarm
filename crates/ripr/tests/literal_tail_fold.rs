@@ -45,24 +45,26 @@ impl Drop for TempRepo {
     }
 }
 
-const ROW: &str = "#[derive(Debug, PartialEq)]\npub struct Row { pub total: i32, pub id: i32 }\n";
+const ROW: &str = "#[derive(Debug, PartialEq)]\npub struct Row { pub total: i32, pub id: i32 }\n\
+#[derive(Debug, PartialEq)]\npub enum E { Debit { total: i32 }, Credit { total: i32 } }\n\
+#[derive(Debug, PartialEq)]\npub struct W { pub e: E }\n";
 
 #[derive(Clone, Copy)]
-struct Owner {
-    returns: &'static str,
+struct Owner<'a> {
+    returns: &'a str,
     /// The tail literal, holding `a + b` once; the baseline spells `a - b`.
-    tail: &'static str,
+    tail: &'a str,
 }
 
-const STRUCT: Owner = Owner {
+const STRUCT: Owner<'static> = Owner {
     returns: "Row",
     tail: "Row { total: a + b, id: 7 }",
 };
-const ARRAY: Owner = Owner {
+const ARRAY: Owner<'static> = Owner {
     returns: "[Row; 2]",
     tail: "[Row { total: 0, id: 1 }, Row { total: a + b, id: 2 }]",
 };
-const OPTION: Owner = Owner {
+const OPTION: Owner<'static> = Owner {
     returns: "Option<Row>",
     tail: "Some(Row { total: a + b, id: 7 })",
 };
@@ -70,6 +72,17 @@ const OPTION: Owner = Owner {
 /// The class of every `return_value` and `field_construction` finding on the
 /// edited line.
 fn classes(owner: Owner, test: &str) -> Result<Vec<(String, ExposureClass)>, String> {
+    let baseline = owner.tail.replace("a + b", "a - b");
+    classes_against(owner, &baseline, test)
+}
+
+/// [`classes`] against a baseline tail that may differ in more than the
+/// operator.
+fn classes_against(
+    owner: Owner,
+    baseline: &str,
+    test: &str,
+) -> Result<Vec<(String, ExposureClass)>, String> {
     let lib = format!(
         "{ROW}pub fn f(a: i32, b: i32) -> {} {{
     {}
@@ -91,7 +104,7 @@ mod tests {{
         .map(|at| at + 1)
         .ok_or("premise: the edited line exists")?;
     let current = format!("    {}", owner.tail);
-    let baseline = current.replace("a + b", "a - b");
+    let baseline = format!("    {baseline}");
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs
 index 1111111..2222222 100644
@@ -138,6 +151,15 @@ fn a_test_that_tells_the_returned_literals_apart_stays_exposed() -> Result<(), S
         ),
         (ARRAY, "let v = f(11, 22); assert_eq!(v[1].total, 33);"),
         (ARRAY, "assert_eq!(f(11, 22)[1].total, 33);"),
+        (
+            OPTION,
+            "assert_eq!(f(11, 22), Some(Row { total: 33, id: 7 }));",
+        ),
+        // An inline format capture reads the whole binding.
+        (
+            ARRAY,
+            "let v = f(11, 22); assert_eq!(v[0].total, 0); if format!(\"{v:?}\").contains(\"-11\") { panic!(); }",
+        ),
         // The asserted element is unchanged, but the binding is read again.
         (
             ARRAY,
@@ -182,6 +204,73 @@ fn a_test_that_reads_only_parts_equal_on_both_versions_is_not_exposed() -> Resul
             .any(|(_, class)| *class == ExposureClass::Exposed)
         {
             return Err(format!("{test}: expected no exposed, found {found:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// A variant that changed beside the operator makes the values differ at every
+/// input, so the leaves agreeing at `f(11, 0)` says nothing.
+#[test]
+fn a_variant_swap_beside_an_equal_leaf_stays_exposed() -> Result<(), String> {
+    for (returns, tail, test) in [
+        (
+            "E",
+            "E::Credit { total: a + b }",
+            "assert_eq!(f(11, 0), E::Credit { total: 11 });",
+        ),
+        (
+            "E",
+            "E::Credit { total: a + b }",
+            "let v = f(11, 0); assert_eq!(v, E::Credit { total: 11 });",
+        ),
+        (
+            "Option<E>",
+            "Some(E::Credit { total: a + b })",
+            "assert_eq!(f(11, 0), Some(E::Credit { total: 11 }));",
+        ),
+        (
+            "[E; 1]",
+            "[E::Credit { total: a + b }]",
+            "assert_eq!(f(11, 0), [E::Credit { total: 11 }]);",
+        ),
+        (
+            "W",
+            "W { e: E::Credit { total: a + b } }",
+            "assert_eq!(f(11, 0), W { e: E::Credit { total: 11 } });",
+        ),
+    ] {
+        let baseline = tail.replace("a + b", "a - b").replace("Credit", "Debit");
+        let found = classes_against(Owner { returns, tail }, &baseline, test)?;
+        if found.iter().any(|(family, class)| {
+            (family == "return_value" || returns == "W") && *class != ExposureClass::Exposed
+        }) {
+            return Err(format!("{tail}, {test}: expected exposed, found {found:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// A tail of up to 32 leaves is read; a wider one keeps the previous reading.
+#[test]
+fn a_literal_past_the_leaf_cap_keeps_the_previous_reading() -> Result<(), String> {
+    // Each `Row` holds two leaves.
+    for (rows, read) in [(16, true), (17, false)] {
+        let returns = format!("[Row; {rows}]");
+        let tail = format!(
+            "[Row {{ total: a + b, id: 0 }}{}]",
+            ", Row { total: 0, id: 0 }".repeat(rows - 1)
+        );
+        let owner = Owner {
+            returns: &returns,
+            tail: &tail,
+        };
+        let found = classes(owner, "let v = f(11, 0); assert_eq!(v[0].total, 11);")?;
+        let exposed = found
+            .iter()
+            .any(|(_, class)| *class == ExposureClass::Exposed);
+        if exposed == read {
+            return Err(format!("{rows} rows: found {found:?}"));
         }
     }
     Ok(())

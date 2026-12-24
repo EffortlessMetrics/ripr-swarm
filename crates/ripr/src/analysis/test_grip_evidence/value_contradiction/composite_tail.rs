@@ -8,17 +8,23 @@
 //! compared only on the leaves its field and index projection selects.
 //!
 //! Like the other readings here this only withholds credit: a leaf the fold
-//! does not complete, a shape that differs between the versions, or a
-//! projection the literal does not spell keeps the assertion's reading.
+//! does not complete, any difference between the versions outside the leaf
+//! expressions, a tail of more than [`MAX_LEAVES`] leaves, or a projection the
+//! literal does not spell keeps the assertion's reading.
 
 use super::owner_fold::{Folded, OwnerFold, apply_edits};
 use super::{FoldHelpers, bool_payload_operand_range, strip_parens};
-use crate::analysis::syntax::{parse_clean_source_file, parse_clean_source_file_memoized};
+use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
-    AstNode,
+    AstNode, SyntaxNode,
     ast::{self, HasName},
 };
 use std::collections::BTreeMap;
+
+/// The most leaves a tail may hold. Each leaf is its own function holding the
+/// whole owner, parsed once per version and probe, so the cost grows with the
+/// square of the leaf count; a wider literal keeps the previous reading.
+const MAX_LEAVES: usize = 32;
 
 /// One step from a value to a part of it: `.total`, `.0` or `[1]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,25 +48,29 @@ pub(super) struct CompositeTail {
 }
 
 impl CompositeTail {
-    /// `None` unless both versions' tails are literals of one shape that
-    /// holds at least one struct or array, over parameters of one declared
-    /// integer width: that width bounds the leaf arithmetic, whose own type
-    /// (a field's) the function text does not name.
+    /// `None` unless both versions' tails are one literal with other leaf
+    /// expressions: the same struct and variant paths, wrappers, field names
+    /// and order and element count, the same items in the body, and at most
+    /// [`MAX_LEAVES`] leaves. It holds at least one struct or array, over
+    /// parameters of one declared integer width: that width bounds the leaf
+    /// arithmetic, whose own type (a field's) the function text does not name.
     pub(super) fn read(current: &str, baseline: &str, helpers: &FoldHelpers) -> Option<Self> {
-        let current_leaves = leaf_functions(current)?;
-        let baseline_leaves = leaf_functions(baseline)?;
-        if current_leaves.len() != baseline_leaves.len() {
+        let current = literal_tail(current)?;
+        let baseline = literal_tail(baseline)?;
+        // A variant or struct name that changed beside a leaf makes the two
+        // values differ whatever the leaves hold.
+        if current.frame != baseline.frame || current.leaves.len() != baseline.leaves.len() {
             return None;
         }
-        let leaves = current_leaves
+        let leaves = current
+            .leaves
             .into_iter()
-            .zip(baseline_leaves)
-            .map(|(current, baseline)| {
-                if current.path != baseline.path {
+            .zip(baseline.leaves)
+            .map(|(current_leaf, baseline_leaf)| {
+                if current_leaf.path != baseline_leaf.path {
                     return None;
                 }
-                let read = |text: &str| {
-                    let range = bool_payload_operand_range(text)?;
+                let read = |text: &str, range| {
                     Some(
                         OwnerFold::read(text)?
                             .with_operand_range(Some(range))
@@ -68,10 +78,10 @@ impl CompositeTail {
                     )
                 };
                 Some(Leaf {
-                    changed: current.expression != baseline.expression,
-                    current: read(&current.function)?,
-                    baseline: read(&baseline.function)?,
-                    path: current.path,
+                    changed: current_leaf.expression != baseline_leaf.expression,
+                    current: read(&current_leaf.function, current.width)?,
+                    baseline: read(&baseline_leaf.function, baseline.width)?,
+                    path: current_leaf.path,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -80,8 +90,10 @@ impl CompositeTail {
 
     /// Whether some leaf's two versions differ somewhere, by `differ`.
     pub(super) fn versions_differ(&self, differ: impl Fn(&OwnerFold, &OwnerFold) -> bool) -> bool {
+        let spelled_changed = self.leaves.iter().any(|leaf| leaf.changed);
         self.leaves
             .iter()
+            .filter(|leaf| leaf.changed || !spelled_changed)
             .any(|leaf| differ(&leaf.current, &leaf.baseline))
     }
 
@@ -125,6 +137,16 @@ impl CompositeTail {
     }
 }
 
+/// One version's tail literal.
+struct LiteralTail {
+    /// Every token of the tail outside the leaf expressions, and every item
+    /// the body declares (a `use` can rebind a path the literal names).
+    frame: Vec<String>,
+    /// The parameters' one shared integer width.
+    width: (i128, i128),
+    leaves: Vec<LeafFunction>,
+}
+
 struct LeafFunction {
     path: Vec<Step>,
     expression: String,
@@ -133,24 +155,56 @@ struct LeafFunction {
     function: String,
 }
 
-fn leaf_functions(text: &str) -> Option<Vec<LeafFunction>> {
-    let parse = parse_clean_source_file(text)?;
+fn literal_tail(text: &str) -> Option<LiteralTail> {
+    let parse = parse_clean_source_file_memoized(text)?;
     let function = parse
         .tree()
         .syntax()
         .descendants()
         .find_map(ast::Fn::cast)?;
-    let tail = function.body()?.tail_expr()?;
+    let body = function.body()?;
+    let tail = body.tail_expr()?;
     let return_type = function.ret_type()?.ty()?.syntax().text_range();
     let mut leaves = Vec::new();
     let mut aggregate = false;
     collect_leaves(tail.clone(), &mut Vec::new(), &mut leaves, &mut aggregate)?;
-    if !aggregate {
+    // An attribute (`#[cfg]` on a field) can drop part of the literal.
+    if !aggregate
+        || leaves.len() > MAX_LEAVES
+        || tail
+            .syntax()
+            .descendants()
+            .any(|node| ast::Attr::can_cast(node.kind()))
+    {
         return None;
     }
-    leaves
+    let mut frame = Vec::new();
+    let tokens = |node: &SyntaxNode| {
+        node.descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+    };
+    for token in tokens(tail.syntax()) {
+        let range = token.text_range();
+        match leaves
+            .iter()
+            .find(|(_, leaf)| leaf.syntax().text_range().contains_range(range))
+        {
+            // One placeholder per leaf, at its first token.
+            Some((_, leaf)) if leaf.syntax().text_range().start() == range.start() => {
+                frame.push(String::new());
+            }
+            Some(_) => {}
+            None => frame.push(token.text().to_string()),
+        }
+    }
+    for item in body.syntax().descendants().filter_map(ast::Item::cast) {
+        frame.extend(tokens(item.syntax()).map(|token| token.text().to_string()));
+    }
+    let leaves = leaves
         .into_iter()
-        .map(|(path, expression)| {
+        .map(|(path, leaf)| {
+            let expression = leaf.syntax().text().to_string();
             let function = apply_edits(
                 text,
                 vec![
@@ -164,7 +218,13 @@ fn leaf_functions(text: &str) -> Option<Vec<LeafFunction>> {
                 function,
             })
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    let width = bool_payload_operand_range(&leaves.first()?.function)?;
+    Some(LiteralTail {
+        frame,
+        width,
+        leaves,
+    })
 }
 
 /// The leaf expressions of `expression` with their paths; `aggregate` is set
@@ -173,7 +233,7 @@ fn leaf_functions(text: &str) -> Option<Vec<LeafFunction>> {
 fn collect_leaves(
     expression: ast::Expr,
     path: &mut Vec<Step>,
-    leaves: &mut Vec<(Vec<Step>, String)>,
+    leaves: &mut Vec<(Vec<Step>, ast::Expr)>,
     aggregate: &mut bool,
 ) -> Option<()> {
     let parts: Vec<(Step, ast::Expr)> = match expression {
@@ -207,7 +267,7 @@ fn collect_leaves(
             .map(|(index, element)| (Step::Field(index.to_string()), element))
             .collect(),
         leaf => {
-            leaves.push((path.clone(), leaf.syntax().text().to_string()));
+            leaves.push((path.clone(), leaf));
             return Some(());
         }
     };
