@@ -2961,6 +2961,16 @@ fn bind_call_arguments(
             .and_then(|start| super::test_local_literal::test_loop_values(test, value, start))
         {
             loop_arguments.push((name, values));
+        } else if let Some(value) = call_start
+            .and_then(|start| super::computed_argument::computed_integer(test, value, start))
+        {
+            bindings.insert(
+                name,
+                Binding {
+                    value,
+                    from_default: false,
+                },
+            );
         } else if is_bare_name(value) {
             unread_name = true;
         }
