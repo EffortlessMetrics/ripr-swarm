@@ -22,8 +22,8 @@ pub(crate) use slice_table::{
 
 use super::parse_clean_source_file;
 use super::ra::{
-    LineIndex, expect_test_receiver, is_expect_test_comparison, slice_macro_call_text, slice_text,
-    std_macro_root_is_unrebound,
+    LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
+    is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -347,7 +347,11 @@ impl OwnerPinAssertions {
             && let Some(verdict) = tolerance.assertions.get(&tolerance_key)
         {
             if let Some(refusal) = &tolerance.refusal {
-                return Some(refusal.clone());
+                return Some(unsettled_binding(
+                    refusal,
+                    &tolerance.macros,
+                    ambiguous_macros,
+                ));
             }
             if facts.body != BodyFingerprint::of(body) {
                 return Some(AssertionContextRefusal::StaleSource);
@@ -362,7 +366,7 @@ impl OwnerPinAssertions {
                 && facts.comparison_clean
                 && matches!(refusal, AssertionContextRefusal::MacroOperandExit(_)))
         {
-            return Some(refusal.clone());
+            return Some(unsettled_binding(refusal, &facts.macros, ambiguous_macros));
         }
         let fingerprint = BodyFingerprint::of(body);
         let aliased = facts
@@ -2655,6 +2659,26 @@ fn json_root_may_be_rebound(node: &SyntaxNode) -> bool {
     json_namespace_rebound(node) || item_macro_names_root(node, &["serde_json"])
 }
 
+/// #20115: an always-failing statement is read from the macro names as
+/// spelled, so it stands only while every assertion macro the function uses
+/// is bound as written. When one of them may be rebound, the binding is the
+/// refusal: the statement may not fail at all under the other macro.
+fn unsettled_binding(
+    refusal: &AssertionContextRefusal,
+    used: &BTreeSet<String>,
+    ambiguous: &BTreeSet<String>,
+) -> AssertionContextRefusal {
+    match refusal {
+        AssertionContextRefusal::AlwaysFailingStatement(_) => {
+            used.intersection(ambiguous).next().map_or_else(
+                || refusal.clone(),
+                |name| AssertionContextRefusal::MacroBinding(name.clone()),
+            )
+        }
+        _ => refusal.clone(),
+    }
+}
+
 /// The crates whose export under `name` is a drop-in for the trusted macro.
 fn drop_in_crates(name: &str) -> &'static [&'static str] {
     match name {
@@ -4939,7 +4963,7 @@ pub(crate) fn debug_assert_eq_calls(source: &str) -> Vec<(usize, String)> {
 }
 
 pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, false, None)
+    owner_pin_assertions_with_matches(source, trusted, false, None, false)
 }
 
 /// [`owner_pin_assertions`] for a test file whose package enables
@@ -4958,7 +4982,7 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features)
+    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
 }
 
 fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -> bool {
@@ -5001,17 +5025,40 @@ fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -
             == BTreeSet::from(["assert", "matches"])
 }
 
+/// `whole_file` says `source` is a test file's text, with the tests its own
+/// macros write expanded in place: the only reading whose consumer proves a
+/// crate-qualified drop-in assertion against the file's bindings and the
+/// crate's manifests (#19683). A lone macro expansion, a property block or a
+/// doc example shows none of the file's imports, so a qualified drop-in stays
+/// refused there.
 fn owner_pin_assertions_with_matches(
     source: &str,
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    whole_file: bool,
 ) -> OwnerPinAssertions {
     let mut result = OwnerPinAssertions::default();
     let Some(parse) = parse_clean_source_file(source) else {
         return result;
     };
     result.parsed = true;
+    // A macro body is tokens, not calls: a drop-in path it writes is in no
+    // call list the consumer proves, and its expansion may land in a test
+    // body, so a file whose macro definitions name a drop-in crate admits
+    // no qualified drop-in at all.
+    let drop_ins = whole_file
+        && !parse.tree().syntax().descendants().any(|node| {
+            matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF)
+                && node.descendants_with_tokens().any(|token| {
+                    token.kind() == SyntaxKind::IDENT
+                        && token.as_token().is_some_and(|token| {
+                            let name = token.text();
+                            DROP_IN_ASSERTION_CRATES
+                                .contains(&name.strip_prefix("r#").unwrap_or(name))
+                        })
+                })
+        });
     let _extern_crate_scan = ExternCrateScan::enter();
     let _module_scan = scan_memo::ModuleScan::enter(
         super::native_host_items::is_native_host_test_build(default_features),
@@ -5130,7 +5177,10 @@ fn owner_pin_assertions_with_matches(
                 &empty_macros,
                 &json_uses,
                 LITERAL_NESTED_EXPANSIONS,
-                matches_context,
+                QualifiedPaths {
+                    matches: matches_context,
+                    drop_ins,
+                },
                 operand_try,
             ) {
                 if let AssertionContextRefusal::OpaqueMacro(ref path) = refusal {
@@ -5193,7 +5243,10 @@ fn owner_pin_assertions_with_matches(
                     &empty_macros,
                     &json_uses,
                     &[COMPARISON_NESTED_MACROS, LITERAL_NESTED_EXPANSIONS].concat(),
-                    false,
+                    QualifiedPaths {
+                        matches: false,
+                        drop_ins,
+                    },
                     operand_try,
                 )
                 .is_none()
@@ -5231,6 +5284,16 @@ fn owner_pin_assertions_with_matches(
                                 ))
                             }),
                         refusal: Some(refusal.clone()),
+                        // #20115: the always-failing reading yields to a
+                        // macro that may be rebound, so it keeps the names.
+                        macros: if matches!(
+                            refusal,
+                            AssertionContextRefusal::AlwaysFailingStatement(_)
+                        ) {
+                            invoked_macro_names(function.syntax())
+                        } else {
+                            BTreeSet::new()
+                        },
                         tolerance,
                         ..FunctionAssertions::default()
                     },
@@ -6830,6 +6893,14 @@ fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet
             if matches!(before, Some("." | "fn")) {
                 return false;
             }
+            // #19988: the last segment of a qualified path (`n::finish(`)
+            // names that path's function, not a bare namesake of this
+            // scope; the spelled path is read above. A leading `::`
+            // (`::finish(`) still names the bare helper: no segment
+            // precedes it.
+            if path_continues_at(tokens, at) {
+                return false;
+            }
             let text_at = |index: usize| tokens.get(index).map(|token| token.text());
             match text_at(at + 1) {
                 Some("(") => true,
@@ -6845,6 +6916,27 @@ fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet
                 _ => false,
             }
         })
+}
+
+/// Whether the identifier at `at` continues a path: a `::` before it (or
+/// the split `:` `:` of a macro token tree) follows another segment. A
+/// leading `::` at the start of a path does not continue one.
+fn path_continues_at(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> bool {
+    let text_at = |index: usize| tokens.get(index).map(|token| token.text());
+    let is_segment = |index: usize| {
+        tokens
+            .get(index)
+            .is_some_and(|token| token.kind() == SyntaxKind::IDENT)
+    };
+    match at.checked_sub(1).and_then(text_at) {
+        Some("::") => at.checked_sub(2).is_some_and(is_segment),
+        Some(":") => {
+            at.checked_sub(2)
+                .is_some_and(|colon| text_at(colon) == Some(":"))
+                && at.checked_sub(3).is_some_and(is_segment)
+        }
+        _ => false,
+    }
 }
 
 /// #19595: whether `tokens` hold a call spelled as a path from where the
@@ -7150,11 +7242,20 @@ impl StdProcessNames {
                     };
                     inner = next;
                 }
+                // #19988: the last segment alone names a helper of this
+                // scope only when the callee path has no qualifier
+                // (`finish(..)`, `finish::<T>(..)`, `(finish)(..)`). A
+                // qualified callee (`n::finish(..)`) names that path's
+                // function, which only the full spelling read beside
+                // this can name.
                 let named = matches!(&inner, ast::Expr::PathExpr(callee) if callee
                     .path()
-                    .and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|name| known.contains(unraw(name.text()))));
+                    .is_some_and(|path| path.qualifier().is_none())
+                    && callee
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| known.contains(unraw(name.text()))));
                 self.diverges(path) || named || known.contains(path)
             })
             .any(|call| {
@@ -9558,9 +9659,25 @@ fn has_escape(
         empty,
         json_uses,
         &[],
-        qualified_matches,
+        QualifiedPaths {
+            matches: qualified_matches,
+            drop_ins: false,
+        },
         OperandTry::MayLeave,
     )
+}
+
+/// Which qualified macro paths an escape scan reads as admitted.
+#[derive(Clone, Copy)]
+struct QualifiedPaths {
+    /// `std::matches!` / `core::matches!` inside a trusted macro's operands.
+    matches: bool,
+    /// A crate-qualified drop-in assertion (`pretty_assertions::assert_eq!`,
+    /// #19683) whose root the file leaves unrebound. Only the assertion
+    /// context scan sets this: its consumer proves every such call in the
+    /// file against the crate's manifests before any credit, as it does for
+    /// `std::assert_eq!`.
+    drop_ins: bool,
 }
 
 /// How a `?` in a trusted macro's operands may leave the scanned body.
@@ -9602,9 +9719,10 @@ fn has_escape_among(
     empty: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
     plain_nested: &[&str],
-    qualified_matches: bool,
+    qualified: QualifiedPaths,
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
+    let qualified_matches = qualified.matches;
     body.descendants().find_map(|node| {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
@@ -9618,7 +9736,8 @@ fn has_escape_among(
                 .unwrap_or_default();
             let json_visible = literal_json_import_visible_among(json_uses, call.syntax());
             if (!is_trusted_macro(&path, trusted)
-                && !is_standard_qualified_macro(&path, &call, trusted))
+                && !is_standard_qualified_macro(&path, &call, trusted)
+                && !(qualified.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
                 || path == "json"
                     && (!json_visible
                         || !call
@@ -10021,6 +10140,11 @@ fn names_candidate_assertion(path: &str) -> bool {
     let unrooted = path.strip_prefix("::").unwrap_or(&path);
     match unrooted.split_once("::") {
         Some(("std" | "core", leaf)) => STANDARD_ASSERTIONS.contains(&leaf),
+        // #19683: the drop-in crate's own `assert_eq!`/`assert_ne!`; the
+        // classify side checks its manifest for every such call in the file.
+        Some((root, leaf)) if DROP_IN_ASSERTION_CRATES.contains(&root) => {
+            matches!(leaf, "assert_eq" | "assert_ne")
+        }
         Some(_) => false,
         None => {
             STANDARD_ASSERTIONS.contains(&unrooted)
@@ -10041,6 +10165,27 @@ fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&st
         .next()
         .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
         && std_macro_root_is_unrebound(&path, call.syntax())
+}
+
+/// `pretty_assertions::assert_eq!` (or `assert_ne!`) under a root nothing in
+/// the file can rebind and with no glob import in the file (#19683). Only
+/// the file is read here: the assertion-context consumer checks that the
+/// crate name resolves to the registry package for every such call in the
+/// file, the same manifest authority a `use pretty_assertions::assert_eq;`
+/// import passes.
+fn is_qualified_drop_in_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
+    let path: String = path.split_whitespace().collect();
+    qualified_drop_in_root(&path).is_some()
+        && drop_in_assertion_leaf(&path).is_some_and(|leaf| trusted.contains(&leaf))
+        && assertion_root_binding_is_unrebound(&path, call.syntax())
+}
+
+/// The root of a path-qualified assertion whose crate exports a drop-in for
+/// the standard macro and needs a manifest check ([`DROP_IN_ASSERTION_CRATES`]:
+/// `pretty_assertions`). `std`/`core` roots have their own proof.
+pub(crate) fn qualified_drop_in_root(path: &str) -> Option<&str> {
+    let (root, _) = path.strip_prefix("::").unwrap_or(path).split_once("::")?;
+    DROP_IN_ASSERTION_CRATES.contains(&root).then_some(root)
 }
 
 /// `Ok` when the invocation runs on every execution of the test body;
@@ -10582,7 +10727,7 @@ fn body_runs_to_completion(body: &ast::Expr) -> bool {
 /// `yield` or inner closure in the body refuses.
 fn for_each_table(
     closure: &ast::ClosureExpr,
-    rows_hold: fn(&ast::ArrayExpr) -> bool,
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
 ) -> Option<ForEachTable> {
     if closure_parameters(closure) != Some(1) || closure.ret_type().is_some() {
         return None;
@@ -10916,7 +11061,7 @@ fn closure_call_rows(
 fn row_array(
     table: &ast::ForExpr,
     function: &ast::Fn,
-    rows_hold: fn(&ast::ArrayExpr) -> bool,
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
 ) -> Option<ast::ArrayExpr> {
     let mut iterable = table.iterable()?;
     while let ast::Expr::RefExpr(reference) = &iterable {
@@ -10944,7 +11089,7 @@ fn bound_rows(
     table: &ast::ForExpr,
     function: &ast::Fn,
     name: &str,
-    rows_hold: fn(&ast::ArrayExpr) -> bool,
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
 ) -> Option<ast::ArrayExpr> {
     let scope = table
         .syntax()
@@ -10996,7 +11141,10 @@ fn bound_rows(
 /// must be a tuple of the pattern's arity. `None` when any part is not
 /// established.
 pub(crate) fn constant_table_column(fn_text: &str, name: &str) -> Option<Vec<String>> {
-    table_column(fn_text, name, None).map(|(column, _, _)| column)
+    table_column(fn_text, name, None, constant_rows)?
+        .cells
+        .into_iter()
+        .collect()
 }
 
 /// [`constant_table_column`] for a loop that opens with one skip guard,
@@ -11010,9 +11158,9 @@ pub(crate) fn skipping_table_column(
     name: &str,
     module_source: &str,
 ) -> Option<Vec<String>> {
-    table_column(fn_text, name, Some(module_source))
-        .filter(|(_, _, guarded)| *guarded)
-        .map(|(column, _, _)| column)
+    let column = table_column(fn_text, name, Some(module_source), constant_rows)?;
+    column.guarded.then_some(())?;
+    column.cells.into_iter().collect()
 }
 
 /// [`constant_table_column`], but only when the table's loop body holds
@@ -11023,8 +11171,228 @@ pub(crate) fn constant_table_column_around(
     name: &str,
     at: usize,
 ) -> Option<Vec<String>> {
-    let (column, body, _) = table_column(fn_text, name, None)?;
-    body.contains(&at).then_some(column)
+    let column = table_column(fn_text, name, None, constant_rows)?;
+    column.body.contains(&at).then_some(())?;
+    column.cells.into_iter().collect()
+}
+
+/// Cells supplied to an input, including opaque rows alongside readable
+/// ones. An opaque tuple supplies no readable cell at the requested position.
+pub(crate) fn table_input_column_around<'a>(
+    fn_text: &str,
+    name: &str,
+    at: usize,
+    source: impl Fn() -> Option<&'a str>,
+) -> Option<Vec<Option<String>>> {
+    let column = table_column(fn_text, name, None, |rows| {
+        if !non_empty_rows(rows) {
+            return false;
+        }
+        // No iteration runs until the entire array has been constructed.
+        // A call in any cell can exit the process, even after a literal row.
+        let scope = std::cell::OnceCell::new();
+        let local_test = || {
+            scope
+                .get_or_init(|| {
+                    let file = source()?;
+                    let mut matches = file.match_indices(fn_text.trim());
+                    let (offset, _) = matches.next()?;
+                    if matches.next().is_some() {
+                        return None;
+                    }
+                    let parse = super::parse_clean_source_file_memoized(file)?;
+                    let token = parse
+                        .tree()
+                        .syntax()
+                        .token_at_offset(TextSize::try_from(offset).ok()?)
+                        .right_biased()?;
+                    token.parent_ancestors().find_map(ast::Fn::cast)
+                })
+                .as_ref()
+        };
+        rows.exprs()
+            .all(|row| input_row_completes(&row, &local_test, true))
+    })?;
+    column.body.contains(&at).then_some(column.cells)
+}
+
+/// Whether a table's row pattern binds `name` around byte offset `at`,
+/// whatever its rows hold. Such an input comes from the rows even when
+/// they are not readable, so no other binding of the name supplies it.
+pub(crate) fn table_binds_input_around(fn_text: &str, name: &str, at: usize) -> bool {
+    table_column(fn_text, name, None, |_| true).is_some_and(|column| column.body.contains(&at))
+}
+
+/// A bare nullary helper may supply an unread input, but its call cannot
+/// hide a diverging array initializer when the sole sibling definition has
+/// only a literal tail. A plain local holding a tuple can supply a row too.
+fn input_row_completes<'a>(
+    row: &ast::Expr,
+    local_test: &impl Fn() -> Option<&'a ast::Fn>,
+    allow_local: bool,
+) -> bool {
+    match row {
+        ast::Expr::Literal(_) => true,
+        ast::Expr::ParenExpr(paren) => paren
+            .expr()
+            .is_some_and(|inner| input_row_completes(&inner, local_test, allow_local)),
+        ast::Expr::TupleExpr(tuple) => tuple
+            .fields()
+            .all(|expr| input_row_completes(&expr, local_test, allow_local)),
+        ast::Expr::PrefixExpr(prefix) => {
+            prefix.op_kind() == Some(ast::UnaryOp::Neg)
+                && matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+        }
+        ast::Expr::CallExpr(call) => {
+            if !call
+                .arg_list()
+                .is_some_and(|list| list.args().next().is_none())
+            {
+                return false;
+            }
+            let Some((test, name)) =
+                local_test().zip(call.expr().and_then(|callee| single_name(&callee)))
+            else {
+                return false;
+            };
+            if test.syntax().descendants().any(|node| {
+                ast::Use::can_cast(node.kind())
+                    || ast::MacroCall::cast(node.clone()).is_some_and(|call| {
+                        macro_takes_binding(&call, name.trim_start_matches("r#"))
+                    })
+                    || ast::AnyHasName::cast(node)
+                        .and_then(|named| named.name())
+                        .is_some_and(|bound| {
+                            bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                        })
+            }) {
+                return false;
+            }
+            let Some(scope) = test.syntax().parent() else {
+                return false;
+            };
+            let mut helpers = scope
+                .children()
+                .filter_map(ast::Fn::cast)
+                .filter(|function| {
+                    function.name().is_some_and(|bound| {
+                        bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                    })
+                });
+            let Some(helper) = helpers.next() else {
+                return false;
+            };
+            if helpers.next().is_some() || helper.attrs().next().is_some() {
+                return false;
+            }
+            helper
+                .body()
+                .and_then(|body| body.stmt_list())
+                .is_some_and(|list| {
+                    list.statements().next().is_none()
+                        && list.tail_expr().is_some_and(|tail| {
+                            constant_value(&tail)
+                                && !tail.syntax().descendants().any(|node| {
+                                    ast::CallExpr::can_cast(node.kind())
+                                        || ast::MacroCall::can_cast(node.kind())
+                                        || ast::PathExpr::can_cast(node.kind())
+                                })
+                        })
+                })
+        }
+        ast::Expr::PathExpr(_) if allow_local => {
+            let Some((test, name)) = local_test().zip(single_name(row)) else {
+                return false;
+            };
+            if test
+                .syntax()
+                .descendants()
+                .filter_map(ast::MacroCall::cast)
+                .any(|call| macro_takes_binding(&call, name.trim_start_matches("r#")))
+            {
+                return false;
+            }
+            if test
+                .syntax()
+                .descendants()
+                .filter_map(|node| ast::AnyHasName::cast(node)?.name())
+                .filter(|bound| {
+                    bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                })
+                .count()
+                != 1
+            {
+                return false;
+            }
+            let mut bindings = test
+                .syntax()
+                .descendants()
+                .filter_map(ast::LetStmt::cast)
+                .filter(|binding| {
+                    matches!(binding.pat(), Some(ast::Pat::IdentPat(p)) if p.mut_token().is_none()
+                    && p.name().is_some_and(|bound| bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")))
+                });
+            let Some(binding) = bindings.next() else {
+                return false;
+            };
+            bindings.next().is_none()
+                && binding
+                    .initializer()
+                    .is_some_and(|init| input_row_completes(&init, local_test, false))
+        }
+        _ => false,
+    }
+}
+
+/// A preceding statement macro may introduce a binding named by an argument.
+pub(crate) fn earlier_macro_takes_binding(body: &str, name: &str, at: usize) -> bool {
+    let Some(parse) = super::parse_clean_source_file_memoized(body) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|call| {
+            usize::from(call.syntax().text_range().end()) <= at && macro_takes_binding(&call, name)
+        })
+}
+
+fn macro_takes_binding(call: &ast::MacroCall, name: &str) -> bool {
+    let path = call
+        .path()
+        .map(|path| path.syntax().text().to_string().replace(' ', ""));
+    if path.as_deref().is_some_and(|path| {
+        let path = path.strip_prefix("::").unwrap_or(path);
+        let leaf = path
+            .strip_prefix("std::")
+            .or_else(|| path.strip_prefix("core::"))
+            .unwrap_or(path);
+        matches!(
+            leaf,
+            "assert"
+                | "assert_eq"
+                | "assert_ne"
+                | "debug_assert"
+                | "debug_assert_eq"
+                | "debug_assert_ne"
+        )
+    }) {
+        return false;
+    }
+    call.token_tree().is_some_and(|args| {
+        args.syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| token.text().trim_start_matches("r#") == name)
+    })
+}
+
+struct TableColumn {
+    cells: Vec<Option<String>>,
+    body: std::ops::Range<usize>,
+    guarded: bool,
 }
 
 /// The column, the byte range of its loop body, and whether a skip guard
@@ -11035,7 +11403,8 @@ fn table_column(
     fn_text: &str,
     name: &str,
     module_source: Option<&str>,
-) -> Option<(Vec<String>, std::ops::Range<usize>, bool)> {
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
+) -> Option<TableColumn> {
     // Most tests hold no `for` at all; skip the parse for them.
     // A closure bound with `let` and called with literal rows holds a `|`.
     if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(name) {
@@ -11165,9 +11534,13 @@ fn table_column(
     let body_range = usize::from(range.start())..usize::from(range.end());
     if let RowTable::Called(closure) = &table {
         let column = column_of_call_rows(closure, &function, pattern.syntax())?;
-        return Some((column, body_range, false));
+        return Some(TableColumn {
+            cells: column.into_iter().map(Some).collect(),
+            body: body_range,
+            guarded: false,
+        });
     }
-    let rows = table.rows(&function, constant_rows)?;
+    let rows = table.rows(&function, rows_hold)?;
     let arity = table.arity()?;
     let cell = |row: &ast::Expr, at: Option<usize>| -> Option<String> {
         match at {
@@ -11192,12 +11565,15 @@ fn table_column(
             Some(found) => found.skips(&cell(&row, found.position)?)?,
             None => false,
         };
-        let value = cell(&row, position.map(|(index, _)| index))?;
         if !skipped {
-            column.push(value);
+            column.push(cell(&row, position.map(|(index, _)| index)));
         }
     }
-    Some((column, body_range, guard.is_some()))
+    Some(TableColumn {
+        cells: column,
+        body: body_range,
+        guarded: guard.is_some(),
+    })
 }
 
 /// The literal cells the call statements of a [`closure_call_rows`] closure
@@ -11292,7 +11668,7 @@ impl RowTable {
     fn rows(
         &self,
         function: &ast::Fn,
-        rows_hold: fn(&ast::ArrayExpr) -> bool,
+        rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
     ) -> Option<ast::ArrayExpr> {
         match self {
             Self::For(table) => row_array(table, function, rows_hold),
@@ -11483,6 +11859,8 @@ fn skip_list(source: &str, name: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// Every leaf is a literal, a variant or tuple-struct constructor, or a
+/// literal `vec!`, so no expected value comes from calling the owner.
 fn constant_rows(rows: &ast::ArrayExpr) -> bool {
     non_empty_rows(rows) && rows.exprs().all(|row| constant_value(&row))
 }

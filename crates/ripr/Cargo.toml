@@ -54,6 +54,7 @@ include = [
   "!src/analysis/witness/parity.rs",
   "!src/lsp/saved_edit_measurement.rs",
   "!src/lsp/saved_edit_sequence.rs",
+  "!src/analysis/latency_phase_status/parse.rs",
   "src/analysis/classify/related_tests.rs",
   "src/analysis/executable_tests.rs",
   "src/analysis/facts/macro_generated_tests.rs",
