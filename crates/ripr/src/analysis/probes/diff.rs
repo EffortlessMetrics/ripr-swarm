@@ -402,6 +402,31 @@ pub(crate) fn probes_for_file_with_relations(
             }
         }
     }
+    // #20250: a statement the edit also re-wrapped seeds probes only on the
+    // lines that hold a changed token.
+    if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
+        let unchanged = super::rewrapped_statement::unchanged_statement_lines(
+            changed,
+            &facts.source,
+            old_source,
+            &|line| {
+                added_position.contains(&line)
+                    || added_token_macros.contains(&line)
+                    || added_custom_macros.contains(&line)
+            },
+            &|line| {
+                removed_position.contains(&line)
+                    || removed_token_macros.contains(&line)
+                    || removed_custom_macros.contains(&line)
+            },
+        );
+        for (flag, line) in skip_added.iter_mut().zip(&changed.added_lines) {
+            *flag |= unchanged.added.contains(&line.new_side_line);
+        }
+        for (flag, line) in skip_removed.iter_mut().zip(&changed.removed_lines) {
+            *flag |= unchanged.removed.contains(&line.line);
+        }
+    }
     // Block-comment content is prose, not behavior: `name: value` or `x < y`
     // inside `/* .. */` or `/*! .. */` must not seed probes. Line comments are
     // already skipped by prefix.

@@ -23862,12 +23862,21 @@ tests = [
   "crates/ripr/tests/self_type_respelling.rs::a_spelling_the_files_do_not_prove_equivalent_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_name_the_scope_does_not_declare_as_a_plain_type_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_bare_value_path_needs_the_struct_that_owns_the_name",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_call_added_to_a_rewrapped_chain_keeps_only_its_line",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::neighbouring_statements_are_compared_one_by_one",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_removed_call_keeps_the_line_it_was_cut_from",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::an_edit_on_a_line_of_closers_keeps_a_line_that_can_be_probed",
+  "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::what_the_parser_cannot_settle_stays_probed",
+  "crates/ripr/tests/rewrapped_statement.rs::a_rewrapped_edit_reports_what_the_already_wrapped_edit_reports",
+  "crates/ripr/tests/rewrapped_statement.rs::a_rewrapped_edit_never_loses_its_last_finding",
 ]
 fixtures = []
 code = [
   "crates/ripr/src/analysis/probes/diff.rs",
   "crates/ripr/src/analysis/probes/identifier_rename.rs",
   "crates/ripr/src/analysis/probes/self_type_respelling.rs",
+  "crates/ripr/src/analysis/probes/rewrapped_statement.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0348-pure-reformats-seed-no-probes.md",
