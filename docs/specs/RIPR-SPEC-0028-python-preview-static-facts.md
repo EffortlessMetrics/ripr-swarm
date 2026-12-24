@@ -1130,7 +1130,20 @@ comments, strings, and docstrings:
   statement's first target is read this way; the right-hand side
   (`a.bump = b.bump`) and a later tuple or chain target still count,
   as does a store or delete through the attribute's value
-  (`del a.bump.cache`) (#19506);
+  (`del a.bump.cache`) (#19506). A
+  `.name(` call does not relate the test when every such call in it runs on
+  an instance of a plain class the test module defines with its own `name`
+  (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
+  `client.get(...)`; #17644). A plain class is defined once at module level
+  with no decorators, keywords or base other than `object`, and the module
+  does not also import, assign or redefine its name. A class that may
+  delegate to the owner is not such an instance's class: any method body that
+  makes a call other than an inert builtin or the construction of a module
+  class that defines no method (`self._call(path)`,
+  `StatusView(False).get(None)`), or names an import, a module-level function
+  or a module-level assigned name, keeps the call; a star import keeps every
+  call. Any other receiver,
+  including an unresolved fixture or parameter, keeps the call;
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a
   test-local `def __init__` or `super().__init__(...)` in a helper class is
@@ -2119,6 +2132,19 @@ iteration alone does not establish observation of the changed final element.
 Step-two, conditional, early-exit, pre-loop rebinding, other statements and
 unreadable calls retain the existing unresolved boundary limitation. This is
 not general loop evaluation.
+
+For a Python `if` that gains an equality or inequality after `and`, the
+boundary reader compares the whole old and new conditions on each known
+strong call. It reads a single original equality with scalar operands that
+retain their call values. The same check applies when `==` changes to `<=`
+or `>=` on a parameter assigned in a leading `if` arm that every known
+strong call skips. This path reads up to 8 KiB of the function through the
+changed header and requires that every preceding statement is a skipped
+`if` without an `else`. When both versions take the same branch for every
+row, the finding is `weakly_exposed` and the missing discriminator asks for
+inputs that give the predicates different results. A distinguishing call, an
+unresolved call path or a rebinding that could execute leaves the existing
+verdict in place (#18203).
 
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the

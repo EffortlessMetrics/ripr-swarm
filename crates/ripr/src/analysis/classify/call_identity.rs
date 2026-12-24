@@ -111,6 +111,7 @@ mod loaded_test_file;
 mod local_macro_items;
 mod rename_spellings;
 mod sibling_forward;
+mod spelled_inherent_owner;
 mod test_file_type;
 pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
@@ -363,6 +364,21 @@ pub(crate) struct CallIdentityMemos {
     /// #19619: which indexed files may compile another file's text (`mod`,
     /// `#[path]`, `include!`), read once per index.
     test_file_mounts: std::sync::OnceLock<test_file_type::Mounts>,
+    /// #19954: what a spelled call of an owner needs to know of that owner,
+    /// by owner id.
+    spelled_owner_readings: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<spelled_inherent_owner::OwnerReading>>,
+    >,
+    /// #19954: each test file's path roots and functions, parsed once however
+    /// many of its tests spell a call.
+    spelled_caller_files: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<PathBuf, std::sync::Arc<spelled_inherent_owner::TestFileReading>>,
+    >,
+    /// #19954 review: the same chain answer for a same-crate caller, keyed by
+    /// the caller's build (`true` for a unit-test build) because a `cfg`
+    /// established for that build does not gate the chain for it.
+    owner_module_chains_for_build:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, bool), std::sync::Arc<bool>>>,
 }
 
 impl CallIdentityMemos {
@@ -1538,8 +1554,13 @@ impl OwnerCallIdentity {
         let Some(scopes) = test.scopes.as_deref() else {
             return false;
         };
+        let plain = unraw_identifier(&self.name);
         for scope in &scopes.scopes {
-            if scope.block_rename_targets.contains(&self.name) {
+            if scope
+                .block_rename_targets
+                .iter()
+                .any(|target| unraw_identifier(target) == plain)
+            {
                 return true;
             }
             let base = test
@@ -1553,7 +1574,7 @@ impl OwnerCallIdentity {
                 let Some((original, module)) = path.split_last() else {
                     continue;
                 };
-                if *original != self.name || !mentions_word(body, &import.bound) {
+                if unraw_identifier(original) != plain || !mentions_word(body, &import.bound) {
                     continue;
                 }
                 let module = (!module.is_empty())
@@ -1652,7 +1673,7 @@ impl OwnerCallIdentity {
         scopes: &NameScopes,
         crate_names: &CrateNames,
     ) -> Matches {
-        let name = self.name.as_str();
+        let name = unraw_identifier(&self.name);
         let mut from_globs = Matches::none();
         for scope in &scopes.scopes {
             let base = file_segments.map(|file| join(file, &scope.modules));
@@ -2686,7 +2707,7 @@ pub(super) fn inherent_entry_type_identity(
     index: &RustIndex,
     owner: &FunctionSummary,
 ) -> Option<OwnerCallIdentity> {
-    entry_type_identity(index, owner, false)
+    entry_type_identity(index, owner, EntryMember::RefMethod)
 }
 
 /// [`inherent_entry_type_identity`] for an inherent associated function
@@ -2699,14 +2720,122 @@ pub(super) fn assoc_entry_type_identity(
     index: &RustIndex,
     owner: &FunctionSummary,
 ) -> Option<OwnerCallIdentity> {
-    entry_type_identity(index, owner, true)
+    entry_type_identity(index, owner, EntryMember::AssocFn)
 }
 
 fn entry_type_identity(
     index: &RustIndex,
     owner: &FunctionSummary,
-    assoc_fn: bool,
+    member: EntryMember,
 ) -> Option<OwnerCallIdentity> {
+    let (self_ty, module) = inherent_type_declaration(index, owner, member)?;
+    let owner_package = package_key_in(index, &owner.file);
+    Some(OwnerCallIdentity {
+        name: self_ty.to_owned(),
+        owner_crate: Some("lib".to_string()),
+        layout: CrateLayout::new(index, owner_package.as_deref()),
+        owner_file: owner.file.clone(),
+        owner_package,
+        definitions: vec![Some(module)],
+        memo: Mutex::new(BTreeMap::new()),
+    })
+}
+
+/// Whether a constructor's qualified return path names the declaration of
+/// its impl type. A re-exported sibling may have the same final segment.
+pub(super) fn constructor_return_path_names_impl(
+    index: &RustIndex,
+    constructor: &FunctionSummary,
+    path: &str,
+) -> bool {
+    let Some((qualifier, name)) = path.rsplit_once("::") else {
+        return false;
+    };
+    let Some((self_ty, module)) =
+        inherent_type_declaration(index, constructor, EntryMember::AssocFn)
+    else {
+        return false;
+    };
+    let segments: Vec<_> = qualifier.split("::").map(str::to_owned).collect();
+    name == self_ty && keyword_module(&segments, &module).as_ref() == Some(&module)
+}
+
+/// Whether the inherent impl holding `member` belongs to a type other than
+/// `type_name`: its header spells a plain name, generic or not, and an
+/// unconditional `struct`, `enum` or `union` beside the impl declares that
+/// name. Such a declaration is the only thing the name can mean in that
+/// scope. An alias (`type Alias = R; impl Alias`), a qualified path and a
+/// declaration a `cfg` or an unknown attribute may replace establish nothing.
+pub(super) fn inherent_impl_declares_another_type(
+    index: &RustIndex,
+    member: &FunctionSummary,
+    type_name: &str,
+) -> bool {
+    use crate::analysis::facts::cfg_predicates;
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    let FunctionContainer::Inherent { self_ty } = &member.item.container else {
+        return false;
+    };
+    let base = self_ty.split('<').next().unwrap_or(self_ty).trim();
+    let base = base.trim_start_matches("r#");
+    if base == type_name || !super::helper_transfer::is_identifier(base) {
+        return false;
+    }
+    let Some(snapshot) = index.source_syntax.get(index, &member.file) else {
+        return false;
+    };
+    // A macro item can add an inherent member no index sees.
+    if index
+        .files()
+        .get(&member.file)
+        .is_none_or(|facts| source_may_splice_items(&facts.source, true))
+    {
+        return false;
+    }
+    let Some(scope) = snapshot.declaration(member).and_then(|declaration| {
+        declaration
+            .syntax()
+            .ancestors()
+            .find_map(ast::Impl::cast)
+            .and_then(|item| item.syntax().parent())
+    }) else {
+        return false;
+    };
+    scope.children().any(|node| {
+        (ast::Struct::can_cast(node.kind())
+            || ast::Enum::can_cast(node.kind())
+            || ast::Union::can_cast(node.kind()))
+            && ast::AnyHasName::cast(node.clone())
+                .and_then(|item| item.name())
+                .is_some_and(|name| name.text().trim_start_matches("r#") == base)
+            && node.children().filter_map(ast::Attr::cast).all(|attr| {
+                let text = attr.syntax().text().to_string();
+                match attr.simple_name().as_deref() {
+                    Some("cfg") => false,
+                    Some("cfg_attr") => cfg_predicates::cfg_attr_cannot_gate_item(&text),
+                    // A derive adds items; it never replaces its input.
+                    Some("derive") => true,
+                    _ => cfg_predicates::attribute_preserves_entry_items(&text),
+                }
+            })
+    })
+}
+
+/// Which member shape [`inherent_type_declaration`] accepts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryMember {
+    /// A `&self` method that no prelude trait method can shadow.
+    RefMethod,
+    /// An associated function without a `self` receiver.
+    AssocFn,
+}
+
+/// Establish the impl type's declaration in the module containing this member.
+fn inherent_type_declaration<'a>(
+    index: &RustIndex,
+    owner: &'a FunctionSummary,
+    member: EntryMember,
+) -> Option<(&'a str, Vec<String>)> {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
         return None;
@@ -2718,15 +2847,19 @@ fn entry_type_identity(
     {
         return None;
     }
-    let signature =
-        crate::analysis::syntax::fn_signature::owner_signature_at_line(source, owner.start_line)?;
+    // This member can share its opening line with the impl header. Read the
+    // indexed function's declaration, including its true byte range.
+    let declaration = owner_snapshot.declaration(owner)?;
+    let signature = crate::analysis::syntax::fn_signature::signature_of(&declaration);
+    let member_fits = match member {
+        EntryMember::RefMethod => {
+            signature.receiver == Some(crate::analysis::syntax::fn_signature::OwnerReceiver::Ref)
+                && !super::owner_pin::method_may_dispatch_through_prelude(&owner.name)
+        }
+        EntryMember::AssocFn => signature.receiver.is_none() && !owner.item.has_self_param,
+    };
     if signature.name != owner.name
-        || (if assoc_fn {
-            signature.receiver.is_some() || owner.item.has_self_param
-        } else {
-            signature.receiver != Some(crate::analysis::syntax::fn_signature::OwnerReceiver::Ref)
-                || super::owner_pin::method_may_dispatch_through_prelude(&owner.name)
-        })
+        || !member_fits
         || !matches!(&signature.container,
             crate::analysis::syntax::fn_signature::OwnerContainer::Inherent { self_type }
                 if self_type == self_ty)
@@ -2791,15 +2924,7 @@ fn entry_type_identity(
     if declarations != 1 {
         return None;
     }
-    Some(OwnerCallIdentity {
-        name: self_ty.clone(),
-        owner_crate: Some("lib".to_string()),
-        layout: CrateLayout::new(index, owner_package.as_deref()),
-        owner_file: owner.file.clone(),
-        owner_package,
-        definitions: vec![Some(module)],
-        memo: Mutex::new(BTreeMap::new()),
-    })
+    Some((self_ty, module))
 }
 
 /// Whether every attribute in `source` leaves the file's items as written.
@@ -3425,7 +3550,9 @@ impl OwnerCallIdentity {
                     .then(|| ast::AnyHasName::cast(node))
                     .flatten()
                     .and_then(|item| item.name())
-                    .is_none_or(|name| name.text().trim_start_matches("r#") != self.name)
+                    .is_none_or(|name| {
+                        unraw_identifier(name.text()) != unraw_identifier(&self.name)
+                    })
             })
     }
 
@@ -3577,7 +3704,9 @@ impl OwnerCallIdentity {
                 // #19134: any other import must provably leave the type's name
                 // and the entry method alone. A renamed data type may keep its
                 // rename (a data type carries no trait method).
-                if import.bound == self.name || import.conditional {
+                if unraw_identifier(&import.bound) == unraw_identifier(&self.name)
+                    || import.conditional
+                {
                     return false;
                 }
                 if resolves_to_data_type
@@ -3915,22 +4044,63 @@ fn library_declaration_chain_reaches_file(
     let package = package_key_in(index, file);
     declaration_chain_reaches_file(
         index,
-        &library_root_path(package.as_deref()),
         file,
-        unit_test_module,
+        &library_root_path(package.as_deref()),
+        ChainWalk::Library(unit_test_module),
         false,
     )
 }
 
-/// [`library_declaration_chain_reaches_file`] from the library root `root`
-/// (`src/lib.rs` of the file's package). With `refuse_file_cfg`, a file the
-/// walk loads (the root and every intermediate module file, not `file`
-/// itself) that carries an inner `cfg`/`cfg_attr` refuses too.
+/// How a declaration chain treats `cfg` gates on the modules it crosses.
+#[derive(Clone, Copy)]
+enum ChainWalk {
+    /// Library reading: every `cfg` refuses, except the one bare
+    /// `#[cfg(test)]` the unit-test-module form allows on its last link.
+    Library(bool),
+    /// Same-crate caller reading (#19954 review): a gate established for the
+    /// caller's build (`cfg(all())`, `cfg(test)` for a unit-test caller)
+    /// does not gate the chain for it; a gate known off for that build or
+    /// unknown still refuses.
+    CallerBuild(bool),
+}
+
+/// [`library_declaration_chain_reaches_file`] from the owner's own crate
+/// root (#19954 review): a binary root (`src/main.rs`, `src/bin/<name>.rs`)
+/// or a workspace member's library root starts the walk, not `src/lib.rs`
+/// of the workspace root package.
+pub(super) fn declaration_chain_reaches_file_for_caller(
+    index: &RustIndex,
+    file: &Path,
+    root: &Path,
+    in_test_build: bool,
+) -> bool {
+    declaration_chain_reaches_file(
+        index,
+        file,
+        root,
+        ChainWalk::CallerBuild(in_test_build),
+        false,
+    )
+}
+
+/// The strict (external-caller) chain from the owner's own crate root.
+pub(super) fn declaration_chain_reaches_file_from_root(
+    index: &RustIndex,
+    file: &Path,
+    root: &Path,
+) -> bool {
+    declaration_chain_reaches_file(index, file, root, ChainWalk::Library(false), true)
+}
+
+/// Walk from `root` (`src/lib.rs` of the file's package) to `file`. With
+/// `refuse_file_cfg`, a file the walk loads (the root and every intermediate
+/// module file, not `file` itself) that carries an inner `cfg`/`cfg_attr`
+/// refuses too.
 fn declaration_chain_reaches_file(
     index: &RustIndex,
-    root: &Path,
     file: &Path,
-    unit_test_module: bool,
+    root: &Path,
+    walk: ChainWalk,
     refuse_file_cfg: bool,
 ) -> bool {
     use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
@@ -3974,28 +4144,52 @@ fn declaration_chain_reaches_file(
         let [declaration] = same_named.as_slice() else {
             return false;
         };
-        let bare_cfg_test = unit_test_module
-            && position + 1 == segments.len()
-            && ast::HasAttrs::attrs(declaration)
-                .filter(|attr| {
-                    matches!(
-                        attr.meta(),
-                        Some(ast::Meta::CfgMeta(_) | ast::Meta::CfgAttrMeta(_))
-                    )
-                })
-                .all(|attr| {
-                    crate::analysis::cfg_predicates::attribute_is_plain_test_gate(
-                        &attr.syntax().text().to_string(),
-                    )
-                });
-        if (super::owner_pin::has_cfg_attr(declaration) && !bare_cfg_test)
+        let established_for_caller = |item: &dyn ast::HasAttrs, in_test_build: bool| {
+            ast::attrs_including_inner(item).all(|attr| {
+                crate::analysis::cfg_predicates::attribute_build_availability(
+                    &attr.syntax().text().to_string(),
+                    in_test_build,
+                ) == Some(true)
+            })
+        };
+        let gated = match walk {
+            ChainWalk::Library(unit_test_module) => {
+                let bare_cfg_test = unit_test_module
+                    && position + 1 == segments.len()
+                    && ast::HasAttrs::attrs(declaration)
+                        .filter(|attr| {
+                            matches!(
+                                attr.meta(),
+                                Some(ast::Meta::CfgMeta(_) | ast::Meta::CfgAttrMeta(_))
+                            )
+                        })
+                        .all(|attr| {
+                            crate::analysis::cfg_predicates::attribute_is_plain_test_gate(
+                                &attr.syntax().text().to_string(),
+                            )
+                        });
+                super::owner_pin::has_cfg_attr(declaration) && !bare_cfg_test
+            }
+            ChainWalk::CallerBuild(in_test_build) => {
+                !established_for_caller(declaration, in_test_build)
+            }
+        };
+        if gated
             || ast::HasAttrs::attrs(declaration)
                 .any(|attr| has_path_attribute(&attr.syntax().text().to_string()))
         {
             return false;
         }
         if let Some(items) = declaration.item_list() {
-            if unit_test_module || super::owner_pin::has_cfg_attr(&items) {
+            let inline_refused = match walk {
+                ChainWalk::Library(unit_test_module) => {
+                    unit_test_module || super::owner_pin::has_cfg_attr(&items)
+                }
+                ChainWalk::CallerBuild(in_test_build) => {
+                    !established_for_caller(&items, in_test_build)
+                }
+            };
+            if inline_refused {
                 return false;
             }
             inline_path.push(segment.clone());
@@ -4004,7 +4198,9 @@ fn declaration_chain_reaches_file(
         }
         let normalized = super::related_tests::normalize_path(&current);
         let mut directory = match normalized.rsplit_once('/') {
-            Some((directory, name)) if name == "lib.rs" || name == "mod.rs" => {
+            Some((directory, name))
+                if name == "lib.rs" || name == "mod.rs" || name == "main.rs" =>
+            {
                 directory.to_string()
             }
             Some((directory, name)) => {
@@ -4424,6 +4620,20 @@ fn call_sites(body: &str, name: &str, with_methods: bool) -> Vec<(Option<Vec<Str
         .collect()
 }
 
+/// Whether `text` calls `name` only as a function of a module
+/// (`crate::pricing::name(..)`), so no call on it can run an associated
+/// function or a method of that name (#14508).
+pub(in crate::analysis) fn calls_only_a_module_function(text: &str, name: &str) -> bool {
+    let sites = call_sites(text, name, true);
+    !sites.is_empty()
+        && sites.iter().all(|(qualifier, is_method)| {
+            !is_method
+                && qualifier
+                    .as_ref()
+                    .is_some_and(|segments| !segments.is_empty() && !names_a_type(segments))
+        })
+}
+
 /// The type each call of `name` in `body` is path-qualified to (#19631):
 /// the last segment of `T::name(..)` / `a::T::name(..)`, one per call site.
 /// `None` when any site is a bare call, a method call (`x.name(..)`), or a
@@ -4586,18 +4796,55 @@ fn anchored_rest<'a>(
     anchored.then_some(rest)
 }
 
+/// Whether `masked[..name_start]` is a `fn` or `fn r#` declaration of `plain`.
+fn fn_declares_name(masked: &str, name_start: usize, _plain: &str) -> bool {
+    let head = masked[..name_start].trim_end();
+    if head_word(head) == "fn" {
+        return true;
+    }
+    if head.ends_with("r#") {
+        let before_raw = head.trim_end_matches("r#").trim_end();
+        return head_word(before_raw) == "fn";
+    }
+    false
+}
+
+/// Count `fn <name>` declarations in masked source (`fn r#name` counts too).
+pub(in crate::analysis) fn free_fn_declarations_in_masked(masked: &str, name: &str) -> usize {
+    let plain = unraw_identifier(name);
+    masked
+        .match_indices(plain)
+        .filter(|&(at, _)| {
+            !ident_char_before(masked, at)
+                && !ident_char_at(masked, at + plain.len())
+                && fn_declares_name(masked, at, plain)
+        })
+        .count()
+}
+
+/// `fn <name>` declarations spelled only inside `macro_rules!` bodies.
+pub(in crate::analysis) fn free_fn_declarations_in_macro_bodies(source: &str, name: &str) -> usize {
+    if !source.contains("macro_rules") {
+        return 0;
+    }
+    use crate::analysis::probes::macro_definitions;
+    let masked = mask_comments_and_strings(source);
+    macro_definitions(source)
+        .iter()
+        .map(|def| {
+            masked
+                .get(def.start_byte..def.end_byte)
+                .map(|body| free_fn_declarations_in_masked(body, name))
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
 /// Whether the test's file defines a rival `fn <owner name>` (any scope).
 fn test_file_defines_fn(index: &RustIndex, test: &TestSummary, owner: &FunctionSummary) -> bool {
     index.files().get(&test.file).is_none_or(|facts| {
-        let (name, masked) = (&owner.name, mask_comments_and_strings(&facts.source));
-        let defs = masked
-            .match_indices(name.as_str())
-            .filter(|&(at, _)| {
-                !ident_char_before(&masked, at)
-                    && !ident_char_at(&masked, at + name.len())
-                    && head_word(masked[..at].trim_end()) == "fn"
-            })
-            .count();
+        let masked = mask_comments_and_strings(&facts.source);
+        let defs = free_fn_declarations_in_masked(&masked, &owner.name);
         // The owner's own definition is not a rival.
         defs > usize::from(test.file == owner.file)
     })
@@ -4646,7 +4893,7 @@ fn site_calls_owner(
     qualifier: Option<Vec<String>>,
     is_method: bool,
 ) -> bool {
-    match qualifier {
+    let settles = match &qualifier {
         None => false,
         // A method call reaches only a method, a bare call a free function.
         Some(segments) if segments.is_empty() => match owner.item.container {
@@ -4688,8 +4935,14 @@ fn site_calls_owner(
                 _ => false,
             }
         }
-        Some(segments) => qualified_call_names_owner(index, owner, test, &segments),
+        Some(segments) => qualified_call_names_owner(index, owner, test, segments),
+    };
+    if !settles {
+        return false;
     }
+    spelled_inherent_owner::inherent_spelled_path_admits_owner(
+        index, owner, test, &qualifier, is_method,
+    )
 }
 
 /// The scopes around `test`, read once per file: where its `use` items and
@@ -5164,15 +5417,12 @@ fn owner_module_chain_is_ungated(index: &RustIndex, file: &Path) -> bool {
             {
                 return false;
             }
-            let normalized = super::related_tests::normalize_path(file);
-            let root = if normalized.starts_with("src/") {
-                "src/lib.rs".to_string()
-            } else if let Some(at) = normalized.rfind("/src/") {
-                format!("{}/src/lib.rs", &normalized[..at])
-            } else {
-                return false;
-            };
-            declaration_chain_reaches_file(index, Path::new(&root), file, false, true)
+            declaration_chain_reaches_file_from_root(
+                index,
+                file,
+                &super::owner_pin::target_root(file, index, &BTreeSet::new())
+                    .unwrap_or_else(|| PathBuf::from("src/lib.rs")),
+            )
         })
 }
 
@@ -6795,6 +7045,32 @@ pub(in crate::analysis) fn test_calls_only_a_renamed_other_function(
             .all(|qualifier| matches!(qualifier, Some(segments) if segments.is_empty()))
 }
 
+/// Whether `test` spells `name` inside a macro whose definition is not settled
+/// (#16277): it may call another function of that name, so the alias reading
+/// (#14508) keeps the earlier relation.
+pub(in crate::analysis) fn call_sits_in_an_unsettled_macro(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast};
+    let in_macro = |token: ra_ap_syntax::SyntaxToken| {
+        token.kind() == SyntaxKind::IDENT
+            && token.text() == name
+            && token
+                .parent_ancestors()
+                .any(|node| ast::MacroCall::can_cast(node.kind()))
+    };
+    macro_scope_ancestors(index, test).is_none()
+        && index
+            .source_syntax
+            .parse_fragment(&test.body)
+            .is_none_or(|parse| {
+                let mut elements = parse.tree().syntax().descendants_with_tokens();
+                elements.any(|element| element.into_token().is_some_and(in_macro))
+            })
+}
+
 /// #14552: whether every mention of the free owner's name in `test` is
 /// bound by a local of the test body (`let dt = |x| x + 1;`, `let dt =
 /// other;`, a closure parameter, a nested `fn dt`), so the test never calls
@@ -7447,7 +7723,13 @@ fn local_rival_module_reading(
     };
     let source = &facts.data().source;
     let integration_crate = under_tests_dir(&test.file);
-    let modules = LocalModules::scan(source, &owner.name, &test.name, test.start_line, &test.body);
+    let modules = LocalModules::scan(
+        source,
+        unraw_identifier(&owner.name),
+        &test.name,
+        test.start_line,
+        &test.body,
+    );
     let through_local_module = |qualifier: &Option<Vec<String>>| {
         qualifier
             .as_deref()
@@ -8074,7 +8356,7 @@ fn cfg_state(text: &str, start: usize) -> CfgState {
 }
 
 /// A constant `cfg` predicate's value, when the reader can decide it.
-fn cfg_predicate(predicate: &str) -> Option<bool> {
+pub(in crate::analysis) fn cfg_predicate(predicate: &str) -> Option<bool> {
     match predicate {
         "test" | "all()" => Some(true),
         "any()" => Some(false),

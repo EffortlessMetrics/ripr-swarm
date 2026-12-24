@@ -340,6 +340,7 @@ mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
+mod local_receivers;
 mod loop_entry;
 mod loop_walk;
 mod match_alternatives;
@@ -508,6 +509,7 @@ mod module_callees;
 mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
+mod str_affix_guard;
 mod string_transform;
 mod template_registration;
 mod term_activation;
@@ -950,6 +952,10 @@ struct PythonTest {
     /// Receivers the test's class builds once in a setup hook (`self.stock =
     /// Stock(5)`); empty outside an unambiguous class (#9417).
     setup_receivers: Vec<setup_receivers::SetupReceiver>,
+    /// Plain classes the test's module defines, with their own method names
+    /// (#17644); shared by every test of the module.
+    #[serde(default)]
+    module_classes: std::sync::Arc<Vec<local_receivers::TestModuleClass>>,
     /// Definitions the `fixtures` parameters resolve to, in the test's module
     /// or a `conftest.py` up its directory chain. Filled by the workspace
     /// pass (`fixtures.rs`); empty until then.
@@ -3090,6 +3096,8 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 #[cfg(test)]
 mod loop_entry_tests;
+#[cfg(test)]
+mod str_affix_guard_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;
