@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::tests::{args, repo_root, unique_command_test_dir};
 use super::*;
 
@@ -18,6 +19,8 @@ fn baseline_create_overwrite_discloses_windows_shell_routing() {
                 Path::new(from),
                 false,
                 Path::new(r"fixtures\chosen baseline.json"),
+                Path::new(r"fixtures\chosen baseline.json"),
+                None,
                 true,
             ),
             format!(
@@ -34,6 +37,8 @@ fn baseline_create_overwrite_keeps_posix_retry_without_windows_hint() {
             Path::new("gate $it's.json"),
             false,
             Path::new("chosen baseline.json"),
+            Path::new("chosen baseline.json"),
+            None,
             false,
         ),
         r"chosen baseline.json already exists; rerun `ripr baseline create --from 'gate $it'\''s.json' --out 'chosen baseline.json' --force` to overwrite it"
@@ -206,6 +211,8 @@ fn baseline_create_parses_option_surface() {
             "--force",
         ])),
         Ok(BaselineCreateOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             from: PathBuf::from("target/ripr/reports/gate-decision.json"),
             from_check: false,
             out: PathBuf::from(".ripr/gate-baseline.json"),
@@ -216,6 +223,8 @@ fn baseline_create_parses_option_surface() {
     assert_eq!(
         parse_baseline_create_options(&args(&["--from", "gate.json"])),
         Ok(BaselineCreateOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             from: PathBuf::from("gate.json"),
             from_check: false,
             out: PathBuf::from(".ripr/gate-baseline.json"),
@@ -230,6 +239,8 @@ fn baseline_create_from_check_parses_and_names_its_own_flag() {
     assert_eq!(
         parse_baseline_create_options(&args(&["--from-check", "check.json"])),
         Ok(BaselineCreateOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             from: PathBuf::from("check.json"),
             from_check: true,
             out: PathBuf::from(".ripr/gate-baseline.json"),
@@ -242,7 +253,14 @@ fn baseline_create_from_check_parses_and_names_its_own_flag() {
         Err("baseline create --from-check requires a non-empty value".to_string())
     );
     assert_eq!(
-        baseline_create_overwrite_error(Path::new("check.json"), true, Path::new("b.json"), false),
+        baseline_create_overwrite_error(
+            Path::new("check.json"),
+            true,
+            Path::new("b.json"),
+            Path::new("b.json"),
+            None,
+            false
+        ),
         "b.json already exists; rerun `ripr baseline create --from-check check.json --out b.json --force` to overwrite it"
     );
 }
@@ -317,6 +335,8 @@ fn baseline_diff_parses_option_surface() {
             "target/ripr/reports/baseline-debt-delta.md",
         ])),
         Ok(BaselineDiffOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             baseline: PathBuf::from(".ripr/gate-baseline.json"),
             current: PathBuf::from("target/ripr/reports/gate-decision.json"),
             out: PathBuf::from("target/ripr/reports/baseline-debt-delta.json"),
@@ -367,6 +387,8 @@ fn baseline_update_parses_option_surface() {
             ".ripr/gate-baseline.updated.json",
         ])),
         Ok(BaselineUpdateOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             baseline: PathBuf::from(".ripr/gate-baseline.json"),
             current: PathBuf::from("target/ripr/reports/gate-decision.json"),
             out: Some(PathBuf::from(".ripr/gate-baseline.updated.json")),
@@ -383,6 +405,8 @@ fn baseline_update_parses_option_surface() {
             "--migrate-legacy-identities",
         ])),
         Ok(BaselineUpdateOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             baseline: PathBuf::from(".ripr/gate-baseline.json"),
             current: PathBuf::from("target/ripr/reports/gate-decision.json"),
             out: None,
@@ -398,6 +422,8 @@ fn baseline_update_parses_option_surface() {
             "target/ripr/reports/gate-decision.json",
         ])),
         Ok(BaselineUpdateOptions {
+            root: PathBuf::from("."),
+            root_explicit: false,
             baseline: PathBuf::from(".ripr/gate-baseline.json"),
             current: PathBuf::from("target/ripr/reports/gate-decision.json"),
             out: None,
@@ -500,4 +526,83 @@ fn baseline_create_writes_baseline_without_overwriting_by_default() -> Result<()
 
     std::fs::remove_dir_all(&dir).map_err(|err| format!("remove baseline dir: {err}"))?;
     Ok(())
+}
+
+#[test]
+fn baseline_subcommands_parse_root() {
+    assert_eq!(
+        parse_baseline_create_options(&args(&["--from", "g.json", "--root", "repo"]))
+            .map(|options| (options.root, options.root_explicit)),
+        Ok((PathBuf::from("repo"), true))
+    );
+    assert_eq!(
+        parse_baseline_diff_options(&args(&[
+            "--baseline",
+            "b.json",
+            "--current",
+            "c.json",
+            "--root",
+            "repo",
+        ]))
+        .map(|options| (options.root, options.root_explicit)),
+        Ok((PathBuf::from("repo"), true))
+    );
+    assert_eq!(
+        parse_baseline_update_options(&args(&[
+            "--baseline",
+            "b.json",
+            "--current",
+            "c.json",
+            "--root",
+            "repo",
+        ]))
+        .map(|options| (options.root, options.root_explicit)),
+        Ok((PathBuf::from("repo"), true))
+    );
+    assert_eq!(
+        parse_baseline_create_options(&args(&["--from", "g.json", "--root", "a", "--root", "b"]))
+            .map(|_| ()),
+        Err("baseline create takes --root once (got 'a' and 'b')".to_string())
+    );
+}
+
+#[test]
+fn baseline_create_overwrite_retry_repeats_typed_root_and_typed_paths() {
+    // `--root .` from a subdirectory: the retry must repeat the root and the
+    // typed `--out`, not the anchored destination, on both hosts.
+    for (windows, quote) in [(false, '\''), (true, '"')] {
+        let q = |text: &str| format!("{quote}{text}{quote}");
+        for (from_check, flag) in [(false, "--from"), (true, "--from-check")] {
+            let message = baseline_create_overwrite_error(
+                Path::new("in put.json"),
+                from_check,
+                Path::new("/repo/sub/b.json"),
+                Path::new("b.json"),
+                Some(Path::new("my root")),
+                windows,
+            );
+            let expected = format!(
+                "rerun `ripr baseline create --root {} {flag} {} --out b.json --force`",
+                q("my root"),
+                q("in put.json")
+            );
+            assert!(message.contains(&expected), "{message}");
+            assert!(message.starts_with("/repo/sub/b.json already exists;"));
+        }
+    }
+    // A discovered root is not repeated: the retry discovers it again.
+    let discovered = baseline_create_overwrite_error(
+        Path::new("gate.json"),
+        false,
+        Path::new("/repo/.ripr/gate-baseline.json"),
+        Path::new(".ripr/gate-baseline.json"),
+        None,
+        false,
+    );
+    assert!(
+        discovered.contains(
+            "rerun `ripr baseline create --from gate.json --out .ripr/gate-baseline.json --force`"
+        ),
+        "{discovered}"
+    );
 }

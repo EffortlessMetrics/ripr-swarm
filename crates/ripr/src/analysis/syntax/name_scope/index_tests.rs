@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 //! `TreeScopeIndex` answers what `name_scopes_in_tree` answers for every
 //! function of a file, while reading the file once (#15185).
 

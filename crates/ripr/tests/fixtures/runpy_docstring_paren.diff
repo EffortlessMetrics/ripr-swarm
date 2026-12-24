@@ -1,0 +1,11 @@
+--- a/probe/entry.py
++++ b/probe/entry.py
+@@ -1,2 +1,8 @@
++"""Defines the main() entry point."""
++
+ def main():
+     print("entry reached")
++
++
++if __name__ == "__main__":
++    main()
