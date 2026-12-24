@@ -180,7 +180,8 @@ declaration's line changes only the name, the file declares the name once at
 top level, the old name is gone from the new file, and the new name was not in
 the old one, comments and strings included. The file also uses the name outside
 its declaration: an unused private name is reached some other way, such as a
-registry that collects a prefix or a configured `jsxFactory`.
+registry that collects a prefix or a configured `jsxFactory`. A function's call to
+itself counts as a use.
 
 - Python (`language/python/private_rename.rs`): a top-level undecorated `def`
   or `NAME = value` (annotated or not) whose old and new names both start with
