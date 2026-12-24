@@ -202,7 +202,7 @@ pub(in crate::analysis) fn boundary_no_call_decides(
             }
             let arguments: Vec<&str> = arguments.split(',').map(str::trim).collect();
             let arguments = match arguments.split_last() {
-                Some((last, rest)) if last.is_empty() => rest,
+                Some((&"", rest)) => rest,
                 _ => &arguments[..],
             };
             if arguments.len() != parameters.len() {
