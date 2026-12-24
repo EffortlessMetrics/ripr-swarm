@@ -22,7 +22,7 @@ use super::classify::{
     same_file_const_readers, shares_module_scope,
 };
 use super::probes::parser_expression_for_probe;
-use super::rust_index::{RustIndex, TestSummary, find_file_facts};
+use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
 use crate::domain::*;
 
 #[cfg(test)]
@@ -117,6 +117,113 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
 ) -> (Finding, Option<bool>) {
     let read_trace = super::probe_read_trace::Scope::begin(probe);
     let owner_fn = resolve_owner_function(probe, index);
+    // RIPR-SPEC-0197 generated owners (#9478): an ownerless one-line edit of
+    // an owner-macro invocation is classified as the edit of the generated
+    // function's tail it expands to, then reported on the invocation.
+    let generated = owner_fn
+        .is_none()
+        .then(|| generated_owner_probe(probe, index, candidate_index, changed_file))
+        .flatten();
+    if let Some((generated_probe, generated)) = &generated {
+        let (mut finding, direct) = classify_with_owner(
+            read_trace,
+            generated_probe,
+            Some(&generated.owner.function),
+            index,
+            workspace_complete,
+            dependency_edges,
+            candidate_index,
+            transitive_reach,
+            propagation_origin,
+            value_origins,
+            // The generated probe is synthesized from the invocation edit, not
+            // a parser-paired arm of a whole-function line.
+            None,
+            changed_file,
+        );
+        finding.probe = probe.clone();
+        return (finding, direct);
+    }
+    classify_with_owner(
+        read_trace,
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        dependency_edges,
+        candidate_index,
+        transitive_reach,
+        propagation_origin,
+        value_origins,
+        whole_function_arm,
+        changed_file,
+    )
+}
+
+/// The generated-function reading of an ownerless probe on an owner-macro
+/// invocation (`facts::generated_owner_change`): the probe becomes a
+/// `return_value` probe on the generated function's changed tail. Only a diff
+/// whose one change in the file is that line, replaced in place, qualifies,
+/// since the old side is read against the current definition.
+fn generated_owner_probe(
+    probe: &Probe,
+    index: &RustIndex,
+    candidate_index: &RelatedTestCandidateIndex,
+    changed_file: Option<&crate::analysis::diff::ChangedFile>,
+) -> Option<(Probe, crate::analysis::facts::GeneratedOwnerChange)> {
+    let changed_file = changed_file?;
+    let line = probe.location.line;
+    let ([added], [removed]) = (
+        changed_file.added_lines.as_slice(),
+        changed_file.removed_lines.as_slice(),
+    ) else {
+        return None;
+    };
+    if added.line != line || removed.new_side_line != line {
+        return None;
+    }
+    let file = candidate_index.probe_index_file(probe, index)?;
+    let facts = find_file_facts(index, &file)?;
+    if facts.used_lexical_fallback {
+        return None;
+    }
+    let change =
+        crate::analysis::facts::generated_owner_change(&file, &facts.source, line, &removed.text)?;
+    let family = ProbeFamily::ReturnValue;
+    let generated = Probe {
+        id: probe.id.clone(),
+        location: probe.location.clone(),
+        owner: Some(change.owner.function.id.clone()),
+        delta: DeltaKind::Value,
+        before: Some(change.before_tail.clone()),
+        after: Some(change.tail.clone()),
+        before_condition: None,
+        expression: change.tail.clone(),
+        expected_sinks: super::probes::expected_sinks(&change.tail, &family),
+        required_oracles: super::probes::required_oracles(&change.tail, &family),
+        family,
+    };
+    Some((generated, change))
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "classification inputs plus explicit run-local origin context"
+)]
+fn classify_with_owner(
+    read_trace: super::probe_read_trace::Scope,
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+    workspace_complete: bool,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidate_index: &RelatedTestCandidateIndex,
+    transitive_reach: &TransitiveReachIndex<'_>,
+    propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
+    value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    whole_function_arm: Option<super::probes::WholeFunctionArm>,
+    changed_file: Option<&crate::analysis::diff::ChangedFile>,
+) -> (Finding, Option<bool>) {
     if probe.after.is_some()
         && owner_fn.is_some_and(|owner| {
             owner.source_role == crate::analysis::facts::FunctionSourceRole::TestInputGenerator

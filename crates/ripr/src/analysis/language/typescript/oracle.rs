@@ -4922,9 +4922,18 @@ fn repair_callable_evidence(
         .iter()
         .filter(|import| {
             !import.namespace
-                && !owner.commonjs_whole_function
-                && (import.imported.as_deref() == Some(owner.name.as_str())
-                    || (owner.exported_as_default && import.imported.as_deref() == Some("default")))
+                && import
+                    .imported
+                    .as_deref()
+                    .is_some_and(|imported| match imported {
+                        name if name == owner.name => {
+                            super::related_tests::import_of_owner_name_reaches_declaration(
+                                imported, owner,
+                            )
+                        }
+                        "default" => owner.exported_as_default && !owner.commonjs_whole_function,
+                        _ => false,
+                    })
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         })
         .collect();
