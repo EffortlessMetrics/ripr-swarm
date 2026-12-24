@@ -130,6 +130,10 @@ ripr baseline create \
   --out target/ripr/reports/gate-baseline.candidate.json
 ```
 
+A whole-tree run can classify a line as `*_unknown` that a later diff reports
+as a gap; those lines are not baselined. Check the entry count the command
+prints.
+
 `--from-check` is exclusive with `--from` and fails closed. It refuses an
 artifact that is not a complete outcome over the empty-tree base (a diff-scoped
 or partial run would baseline only part of the repository) or that discloses a
@@ -232,7 +236,8 @@ target/ripr/reports/baseline-debt-delta.json
 target/ripr/reports/baseline-debt-delta.md
 ```
 
-and adds a `Baseline debt delta` section to the job summary. The generated
+Read the delta from the `ripr-reports` artifact; the default job summary does
+not include it. The generated
 workflow must not rewrite `.ripr/gate-baseline.json`.
 
 ## 4. Enable Baseline Check
@@ -259,9 +264,9 @@ The `config_error` for a missing or invalid baseline names its own next step
 without blocking, then `ripr baseline create --from
 target/ripr/reports/gate-decision.json`, commit the result, and pass it with
 `--baseline` (`RIPR_GATE_BASELINE`). Likewise, a `--gap-ledger` input that is
-not a gap decision ledger (for example a repo-exposure report) is a
-`config_error` that points at `ripr reports gap-ledger --check-output` and
-`--pr-guidance`.
+not a gap decision ledger is a `config_error`. A repo-exposure or `ripr check`
+report is reported as an unsupported `schema_version`; build the ledger with
+`ripr reports gap-ledger --check-output`, or pass `--pr-guidance` instead.
 
 Use `baseline-check` only after reviewers understand the job summary and can
 find the repair path: missing discriminator, suggested test shape, related test

@@ -197,9 +197,11 @@ with the same name in another module, does not keep a gap advisory.
 A changed gap that ripr withholds as a static limitation is listed too, not
 dropped. For example, a changed function no test calls, whose boundary operand
 is computed (`cents % 100 > 49`), prints as `no_static_path` in `missed-txt`.
-`comments.json` lists it under `suppressed` with reason `static_limitation`,
-and the gate reports it as `suppressed` with that reason. It does not block:
-ripr cannot yet name a bounded repair for it, so a cargo-mutants run or a
+When the file has its own test module, `comments.json` lists it under
+`suppressed` with reason `static_limitation` and the gate reports it as
+`suppressed`; with tests only under `tests/`, the same shape came out
+`advisory` (`incomplete_repair_route`). Neither blocks: ripr cannot yet name a
+bounded repair for it, so a cargo-mutants run or a
 reviewer has to decide whether it needs a test (#13892).
 
 ### Observed

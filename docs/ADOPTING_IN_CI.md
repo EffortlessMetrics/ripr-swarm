@@ -33,7 +33,10 @@ jobs:
 ```
 
 Replace the placeholder with the tag of ripr 0.11.0 or later (`v0.11.0`), or
-a commit SHA; earlier release tags do not contain the Action.
+a commit SHA; earlier release tags do not contain the Action. A commit SHA
+installs the release that the Action's `version` input defaults to at that
+commit, which can be older than the commit itself; set `with: { version: ... }`
+to a published release to choose another.
 It handles the default shallow checkout, caches analysis, prints the report to
 the job log and summary, and fails only when ripr could not complete. Details:
 [CI strategy](CI.md#composite-action-ripr-check).
@@ -140,16 +143,18 @@ to stop those comments.
 ## 3. Create a baseline
 
 Download the `ripr-reports` artifact from a representative `visible-only` run,
-then checkpoint its reviewed gate decision:
+then checkpoint its reviewed gate decision. Inside the artifact the file is
+`ripr/reports/gate-decision.json` (the workflow writes it under `target/`).
+With the GitHub CLI, using the run's ID:
 
 ```bash
+gh run download RUN_ID --name ripr-reports --dir /tmp/ripr-reports
 ripr baseline create \
-  --from target/ripr/reports/gate-decision.json \
+  --from /tmp/ripr-reports/ripr/reports/gate-decision.json \
   --out .ripr/gate-baseline.json
 ```
 
-`--from` is the downloaded `gate-decision.json`; the path above is where the
-workflow writes it. The command refuses to overwrite an existing output unless
+The command refuses to overwrite an existing output unless
 `--force` is passed. Review `.ripr/gate-baseline.json` before committing it in
 its own PR, still in `visible-only`. The baseline is scoped to
 the pull request the decision came from. To checkpoint the whole repository
@@ -226,12 +231,25 @@ without blocking, which is the input for step 3.
 complete, bounded repair route. If a new gap shows as `advisory` with a reason
 such as `incomplete_repair_route: missing repair_target`, nothing is wrong with
 the workflow: the gate names the fields it could not fill and stays advisory
-rather than block on a repair it cannot describe. `repair_target` is the nearest
-strong existing test to imitate (or a production caller), so a repository whose
-only related tests are weak, such as `assert!(f(1) > 0)`, will not block until
-a stronger test exists. Open `gate-decision.md` for the exact reason on each
-candidate. The same applies when a test changed in the pull request next to the
-gap: that candidate stays advisory with the reason stated.
+rather than block on a repair it cannot describe. `repair_target` is a strong
+related test or a production caller to work from, or, when the related tests
+are only weak, such as `assert!(f(1) > 0)`, a new test location that ripr
+proposes (`kind: proposed`). Weak tests of that kind therefore do not keep a
+gap advisory. For that example's boundary change:
+
+| Mode | Result for the new gap |
+| --- | --- |
+| `visible-only` | `advisory`; never blocks on findings |
+| `acknowledgeable` | `blocked`, unless the pull request carries the waiver label |
+| `baseline-check` | `blocked`, unless the baseline already holds the gap |
+| `calibrated-gate` | `advisory` without calibration input; it blocks only a new gap that supplied calibration supports |
+
+Two cases stayed out of the blocking set in enforcing modes: no test reaching the
+changed function at all (`advisory`, `missing repair_target`, because ripr does
+not propose a target for a first test), and a test that only calls it and asserts
+nothing (`suppressed`, `static_limitation`). Open `gate-decision.md` for the
+exact reason on each candidate. The same applies when a test changed in the pull
+request next to the gap: that candidate stays advisory with the reason stated.
 
 ## When the summary says `blocked`
 
@@ -281,6 +299,13 @@ cases the failing `Run RIPR` step's error annotation and the first block of
 the job summary state the cause and, for a setup problem, the way out.
 
 ## GitLab merge requests
+
+If `ripr init --ci gitlab` says your build is a development version, the
+pipeline it writes installs ripr 0.10.0, whose `review-comments` has no
+`--check-output`, so that job fails (`allow_failure: true` keeps the merge
+request unblocked). Do not commit it: once the newer release is published,
+upgrade ripr and run the `ripr init --ci gitlab --force` command the note
+prints, then review the diff.
 
 Steps 2 to 4 above are GitHub-only: they use the GitHub workflow's `RIPR_GATE_MODE`
 and `RIPR_GATE_BASELINE` variables. For GitLab, `ripr init --ci gitlab` writes

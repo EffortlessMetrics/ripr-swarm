@@ -32,6 +32,10 @@ target/ripr/review/comments.json
 target/ripr/review/comments.md
 ```
 
+To feed `ripr pr-comments summary`, first write `ripr check --base <base-ref>
+--json` to a file and pass it here as `--check-output`. Without it the summary
+comment says the analysis did not complete, even when it did.
+
 The command reads the pull request diff and existing RIPR evidence, then writes
 bounded JSON and Markdown. In the default diff path, review analysis is scoped
 to changed production files plus bounded immediate caller files. The report
@@ -103,7 +107,8 @@ before the RIPR advisory summary and annotation stages. The generated workflow:
 - appends PR guidance counts and summary content to `$GITHUB_STEP_SUMMARY`;
 - emits non-blocking GitHub check annotations from `comments[]`;
 - posts or updates one RIPR summary comment on a same-repository pull
-  request when `target/ripr/review/comments.json` was written (set the
+  request when `target/ripr/review/comments.json` was written and there is
+  something to report or an earlier RIPR comment to update (set the
   `RIPR_SUMMARY_COMMENT` repository variable to `false` to turn it off; fork
   pull requests and `dependabot[bot]` runs get no comment);
 - uploads `target/ripr/review/` with the rest of the RIPR artifact packet;
@@ -144,11 +149,13 @@ loop:
 1. Read the `RIPR advisory summary` in the GitHub job summary.
 2. Inspect any non-blocking check annotations on changed lines.
 3. Open `target/ripr/review/comments.md` when the guidance is summary-only.
-4. Use the embedded `ripr agent brief` command for the selected seam.
-5. Write one focused test outside RIPR.
-6. Capture the after snapshot.
-7. Run `ripr agent verify`.
-8. Attach the receipt or `ripr agent review-summary` output when useful.
+4. Run the selected item's `llm_guidance.repair_command` from `comments.json`
+   (`ripr agent repair --root . --seam-id <id> --phase before`). It takes the
+   before snapshot and prints what to add.
+5. Write one focused test outside RIPR, and run it yourself.
+6. Run the `ripr continue` command that `repair` printed. It takes the after
+   snapshot, compares the static evidence and writes the receipt.
+7. Attach the receipt or `ripr agent review-summary` output when useful.
 
 ## Pinned Cases
 

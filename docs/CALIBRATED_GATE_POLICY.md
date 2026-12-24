@@ -102,9 +102,10 @@ For blocking, acknowledged, and advisory decisions, the Markdown report expands
 the structured gate repair route into the exact gap/seam identity, missing
 observation, focused test target and intent, verify/receipt commands, and
 producer-owned inspection command. Incomplete routes remain visible with their
-named missing fields and no fabricated command. Generated GitHub CI appends this
-same Markdown report to the step summary, so no artifact download is needed to
-read the route.
+named missing fields and no fabricated command. The generated GitHub job summary
+names the gate mode and status, plus the first blocking reason when blocked. For
+the full route, download `ripr/reports/gate-decision.md` from the `ripr-reports`
+artifact.
 
 ## Waivers And Suppressions
 
@@ -176,9 +177,9 @@ When `RIPR_GATE_MODE` is set, the generated workflow:
 3. runs `ripr gate evaluate` after PR guidance exists;
 4. runs `ripr baseline diff` when `RIPR_GATE_BASELINE` and
    `gate-decision.json` are present;
-5. appends an at-a-glance gate summary plus `gate-decision.md` to the GitHub
-   job summary;
-6. summarizes `baseline-debt-delta.{json,md}` when present;
+5. shows the gate mode and status in the GitHub job summary;
+6. writes `baseline-debt-delta.{json,md}` when a baseline and gate decision are
+   present;
 7. uploads gate and baseline delta artifacts with the `ripr-reports` artifact
    packet;
 8. fails only when the explicit mode produces `blocked` or `config_error`.
