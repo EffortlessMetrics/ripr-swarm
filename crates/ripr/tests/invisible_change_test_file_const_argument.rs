@@ -41,13 +41,17 @@ impl Drop for Scratch {
     }
 }
 
-fn return_value_finding(rest: &str) -> Result<Value, String> {
+fn return_value_finding(rest: &str, others: &[(&str, &str)]) -> Result<Value, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     let lib = format!("pub fn price(q: u32, r: u32) -> u32 {{\n    q + r + 1\n}}\n{rest}");
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    for (name, text) in others {
+        std::fs::write(scratch.0.join("src").join(name), text)
+            .map_err(|error| error.to_string())?;
+    }
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n-    q * r + 1\n+    q + r + 1\n";
     let diff_file = scratch.0.join("change.diff");
     std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
@@ -88,7 +92,7 @@ const GLOB: &str = "    use super::*;\n";
 
 fn expect_class(cases: &[String], expected: &str) -> Result<(), String> {
     for rest in cases {
-        let finding = return_value_finding(rest)?;
+        let finding = return_value_finding(rest, &[])?;
         let class = classification(&finding);
         if class != expected {
             return Err(format!(
@@ -136,7 +140,7 @@ fn a_test_file_const_is_folded_like_the_literal() -> Result<(), String> {
                 test_module(
                     GLOB,
                     &format!(
-                        "    #[derive(Clone, Debug, PartialEq)]\n    #[allow(dead_code)]\n    struct Q;\n{twice}"
+                        "    #[derive(Clone, Debug, PartialEq)]\n    #[cfg(test)]\n    struct Q;\n{twice}"
                     )
                 )
             ),
@@ -233,4 +237,92 @@ fn a_name_the_file_does_not_settle_keeps_its_verdict() -> Result<(), String> {
         ],
         "exposed",
     )
+}
+
+/// Files beside `src/lib.rs` that hold the `A` the test really names.
+const OTHER_FILES: &[(&str, &str)] = &[
+    ("k.rs", "pub const A: u32 = 3;\n"),
+    (
+        "put.rs",
+        "macro_rules! put {\n    ($name:ident) => {\n        const $name: u32 = 3;\n    };\n}\n",
+    ),
+    ("items.in", "const A: u32 = 3;\n"),
+];
+
+#[test]
+fn an_a_from_another_file_keeps_its_verdict() -> Result<(), String> {
+    // `src/lib.rs` declares one `A`, and it is 2. The test names an `A` of
+    // another file that is 3, so it tells the versions apart. The file's one
+    // declaration alone cannot show that: each row is refused by the rule its
+    // comment names.
+    let twice = test_fn("assert_eq!(price(A, A), 7);");
+    let root = "\n#[macro_use]\nmod put;\npub mod k;\npub const A: u32 = 2;\n";
+    let rows = [
+        // No `use super::*;` in the module.
+        format!(
+            "{root}{}",
+            test_module("    use super::price;\n    use crate::k::*;\n", &twice)
+        ),
+        // A `use` spells the name.
+        format!(
+            "{root}{}",
+            test_module("    use super::*;\n    use crate::k::A;\n", &twice)
+        ),
+        // The file's one `A` is an item of another module than the test.
+        format!(
+            "\npub mod k;\nuse k::*;\npub mod other {{\n    pub const A: u32 = 2;\n}}\n\n{twice}"
+        ),
+        // A macro call among the module's items adds the const.
+        format!(
+            "{root}{}",
+            test_module(GLOB, &format!("    include!(\"items.in\");\n{twice}"))
+        ),
+        // An attribute macro on an item of the module adds the const.
+        format!(
+            "{root}{}",
+            test_module(GLOB, &format!("    #[make::a]\n    struct Q;\n{twice}"))
+        ),
+        // So does a derive macro.
+        format!(
+            "{root}{}",
+            test_module(
+                GLOB,
+                &format!("    #[derive(Clone, MakeA)]\n    struct Q;\n{twice}")
+            )
+        ),
+        // A macro in the test body adds the const.
+        format!(
+            "{root}{}",
+            test_module(
+                GLOB,
+                &test_fn("put!(A);\n        assert_eq!(price(A, A), 7);")
+            )
+        ),
+        // A `use` in the test body is found before the file's items.
+        format!(
+            "{root}{}",
+            test_module(
+                GLOB,
+                &test_fn("use crate::k::*;\n        assert_eq!(price(A, A), 7);")
+            )
+        ),
+    ];
+    for rest in &rows {
+        let finding = return_value_finding(rest, OTHER_FILES)?;
+        let class = classification(&finding);
+        if class != "exposed" {
+            return Err(format!("expected exposed for {rest}, found {class}"));
+        }
+    }
+    // The same files with a test that names the file's own `A`: the rows
+    // above are refused by their rule, not by the other files.
+    let read = format!(
+        "{root}{}",
+        test_module(GLOB, &test_fn("assert_eq!(price(A, A), 5);"))
+    );
+    let finding = return_value_finding(&read, OTHER_FILES)?;
+    match classification(&finding) {
+        "weakly_exposed" => Ok(()),
+        class => Err(format!("expected weakly_exposed for {read}, found {class}")),
+    }
 }

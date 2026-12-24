@@ -5539,15 +5539,17 @@ unmet condition keeps today's reading:
    argument that is a const-style name (`price(A, A)`) resolves to the
    literal of the test file's `const` only when the file's text settles what
    the name is: the file declares the name exactly once in any role, as an
-   unattributed `const A: <integer type> = <decimal literal>;` that is a
+   unattributed `const A: <integer type> = <decimal literal>;` that fits its type
+   (16 bits for `usize` and `isize`) and is a
    direct item of the scope holding the test `fn`, or of the file when that
    scope is a direct `mod` of the file whose own items include
-   `use super::*;` and no macro call; no `use` in the file spells the name;
+   `use super::*;`; no `use` in the file spells the name;
    the test `fn` holds no item of its own and invokes only standard assertion
    and formatting macros, with no `const`, `static` or `use` token in its
-   text; no macro call sits outside a `fn` body in that `mod`, and it carries no
-   attribute but lint levels, `cfg`, test markers, documentation and derives
-   of standard traits; and the file
+   text; for a const of the file read from that `mod`, no macro call sits
+   outside a `fn` body in the `mod`, and it carries no attribute but lint
+   levels, `cfg`, test markers, documentation and derives of standard traits;
+   and the file
    defines no `macro_rules!` macro and its code is ASCII with no raw
    identifier. Any other const argument leaves the fold unread (#20188). The
    literal is the const's value in the analyzed tree, also when the diff
