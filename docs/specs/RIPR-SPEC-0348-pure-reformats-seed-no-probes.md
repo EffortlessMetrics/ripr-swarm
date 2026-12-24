@@ -206,8 +206,9 @@ its respelling stays probed.
 Adding one call to `a.chars().filter(..).collect()` makes rustfmt split the
 chain, so the diff holds every line of the statement. Inside one uneven
 replacement block, an added or removed line that holds only tokens both
-sides share seeds no probe, so the result matches the diff the same edit
-gives when the old statement was already wrapped.
+sides share seeds no probe, much as Git would leave those lines out had the old
+statement already been wrapped. A pure insertion changes no old token, so its
+removed lines seed nothing and the added line carries the edit.
 `crates/ripr/src/analysis/probes/rewrapped_statement.rs` owns the decision
 and reads both files with the syntax parser:
 

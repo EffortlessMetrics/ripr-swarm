@@ -163,7 +163,7 @@ fn a_line_two_statements_share_is_kept_when_either_changed() {
     assert_eq!(kept(old, new), (vec![3], vec![2]));
     let old = "fn f() {\n    v.push(a); v.push(b);\n}\n";
     let new = "fn f() {\n    v.push(\n        a); v.push(g(b));\n}\n";
-    assert_eq!(kept(old, new), (vec![3], vec![]));
+    assert_eq!(kept(old, new), (vec![3], vec![2]));
     // The neighbour's edit seeds nothing itself: the block stays whole.
     let old = "fn f() {\n    use a::m;\n    m(a, b)\n}\n";
     let new = "fn f() {\n    use z::m;\n    m(\n        a,\n        b,\n    )\n}\n";
