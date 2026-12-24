@@ -225,9 +225,12 @@ and reads both files with the syntax parser:
 - every line that holds a changed token keeps its probe. A deletion leaves
   no changed token on the new side, so the new line that now follows the cut
   keeps its probe too, beside the removed line;
-- when the changed tokens sit only on lines that seed nothing themselves
-  (`} else {`, a line of closers), or in an attribute or a `use`, the
-  statement is left as it was, so the edit cannot lose its last finding;
+- a line shared by two statements is left out only when neither changed on
+  it;
+- when a changed token sits in an attribute or a `use`, or the changed tokens
+  sit only on lines that seed nothing themselves (`} else {`, a line of
+  closers), the whole block is left as it was, so the edit cannot lose its
+  last finding;
 - a statement with a line inside a position-observing, token-observing or
   custom macro is left as it was.
 
@@ -328,11 +331,12 @@ all match is a pure re-wrap.
   `a_removed_call_keeps_the_line_it_was_cut_from` (example 11),
   `a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is`,
   `an_edit_that_seeds_nothing_itself_leaves_its_statement_whole`,
+  `a_line_two_statements_share_is_kept_when_either_changed`,
   `a_long_run_of_equal_tokens_is_cut_once`,
   `what_the_parser_cannot_settle_stays_probed`.
 - `crates/ripr/tests/rewrapped_statement.rs` (Rule 6, real Git fixtures):
   `a_rewrapped_edit_reports_what_the_already_wrapped_edit_reports` (example
-  10) and `a_rewrapped_edit_never_loses_its_last_finding` (example 11).
+  10) and `a_rewrapped_edit_keeps_a_finding` (example 11).
 
 ## Implementation Mapping
 

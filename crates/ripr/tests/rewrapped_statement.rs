@@ -153,7 +153,7 @@ fn a_rewrapped_edit_reports_what_the_already_wrapped_edit_reports() -> Result<()
 }
 
 #[test]
-fn a_rewrapped_edit_never_loses_its_last_finding() -> Result<(), String> {
+fn a_rewrapped_edit_keeps_a_finding() -> Result<(), String> {
     let edits = [
         // A call removed while the chain is split, and while it is joined.
         (
@@ -197,6 +197,17 @@ fn a_rewrapped_edit_never_loses_its_last_finding() -> Result<(), String> {
         let found = findings(&before, &after, TEST)?;
         assert!(!found.is_empty(), "no finding for:\n{after}");
     }
+    // The old line holds two statements and only the second changed: its weak
+    // finding stays beside the new line's.
+    let shared = findings(
+        "pub fn g(a: i32) -> i32 { a }\npub fn f(a: i32, b: i32) -> Result<i32, ()> {\n    let n = g(a); Ok(n - b)\n}\n",
+        "pub fn g(a: i32) -> i32 { a }\npub fn f(a: i32, b: i32) -> Result<i32, ()> {\n    let n = g(a);\n    Ok(n + b)\n}\n",
+        "#[test]\nfn t() {\n    assert_eq!(f(1, 2), Ok(3));\n}\n",
+    )?;
+    assert!(
+        shared.iter().any(|one| !one.contains(" exposed ")),
+        "{shared:?}"
+    );
     // A comparison the edit did not touch is not credited on its own when
     // the condition gained an operand no test decides.
     let gained = findings(

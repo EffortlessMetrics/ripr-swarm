@@ -20,8 +20,8 @@
 //!   shared, so a line between two edits keeps its probe;
 //! - a changed line is left that the seeding loop reads. A deletion leaves
 //!   no changed token on the new side, so the line it was cut from stays. An
-//!   edit that sits only on `} else {`, on closers, or in an attribute or a
-//!   `use` seeds nothing itself, so its statement is left as it was;
+//!   edit in an attribute or a `use`, or only on `} else {` or closers,
+//!   seeds nothing itself, so its whole block is left as it was;
 //! - no line of the statement sits in a macro that can read tokens or source
 //!   position.
 
@@ -66,14 +66,32 @@ pub(super) fn unchanged_statement_lines(
         else {
             continue;
         };
+        let mut block = UnchangedStatementLines::default();
+        let mut kept = UnchangedStatementLines::default();
+        let mut readable = true;
         for (new_tokens, old_tokens) in paired(new_segments, old_segments) {
             let touches = |tokens: &[Token], opaque: &dyn Fn(usize) -> bool| {
                 tokens.iter().any(|token| token.lines.clone().any(opaque))
             };
-            if touches(&new_tokens, opaque_new) || touches(&old_tokens, opaque_old) {
-                continue;
-            }
-            narrow_statement(&new, &new_tokens, &old_tokens, &mut result);
+            block.added.extend(all_lines(&new_tokens));
+            block.removed.extend(all_lines(&old_tokens));
+            let lines = if touches(&new_tokens, opaque_new) || touches(&old_tokens, opaque_old) {
+                Some((all_lines(&new_tokens), all_lines(&old_tokens)))
+            } else {
+                edited_lines(&new, &new_tokens, &old_tokens)
+            };
+            let Some((added, removed)) = lines else {
+                readable = false;
+                break;
+            };
+            kept.added.extend(added);
+            kept.removed.extend(removed);
+        }
+        // Statements can share a line, so a line is unchanged only when no
+        // statement of the block changed on it.
+        if readable {
+            result.added.extend(&block.added - &kept.added);
+            result.removed.extend(&block.removed - &kept.removed);
         }
     }
     result
@@ -98,17 +116,15 @@ fn paired(new: Vec<Vec<Token>>, old: Vec<Vec<Token>>) -> Vec<(Vec<Token>, Vec<To
     )]
 }
 
-/// Adds to `result` the lines of one statement pair that hold only shared
-/// tokens.
-fn narrow_statement(
+/// The new-side and old-side lines of one statement pair that hold a changed
+/// token. `None` when the edit seeds no probe itself, so nothing around it may
+/// be left out: it sits in an attribute or a `use`, or only on `} else {` or
+/// closers.
+fn edited_lines(
     new_side: &Side<'_>,
     new: &[Token],
     old: &[Token],
-    result: &mut UnchangedStatementLines,
-) {
-    if new.is_empty() || old.is_empty() {
-        return;
-    }
+) -> Option<(BTreeSet<usize>, BTreeSet<usize>)> {
     let same = |a: &Token, b: &Token| a.kind == b.kind && a.text == b.text;
     let shared_start = new
         .iter()
@@ -123,23 +139,16 @@ fn narrow_statement(
         .take(limit)
         .take_while(|(new, old)| same(new, old))
         .count();
-    if shared_start + shared_end == 0 {
-        return;
-    }
     let mut new_edit = shared_start..new.len() - shared_end;
     let mut old_edit = shared_start..old.len() - shared_end;
     let (kept_new, kept_old);
     let inert = |tokens: &[Token]| tokens.iter().any(|token| token.inert);
     if inert(&new[new_edit.clone()]) || inert(&old[old_edit.clone()]) {
-        return;
+        return None;
     }
     match (new_edit.is_empty(), old_edit.is_empty()) {
         // The same tokens: a pure rewrap (trailing commas included).
-        (true, true) => {
-            result.added.extend(all_lines(new));
-            result.removed.extend(all_lines(old));
-            return;
-        }
+        (true, true) => return Some(Default::default()),
         (false, true) => {
             new_edit = on_fewest_lines(new, new_edit);
             kept_new = all_lines(&new[new_edit]);
@@ -161,22 +170,10 @@ fn narrow_statement(
             kept_old = all_lines(&old[old_edit]);
         }
     }
-    if !kept_new
+    kept_new
         .iter()
         .any(|&line| new_side.line(line).is_some_and(seeds_a_probe))
-    {
-        return;
-    }
-    result.added.extend(
-        all_lines(new)
-            .into_iter()
-            .filter(|line| !kept_new.contains(line)),
-    );
-    result.removed.extend(
-        all_lines(old)
-            .into_iter()
-            .filter(|line| !kept_old.contains(line)),
-    );
+        .then_some((kept_new, kept_old))
 }
 
 /// Whether the seeding loop reads `text` as more than structure: not a line

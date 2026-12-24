@@ -157,6 +157,20 @@ fn an_edit_that_seeds_nothing_itself_leaves_its_statement_whole() {
 }
 
 #[test]
+fn a_line_two_statements_share_is_kept_when_either_changed() {
+    let old = "fn f() {\n    let n = g(a); h(n - b)\n}\n";
+    let new = "fn f() {\n    let n = g(a);\n    h(n + b)\n}\n";
+    assert_eq!(kept(old, new), (vec![3], vec![2]));
+    let old = "fn f() {\n    v.push(a); v.push(b);\n}\n";
+    let new = "fn f() {\n    v.push(\n        a); v.push(g(b));\n}\n";
+    assert_eq!(kept(old, new), (vec![3], vec![]));
+    // The neighbour's edit seeds nothing itself: the block stays whole.
+    let old = "fn f() {\n    use a::m;\n    m(a, b)\n}\n";
+    let new = "fn f() {\n    use z::m;\n    m(\n        a,\n        b,\n    )\n}\n";
+    assert_eq!(kept(old, new), (vec![2, 3, 4, 5, 6], vec![2, 3]));
+}
+
+#[test]
 fn a_long_run_of_equal_tokens_is_cut_once() {
     // Reading every line of every window would take minutes here.
     let half = "0, ".repeat(20_000);
