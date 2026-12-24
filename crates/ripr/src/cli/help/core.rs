@@ -98,8 +98,11 @@ Options:
 
 Read-only inspection of the resolved workspace root, governing ripr.toml (or
 built-in defaults), active languages and whether each is `explicit` or
-`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests, oracles, severity, lsp,
-reports.max_related_tests, and suppressions.path. Exits 0 on valid
+`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests,
+analysis.base_ref, oracles, severity, lsp, reports.max_related_tests,
+suppressions.path and [typescript]. Also listed when the file sets them:
+analysis.production_like_targets, analysis.test_harnesses, the [languages.*]
+tables, [perl], [profiles.bun_ub] and [[overrides]]. Exits 0 on valid
 configuration and 2 on invalid configuration or usage errors.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
