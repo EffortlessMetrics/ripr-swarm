@@ -4986,6 +4986,9 @@ assertions. This repair shares the existing callback without that larger migrati
 
 ## Test Mapping
 
+- Returned struct or array literals (#20262):
+  `crates/ripr/tests/literal_tail_fold.rs`.
+
 - Literal-row honesty (#19523): `crates/ripr/tests/literal_row_honesty.rs`
   (one refusal case per shape above and the controls that stay `exposed`,
   each checked against a compiled run of the changed and the original owner)
@@ -5688,6 +5691,28 @@ owner would already make condition 2 fail. The reading only downgrades; a
 fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
+
+#### A returned struct or array literal (#20262)
+
+The same reading also covers an owner whose tail is a struct or array literal
+(a tuple holding one, or a shared `Some`/`Ok`/`Err` around one), for a
+`return_value` probe and for a `field_construction` probe on a changed field.
+Each leaf expression of the literal is folded as its own function, and an
+equality assertion is compared only on the leaves its field and index
+projection reads: `Row { total: a + b }` from `a - b` with
+`assert_eq!(f(11, 0).total, 11)`, and `assert_eq!(v[0].total, 0)` when only
+element 1 changed, both read weak. A bare `assert!(v.big)` is read the same
+way. All of these keep the previous reading:
+
+- the parameters do not share one declared integer width, which is what bounds
+  the leaf arithmetic;
+- a functional update (`..rest`), a repeat array, or versions whose literals
+  differ in shape;
+- a leaf the assertion reads, or a leaf spelled differently between the
+  versions, does not fold on both (all leaves, when the change sits ahead of
+  the literal);
+- a binding read in part is named anywhere but its `let` and the asserted
+  operands.
 
 #### A two-factor product pinned only at a zero factor (#19699)
 

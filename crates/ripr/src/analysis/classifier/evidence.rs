@@ -777,11 +777,8 @@ impl ClassifiedProbeEvidence {
                     context.probe.family,
                     ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
                 ) && context.owner_fn.is_some_and(|owner| {
-                        crate::analysis::classify::owner_uses_rebound_integer_name(
-                            owner,
-                            context.index,
-                        )
-                    }),
+                    crate::analysis::classify::owner_uses_rebound_integer_name(owner, context.index)
+                }),
                 owner: context.owner_fn,
                 literal_length_boundary: gathered.literal_length_boundary.as_ref(),
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),

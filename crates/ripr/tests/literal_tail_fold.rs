@@ -1,0 +1,188 @@
+//! Public-API controls for an owner that returns a struct or array literal
+//! (#20262).
+//!
+//! `Row { total: a + b }` against `Row { total: a - b }` holds one value at
+//! `f(11, 0)`, and `[Row { total: 0 }, Row { total: a + b }]` holds one
+//! element 0 at every input. A test that reads only such a part passes on
+//! both versions and must not read `exposed`; a test that reads a part which
+//! does differ keeps `exposed`. The pass or fail of each test on the two
+//! versions was checked with `cargo test`.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl TempRepo {
+    fn create(lib: &str, diff: &str) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-literal-tail-fold-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("src"))
+            .map_err(|error| format!("create source directory failed: {error}"))?;
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"literal_tail_fold\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .map_err(|error| format!("write Cargo.toml failed: {error}"))?;
+        std::fs::write(root.join("src/lib.rs"), lib)
+            .map_err(|error| format!("write source failed: {error}"))?;
+        std::fs::write(root.join("diff.patch"), diff)
+            .map_err(|error| format!("write diff failed: {error}"))?;
+        Ok(Self { root })
+    }
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+const ROW: &str = "#[derive(Debug, PartialEq)]\npub struct Row { pub total: i32, pub id: i32 }\n";
+
+#[derive(Clone, Copy)]
+struct Owner {
+    returns: &'static str,
+    /// The tail literal, holding `a + b` once; the baseline spells `a - b`.
+    tail: &'static str,
+}
+
+const STRUCT: Owner = Owner {
+    returns: "Row",
+    tail: "Row { total: a + b, id: 7 }",
+};
+const ARRAY: Owner = Owner {
+    returns: "[Row; 2]",
+    tail: "[Row { total: 0, id: 1 }, Row { total: a + b, id: 2 }]",
+};
+const OPTION: Owner = Owner {
+    returns: "Option<Row>",
+    tail: "Some(Row { total: a + b, id: 7 })",
+};
+
+/// The class of every `return_value` and `field_construction` finding on the
+/// edited line.
+fn classes(owner: Owner, test: &str) -> Result<Vec<(String, ExposureClass)>, String> {
+    let lib = format!(
+        "{ROW}pub fn f(a: i32, b: i32) -> {} {{
+    {}
+}}
+#[cfg(test)]
+mod tests {{
+    use super::*;
+    #[test]
+    fn t() {{
+        {test}
+    }}
+}}
+",
+        owner.returns, owner.tail
+    );
+    let line = lib
+        .lines()
+        .position(|text| text.contains("a + b"))
+        .map(|at| at + 1)
+        .ok_or("premise: the edited line exists")?;
+    let current = format!("    {}", owner.tail);
+    let baseline = current.replace("a + b", "a - b");
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -{line},1 +{line},1 @@
+-{baseline}
++{current}
+"
+    );
+    let repo = TempRepo::create(&lib, &diff)?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let found: Vec<(String, ExposureClass)> = output
+        .findings
+        .into_iter()
+        .filter(|finding| finding.probe.location.line == line)
+        .map(|finding| (finding.probe.family.as_str().to_string(), finding.class))
+        .filter(|(family, _)| family == "return_value" || family == "field_construction")
+        .collect();
+    if found.iter().any(|(family, _)| family == "return_value") {
+        Ok(found)
+    } else {
+        Err(format!("premise: a return_value finding: {found:?}"))
+    }
+}
+
+#[test]
+fn a_test_that_tells_the_returned_literals_apart_stays_exposed() -> Result<(), String> {
+    for (owner, test) in [
+        (STRUCT, "let v = f(11, 22); assert_eq!(v.total, 33);"),
+        (STRUCT, "assert_eq!(f(11, 22).total, 33);"),
+        (STRUCT, "assert_eq!(f(11, 22), Row { total: 33, id: 7 });"),
+        (
+            STRUCT,
+            "assert_eq!(f(11, 0).total, 11); assert_eq!(f(11, 22).total, 33);",
+        ),
+        (ARRAY, "let v = f(11, 22); assert_eq!(v[1].total, 33);"),
+        (ARRAY, "assert_eq!(f(11, 22)[1].total, 33);"),
+        // The asserted element is unchanged, but the binding is read again.
+        (
+            ARRAY,
+            "let v = f(11, 22); assert_eq!(v[0].total, 0); if v[1].total != 33 { panic!(); }",
+        ),
+        (
+            ARRAY,
+            "let v = f(11, 22); assert_eq!(v[0].total, 0); let t = v[1].total; assert_eq!(t, 33);",
+        ),
+    ] {
+        let found = classes(owner, test)?;
+        // `field_construction` already reads weakly when an assertion reads
+        // another element, so the array rows are pinned on the returned value.
+        if found.iter().any(|(family, class)| {
+            (owner.returns != ARRAY.returns || family == "return_value")
+                && *class != ExposureClass::Exposed
+        }) {
+            return Err(format!("{test}: expected exposed, found {found:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_reads_only_parts_equal_on_both_versions_is_not_exposed() -> Result<(), String> {
+    for (owner, test) in [
+        (STRUCT, "let v = f(11, 0); assert_eq!(v.total, 11);"),
+        (STRUCT, "assert_eq!(f(11, 0).total, 11);"),
+        (STRUCT, "assert_eq!(f(11, 0), Row { total: 11, id: 7 });"),
+        (STRUCT, "let t = f(11, 0).total; assert_eq!(t, 11);"),
+        (ARRAY, "let v = f(11, 0); assert_eq!(v[1].total, 11);"),
+        (ARRAY, "let v = f(11, 22); assert_eq!(v[0].total, 0);"),
+        (ARRAY, "assert_eq!(f(11, 22)[0].total, 0);"),
+        (
+            OPTION,
+            "assert_eq!(f(11, 0), Some(Row { total: 11, id: 7 }));",
+        ),
+    ] {
+        let found = classes(owner, test)?;
+        if found
+            .iter()
+            .any(|(_, class)| *class == ExposureClass::Exposed)
+        {
+            return Err(format!("{test}: expected no exposed, found {found:?}"));
+        }
+    }
+    Ok(())
+}

@@ -16213,6 +16213,8 @@ tests = [
   "crates/ripr/tests/closure_literal_row_tables.rs::a_for_each_table_without_the_boundary_row_reads_like_the_for_table",
   "crates/ripr/tests/literal_row_honesty.rs::literal_rows_that_cannot_tell_the_versions_apart_never_read_exposed",
   "crates/ripr/tests/literal_row_honesty.rs::literal_rows_that_tell_the_versions_apart_stay_exposed",
+  "crates/ripr/tests/literal_tail_fold.rs::a_test_that_tells_the_returned_literals_apart_stays_exposed",
+  "crates/ripr/tests/literal_tail_fold.rs::a_test_that_reads_only_parts_equal_on_both_versions_is_not_exposed",
   "crates/ripr/src/analysis/classify/boundary_pairing/folded_operand/tests.rs::a_literal_zero_multiplier_or_mask_discards_the_call",
   "crates/ripr/src/analysis/classify/boundary_pairing/folded_operand/tests.rs::a_step_that_keeps_the_value_does_not_collapse",
   "crates/ripr/src/analysis/classify/boundary_pairing/folded_operand/tests.rs::a_zero_in_any_integer_or_float_spelling_discards_the_call",
