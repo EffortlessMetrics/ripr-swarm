@@ -59,3 +59,4 @@ assert_eq!(ByteSize::gb(996), minus);
 ```
 
 <!-- cargo-rdme end -->
+
