@@ -906,12 +906,20 @@ fn packed_guide_requires_the_verified_package_without_a_cargo_fallback() -> Resu
     };
     let path = format!("{}\n", binary.display());
     assert_eq!(select(path.clone(), 0)?, binary);
-    assert!(select(path.clone(), 1).is_err());
-    assert!(select(String::new(), 0).is_err());
-    assert!(select(format!("{}\n", root.join("target/debug/ripr").display()), 0).is_err());
-    assert!(select(path.repeat(2), 0).is_err());
+    assert!(matches!(
+        select(path.clone(), 1),
+        Err(reason) if reason.starts_with("prepared guide help custody failed")
+    ));
+    let refused = Err("missing or foreign packed guide candidate".to_string());
+    assert_eq!(select(String::new(), 0), refused);
+    let foreign = format!("{}\n", root.join("target/debug/ripr").display());
+    assert_eq!(select(foreign, 0), refused);
+    assert_eq!(
+        select(path.repeat(2), 0),
+        Err("prepared guide help selected multiple paths".to_string())
+    );
     std::fs::remove_file(&binary).map_err(|e| e.to_string())?;
-    assert!(select(path, 0).is_err());
+    assert_eq!(select(path, 0), refused);
     Ok(())
 }
 
