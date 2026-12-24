@@ -49,11 +49,13 @@ fn a_pinned_throw_message_stays_a_matcher_in_node_assert() {
         respell("expect(f(x)).toThrow(\"it's bad\")", NodeTestContext),
         "t.assert.throws(() => f(x), { message: \"it's bad\" })"
     );
-    // A RegExp or an error class is already a valid matcher.
+    // A bare RegExp is matched against `Error: boom`, so an anchored pattern
+    // that passes in Jest would fail.
     assert_eq!(
-        respell("expect(f(x)).toThrow(/boom/)", NodeAssert),
-        "assert.throws(() => f(x), /boom/)"
+        respell("expect(f(x)).toThrow(/^boom$/)", NodeAssert),
+        "assert.throws(() => f(x), { message: /^boom$/ })"
     );
+    // An error class is already a valid matcher.
     assert_eq!(
         respell("expect(f(x)).toThrow(errors.ParseError)", NodeTestContext),
         "t.assert.throws(() => f(x), errors.ParseError)"
@@ -68,6 +70,7 @@ fn node_assert_throw_leaves_an_argument_that_may_be_a_message() {
         for kept in [
             "expect(f(x)).toThrow('a' + b)",
             "expect(f(x)).toThrow(expectedError)",
+            "expect(f(x)).toThrow(EXPECTED_MESSAGE)",
         ] {
             assert_eq!(respell(kept, style), kept, "{style:?} {kept}");
         }
@@ -107,6 +110,7 @@ fn ava_and_chai_spell_their_own_forms() {
         "expect(parse(x)).toThrow('bad input')",
         "expect(parse(x)).toThrow(new TypeError('x'))",
         "expect(parse(x)).toThrow(expectedError)",
+        "expect(parse(x)).toThrow(EXPECTED_MESSAGE)",
     ] {
         assert_eq!(respell(kept, Ava), kept, "{kept}");
     }
@@ -166,4 +170,57 @@ fn the_related_assertion_names_its_style() {
         Some(Matcher)
     );
     assert_eq!(style_of_assertion("strictEqual(x, 1)"), None);
+}
+
+#[test]
+fn an_observed_function_is_not_wrapped_again() {
+    // `() => () => parse(-1)` returns a function and never throws.
+    for function in [
+        "() => parse(-1)",
+        "async () => parse(-1)",
+        "async() => parse(-1)",
+        "x => parse(x)",
+        "(a, b = f(1)) => parse(a)",
+        "function () { parse(-1); }",
+        "async function run() { parse(-1); }",
+    ] {
+        let shape = format!("expect({function}).toThrow(TypeError)");
+        for (style, spelled) in [
+            (NodeAssert, format!("assert.throws({function}, TypeError)")),
+            (
+                NodeTestContext,
+                format!("t.assert.throws({function}, TypeError)"),
+            ),
+            (
+                Ava,
+                format!("t.throws({function}, {{ instanceOf: TypeError }})"),
+            ),
+            (Chai, format!("expect({function}).to.throw(TypeError)")),
+        ] {
+            assert_eq!(respell(&shape, style), spelled);
+        }
+        let bare = format!("expect({function}).toThrow()");
+        assert_eq!(respell(&bare, Ava), format!("t.throws({function})"));
+    }
+    // A call that only takes or names a function still needs the wrapper.
+    for call in ["parse(x => x)", "functionOf(1)", "asyncParse(1)"] {
+        let shape = format!("expect({call}).toThrow()");
+        assert_eq!(respell(&shape, Ava), format!("t.throws(() => {call})"));
+    }
+}
+
+#[test]
+fn the_expected_placeholder_is_spelled_in_the_tests_own_style() {
+    let shape = "expect(() => parse(-1)).toThrow(expected)";
+    for (style, spelled) in [
+        (NodeAssert, "assert.throws(() => parse(-1), expected)"),
+        (
+            NodeTestContext,
+            "t.assert.throws(() => parse(-1), expected)",
+        ),
+        (Ava, "t.throws(() => parse(-1), expected)"),
+        (Chai, "expect(() => parse(-1)).to.throw(expected)"),
+    ] {
+        assert_eq!(respell(shape, style), spelled);
+    }
 }

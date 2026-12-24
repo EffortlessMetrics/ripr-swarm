@@ -83,32 +83,33 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
         return shape.to_string();
     };
     let argument = argument.trim();
+    let thunk = || throwing_function(value);
     match (style, matcher) {
         (AssertionStyle::NodeAssert, Matcher::ToBe) => {
             format!("assert.strictEqual({value}, {argument})")
         }
         (AssertionStyle::NodeAssert, Matcher::ToThrow) if argument.is_empty() => {
-            format!("assert.throws(() => {value})")
+            format!("assert.throws({})", thunk())
         }
         (AssertionStyle::NodeAssert, Matcher::ToThrow) => match node_throws_matcher(argument) {
-            Some(expectation) => format!("assert.throws(() => {value}, {expectation})"),
+            Some(expectation) => format!("assert.throws({}, {expectation})", thunk()),
             None => shape.to_string(),
         },
         (AssertionStyle::NodeTestContext, Matcher::ToBe) => {
             format!("t.assert.strictEqual({value}, {argument})")
         }
         (AssertionStyle::NodeTestContext, Matcher::ToThrow) if argument.is_empty() => {
-            format!("t.assert.throws(() => {value})")
+            format!("t.assert.throws({})", thunk())
         }
         (AssertionStyle::NodeTestContext, Matcher::ToThrow) => {
             match node_throws_matcher(argument) {
-                Some(expectation) => format!("t.assert.throws(() => {value}, {expectation})"),
+                Some(expectation) => format!("t.assert.throws({}, {expectation})", thunk()),
                 None => shape.to_string(),
             }
         }
         (AssertionStyle::Ava, Matcher::ToBe) => format!("t.is({value}, {argument})"),
         (AssertionStyle::Ava, Matcher::ToThrow) if argument.is_empty() => {
-            format!("t.throws(() => {value})")
+            format!("t.throws({})", thunk())
         }
         // AVA's expectation is an object, not the matcher's argument. Keep a
         // recognized error constructor (`{ instanceOf: E }`) or message
@@ -117,42 +118,90 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
         // (a string is a substring in Jest but an exact match in AVA) leaves
         // the shape unchanged rather than weaken it.
         (AssertionStyle::Ava, Matcher::ToThrow) => match ava_throw_expectation(argument) {
-            Some(expectation) => format!("t.throws(() => {value}, {expectation})"),
+            Some(expectation) => format!("t.throws({}, {expectation})", thunk()),
             None => shape.to_string(),
         },
         (AssertionStyle::Chai, Matcher::ToBe) => format!("expect({value}).to.equal({argument})"),
         (AssertionStyle::Chai, Matcher::ToThrow) if argument.is_empty() => {
-            format!("expect(() => {value}).to.throw()")
+            format!("expect({}).to.throw()", thunk())
         }
         (AssertionStyle::Chai, Matcher::ToThrow) => {
-            format!("expect(() => {value}).to.throw({argument})")
+            format!("expect({}).to.throw({argument})", thunk())
         }
         (AssertionStyle::Matcher, _) => shape.to_string(),
     }
+}
+
+/// The placeholder ripr writes where the reader fills in the expected value.
+const EXPECTED_PLACEHOLDER: &str = "expected";
+
+/// `value` as the function a `throws` assertion calls. A test that pins a
+/// throw already passes one (`() => parse(-1)`); wrapping it again gives a
+/// function that returns a function and never throws.
+fn throwing_function(value: &str) -> String {
+    if is_function_expression(value) {
+        value.trim().to_string()
+    } else {
+        format!("() => {value}")
+    }
+}
+
+/// Whether `text` is an arrow function (`() => f(x)`, `x => f(x)`, `async () =>
+/// f(x)`) or a `function` expression.
+fn is_function_expression(text: &str) -> bool {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+        .map_or(text, str::trim_start);
+    if text
+        .strip_prefix("function")
+        .is_some_and(|rest| !rest.starts_with(is_identifier_char))
+    {
+        return true;
+    }
+    // The parameters are one name or one parenthesized list. An arrow later in
+    // the text belongs to a callback argument (`f(x => x)`).
+    text.match_indices("=>").next().is_some_and(|(at, _)| {
+        let parameters = text[..at].trim();
+        (!parameters.is_empty() && parameters.chars().all(is_identifier_char))
+            || (parameters.starts_with('(')
+                && parameters.ends_with(')')
+                && balanced(&parameters[1..parameters.len() - 1]))
+    })
+}
+
+fn is_identifier_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
 }
 
 /// The `node:assert` `throws` expectation for a `toThrow(argument)`.
 ///
 /// A string second argument to `assert.throws` is the failure *message*, not
 /// an error matcher, so `assert.throws(fn, 'boom')` passes for any thrown
-/// error. A pinned message is wrapped as `{ message: 'boom' }`; a class or a
-/// RegExp is already a valid matcher and stays as written. Any other argument
-/// (`'a' + b`, a variable) may be a string at run time, so it has no spelling
-/// here that is sure to keep the check: `None`.
+/// error. A pinned message is wrapped as `{ message: 'boom' }`. A RegExp is
+/// wrapped too: bare, it is matched against `Error: boom`, so an anchored
+/// `/^boom$/` that passes in Jest would fail. A class and ripr's own
+/// placeholder stay as written. Any other argument (`'a' + b`, a variable) may
+/// be a string at run time, so it has no spelling here that is sure to keep
+/// the check: `None`.
 fn node_throws_matcher(argument: &str) -> Option<String> {
-    if is_string_literal(argument) {
+    if is_string_literal(argument) || is_regex_literal(argument) {
         Some(format!("{{ message: {argument} }}"))
-    } else if is_error_constructor(argument) || is_regex_literal(argument) {
+    } else if argument == EXPECTED_PLACEHOLDER || is_error_constructor(argument) {
         Some(argument.to_string())
     } else {
         None
     }
 }
 
-/// The AVA `t.throws` expectation object for a Jest `toThrow` argument, when
-/// the argument is an error constructor name or a regex literal.
+/// The AVA `t.throws` expectation for a Jest `toThrow` argument, when the
+/// argument is an error constructor name, a regex literal or ripr's own
+/// placeholder.
 fn ava_throw_expectation(argument: &str) -> Option<String> {
-    if is_error_constructor(argument) {
+    if argument == EXPECTED_PLACEHOLDER {
+        Some(argument.to_string())
+    } else if is_error_constructor(argument) {
         Some(format!("{{ instanceOf: {argument} }}"))
     } else if is_regex_literal(argument) {
         Some(format!("{{ message: {argument} }}"))
@@ -162,7 +211,8 @@ fn ava_throw_expectation(argument: &str) -> Option<String> {
 }
 
 /// `TypeError` or `errors.ParseError`: identifier segments, the last one
-/// capitalized as a constructor is.
+/// capitalized as a constructor is. An all-capitals name (`EXPECTED_MESSAGE`)
+/// is a constant, which may hold a string.
 fn is_error_constructor(argument: &str) -> bool {
     let identifier = |part: &str| {
         !part.is_empty()
@@ -171,11 +221,10 @@ fn is_error_constructor(argument: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
     };
     argument.split('.').all(identifier)
-        && argument
-            .rsplit('.')
-            .next()
-            .and_then(|last| last.chars().next())
-            .is_some_and(|first| first.is_ascii_uppercase())
+        && argument.rsplit('.').next().is_some_and(|last| {
+            last.starts_with(|c: char| c.is_ascii_uppercase())
+                && last.contains(|c: char| c.is_ascii_lowercase())
+        })
 }
 
 /// `/re/` or `/re/flags`.
