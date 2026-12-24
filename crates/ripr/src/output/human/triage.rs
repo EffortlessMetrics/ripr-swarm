@@ -1462,7 +1462,6 @@ fn unlisted_class_mix(omitted: &[&Finding]) -> String {
         .join(", ")
 }
 
-/// Share display eligibility across the selected row and hidden routing.
 /// The inputs the stub under "Write a test for it" already holds, read from
 /// the stub the printed command produces and labelled as that command labels
 /// them (#20283). It restates the stub and adds no claim about the test's
@@ -1478,6 +1477,7 @@ fn push_stub_preview(out: &mut String, preview: &crate::app::test_stub::StubPrev
     ));
 }
 
+/// Share display eligibility across the selected row and hidden routing.
 fn offers_test_stub(finding: &Finding) -> bool {
     finding.is_candidate_actionable()
         && finding.class != ExposureClass::Exposed

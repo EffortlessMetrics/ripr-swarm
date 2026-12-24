@@ -414,6 +414,8 @@ exact reviewed head immediately before issuing it:
    narrow split rule in the same module: name its issue, match the whole
    retired shape, preserve its variable data exactly, restrict it to the
    surfaces where that shape is valid, and prove it hides no unrelated drift.
+   `VERIFY_CONFIDENCE_SPLIT_MIGRATIONS` is the installed example (#17363); do
+   not widen one into a generic line rewriter without a second use.
    A wording PR that only adds a per-fixture line no old text can stand for
    uses an inserted-line rule (`INSERTED_LINE_MIGRATIONS`, #20283): the exact
    label that opens the new line and the exact line it must directly follow,
@@ -422,8 +424,6 @@ exact reviewed head immediately before issuing it:
    above it does hide drift in the inserted line itself for goldens not yet
    re-blessed (any text after the label, or no line), so the wording PR
    blesses a representative set and the sweep follows promptly.
-   `VERIFY_CONFIDENCE_SPLIT_MIGRATIONS` is the installed example (#17363); do
-   not widen one into a generic line rewriter without a second use.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
