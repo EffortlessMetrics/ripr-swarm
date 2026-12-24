@@ -337,17 +337,21 @@ one changed raise only (#12952); the general class-only table row stays weak.
    wildcard) that matches both messages, the patterns pin only the exception
    class and the finding is `weakly_exposed` with missing discriminator
    `message "<new message>"`. A literal pattern that matches NEITHER message
-   cannot pass against the changed raise before or after the edit, so it pins
-   a different raise of the owner (a sibling `raise` whose
-   `assertRaisesRegex` shares the owner, #16972) and counts with the
+   cannot pass against the changed raise before or after the edit. The
+   related test is taken to pass before the edit, so the exception it
+   catches comes from a different raise (a sibling `raise` whose
+   `assertRaisesRegex` shares the owner, #16972, or a raise in a callee such
+   as wcwidth `clip`'s painter, #17580), and the pattern counts with the
    non-discriminating patterns; this reading applies only when the raised
    class is `BaseException` itself or another builtin exception other than
-   `KeyError`, and neither the owner
-   module nor the owner's own scope binds the name, so `str()` of the exception is its
-   one message argument, and only when the owner's own body holds another
-   `raise` and no `try` or `with` block that could re-raise the changed
-   message wrapped in text the pattern matches (the owner must be a
-   module-level or class-level `def`; any other owner fails open), and only
+   `KeyError` that neither the owner module nor the owner's own scope binds,
+   so `str()` of the exception is its one message argument, and only when no
+   `try` or `with` block of the owner encloses the changed raise, which could
+   re-raise its message wrapped in text the pattern matches, and the raise is
+   not inside a nested `def` or `class` of the owner, which such a block could
+   call (the owner must be a module-level or class-level `def`; any other
+   owner fails open; a `try` or `with` elsewhere in the owner cannot catch the
+   raise, #17580), and only
    when no related test may rebind the class, since a rebound class can give
    `str()` other text. Only syntactic writes count: the test's file assigns
    that attribute anywhere (top level, `setUp` or the test,
@@ -369,7 +373,35 @@ one changed raise only (#12952); the general class-only table row stays weak.
    message with a prefix) is not read, so a pattern on that wrapped text can
    still read as matching neither; that residual can read `weakly_exposed`
    for a test that does discriminate (a missed credit), never `exposed` for
-   one that does not. One pattern that matches exactly one of the two
+   one that does not. Under the same conditions on the raised class and
+   the owner, a strong assertion whose expected classes are all listed
+   builtin exceptions (`pytest.raises(IndexError, ...)`,
+   `assertRaises((IndexError, TypeError))`) that the raised builtin is not an
+   instance of (neither the raised class nor one of its builtin ancestors)
+   never catches the changed raise, with the old message or the new one, so
+   it observes a different raise whatever its pattern or joined
+   `str(exc.value)` comparison and counts with the non-discriminating
+   assertions (#17580, the python-semver `Version.parse` instance). Each
+   expected name must resolve to the builtin in the test: neither the test
+   nor its module binds or imports it, the module has no star import, and the
+   test, its decorators and requested fixtures write no attribute of that
+   name. `Exception`, `BaseException`, a custom class and an `OSError`-family
+   class are not read. A missed binding there can only skip an assertion that
+   does catch the raise, a missed credit, never an `exposed` reading for one
+   that does not. The wrapper residual above applies here too: a caller or
+   decorator outside the owner that re-raises the message as another class
+   (`raise RuntimeError(f"... {error}")`) is not read. Test-side translation
+   is read, and both readings (matches neither, another class) then fail
+   open for that assertion (#17580 review): a `try` or `raise` statement
+   anywhere in the related test's body (`except ValueError as e: raise
+   IndexError(str(e))` inside the assertion), a `with` statement whose items
+   are not all exception assertions (a nested or multi-item `with` whose
+   `__exit__` could translate), a call in the assertion's body or callable to
+   a function the test module defines or to a `self.` method other than a
+   unittest `assert*` / `fail*` method, or a same-module forwarder between
+   the test and the owner. In the two-step
+   `name = "..."` form, the enclosing-block conditions are read at the
+   resolved `raise Exc(name)` line, not the changed assignment. One pattern that matches exactly one of the two
    messages, regex syntax in a pattern, a non-literal pattern, a comparison of
    `str(exc.value)`, an unreadable interpolated message (a call, subscript or
    operator value, a changed value, or an unreadable `%` / `format`
@@ -393,14 +425,22 @@ one changed raise only (#12952); the general class-only table row stays weak.
    single-line `raise Exc("literal")` and its message counts as one of the
    owner's: a pattern that matches the old message fails after the edit, so
    it keeps its credit. Any other old line keeps the existing verdict.
+   Where the matches-neither reading above also applies, the finding gives
+   this one: a better pattern alone cannot make the test reach the raise.
    The class-build credit (`strong_oracle_observes_constructor_call`,
    RIPR-SPEC-0028) also requires the exception body to be that one
-   construction, bare or bound to a plain name. Any other statement or
+   construction, bare or bound to a plain name, whose arguments cannot
+   raise themselves: literals, signed numeric literals, local names and
+   displays of those (`Config(retries=[0][::0])` raises before the build). Any other statement or
    expression around it (`check_retries(-1); Config(retries=-1)`,
    `[int("x"), Config(retries=-1)]`) can raise the expected error before
    the class is built, or after a constructor that no longer raises, so the
    assertion passes with either version and the credit is withheld
-   (#19746).
+   (#19746). The body ends where the `with` block ends: a rule 14
+   comparison of the raised error after the block
+   (`assert str(err.value) == "..."`) is not a statement of the body, so it
+   does not withhold this credit or count as a call in the body (#19746
+   item 5).
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -1358,6 +1398,23 @@ This order is the existing behavior and is normative:
      non-literal `return_value`, another mock name in the body, or an
      edit to the patched call's arguments keeps the limit. The substituted
      calls are not read as unresolved imports (`time.time()`).
+   - `mocked_module` also applies when the assertion that would credit the
+     edit sits in a test whose body replaces the changed owner itself, so
+     it reads the stand-in (#17969). It only takes that credit away: a
+     finding another rule already keeps off `exposed`, such as a method
+     replaced on its receiver, keeps its class. The forms are: a
+     statement that assigns an attribute spelled like the owner
+     (`a.make = ...`, `A.make = ...`; for a module function only through a
+     name the test imports, `m.price = ...`, since `item.price = 3` on a
+     data object replaces nothing); a `setattr(` or `__setattr__(` call on any receiver
+     (builtin, a `monkeypatch` fixture under another name,
+     `MonkeyPatch.context()`) whose arguments spell the owner's name as a
+     string; a store into `__dict__["<owner>"]`; and a call of `patch`
+     imported from a mock module under another name. An owner decorated
+     `@property`, `@<name>.setter` or `@<name>.deleter` is excluded from
+     the three store forms, because the store runs the owner. Not read: a
+     helper that performs the substitution for the test, and a store whose
+     attribute name is computed.
    - `mocked_module` also applies when code the test does not spell runs
      around it and substitutes: an autouse fixture in the test's module,
      its class or a `conftest.py` up the directory chain; a fixture the
@@ -1513,7 +1570,17 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    stored value reads `name` before a later rebinding of `name` that does
    not read `name` itself, or that the branches of a later condition naming
    `name` store, including when the read sits only on a continuation line
-   of the store's parenthesized right-hand side, #19558, #18730, #18742; a key the changed line writes does not
+   of the store's parenthesized right-hand side, #19558, #18730, #18742. A
+   wrapped value is read to its own end and no further (the bracket that
+   closes it, the `,` that ends a display entry, or the end of its
+   statement), so a later entry of the same display is another key's value;
+   on its continuation lines only a load of the local counts, not a string
+   literal that spells the name, an attribute (`self.mode`) or a call keyword
+   (`dict(mode=1)`); and a wrapped store that a later plain store into the
+   same key replaces before any exit selects nothing (#19881 review). A
+   condition header's `:` is told from a lambda's by the `lambda` keyword
+   alone, so a name such as `lambda_count` or a string holding those letters
+   does not hide the branch stores. A key the changed line writes does not
    count when a later write replaces it before the owner can return: a
    later duplicate key in the same display, or a later plain
    `name[KEY] = ...` or `name.attr = ...` store into the name the changed

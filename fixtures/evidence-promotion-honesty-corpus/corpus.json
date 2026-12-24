@@ -60,6 +60,7 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-inherent-receiver-module-type-shadow.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-adapter-fed-error.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-identical-inline-arms.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-proximity-local-other-function.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-proximity-other-function.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-uncalled-sibling.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-unentered-if-branch.json",
@@ -561,6 +562,34 @@
           "type": "expected_finding_owner",
           "owner": "python:fmt/tiers.py::tier"
         }
+      ]
+    },
+    {
+      "id": "python_moved_bound_new_constant_input",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_moved_bound_new_constant_input",
+      "vector": "moved_constant_input_at_the_new_bound_does_not_promote",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "python_moved_bound_separating_input",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_moved_bound_separating_input",
+      "vector": "input_between_the_old_and_new_bound_keeps_credit",
+      "control": "must_stay_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     },
     {
@@ -2111,7 +2140,7 @@
         },
         {
           "type": "expected_class",
-          "class": "propagation_unknown"
+          "class": "no_static_path"
         }
       ]
     },
@@ -2135,7 +2164,7 @@
         },
         {
           "type": "expected_class",
-          "class": "propagation_unknown"
+          "class": "no_static_path"
         }
       ]
     },
@@ -3436,6 +3465,33 @@
       ]
     },
     {
+      "id": "12954-python-imported-inf-loop-selector",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_loop_selector_imported_inf_no_exposed_credit",
+      "vector": "from_math_import_inf_seed_takes_the_first_element_under_either_operator_so_a_distinct_integer_pin_cannot_discriminate_the_equality_boundary",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "infection_unknown"
+        },
+        {
+          "type": "maximum_class",
+          "class": "infection_unknown"
+        }
+      ]
+    },
+    {
       "id": "rust_literal_row_short_circuit_operand_return_value",
       "language": "rust",
       "tier": "pure",
@@ -3466,6 +3522,54 @@
       "source_fixture": "fixtures/literal_row_folded_residuals",
       "vector": "an_asserted_value_folded_to_a_constant_however_it_is_spelled_observes_no_boundary",
       "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_const_fold_predicate",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_const_fold",
+      "vector": "an_asserted_value_folded_to_a_constant_by_a_closed_literal_fold_observes_no_boundary",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_literal_row_const_fold_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/literal_row_const_fold",
+      "vector": "an_asserted_value_folded_to_a_constant_by_a_closed_literal_fold_observes_no_boundary",
+      "probe_family": "return_value",
       "assertions": [
         {
           "type": "must_not_report_clean"
@@ -3740,6 +3844,34 @@
         {
           "type": "must_not_emit_repair_packet"
         }
+      ]
+    },
+    {
+      "id": "python_owner_attribute_stand_in",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_owner_attribute_stand_in",
+      "vector": "test_body_assigns_a_stand_in_over_the_changed_function_does_not_promote",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "static_unknown"}
+      ]
+    },
+    {
+      "id": "python_owner_other_attribute_assigned",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_owner_other_attribute_assigned",
+      "vector": "assignment_to_another_attribute_keeps_credit",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     },
     {
@@ -7164,6 +7296,26 @@
       ]
     },
     {
+      "id": "rust_float_neither_version_pin_not_credited",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_float_neither_version_pin_not_credited",
+      "vector": "exact_pin_of_a_float_neither_version_of_a_returned_literal_returns",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_match_arm_proximity_confirmation_not_credited",
       "language": "rust",
       "tier": "pure",
@@ -8060,6 +8212,34 @@
           "type": "expected_class",
           "class": "weakly_exposed"
         }
+      ]
+    },
+    {
+      "id": "python_receiver_rebound_by_tuple_target",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_receiver_rebound_by_tuple_target",
+      "vector": "receiver_rebound_by_tuple_target_is_not_bound_once",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_report_clean"},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "python_receiver_tuple_value_keeps_binding",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_receiver_tuple_value_keeps_binding",
+      "vector": "receiver_in_a_tuple_value_keeps_its_one_binding",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     },
     {
@@ -10190,7 +10370,7 @@
           "authority_boundary": "preview_advisory_only",
           "repair_kind": "AddBoundaryAssertion",
           "verify_command": "npx --no-install jest --coverage=false tests/discount.test.ts",
-          "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 --verify-command 'npx --no-install jest --coverage=false tests/discount.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-2396aec1.json",
+          "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 --verify-command 'npx --no-install jest --coverage=false tests/discount.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A2396aec1.json'",
           "allowed_edit_surface": [
             "tests/discount.test.ts"
           ],
@@ -15336,6 +15516,82 @@
       ]
     },
     {
+      "id": "rust_repo_exposure_proximity_local_other_function_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-proximity-local-other-function.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-local-other-function",
+      "vector": "repo_exposure_local_bound_to_another_function_cannot_grade_the_nearby_owner_up",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::consume",
+          "expression": "Reduction::Over(wait) =>",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::consume",
+          "expression": "wait < 5",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::reduce",
+          "expression": "tokens > 9",
+          "grip_class": "weakly_gripped",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::reduce",
+          "expression": "tokens > 9",
+          "test": "reduce_over",
+          "file": "src/lib.rs",
+          "oracle_strength": "strong",
+          "relation_reason": "direct_owner_call"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::consume",
+          "expression": "match reduce(tokens)",
+          "test": "reduce_over",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "same_test_file"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::consume",
+          "expression": "Reduction::Failure =>",
+          "test": "reduce_over",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "assertion_target_affinity"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::consume",
+          "expression": "Reduction::Over(wait) =>",
+          "test": "reduce_over",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "assertion_target_affinity"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::consume",
+          "expression": "wait < 5",
+          "test": "reduce_over",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "same_test_file"
+        }
+      ]
+    },
+    {
       "id": "rust_repo_exposure_proximity_other_function_not_promoted",
       "language": "rust",
       "tier": "pure",
@@ -20334,6 +20590,30 @@
         {
           "type": "maximum_class",
           "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
+      "id": "rust_equality_operator_edit_table_rows_not_reached_not_exposed",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/equality_operator_edit_table_rows_not_reached",
+      "vector": "equality_boundary_input_cannot_activate_an_operator_edit_that_agrees_at_equality",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "infection_unknown"
         }
       ]
     },

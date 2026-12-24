@@ -31,6 +31,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct FunctionHeaders {
     unchanged: BTreeSet<usize>,
     absent_at_base: BTreeSet<usize>,
+    /// Names of functions whose header tokens match base on both sides (#17366).
+    unchanged_names: BTreeSet<String>,
+    /// Names of functions that exist in the new file but not at base (#17366).
+    absent_at_base_names: BTreeSet<String>,
 }
 
 impl FunctionHeaders {
@@ -51,8 +55,12 @@ impl FunctionHeaders {
             match old.get(name).map(Vec::as_slice) {
                 Some([base]) if base.tokens == header.tokens => {
                     out.unchanged.extend(header.lines.iter().copied());
+                    out.unchanged_names.insert(name.clone());
                 }
-                None => out.absent_at_base.extend(header.lines.iter().copied()),
+                None => {
+                    out.absent_at_base.extend(header.lines.iter().copied());
+                    out.absent_at_base_names.insert(name.clone());
+                }
                 Some(_) => {}
             }
         }
@@ -70,6 +78,79 @@ impl FunctionHeaders {
     pub(super) fn is_header_of_function_absent_at_base(&self, line: usize) -> bool {
         self.absent_at_base.contains(&line)
     }
+
+    /// Whether a function of `name` still has a header token-identical to base.
+    pub(super) fn has_unchanged_header_named(&self, name: &str) -> bool {
+        self.unchanged_names.contains(name)
+    }
+
+    /// Whether base source held no function called `name`.
+    pub(super) fn is_absent_at_base_named(&self, name: &str) -> bool {
+        self.absent_at_base_names.contains(name)
+    }
+
+    pub(super) fn absent_at_base_names_iter(&self) -> impl Iterator<Item = &str> {
+        self.absent_at_base_names.iter().map(String::as_str)
+    }
+
+    /// Whether a removed `fn` line is the same physical header line git
+    /// re-aligned with an added line for a function that still exists with the
+    /// same header tokens (#17432). Attribute or cfg edits on the signature
+    /// line change the text and stay probed (#14175).
+    pub(super) fn removed_line_is_moved_header(
+        &self,
+        removed_text: &str,
+        added_same_trimmed_line: bool,
+    ) -> bool {
+        added_same_trimmed_line
+            && function_name_declared_on_header_line(removed_text)
+                .is_some_and(|name| self.unchanged_names.contains(&name))
+    }
+}
+
+/// The function name on a removed or added physical header line (`fn name`), or
+/// `None` when the line is not a lone header line.
+pub(super) fn function_name_declared_on_header_line(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.contains(';') {
+        return None;
+    }
+    if let Some((_, after)) = trimmed.split_once('{')
+        && !after.trim().is_empty()
+    {
+        return None;
+    }
+    declared_fn_name(trimmed)
+}
+
+/// Parses `fn name` from one header line (raw `r#` spelling included).
+fn declared_fn_name(text: &str) -> Option<String> {
+    if text.trim_start().starts_with("//") {
+        return None;
+    }
+    text.match_indices("fn").find_map(|(start, _)| {
+        let keyword_starts = start == 0
+            || !text.as_bytes()[start - 1].is_ascii_alphanumeric()
+                && text.as_bytes()[start - 1] != b'_';
+        if !keyword_starts {
+            return None;
+        }
+        let rest = &text[start + 2..];
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let declared = rest
+            .trim_start()
+            .strip_prefix("r#")
+            .unwrap_or(rest.trim_start());
+        let end = declared
+            .char_indices()
+            .find(|(_, character)| !character.is_ascii_alphanumeric() && *character != '_')
+            .map(|(index, _)| index)
+            .unwrap_or(declared.len());
+        let name = declared.get(..end)?;
+        (!name.is_empty()).then(|| name.to_string())
+    })
 }
 
 struct Header {

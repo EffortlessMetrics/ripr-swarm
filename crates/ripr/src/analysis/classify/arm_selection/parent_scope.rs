@@ -50,6 +50,10 @@ pub(super) struct ParentModule {
     consts: Vec<String>,
     /// The names of the modules it declares (`mod std;` rebinds `std`).
     modules: Vec<String>,
+    /// The module defines a `macro_rules!` item and invokes that macro at
+    /// module level, so the invocation may generate a `const`/`static` or
+    /// `use` binding that the items above do not show (#20056).
+    invokes_defined_macro: bool,
     /// The same file layout is declared under more than one crate root
     /// (for example `lib.rs` and `main.rs`) with differing immediate
     /// parent scopes, so no single parent module is established (#20074).
@@ -225,6 +229,8 @@ impl ParentModule {
 
     fn of_scope(scope: &SyntaxNode) -> Self {
         let mut module = Self::default();
+        let mut defined_macros: Vec<String> = Vec::new();
+        let mut invoked_macros: Vec<String> = Vec::new();
         for child in scope.children() {
             if let Some(item) = ast::Use::cast(child.clone()) {
                 module.uses.extend(
@@ -243,12 +249,25 @@ impl ParentModule {
                 module
                     .consts
                     .extend(item.name().map(|name| plain(name.text())));
+            } else if let Some(item) = ast::MacroRules::cast(child.clone()) {
+                defined_macros.extend(item.name().map(|name| plain(name.text())));
+            } else if let Some(item) = ast::MacroCall::cast(child.clone()) {
+                // The invoked macro's own name is the path's last segment;
+                // only an invocation of a macro this module defines can
+                // expand here to a binding the items above do not show.
+                invoked_macros.extend(item.path().map(|path| {
+                    let text = path.syntax().text().to_string();
+                    plain(text.rsplit("::").next().unwrap_or("").trim())
+                }));
             } else if let Some(item) = ast::Module::cast(child) {
                 module
                     .modules
                     .extend(item.name().map(|name| plain(name.text())));
             }
         }
+        module.invokes_defined_macro = defined_macros
+            .iter()
+            .any(|defined| invoked_macros.iter().any(|invoked| invoked == defined));
         module
     }
 }
@@ -408,6 +427,13 @@ impl TestFileScopes {
 /// name that does not come from the enum, or a module glob when no import of
 /// the module brings the name in as the enum's variant.
 fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
+    // A `macro_rules!` the module defines and invokes at module level may
+    // expand to a `const`/`static` or `use` of the input's name, which the
+    // direct items do not show, so the name is not read as the variant
+    // (#20056). A macro that is only defined expands nothing here.
+    if module.invokes_defined_macro {
+        return true;
+    }
     let uses = module.uses.as_slice();
     // `mod std;`, `use other as alloc;` or `use other::core;` in the module
     // makes a bare `std::*` name the workspace's own module.

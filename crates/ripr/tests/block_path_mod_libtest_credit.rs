@@ -511,6 +511,87 @@ fn inner_cfg_on_an_inline_module_does_not_hide_a_nested_block_loader() -> Result
 }
 
 #[test]
+fn inline_wrapper_path_loader_does_not_credit_unloaded_decoy() -> Result<(), String> {
+    // Retained from #20040: the exact-edge spare in `drop_unreached_test_files`
+    // must not spare `tests/N/strong.rs` for a loader that resolves below
+    // `tests/wrapper/`; the strong decoy is loaded by nothing.
+    let finding = gate_finding(&repo(&[
+        (
+            "tests/real.rs",
+            "mod wrapper {\n    #[path = \"Q/strong.rs\"]\n    mod strong;\n}\n",
+        ),
+        ("tests/wrapper/Q/strong.rs", WEAK),
+        ("tests/N/strong.rs", STRONG),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
+fn non_root_file_inline_path_loader_still_credits() -> Result<(), String> {
+    // Retained from #20040: `tests/sub/foo.rs` is loaded by default
+    // resolution (`pub mod foo;` in `tests/sub/mod.rs`), so it is not a
+    // root and rustc loads the inline `#[path]` below `tests/sub/foo/m/`,
+    // not beside it. (A `#[path]`-loaded file is a directory owner
+    // instead; see the landed #20038 rows.)
+    let finding = gate_finding(&repo(&[
+        ("tests/real.rs", "mod sub;\n"),
+        ("tests/sub/mod.rs", "pub mod foo;\n"),
+        (
+            "tests/sub/foo.rs",
+            "pub mod m {\n    #[path = \"x/strong.rs\"]\n    pub mod strong;\n}\n",
+        ),
+        ("tests/sub/foo/m/x/strong.rs", STRONG),
+        ("tests/sub/m/x/strong.rs", WEAK),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert!(!finding.related_tests.is_empty());
+    Ok(())
+}
+
+#[test]
+fn non_root_file_inline_path_loader_does_not_credit_decoy() -> Result<(), String> {
+    // Retained from #20040: the strong decoy sits where the pre-#20040
+    // resolution looked (`tests/sub/m/...`); rustc loads the weak file
+    // under `tests/sub/foo/m/...` because `foo` arrives by default
+    // resolution.
+    let finding = gate_finding(&repo(&[
+        ("tests/real.rs", "mod sub;\n"),
+        ("tests/sub/mod.rs", "pub mod foo;\n"),
+        (
+            "tests/sub/foo.rs",
+            "pub mod m {\n    #[path = \"x/strong.rs\"]\n    pub mod strong;\n}\n",
+        ),
+        ("tests/sub/foo/m/x/strong.rs", WEAK),
+        ("tests/sub/m/x/strong.rs", STRONG),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
+fn non_root_file_block_path_inside_inline_withholds() -> Result<(), String> {
+    // Retained from #20040: a block loader inside an inline module of a
+    // non-root file loaded by default resolution resolves below
+    // `tests/sub/foo/m/`.
+    let finding = gate_finding(&repo(&[
+        ("tests/real.rs", "mod sub;\n"),
+        ("tests/sub/mod.rs", "pub mod foo;\n"),
+        (
+            "tests/sub/foo.rs",
+            "pub mod m {\n    pub fn f() {\n        #[path = \"x/strong.rs\"]\n        pub mod strong;\n    }\n}\n",
+        ),
+        ("tests/sub/foo/m/x/strong.rs", STRONG),
+        ("tests/sub/m/x/strong.rs", WEAK),
+    ])?)?;
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    assert_no_related_oracle(&finding);
+    Ok(())
+}
+
+#[test]
 fn block_inside_an_inline_module_of_an_included_fragment_is_withheld() -> Result<(), String> {
     // The fragment is not an indexed Rust file, so no declaration fact marks
     // the load as block-level; the file must not read as an ordinary module.
