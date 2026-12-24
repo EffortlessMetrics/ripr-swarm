@@ -3795,15 +3795,10 @@ impl Backend {
                 .map(|outcome| outcome.kind);
             // #20388: untracked routed files are the definite unread input of
             // an empty scope, whichever empty kind the tracked diff produced.
-            if let Some(kind) = kind.filter(|kind| kind.is_empty_scope())
-                && let Some(untracked) =
-                    untracked_scope_disclosure(&snapshot.untracked_routed_paths)
-            {
-                return NoEvidenceState::AnalyzedNoScope {
-                    kind,
-                    requested_base: None,
-                    definite_cause: Some(untracked),
-                };
+            if let Some(state) = kind.and_then(|kind| {
+                untracked_no_evidence_state(kind, &snapshot.untracked_routed_paths)
+            }) {
+                return state;
             }
             // #12416: a session that analyzed nothing must not collapse into
             // the generic analyzed-advice arm; `no_changed_lines` keeps its
@@ -5440,12 +5435,46 @@ pub(super) fn empty_scope_disclosure(
 /// characters in a path are dropped: the sentence is plain diagnostic and
 /// hover text, and a file name must not break its line.
 pub(super) fn untracked_scope_disclosure(untracked_routed_paths: &[String]) -> Option<String> {
+    untracked_scope_disclosure_with(untracked_routed_paths, |path| path)
+}
+
+/// [`untracked_scope_disclosure`] for the Markdown hover. A file name is
+/// repository text, so each path is made literal: link, image, autolink and
+/// emphasis syntax in a name must not render (#17514). The sentence's own
+/// code span around the `git add -N` remedy stays as written.
+fn untracked_scope_hover_disclosure(untracked_routed_paths: &[String]) -> Option<String> {
+    untracked_scope_disclosure_with(untracked_routed_paths, |path| {
+        crate::output::markdown::inline_prose_literal(&path)
+    })
+}
+
+fn untracked_scope_disclosure_with(
+    untracked_routed_paths: &[String],
+    literal: impl Fn(String) -> String,
+) -> Option<String> {
     let untracked = crate::output::analyzed_revisions::working_tree_untracked_message_then(
         untracked_routed_paths,
-        |path| path.chars().filter(|ch| !ch.is_control()).collect(),
+        |path| literal(path.chars().filter(|ch| !ch.is_control()).collect()),
         "run ripr.refresh",
     )?;
     Some(format!("{untracked} This is not an all-clear."))
+}
+
+/// #20388: the hover state for an empty scope whose unread input is untracked
+/// routed files, whichever empty kind the tracked diff produced. `None` for a
+/// scope that is not empty or has no such file.
+pub(super) fn untracked_no_evidence_state(
+    kind: crate::analysis_outcome::AnalysisOutcomeKind,
+    untracked_routed_paths: &[String],
+) -> Option<NoEvidenceState> {
+    if !kind.is_empty_scope() {
+        return None;
+    }
+    Some(NoEvidenceState::AnalyzedNoScope {
+        kind,
+        requested_base: None,
+        definite_cause: Some(untracked_scope_hover_disclosure(untracked_routed_paths)?),
+    })
 }
 
 /// #17338: no base was requested and the saved diff against the default base
