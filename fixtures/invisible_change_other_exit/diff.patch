@@ -1,0 +1,9 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,5 +2,5 @@
+     if n > 100 {
+         return None;
+     }
+-    Some(n * 2)
++    Some(n * 3)
+ }

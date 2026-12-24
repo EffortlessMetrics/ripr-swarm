@@ -5689,6 +5689,37 @@ fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
 
+#### A changed return beside other exits (#20528)
+
+The fold of condition 1 evaluates a whole body and stops at a guard such as
+`if n > 100 { return None; }`. When that reading does not answer and the two
+versions differ in exactly one returned expression, the reading compares that
+expression alone. The rest of the body does the same thing in both versions,
+so at an input where the expression has one value in both, the owner returns
+the same value in both, whichever exit the call takes. `bump(0) == Some(0)`
+therefore does not separate `Some(n * 2)` from `Some(n * 3)` below that guard.
+
+A call at which the expressions differ still separates nothing when an `if`
+condition the fold reads keeps the call away from the expression: beside the
+guard above, `bump(200) == None` holds on both versions. A condition the fold
+does not read is left out, and the expressions must then agree at that call.
+
+A returned expression is the tail or the operand of a `return`, followed into
+`if`/`else` branches, `match` arms and plain blocks. The other conditions of
+this section still hold, and each of these also keeps today's reading:
+
+- the owner names itself, or its body declares an item;
+- a parameter or its type is `mut`, or a pattern or macro call in the body
+  spells a name the expression reads;
+- an assertion of a related test compares two owner calls, passes one owner
+  call to another, or uses a relational operator.
+
+`owner(..).unwrap()` and `owner(..).expect("..")` are read as the call they
+unwrap. A guard that admits only inputs at which the versions agree makes the
+change an equivalent rewrite. This reading does not detect that.
+
+Proof: `crates/ripr/tests/invisible_change_other_exit.rs`.
+
 #### A two-factor product pinned only at a zero factor (#19699)
 
 Condition 4 leaves an equivalent rewrite alone, so `unit * qty` rewritten as

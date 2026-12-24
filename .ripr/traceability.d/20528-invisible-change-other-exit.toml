@@ -1,0 +1,25 @@
+# Registers the #20528 changed-return-beside-another-exit fixtures and the
+# public-API test under RIPR-SPEC-0197 and the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change_other_exit.rs::a_pin_where_both_versions_agree_is_not_exposed_beside_another_exit",
+  "crates/ripr/tests/invisible_change_other_exit.rs::a_call_that_takes_the_other_exit_does_not_separate_the_versions",
+  "crates/ripr/tests/invisible_change_other_exit.rs::a_pin_that_separates_the_versions_stays_exposed",
+  "crates/ripr/tests/invisible_change_other_exit.rs::an_expression_that_does_not_read_the_callers_value_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/invisible_change_other_exit",
+  "fixtures/invisible_change_other_exit_control",
+]
+outputs = [
+  "fixtures/invisible_change_other_exit/expected/check.json",
+  "fixtures/invisible_change_other_exit_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/invisible_change_other_exit",
+  "fixtures/invisible_change_other_exit_control",
+]
