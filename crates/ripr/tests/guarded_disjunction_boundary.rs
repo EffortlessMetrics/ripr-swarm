@@ -4,6 +4,10 @@
 //! read `exposed`; the same call with `flag = false` tells the versions
 //! apart and keeps `exposed`.
 //!
+//! The reading only withholds, and only when every call of the owner in the
+//! workspace spells the guards and the compared value as literals; any
+//! other shape keeps the verdict it had.
+//!
 //! The owner is `pub fn cut(price: u32, flag: bool) -> u32` with one `if`
 //! whose condition each case gives as its old and new text. Every case
 //! writes a small crate with one integration test and reads the predicate
@@ -143,7 +147,7 @@ fn a_boundary_call_another_operand_decides_is_not_exposed() -> Result<(), String
                 IF_OWNER,
                 "flag || price > 100",
                 "flag || price >= 100",
-                "let flag = true;\n    assert_eq!(app::cut(100, flag), 1);",
+                "assert_eq!(app::cut(100, true), 1);\n    assert_eq!(app::cut(99, false), 2);",
             ),
         ],
         "infection_unknown",
@@ -188,11 +192,31 @@ fn a_boundary_call_the_comparison_decides_stays_exposed() -> Result<(), String> 
 #[test]
 fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String> {
     // Each of these tells the versions apart, and each is outside the rule:
-    // an operand that is not a plain parameter, a guard argument that is
-    // not a literal, an earlier branch, and an edit that changes a guard.
-    // They read as they did before the `||` rule.
+    // an operand that is not a plain parameter, a guard or a compared
+    // argument that is not a literal, an earlier branch, an edit that
+    // changes a guard, a second call that does decide, and a call the
+    // reading cannot see through a function value. They read as they did
+    // before the `||` rule.
     expect_class(
         &[
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);\n    assert_eq!(app::cut(99 + 1, false), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);\n    assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);\n    let cut: fn(u32, bool) -> u32 = app::cut;\n    assert_eq!(cut(100, false), 1);",
+            ),
             (
                 HELPER_OWNER,
                 "even(price + 1) || price > 100",

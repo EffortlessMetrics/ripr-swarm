@@ -32,7 +32,7 @@ Static exposure
 
 Evidence
   - reach yes: Related tests appear to reach discounted: member_order_at_the_threshold_is_discounted
-  - infection unknown: Changed boundary input is unresolved: the changed boundary `price_cents >= 10_000` decides the result only when `member = false`, and no related test row with `member = false` passes `price_cents` at the boundary value `10_000`, so ripr cannot tell whether a test reaches it; activation/infection is unknown
+  - infection unknown: Changed boundary input is unresolved: the changed boundary `price_cents >= 10_000` decides the result only when `member = false`, and no call of `discounted` with `member = false` passes `price_cents` at the boundary value `10_000`, so ripr cannot tell whether a test reaches it; activation/infection is unknown
   - propagation yes: Changed behavior appears to influence returned value: price_cents - price_cents / 10
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion
@@ -43,7 +43,7 @@ Evidence
   - source function argument value price_cents = 10_000 at line 5
 
 Weakness
-  - Changed boundary input is unresolved: the changed boundary `price_cents >= 10_000` decides the result only when `member = false`, and no related test row with `member = false` passes `price_cents` at the boundary value `10_000`, so ripr cannot tell whether a test reaches it; activation/infection is unknown
+  - Changed boundary input is unresolved: the changed boundary `price_cents >= 10_000` decides the result only when `member = false`, and no call of `discounted` with `member = false` passes `price_cents` at the boundary value `10_000`, so ripr cannot tell whether a test reaches it; activation/infection is unknown
   - No detected boundary input for the changed predicate
 
 Stop reasons:

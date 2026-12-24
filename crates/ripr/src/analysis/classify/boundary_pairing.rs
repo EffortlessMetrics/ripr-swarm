@@ -1374,33 +1374,18 @@ fn assertion_observes_boundary_owner_call(
     // declines pairs with nothing: the readings below see the comparison
     // without its guards.
     if let Some(guarded) = super::activation::guarded_comparison(probe, owner) {
-        let parameters = function_parameters(owner);
-        let calls: Vec<Vec<Vec<String>>> = lists
+        return lists
             .iter()
-            .map(|arguments| {
-                arguments
+            .try_fold(false, |any, arguments| {
+                let values: Vec<Vec<String>> = arguments
                     .iter()
                     .map(|argument| pairing_argument_values(test, argument, scope))
-                    .collect()
+                    .collect();
+                guarded
+                    .call_reaches_boundary(probe, owner, index, &values)
+                    .map(|reached| any || reached)
             })
-            .collect();
-        // #20206: a disjunction whose guards a call does not spell as
-        // literals, or whose boundary is unresolved, is read below as it was
-        // before the `||` rule.
-        let placed = calls
-            .iter()
-            .all(|values| guarded.places_call(&parameters, values));
-        let reached = calls.iter().try_fold(false, |any, values| {
-            guarded
-                .call_reaches_boundary(probe, owner, index, values)
-                .map(|reached| any || reached)
-        });
-        if !guarded.unread_falls_back() {
-            return reached.unwrap_or(false);
-        }
-        if let (Some(reached), true) = (reached, placed) {
-            return reached;
-        }
+            .unwrap_or(false);
     }
     if lists
         .iter()
@@ -2125,15 +2110,7 @@ fn owner_call_activates_boundary(
         // #13037: the guarded argument check above already read this call's
         // own guards and boundary; a line-level fact may belong to a sibling
         // call on the same line that holds the guards.
-        let placed_by_guards =
-            super::activation::guarded_comparison(probe, owner).is_some_and(|guarded| {
-                let values: Vec<Vec<String>> = arguments
-                    .iter()
-                    .map(|argument| pairing_argument_values(test, argument, scope))
-                    .collect();
-                guarded.places_call(&function_parameters(owner), &values)
-            });
-        if placed_by_guards
+        if super::activation::guarded_comparison(probe, owner).is_some()
             || !owner_call_arguments_admit_activation_fallback(probe, owner, arguments)
         {
             return false;
@@ -2408,8 +2385,7 @@ fn argument_list_activates_boundary(
     // #13037: a guarded comparison is reached only by a call that holds
     // every guard, and its boundary operand is the comparison's alone (not
     // `5 && !x`).
-    let guarded = super::activation::guarded_comparison(probe, owner)
-        .filter(|guarded| guarded.places_call(&parameters, &arg_values));
+    let guarded = super::activation::guarded_comparison(probe, owner);
     if guarded
         .as_ref()
         .is_some_and(|guarded| !guarded.guards_hold_in(&parameters, &arg_values))

@@ -1146,22 +1146,23 @@ below. Then:
 - when a conjunction includes an unreadable guard such as `ready()`,
   the caller's arguments cannot establish activation;
 - a condition joined by top-level `||` only (`member || price >= LIMIT`,
-  #20206) is read the same way with the requirement turned around: the
+  #20206) keeps the reading it had, with one withholding rule on top. The
   comparison decides the result only when every other operand is false, so
-  `member` is the guard `member = false` and `!member` is `member = true`.
-  A boundary call that makes another operand true takes the branch on both
-  versions and activates nothing; when readable rows exist and none of
-  them holds the guards on the boundary, the boundary is unresolved
-  (`infection unknown`). This reading is narrower than the `&&` one and
-  never the last word: it applies only to an `if` or `while` condition that
-  is the owner's first decision, whose other operands are all plain
-  parameters the owner never rebinds, whose boundary is a literal, and whose
-  edit changed just the operator between forms that disagree at equality
-  (or the value of an equality test) with the joiner and guards kept; and a
-  call that does not spell each guard as a `true` or `false` literal is
-  read without the guards. Every disjunction outside those limits, an
-  inserted one included, keeps the reading it had, so the rule only ever
-  withholds credit from a call it can place;
+  a boundary call that makes another operand true takes the branch on both
+  versions. When no call of the owner makes the comparison decide, the
+  boundary is unresolved (`infection unknown`) with the guards named. The
+  rule acts only on what it reads in full: the changed line is
+  `if <operands> {`, the owner's first decision, in a function without
+  `self`; every other operand is a plain parameter or its negation that the
+  body does not mention earlier; the comparison is between a parameter and a
+  plain decimal number; the edit moved only the operator between the strict
+  and the inclusive form of one direction; and every mention of the owner's
+  name in the workspace is its one definition, a plain `use`, or a call that
+  spells each guard as `true` or `false` and the compared argument as a
+  plain decimal number. Any other shape, a single call it cannot read, or a
+  call that does hold every guard on the boundary leaves the reading as it
+  was, so the rule never adds credit and never touches a call it has not
+  read;
 - other compound shapes, such as `&&` mixed with `||` and two comparisons,
   retain their existing reading.
 

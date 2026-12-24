@@ -5253,7 +5253,6 @@ fn guarded_boundary_unheld(
         Some(&source.data().source),
         compared,
         line,
-        false,
     ) {
         return Some(describe);
     }

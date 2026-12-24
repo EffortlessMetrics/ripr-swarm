@@ -28,8 +28,8 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:discounted:predicate_boundary:predicate:price_cents==10_000
   Changed behavior: member || price_cents >= 10_000
   Missing check (1 of 2): Changed boundary input is unresolved: the changed boundary `price_cents >=
-    10_000` decides the result only when `member = false`, and no related test row with `member =
-    false` passes `price_cents` at the boundary value `10_000`, so ripr cannot tell whether a test
+    10_000` decides the result only when `member = false`, and no call of `discounted` with `member
+    = false` passes `price_cents` at the boundary value `10_000`, so ripr cannot tell whether a test
     reaches it; activation/infection is unknown
   Related test: tests/discount.rs:4 member_order_at_the_threshold_is_discounted
   Next step: Open the related test, check whether it reaches the changed code, and inspect other

@@ -39,7 +39,8 @@ ripr check --root fixtures/rust_guarded_disjunction_other_operand/input --diff f
 
 The changed predicate reads `infection_unknown`, and the reason names the
 comparison `price_cents >= 10_000`, the guard `member = false` and the
-boundary value (#20206).
+boundary value, because no call of `discounted` holds that guard on the
+boundary (#20206).
 
 ```expected-classes
 probe:src_lib.rs:predicate:4c7dccab -> infection_unknown

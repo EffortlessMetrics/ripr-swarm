@@ -981,15 +981,15 @@ fn observed_discriminator_values(
     // its guards. A guarded shape this reading declines gets no boundary
     // row at all: the compound reading below (#9637) would read the
     // comparison without its guards and credit rows that miss them.
+    // #20206: no call of the owner makes this `||` comparison decide.
+    if super::disjunction_boundary::boundary_no_call_decides(probe, owner, index).is_some() {
+        return Vec::new();
+    }
     if let Some(guarded) = guarded_comparison(probe, owner) {
-        match guarded.reading(probe, owner, related_tests, helper_chain, index) {
-            GuardedReading::Reached(facts) => return facts,
-            GuardedReading::Unreached(_) => return Vec::new(),
-            // #20206: a disjunction this reading cannot place keeps the
-            // compound reading below.
-            GuardedReading::Unread if guarded.unread_falls_back() => {}
-            GuardedReading::Unread => return Vec::new(),
-        }
+        return match guarded.reading(probe, owner, related_tests, helper_chain, index) {
+            GuardedReading::Reached(facts) => facts,
+            GuardedReading::Unreached(_) | GuardedReading::Unread => Vec::new(),
+        };
     }
     let parameters = function_parameters(owner);
     let owner_source = index
@@ -3763,9 +3763,8 @@ pub(in crate::analysis) fn guarded_boundary_row_reaches(
     owner_source: Option<&str>,
     parameter: &str,
     line: usize,
-    disjunction: bool,
 ) -> bool {
-    !parameter_may_be_rebound_beside(owner, parameter, line, disjunction)
+    !parameter_may_be_rebound(owner, parameter, line)
         && owner_source.is_none_or(|source| {
             let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
             let head = line
@@ -3777,19 +3776,6 @@ pub(in crate::analysis) fn guarded_boundary_row_reaches(
 }
 
 fn parameter_may_be_rebound(owner: &FunctionSummary, name: &str, predicate_line: usize) -> bool {
-    parameter_may_be_rebound_beside(owner, name, predicate_line, false)
-}
-
-/// [`parameter_may_be_rebound`], optionally reading a `||` on the predicate
-/// line as the operator it is in a disjunction (#20206) instead of as a sign
-/// of a closure parameter list. A closure that binds a name still spells a
-/// single `|`.
-fn parameter_may_be_rebound_beside(
-    owner: &FunctionSummary,
-    name: &str,
-    predicate_line: usize,
-    disjunction: bool,
-) -> bool {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     let tokens = |text: &str| {
@@ -3827,17 +3813,10 @@ fn parameter_may_be_rebound_beside(
     // In a plain let initializer the binding is outside the RHS. Its
     // presence alone cannot rebind a parameter read by that initializer.
     let probe_text = simple_let_initializer(probe_text.trim()).unwrap_or(probe_text);
-    let without_or;
-    let binding_text = if disjunction {
-        without_or = probe_text.replace("||", "  ");
-        without_or.as_str()
-    } else {
-        probe_text
-    };
     if !tokens(probe_text).is_empty()
         && ["let ", "|", "=>", " in ", "match "]
             .iter()
-            .any(|form| binding_text.contains(form))
+            .any(|form| probe_text.contains(form))
     {
         return true;
     }
@@ -4581,6 +4560,14 @@ fn missing_boundary_discriminator(
     // compound reading (#9637), which ignores the guards. Every shape that
     // is not guarded keeps the reading below unchanged.
     let Some(guarded) = guarded_comparison(probe, owner) else {
+        // #20206: a `||` comparison no call of the owner makes decide is
+        // unresolved, never an actionable missing discriminator.
+        if let Some(reason) =
+            super::disjunction_boundary::boundary_no_call_decides(probe, owner, index)
+        {
+            *unresolved = Some(reason);
+            return None;
+        }
         return legacy(unresolved);
     };
     match guarded.reading(probe, owner, related_tests, helper_chain, index) {
@@ -4589,7 +4576,6 @@ fn missing_boundary_discriminator(
             *unresolved = Some(reason);
             None
         }
-        GuardedReading::Unread if guarded.unread_falls_back() => legacy(unresolved),
         GuardedReading::Unread => {
             *unresolved = Some(guarded.unread_reason());
             None
@@ -4622,9 +4608,6 @@ pub(in crate::analysis) struct GuardedComparison {
     /// The old comparison when the edit changed only the comparison; `None`
     /// for a pure insertion.
     before: Option<String>,
-    /// The operands are joined by `||` (#20206): each guard is an operand
-    /// that must be false for the comparison to decide.
-    disjunction: bool,
 }
 
 impl GuardedComparison {
@@ -4740,32 +4723,11 @@ impl GuardedComparison {
         owner: &FunctionSummary,
         index: &crate::analysis::rust_index::RustIndex,
     ) -> Option<(String, String, ExactOperand)> {
+        let parameters = function_parameters(owner);
         let owner_source = index
             .files()
             .get(&owner.file)
             .map(|facts| &*facts.data().source);
-        let (parameter, boundary) = self.compared_operands(owner)?;
-        let constant = boundary_constant(owner, &boundary, index);
-        let value = visible_operand(&boundary, constant.as_ref())?;
-        // An earlier branch or early return may take a row away from the
-        // changed line; a rebound parameter is not the caller's value.
-        if !guarded_boundary_row_reaches(
-            owner,
-            owner_source,
-            &parameter,
-            probe.location.line,
-            self.disjunction,
-        ) {
-            return None;
-        }
-        Some((parameter, boundary, value))
-    }
-
-    /// The compared owner parameter and the boundary operand, when the edit
-    /// is one a row on the boundary value can tell apart. Reads the two
-    /// comparisons' text only.
-    fn compared_operands(&self, owner: &FunctionSummary) -> Option<(String, String)> {
-        let parameters = function_parameters(owner);
         let (left, right) = comparison_operands(&self.comparison)?;
         let is_parameter = |operand: &str| parameters.iter().any(|parameter| parameter == operand);
         let (parameter, boundary) = match (is_parameter(&left), is_parameter(&right)) {
@@ -4804,52 +4766,14 @@ impl GuardedComparison {
                 }
             }
         }
-        Some((parameter, boundary))
-    }
-
-    /// Whether a disjunction's boundary can be read from the owner alone
-    /// (#20206): the edit is one a boundary row separates, the boundary is a
-    /// literal, the compared parameter is the caller's value, and the
-    /// condition is the owner's first decision. A disjunction that fails any
-    /// of these keeps the reading it had before the `||` rule.
-    fn disjunction_is_readable(&self, probe: &Probe, owner: &FunctionSummary) -> bool {
-        let Some((parameter, boundary)) = self.compared_operands(owner) else {
-            return false;
-        };
-        let line = probe.location.line;
-        !self.unreadable_guard
-            && visible_operand(&boundary, None).is_some()
-            && !parameter_may_be_rebound_beside(owner, &parameter, line, true)
-            && line.checked_sub(owner.start_line).is_some_and(|offset| {
-                changed_line_is_first_decision(1, &owner.body, offset + 1, false)
-            })
-    }
-
-    /// Whether one owner call spells every guard so this reading can place
-    /// it. Always true for a conjunction, whose unread rows stay unread; a
-    /// disjunction (#20206) hands a call it cannot place back to the
-    /// unguarded reading.
-    pub(in crate::analysis) fn places_call(
-        &self,
-        parameters: &[String],
-        arguments: &[Vec<String>],
-    ) -> bool {
-        !self.disjunction
-            || self.guards.iter().all(|(guard, _)| {
-                parameters
-                    .iter()
-                    .position(|parameter| parameter == guard)
-                    .and_then(|at| arguments.get(at))
-                    .is_some_and(|values| {
-                        values.len() == 1 && matches!(values[0].trim(), "true" | "false")
-                    })
-            })
-    }
-
-    /// Whether an unread boundary falls back to the unguarded reading
-    /// (#20206) instead of staying unresolved.
-    pub(in crate::analysis) fn unread_falls_back(&self) -> bool {
-        self.disjunction
+        let constant = boundary_constant(owner, &boundary, index);
+        let value = visible_operand(&boundary, constant.as_ref())?;
+        // An earlier branch or early return may take a row away from the
+        // changed line; a rebound parameter is not the caller's value.
+        if !guarded_boundary_row_reaches(owner, owner_source, &parameter, probe.location.line) {
+            return None;
+        }
+        Some((parameter, boundary, value))
     }
 
     /// The comparison alone, without its guards (`amount >= LIMIT`).
@@ -4922,18 +4846,11 @@ pub(in crate::analysis) fn guarded_comparison(
 ) -> Option<GuardedComparison> {
     let continuation = wrapped_guard_continuation(owner, probe.location.line);
     let with_continuation = |text: &str| guarded_predicate_text(text, continuation.as_deref());
-    let predicate = with_continuation(&probe.expression)?;
-    if joined_by_or(&predicate) && !line_opens_condition(owner, probe.location.line) {
-        return None;
-    }
-    let disjunction = joined_by_or(&predicate);
-    // An inserted disjunction changes the result for every row that makes
-    // any operand true, not only for the comparison's boundary row.
-    if disjunction && probe.before.is_none() {
-        return None;
-    }
-    let (comparison, guards, mut unreadable_guard) =
-        split_guarded(&predicate, owner, probe.location.line)?;
+    let (comparison, guards, mut unreadable_guard) = split_guarded(
+        &with_continuation(&probe.expression)?,
+        owner,
+        probe.location.line,
+    )?;
     let before = match probe.before.as_deref() {
         None => None,
         Some(before) => {
@@ -4944,13 +4861,12 @@ pub(in crate::analysis) fn guarded_comparison(
                 // becoming `if a >= T` over `&& !x`) is a guard-touching edit:
                 // decline it rather than fall back to reading the comparison
                 // without its guards.
-                if continuation.is_some() && !disjunction {
+                if continuation.is_some() {
                     return Some(GuardedComparison {
                         comparison,
                         guards,
                         unreadable_guard: true,
                         before: None,
-                        disjunction,
                     });
                 }
                 return None;
@@ -4964,25 +4880,15 @@ pub(in crate::analysis) fn guarded_comparison(
             if !unreadable_guard && sorted(&old_guards) != sorted(&guards) {
                 return None;
             }
-            // `flag && c` and `!flag || c` ask the same of `flag` and mean
-            // different predicates: an edit that swaps the joiner is not a
-            // comparison-only edit (#20206).
-            if joined_by_or(&with_continuation(before)?)
-                != joined_by_or(&with_continuation(&probe.expression)?)
-            {
-                return None;
-            }
             Some(old_comparison)
         }
     };
-    let guarded = GuardedComparison {
+    Some(GuardedComparison {
         comparison,
         guards,
         unreadable_guard,
         before,
-        disjunction,
-    };
-    (!disjunction || guarded.disjunction_is_readable(probe, owner)).then_some(guarded)
+    })
 }
 
 /// Whether a single comparison holds when its two operands are equal, read
@@ -5018,11 +4924,6 @@ pub(in crate::analysis) fn predicate_line_bool_guards(
         .unwrap_or(text);
     let continuation = wrapped_guard_continuation(owner, line);
     let text = guarded_predicate_text(text, continuation.as_deref())?;
-    // The `||` reading (#20206) belongs to the diff reader; a seam on a
-    // disjunction keeps its unguarded reading.
-    if joined_by_or(&text) {
-        return None;
-    }
     let (found, guards, rebound) = split_guarded(&text, owner, line)?;
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     (squash(&found) == squash(comparison)).then_some((guards, rebound))
@@ -5076,12 +4977,8 @@ fn wrapped_guard_continuation(owner: &FunctionSummary, line: usize) -> Option<St
         }
         if ended {
             let rest = continuation.join(" ");
-            return (!rest.is_empty()
-                && (head.ends_with("&&")
-                    || rest.starts_with("&&")
-                    || head.ends_with("||")
-                    || rest.starts_with("||")))
-            .then_some(rest);
+            return (!rest.is_empty() && (head.ends_with("&&") || rest.starts_with("&&")))
+                .then_some(rest);
         }
     }
     None
@@ -5120,17 +5017,12 @@ fn split_guarded(expression: &str, owner: &FunctionSummary, line: usize) -> Opti
     let mut cuts = Vec::new();
     let mut start = 0usize;
     let mut at = 0usize;
-    // The one joiner of the top level: `&&` or `||`, never both (#20206).
-    let mut joiner = None;
     while at < bytes.len() {
         match bytes[at] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
-            b'|' | b'&' if depth == 0 && bytes.get(at + 1) == Some(&bytes[at]) => {
-                if joiner.is_some_and(|seen| seen != bytes[at]) {
-                    return None;
-                }
-                joiner = Some(bytes[at]);
+            b'|' if depth == 0 && bytes.get(at + 1) == Some(&b'|') => return None,
+            b'&' if depth == 0 && bytes.get(at + 1) == Some(&b'&') => {
                 cuts.push(expression[start..at].trim());
                 at += 2;
                 start = at;
@@ -5144,13 +5036,6 @@ fn split_guarded(expression: &str, owner: &FunctionSummary, line: usize) -> Opti
         return None;
     }
     cuts.push(expression[start..].trim());
-    // #20206: in `flag || amount >= LIMIT` the comparison decides the result
-    // only when every other operand is false, so each one is a guard with
-    // the opposite requirement. An operand that is not a plain parameter
-    // cannot be read from a test row; the `||` form then keeps the reading
-    // it had before this rule (the whole predicate, guards ignored) instead
-    // of the `&&` form's unread boundary.
-    let disjunction = joiner == Some(b'|');
     let parameters = function_parameters(owner);
     let mut comparison = None;
     let mut guards = Vec::new();
@@ -5161,23 +5046,20 @@ fn split_guarded(expression: &str, owner: &FunctionSummary, line: usize) -> Opti
             Some(rest) => (true, rest.trim()),
             None => (false, part),
         };
-        // The value the operand must hold for the comparison to decide.
-        let required = negated == disjunction;
         // A `mut` parameter is named with its binding mode; it may hold
         // something other than the caller's argument by the changed line.
         let mutable = parameters
             .iter()
             .any(|parameter| parameter.strip_prefix("mut ").map(str::trim) == Some(name));
         if mutable || parameters.iter().any(|parameter| parameter == name) {
-            unreadable |=
-                mutable || parameter_may_be_rebound_beside(owner, name, line, disjunction);
-            guards.push((name.to_string(), required));
+            unreadable |= mutable || parameter_may_be_rebound(owner, name, line);
+            guards.push((name.to_string(), !negated));
             continue;
         }
         if comparison_operands(part).is_none() {
             // This conjunct must hold as well. Keep its spelling for the
             // reason, but never use a test argument as its value.
-            guards.push((name.to_string(), required));
+            guards.push((name.to_string(), !negated));
             unreadable = true;
             continue;
         }
@@ -5187,43 +5069,7 @@ fn split_guarded(expression: &str, owner: &FunctionSummary, line: usize) -> Opti
         comparison = Some(part.to_string());
     }
     let comparison = comparison?;
-    if disjunction && unreadable {
-        return None;
-    }
     (!guards.is_empty()).then_some((comparison, guards, unreadable))
-}
-
-/// Whether the owner's line `line` opens an `if` or `while` condition. The
-/// `||` reading (#20206) is kept to conditions: a returned or bound
-/// disjunction has its own readings.
-fn line_opens_condition(owner: &FunctionSummary, line: usize) -> bool {
-    let Some(offset) = line.checked_sub(owner.start_line) else {
-        return false;
-    };
-    let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
-    masked.lines().nth(offset).is_some_and(|text| {
-        let text = text.trim_start();
-        ["if ", "} else if ", "else if ", "while "]
-            .iter()
-            .any(|keyword| text.starts_with(keyword))
-    })
-}
-
-/// Whether the top level of a guarded predicate is joined by `||`. Only
-/// meaningful for text [`split_guarded`] accepts, which has one joiner.
-fn joined_by_or(expression: &str) -> bool {
-    let masked = crate::analysis::language::mask_rust_comments_and_strings(expression);
-    let bytes = masked.as_bytes();
-    let mut depth = 0i32;
-    for (at, byte) in bytes.iter().enumerate() {
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
-            b'|' | b'&' if depth == 0 && bytes.get(at + 1) == Some(byte) => return *byte == b'|',
-            _ => {}
-        }
-    }
-    false
 }
 
 #[allow(
@@ -12777,7 +12623,7 @@ fn first_decision_is_clear(
 /// `continue`. A row that an earlier branch or early return handles never
 /// reaches the changed predicate, so equal-to-a-constant rows prove nothing
 /// about it (#10856). Fails closed on unreadable source.
-fn changed_line_is_first_decision(
+pub(super) fn changed_line_is_first_decision(
     start_line: usize,
     source: &str,
     line: usize,
