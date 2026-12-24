@@ -13162,7 +13162,13 @@ Field contract:
   ever inferred from a different field. The copied producer values mirror
   the producer's receipt verbatim (`base_sha`, `head_sha`, `root_identity`,
   `reusable_cache_identity`) so a `pr-ledger record --base/--head` assertion
-  can be cross-checked against what the gate actually consumed. The block
+  can be cross-checked against what the gate actually consumed. When the
+  receipt says the files it read are not the `head_sha` commit, or were not
+  compared with it, `producer_subject` also carries `worktree_limitation`
+  (`worktree_differs_from_head` or `worktree_head_unverified`) and the
+  decision's `warnings` say so, which keeps the status off `pass` (#19107). A
+  receipt with a `null` `reusable_cache_identity` and neither limitation reads
+  as `worktree_head_unverified`. The field is absent otherwise. The block
   has no timestamp: identical evaluations stay byte-identical, and staleness
   is carried by the content hashes and producer SHAs.
 - `policy.mode` - effective gate mode after config and CLI precedence.

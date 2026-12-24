@@ -70,15 +70,23 @@ fn subject_json(subject: &super::model::GateSubject) -> Value {
             if let Some(producer) = &input.producer_subject
                 && let Some(object) = entry.as_object_mut()
             {
-                object.insert(
-                    "producer_subject".to_string(),
-                    json!({
-                        "root_identity": producer.root_identity,
-                        "base_sha": producer.base_sha,
-                        "head_sha": producer.head_sha,
-                        "reusable_cache_identity": producer.reusable_cache_identity,
-                    }),
-                );
+                let mut subject = json!({
+                    "root_identity": producer.root_identity,
+                    "base_sha": producer.base_sha,
+                    "head_sha": producer.head_sha,
+                    "reusable_cache_identity": producer.reusable_cache_identity,
+                });
+                // #19107: present only when the receipt is not bound to its
+                // head commit, so a bound receipt renders as it always has.
+                if let Some(limitation) = producer.worktree_limitation
+                    && let Some(fields) = subject.as_object_mut()
+                {
+                    fields.insert(
+                        "worktree_limitation".to_string(),
+                        Value::String(limitation.category().to_string()),
+                    );
+                }
+                object.insert("producer_subject".to_string(), subject);
             }
             (name.clone(), entry)
         })
