@@ -661,7 +661,7 @@ jobs:
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
 
       # #8198: reject formatting before any product job can be allocated.
-      # H admission and docs-only qualification install no formatting toolchain.
+      # H checks its preview separately. Only G/full qualification emits this receipt.
       - name: Isolate formatting toolchain
         if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
         run: |
@@ -778,7 +778,7 @@ jobs:
             echo "Posted the admission refusal comment on PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # #17709: H admission runs only product-independent workflow and agent-skill
+  # #17709: H admission runs rustfmt and product-independent workflow and agent-skill
   # source checks on the admitted PR preview. Default xtask ci-policy reaches
   # RIPR and native test enumeration, so its complete policy obligations stay
   # on G. A passing source preflight is eligibility, never product evidence or
@@ -803,7 +803,8 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
+          # Only the preview and its parents are needed for subject binding.
+          fetch-depth: 2
           ref: ${{ github.sha }}
           persist-credentials: false
 
@@ -825,6 +826,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
+          components: rustfmt
         id: rust_toolchain
 
       - name: Verify hosted Rust toolchain
@@ -832,12 +834,10 @@ jobs:
         with:
           toolchain: ${{ steps.rust_toolchain.outputs.name }}
 
-      # Read-only use of the gates' dependency cache; a miss builds cold.
-      - name: Restore hosted Rust cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ripr-swarm-rust-small-${{ runner.os }}
-          save-if: false
+      # Refuse unformatted previews before the source-policy build. A fresh
+      # check on the actual queued composition still owns G's receipt.
+      - name: Formatting preflight
+        run: cargo fmt --check
 
       - name: Workflow and agent-skill source policy
         run: cargo run --locked -p repo-policy -- preflight
@@ -1268,7 +1268,7 @@ jobs:
       # (generated_review_workflow), its settings (ripr libtest), and docs/ci/coverage.md
       # (future_clippy). They
       # need a `ripr` build, so they run only when one of those paths changed;
-      # other docs-only PRs build nothing extra. Same runner, token and trust
+      # other docs-only PRs skip these test builds. Same runner, token and trust
       # boundary as the precommit step above.
       - name: Markdown contract tests (ripr and repo-policy asserted docs)
         env:
@@ -1314,7 +1314,7 @@ jobs:
       # #5531: a Markdown-only PR can hand-edit the generated registry block in
       # docs/status/SUPPORT_TIERS.md or docs/LANGUAGE_ADAPTER_PREVIEW.md, or rename a spec a registry cell cites. Both
       # checks need a `ripr` build, so they run only when such a file changed;
-      # other docs-only PRs build nothing extra. Same runner, token and trust
+      # other docs-only PRs skip these test builds. Same runner, token and trust
       # boundary as the precommit step above.
       - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)
         env:
@@ -1730,9 +1730,9 @@ jobs:
             if [ "$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
               status=fail; message="H admission must allocate no product jobs and carry no product evidence"
             elif [ "$ADMISSION_POLICY_RESULT" != success ]; then
-              status=fail; message="repository policy preflight result was $ADMISSION_POLICY_RESULT for the admitted head; fix the policy finding before enqueue"
+              status=fail; message="repository policy preflight result was $ADMISSION_POLICY_RESULT for the admitted head; fix the formatting or source policy finding before enqueue"
             else
-              message="current H admitted and workflow and agent-skill source policy passed; complete policy and product qualification remain required on the native merge group"
+              message="current H admitted after formatting, workflow and agent-skill checks passed. Complete policy and product qualification remain required on the native merge group"
             fi
           elif [ "$ADMISSION_POLICY_RESULT" != skipped ]; then status=fail; message="the H-only repository policy preflight ran outside an H admission request"
           elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"

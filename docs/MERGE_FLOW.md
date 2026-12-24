@@ -58,32 +58,37 @@ The two phases use the same required context and native Actions job lifetime:
 
 | Subject | Phase | Required work |
 | --- | --- | --- |
-| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then product-independent workflow and agent-skill source policy (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then formatting and product-independent workflow and agent-skill source policy (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
 | H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
 | Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
 | History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
 
-**Product-independent H source policy (#17709).** The H request runs
-`cargo run --locked -p repo-policy -- preflight` on the admitted preview
-(`github.sha`, whose second parent must be the admitted head), in the existing
-`Repository policy preflight for the admitted head` job. This checks workflow
-and agent-skill source policy. It neither compiles RIPR/native tests nor fetches
-their fixture dependencies. Result requires this job to succeed on H and to be
-skipped on every qualification.
+**Product-independent H source policy (#17709).** The job `Repository policy
+preflight for the admitted head` checks out only the preview and its parents
+(depth two). It verifies that the second parent of `github.sha` is the admitted
+head, then runs `cargo fmt --check` and
+`cargo run --locked -p repo-policy -- preflight`. These check formatting,
+workflow and agent-skill policy. The job skips the product cache, fixture
+fetch, RIPR build and native test compilation. Result requires success on H
+and a skipped job on every qualification. G still needs its own applicable
+formatting proof.
 
 The earlier #17438 mitigation ran full `xtask ci-policy` here after repeated
 queue failures ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).
 That default feature graph reaches RIPR, and its policy coverage check enumerates
-native test binaries. The replacement keeps those complete obligations on G.
-Consequently H catches fewer policy classes before enqueue; a green H source
-check never claims native file-policy coverage or G qualification. A Docs change that deletes or renames a path,
-or changes a file that cannot be read as UTF-8, forfeits the unaffected-change-set
-listing skip. The report discloses when the run produced no fresh listing. This is an
-enabling slice of the [CI replacement](ci/CI_REPLACEMENT.md), not its complete
-planner, product sharing, retirement or cost acceptance.
+native test binaries. Product-scoped G keeps both obligations. The former H-only
+listing switch can no longer suppress G's native enumeration. H catches fewer
+policy classes before enqueue and never claims native coverage or qualification.
+Docs changes that delete or rename a path or touch non-UTF-8 files forfeit the
+local listing skip. The report discloses when a run produced no fresh listing.
+See the [CI replacement](ci/CI_REPLACEMENT.md) for the remaining planning,
+product sharing, retirement and cost work.
 
-The capability is an output of the existing hash-verified admission action,
-checked out from P's immutable first parent for PRs and G's base for queue runs.
+The capability comes from the hash-verified admission action checked out at P's
+immutable first parent for PRs. For queue runs, admission pins the earlier of
+G's base and protected main on the same chain. A missing or divergent comparison
+refuses admission. Result also verifies that the exact live queue ref still
+points to G before accepting qualification (#4834).
 The candidate action does not activate its own H shortcut. An absent capability
 keeps full H; an unknown nonempty capability refuses. Unknown or missing proof
 phases also refuse. Mechanical relocation may use H admission, but its G still

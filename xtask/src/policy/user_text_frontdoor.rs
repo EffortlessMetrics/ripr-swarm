@@ -44,26 +44,37 @@ mod group_tests {
         const CHILD: &str = "RIPR_TEST_DOCS_USER_TEXT_MISSING_INVENTORY";
         const EXPECTED: &str = "docs precommit requires the frozen group inventory";
         if std::env::var_os(CHILD).is_some() {
-            let error = super::check_user_text().expect_err("a group needs its frozen inventory");
+            let error = super::check_user_text()
+                .err()
+                .ok_or("a group needs its frozen inventory")?;
             assert!(error.contains(EXPECTED), "{error}");
             println!("{EXPECTED}");
             return Ok(());
         }
 
         // Isolate the Actions event from every other test in this process.
-        let output =
-            std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-                .args([
-                    "docs_group_without_a_frozen_inventory_refuses_before_live_check",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .env("GITHUB_EVENT_NAME", "merge_group")
-                .env_remove(repo_policy::qualification_scope::FILE_ENV)
-                .output()
-                .map_err(|e| e.to_string())?;
-        assert!(output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains(EXPECTED));
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let output = crate::run::capture_bytes_in_dir_with_timeout(
+            &executable,
+            &[
+                "docs_group_without_a_frozen_inventory_refuses_before_live_check",
+                "--nocapture",
+            ]
+            .map(str::to_string),
+            std::path::Path::new("."),
+            &[(CHILD, "1"), ("GITHUB_EVENT_NAME", "merge_group")],
+            &[repo_policy::qualification_scope::FILE_ENV],
+            std::time::Duration::from_secs(30),
+            "docs inventory refusal",
+        )?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !output.timed_out && output.status.is_some_and(|s| s.success()),
+            "{}\n{}",
+            stdout,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains(EXPECTED), "{stdout}");
         Ok(())
     }
 }

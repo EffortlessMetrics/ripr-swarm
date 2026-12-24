@@ -52,13 +52,15 @@ together; retain discriminating tests for the propositions.
 
 ## Deliver the replacement in connected slices
 
-1. **Keep admission product-independent.** The H source job uses
+1. **Keep admission product-independent.** The H source job runs
+   `cargo fmt --check` before
    `cargo run --locked -p repo-policy -- preflight` for workflow and agent-skill
    policy. Default `xtask ci-policy` reaches RIPR and forces native listing;
    its complete obligations remain pending on H and required on G. Carry them
    into G's plan. Prove cold admission makes no product or product-test compiler
    invocation, and that failed source checks refuse admission.
-2. **Make the plan executable.** Extend `ProductGatePlan` so the controller emits
+2. **Connect the staged plan.** Integrate `cargo policy qualification-plan`
+   with the trusted controller so `ProductGatePlan` emits
    the producer/consumer graph and expected finalizer rows before allocation.
    Bind the protected starting base, complete membership, actual G/tree,
    accepted controller generation and effective build domains. Runtime files,

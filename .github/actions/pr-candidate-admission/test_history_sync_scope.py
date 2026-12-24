@@ -440,18 +440,45 @@ class NativeAdmissionTests(WorkflowFixture):
                                False, 'scope is missing or unknown')
 
     def test_admission_does_not_require_a_focused_product_dispatch(self) -> None:
-        # #19390 and #19405 wire a separate job into the required Result.
-        # Earlier-head and exact-head manual runs are both optional on H.
+        # Neither exact-head nor prior-head focused runs may be a required job.
+        self.assertNotIn('admission-focused', self.source)
         for docs in ('true', 'false'):
-            result = self.admitted(DOCS_ONLY=docs, ADMISSION_FOCUSED_RESULT='skipped')
-            self.assert_result(result, True, 'pass')
+            self.assert_result(self.admitted(DOCS_ONLY=docs), True, 'current H admitted')
             self.assertFalse(self.allocated('docs-gate', PROOF_PHASE='admission',
                                             EVENT_NAME='pull_request', DOCS_ONLY=docs))
 
-    def test_h_policy_preflight_is_required_on_h_and_absent_elsewhere(self) -> None:
-        # Execute H's real shell commands with Cargo restricted to the two
-        # product-independent source checks. This proves command/failure wiring,
-        # not native dependency closure or a hosted compilation measurement.
+    def test_preview_binding_needs_only_the_preview_and_its_parents(self) -> None:
+        setup = r'''
+git init -q -b main source
+git -C source config user.name "Preview fixture"
+git -C source config user.email "preview@example.invalid"
+git -C source commit -q --allow-empty -m base
+base="$(git -C source rev-parse HEAD)"
+tree="$(git -C source rev-parse HEAD^{tree})"
+head="$(printf head | git -C source commit-tree "$tree" -p "$base")"
+GITHUB_SHA="$(printf preview | git -C source commit-tree "$tree" -p "$base" -p "$head")"
+git -C source update-ref refs/heads/main "$GITHUB_SHA"
+git clone --quiet --no-local --depth "$DEPTH" source preview
+cd preview
+[ "$(git rev-parse --is-shallow-repository)" = true ]
+ADMITTED_HEAD="$head"
+if [ "$STALE" = yes ]; then ADMITTED_HEAD="$base"; fi
+printf 'preview_ready\n'
+'''
+        binding = step_block(self.source, 'Verify the admitted preview')
+        for depth, stale, expected in (('2', 'no', 0), ('1', 'no', 1), ('2', 'yes', 1)):
+            with self.subTest(depth=depth, stale=stale):
+                rc, _, console = execute(setup + binding,
+                                         dict(DEPTH=depth, STALE=stale,
+                                              GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null'))
+                self.assertIn('preview_ready', console)
+                self.assertEqual(rc, expected, console)
+                if expected:
+                    self.assertIn('checkout is not the admitted PR preview', console)
+
+    def test_h_runs_formatting_then_source_policy_without_product_preparation(self) -> None:
+        # Execute the workflow's Bash with a recording Cargo substitute. These
+        # controls measure command order and failure propagation only.
         job = self.source.split('  admission-policy:\n', 1)[1]
         job = re.split(r'\n  [a-z][a-z0-9-]*:\n', job, maxsplit=1)[0]
         self.assertNotIn('continue-on-error:', job)
@@ -477,31 +504,40 @@ GITHUB_ENV="$PWD/environment"
 git() {
   case "$*" in
     'rev-parse HEAD') printf '%s\n' "$GITHUB_SHA" ;;
-    'rev-parse HEAD^2') printf '%s\n' "$ADMITTED_HEAD" ;;
+    'rev-parse HEAD^2') printf '%s\n' "$PARENT" ;;
     *) return 87 ;;
   esac
 }
 cargo() {
   printf 'admission_cargo=%s\n' "$*"
-  if [ "$*" != 'run --locked -p repo-policy -- preflight' ]; then
-    echo 'product-coupled or additional Cargo work is not H source policy' >&2
-    return 86
-  fi
-  return "$POLICY_EXIT"
+  case "$*" in
+    'fmt --check') return "$FORMAT_EXIT" ;;
+    'run --locked -p repo-policy -- preflight') return "$POLICY_EXIT" ;;
+    *) echo 'unexpected Cargo command on H' >&2; return 86 ;;
+  esac
 }
 '''
-        for native_exit in (0, 23):
-            with self.subTest(policy_exit=native_exit):
+        fmt = 'admission_cargo=fmt --check'
+        policy = 'admission_cargo=run --locked -p repo-policy -- preflight'
+        for parent, formatter, checker, expected, calls in (
+                (HEAD, 0, 0, 0, [fmt, policy]),
+                (HEAD, 17, 0, 17, [fmt]),
+                (HEAD, 0, 23, 23, [fmt, policy]),
+                ('b' * 40, 0, 0, 1, [])):
+            with self.subTest(parent=parent, formatter=formatter, checker=checker):
                 rc, _, console = execute(script + '\n'.join(commands),
                                          dict(GITHUB_SHA='c' * 40, ADMITTED_HEAD=HEAD,
-                                              POLICY_EXIT=str(native_exit)))
-                self.assertEqual(rc, native_exit, console)
-                self.assertEqual(console.count('admission_cargo='), 1, console)
-        # H's source check cannot replace the complete native policy on G.
+                                              PARENT=parent, FORMAT_EXIT=str(formatter),
+                                              POLICY_EXIT=str(checker)))
+                self.assertEqual(rc, expected, console)
+                self.assertEqual([line for line in console.splitlines()
+                                  if line.startswith('admission_cargo=')], calls, console)
+        # H's reduced check cannot replace native policy on G.
         gates = (ROOT / '.github/workflows/rust-gates.yml').read_text()
-        full_policy = step_block(gates, 'Repository policy preflight')
         self.assertIn('cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy',
-                      full_policy)
+                      step_block(gates, 'Repository policy preflight'))
+
+    def test_h_policy_preflight_is_required_on_h_and_absent_elsewhere(self) -> None:
         # #17438: H admission needs its repository policy preflight to pass;
         # every qualification needs that H-only job to have been skipped, so
         # a blank, successful or failed row there is refused, not ignored.

@@ -135,7 +135,7 @@ A different head, extra content, a merge conflict, a moved PR ref or missing
 history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
 `merge-ready` label request remains the H entrypoint. With the protected-base
 `native-h-admission-v1` capability it produces H admission (metadata checks plus
-product-independent workflow and agent-skill source policy, #17709); without
+formatting and product-independent workflow and agent-skill checks, #17709). Without
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
@@ -1343,7 +1343,8 @@ For admitted non-docs qualification, the admission job first installs and
 verifies Rust 1.100.0 (the build pin) with rustfmt in its isolated toolchain home, then requires
 `cargo fmt --check` on the actual integration checkout (#8198). Formatting
 failure prevents the gate, shard and extension product jobs from allocating.
-H admission and docs-only qualification skip this toolchain and formatting work.
+Docs-only qualification skips this step. H admission checks formatting on
+its own preview.
 Only exit zero with the same clean tracked checkout before and after the command
 emits a formatting receipt, bound to repository, checkout, run, attempt and
 pinned toolchain. Result requires that exact receipt for full proof and refuses
@@ -1360,11 +1361,13 @@ The normal required workflow does not query runner inventory, read
 (#14200). The historical workflow name stays stable for existing check and
 report consumers. Ordinary H admission allocates neither hosted producer, the
 docs gate, nor extension product jobs. It runs one job, `Repository policy
-preflight for the admitted head`, which runs
-`cargo run --locked -p repo-policy -- preflight` on the admitted PR preview
-(#17709). This checks workflow and agent-skill source policy without building
-RIPR or native tests. Product-scoped G still runs full `xtask ci-policy`, including
-native file-policy coverage; docs-only G retains its selected docs qualification.
+preflight for the admitted head`, on the admitted PR preview (#17709).
+It checks out the preview at depth two to verify its second parent, then runs
+`cargo fmt --check` followed by `cargo run --locked -p repo-policy -- preflight`.
+It checks workflow and agent-skill policy without restoring a product cache
+or building RIPR or native tests. Product-scoped G still runs full
+`xtask ci-policy`, including native file-policy coverage. Docs-only G retains
+its selected docs qualification.
 H does not claim either qualification passed. On the Docs route, deletion, rename, unreadable input or invalid UTF-8
 forfeits the unaffected-change-set listing skip. A skipped listing supplies no fresh evidence.
 Its Result requires current metadata verdicts, that preflight to succeed and all
@@ -1531,8 +1534,9 @@ test-valued `covered_by` enumeration builds the `ripr` and xtask test binaries
 that build (#17438). Local `precommit` keeps file policy first.
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
-defines these obligations. Docs-only qualification uses local `precommit`;
-advisory artifacts remain non-blocking and release packaging stays separate.
+defines these obligations. Docs-only qualification uses `precommit` with the
+frozen inventory and runs both golden and live CLI user-text checks (#17709).
+Advisory artifacts remain non-blocking and release packaging stays separate.
 The docs gate job may run for 90 minutes: a merge group restores no cache and
 `precommit` builds with one cargo job on the hosted runner, and the earlier 45
 minute limit cancelled a docs-only entry during Clippy (#19791).
@@ -3895,8 +3899,11 @@ test binaries that pin agent/public-guide markdown. When its frozen inventory co
 `docs/how-to/first-rust-test.md` or `docs/ci/coverage.md`, it also runs the
 `ripr` binaries `cli_reference_doc`, `troubleshooting_guide`, `user_journeys`,
 `documented_commands` and `generated_review_workflow` (which pins this file's
-`Run RIPR` step) and the `repo-policy` binary `future_clippy`. Inventories
-without those paths skip those test builds.
+`Run RIPR` step) and the `repo-policy` binary `future_clippy`. A `docs/CI.md` change also
+requires the exact passing
+`generated_workflow_env_comments_match_the_gate_contract` libtest result for the
+settings embedded at compile time. Inventories without those paths skip those
+test builds.
 
 ## Changelog Fold
 
