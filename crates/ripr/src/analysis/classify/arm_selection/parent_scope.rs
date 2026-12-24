@@ -80,6 +80,9 @@ pub(super) struct MountedDeclaration {
     pub(super) inline_names: Vec<String>,
     /// The `#[path = "..."]` literal on the declaration, when present.
     pub(super) path_literal: Option<String>,
+    /// The declaration, or an inline module around it, carries a `#[cfg]`
+    /// that no test build satisfies.
+    pub(super) absent_from_test_build: bool,
 }
 
 impl MountedDeclaration {
@@ -141,11 +144,8 @@ impl ParentModule {
     /// once per declaring file: provenance edges are located in it by name
     /// and line, and, since inline declarations are not in the provenance
     /// facts, a file mounted under an inline module is found by searching
-    /// these and checking the file layout. A declaration counts only when
-    /// it and every enclosing inline module are provably present in a test
-    /// build (no `#[cfg]`, or a `#[cfg]` that `test` makes true): a
-    /// disabled `#[cfg(any())]` twin must not make the parent ambiguous
-    /// (#20074). `None` when the file does not parse cleanly.
+    /// these and checking the file layout. `None` when the file does not
+    /// parse cleanly.
     pub(super) fn file_declarations(source: &str) -> Option<(Self, Vec<MountedDeclaration>)> {
         let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
         let starts = line_starts(source);
@@ -169,7 +169,7 @@ impl ParentModule {
             let Some(name) = module.name().map(|item| plain(item.text())) else {
                 continue;
             };
-            if module.item_list().is_some() || !cfg_present_in_test(&module) {
+            if module.item_list().is_some() {
                 continue;
             }
             let node = module.syntax().clone();
@@ -184,24 +184,14 @@ impl ParentModule {
                 }
                 if ast::ItemList::can_cast(scope.kind()) {
                     scopes.push(scope_module(&scope));
-                    match scope.parent().and_then(ast::Module::cast) {
-                        Some(enclosing_module) if cfg_present_in_test(&enclosing_module) => {
-                            match enclosing_module.name().map(|n| plain(n.text())) {
-                                Some(enclosing) => {
-                                    inline_names.push(enclosing);
-                                    current = scope.parent().and_then(|m| m.parent());
-                                }
-                                None => {
-                                    valid = false;
-                                    break;
-                                }
-                            }
+                    match scope.parent().and_then(|parent| {
+                        ast::Module::cast(parent).and_then(|m| m.name().map(|n| plain(n.text())))
+                    }) {
+                        Some(enclosing) => {
+                            inline_names.push(enclosing);
+                            current = scope.parent().and_then(|m| m.parent());
                         }
-                        Some(_) => {
-                            valid = false;
-                            break;
-                        }
-                        _ => {
+                        None => {
                             valid = false;
                             break;
                         }
@@ -222,6 +212,10 @@ impl ParentModule {
                 scopes,
                 inline_names,
                 path_literal,
+                absent_from_test_build: node
+                    .ancestors()
+                    .filter_map(ast::Module::cast)
+                    .any(|module| cfg_absent_in_test(&module)),
             });
         }
         Some(((*root).clone(), declarations))
@@ -530,33 +524,25 @@ fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
         })
 }
 
-/// Whether an item is provably present in a test build: it carries no
-/// `#[cfg]`, or every `#[cfg]` on it is made true by `cfg(test)`. Any other
-/// `#[cfg]` (a platform, feature or negated-test gate) leaves presence
-/// unproven, so the declaration does not count (#20074).
-fn cfg_present_in_test(item: &impl HasAttrs) -> bool {
-    item.attrs().all(|attr| {
-        let text = attr.syntax().text().to_string();
-        let inner = text.trim_start_matches(|ch: char| {
-            ch == '#' || ch == '!' || ch == '[' || ch.is_whitespace()
-        });
-        let name = inner
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-            .next()
-            .unwrap_or_default();
-        if name != "cfg" {
-            return true;
-        }
-        let Some(open) = text.find('(') else {
-            return false;
-        };
-        let Some(close) = text.rfind(')') else {
-            return false;
-        };
-        if close <= open {
-            return false;
-        }
-        cfg_value_in_test(&text[open + 1..close]) == Some(true)
+/// Whether an item is provably absent from a test build: one of its
+/// `#[cfg]`s is false whatever the platform and features are, as
+/// `#[cfg(any())]` and `#[cfg(not(test))]` are. A gate that `test` alone
+/// does not decide (`unix`, a feature) proves nothing, so the item counts as
+/// one that may be present (#20074).
+fn cfg_absent_in_test(item: &impl HasAttrs) -> bool {
+    item.attrs().any(|attr| {
+        // Comments are left out: a comma or a `not(test)` in one is not part
+        // of the gate.
+        let text: String = attr
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !matches!(token.kind(), SyntaxKind::COMMENT | SyntaxKind::WHITESPACE))
+            .map(|token| token.text().to_string())
+            .collect();
+        text.strip_prefix("#[cfg(")
+            .and_then(|rest| rest.strip_suffix(")]"))
+            .is_some_and(|gate| cfg_value_in_test(gate) == Some(false))
     })
 }
 

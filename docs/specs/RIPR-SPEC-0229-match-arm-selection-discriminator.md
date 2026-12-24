@@ -588,11 +588,12 @@ implies but does not spell out:
   inline module's own items are read, not the declaring file's root. A
   declaration inside an inline module records no provenance edge; then the
   parent is established only when exactly one indexed inline declaration's
-  default (or `#[path]`) file layout names the test file. Only a declaration
-  that is provably present in a test build counts toward that uniqueness —
-  the declaration and every enclosing inline module must carry no `#[cfg]`
-  or a `#[cfg]` that `test` makes true — so a disabled `#[cfg(any())]` twin
-  of the mounted declaration does not make the real parent ambiguous
+  default (or `#[path]`) file layout names the test file. A declaration
+  that no test build contains does not count while another one does: its
+  `#[cfg]`, or the one on an inline module around it, is false whatever the
+  platform and features are, as `#[cfg(any())]` and `#[cfg(not(test))]` are.
+  A gate that `test` alone does not decide, such as `unix` or a feature,
+  leaves the declaration counted, so parents that disagree stay ambiguous
   (#20074). That layout reads
   the `#[path]` literal and the module name from the parsed declaration
   (#20074): a doc comment mentioning `#[path = ".."]` is not a path
