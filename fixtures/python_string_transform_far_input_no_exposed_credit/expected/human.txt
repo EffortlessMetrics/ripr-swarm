@@ -34,7 +34,8 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_canonicalize
   Test node: tests/test_lib.py::test_canonicalize
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_string_transform_far_input_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_canonicalize) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_string_transform_far_input_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_canonicalize)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect
     assertion for the missing check `call `canonicalize` with `name` with a value that
     `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_",
