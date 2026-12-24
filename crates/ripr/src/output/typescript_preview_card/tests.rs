@@ -222,6 +222,7 @@ fn typescript_preview_card_strong_check_untied_gate() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_preview_card_projects_bun_cross_language_grip() -> Result<(), String> {
     let finding = sample_bun_missing_resizable_finding()?;
@@ -343,6 +344,7 @@ fn typescript_preview_card_projects_bun_cross_language_grip() -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_preview_card_retains_copy_bridge_group_when_multiple_profiles_exist()
 -> Result<(), String> {
@@ -384,6 +386,7 @@ fn typescript_preview_card_retains_copy_bridge_group_when_multiple_profiles_exis
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_preview_card_keeps_blob_group_without_copy_profile() -> Result<(), String> {
     let card = typescript_preview_card(&sample_bun_missing_resizable_finding()?)
@@ -399,6 +402,7 @@ fn typescript_preview_card_keeps_blob_group_without_copy_profile() -> Result<(),
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn bun_cross_language_agent_packet_projects_missing_discriminator() -> Result<(), String> {
     let card = typescript_preview_card(&sample_bun_missing_resizable_finding()?)
@@ -476,6 +480,7 @@ fn bun_cross_language_agent_packet_projects_missing_discriminator() -> Result<()
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_preview_card_retains_multiple_bun_profiles() -> Result<(), String> {
     let finding = sample_bun_multiple_profile_finding()?;
@@ -637,6 +642,7 @@ fn typescript_preview_card_projects_bridge_unknown_without_binding_ref() -> Resu
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn bun_cross_language_agent_packet_projects_bridge_unknown_stop_condition() -> Result<(), String> {
     let card = typescript_preview_card(&sample_bun_bridge_unknown_finding()?)
@@ -972,6 +978,7 @@ fn typescript_preview_card_names_static_limit() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 fn sample_bun_missing_resizable_finding() -> Result<Finding, String> {
     use crate::analysis::language::{
         BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE, TypeScriptBunBridgeHint,
@@ -1013,6 +1020,7 @@ test("blob copies shared buffers", async () => {
     Ok(finding)
 }
 
+#[cfg(feature = "lang-typescript")]
 fn sample_bun_multiple_profile_finding() -> Result<Finding, String> {
     use crate::analysis::language::{
         BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE,
@@ -1041,6 +1049,7 @@ test("blob copies shared and resizable buffers through copy path", async () => {
     Ok(finding)
 }
 
+#[cfg(feature = "lang-typescript")]
 fn sample_bun_bridge_unknown_finding() -> Result<Finding, String> {
     use crate::analysis::language::{
         BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE, TypeScriptBunBridgeConfidence,

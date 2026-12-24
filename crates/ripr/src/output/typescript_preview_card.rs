@@ -448,32 +448,58 @@ fn evidence_static_limit_names(finding: &Finding) -> Vec<&str> {
         .collect()
 }
 
+/// Grips read from registered cross-language edge evidence, or `None` when
+/// the finding carries no such row. The reader of those rows belongs to the
+/// TypeScript adapter, which is their only producer, so a build without that
+/// adapter has no such rows to read.
+#[cfg(feature = "lang-typescript")]
+fn registered_edge_grips(
+    finding: &Finding,
+    actionability: &PreviewActionability,
+    placements: &[&str],
+) -> Option<Vec<TypeScriptBunCrossLanguageGrip>> {
+    let edges = crate::analysis::language::registered_edge_evidence_values(finding);
+    if edges.is_empty() {
+        return None;
+    }
+    let grips = edges
+        .iter()
+        .filter_map(|edge| {
+            let suggested_test_file =
+                super::bun_cross_language_registered_edge::suggested_test_file_for_registered_edge(
+                    edge,
+                );
+            let placement = suggested_test_file.as_deref().and_then(|suggested| {
+                placements.iter().copied().find(|candidate| {
+                    keyed_value(candidate, "suggested_test_file").as_deref() == Some(suggested)
+                })
+            });
+            super::bun_cross_language_registered_edge::bun_cross_language_grip_from_registered_edge(
+                edge,
+                actionability,
+                placement,
+            )
+        })
+        .collect();
+    Some(grips)
+}
+
+#[cfg(not(feature = "lang-typescript"))]
+fn registered_edge_grips(
+    _finding: &Finding,
+    _actionability: &PreviewActionability,
+    _placements: &[&str],
+) -> Option<Vec<TypeScriptBunCrossLanguageGrip>> {
+    None
+}
+
 fn bun_cross_language_grips(
     finding: &Finding,
     actionability: &PreviewActionability,
 ) -> Vec<TypeScriptBunCrossLanguageGrip> {
     let placements = evidence_values(finding, "typescript_bun_ub_test_placement: ");
-    let edges = crate::analysis::language::registered_edge_evidence_values(finding);
-    if !edges.is_empty() {
-        return edges
-            .iter()
-            .filter_map(|edge| {
-                let suggested_test_file =
-                    super::bun_cross_language_registered_edge::suggested_test_file_for_registered_edge(
-                        edge,
-                    );
-                let placement = suggested_test_file.as_deref().and_then(|suggested| {
-                    placements.iter().copied().find(|candidate| {
-                        keyed_value(candidate, "suggested_test_file").as_deref() == Some(suggested)
-                    })
-                });
-                super::bun_cross_language_registered_edge::bun_cross_language_grip_from_registered_edge(
-                    edge,
-                    actionability,
-                    placement,
-                )
-            })
-            .collect();
+    if let Some(grips) = registered_edge_grips(finding, actionability, &placements) {
+        return grips;
     }
 
     let hints = evidence_values(finding, "typescript_bun_ub_bridge_hint: ");
@@ -869,6 +895,7 @@ fn raw_ref_json(raw_ref: &PreviewRawEvidenceRef) -> Value {
     })
 }
 
+#[cfg(feature = "lang-typescript")]
 pub(crate) fn bun_test_placement_from_evidence(input: &str) -> Option<TypeScriptBunTestPlacement> {
     bun_test_placement(input)
 }
