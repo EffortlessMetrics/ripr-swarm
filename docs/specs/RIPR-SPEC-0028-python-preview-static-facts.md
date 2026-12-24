@@ -2050,6 +2050,18 @@ an unrebound parameter. An owner with a `match`, `try`, import, `del`, nested
 guard, or a parameter value that is not a readable literal keeps the
 limitation.
 
+A leading constant shift is read only to withhold (#20310): when a plain,
+undecorated, non-recursive module-level function opens (after an optional
+docstring) with `name -= K` or `name += K` for an integer literal `K` and
+binds `name` nowhere else, the compared value on each strong call is the
+call's integer literal plus that constant. When the old and the new line are
+each one `if` comparison of `name` with an integer literal and every call's
+shifted value gives both the same result, no call is placed where the edit
+shows, and the finding fails closed like an unread input, without naming a
+repair target. A call whose shifted value splits the two versions, a
+non-integer argument, a scaled value (`name *= K`), a shift by another name
+or any second binding keeps the limitation.
+
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an
 observed boundary (#16974). A direct pytest row must supply exactly one

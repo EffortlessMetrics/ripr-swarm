@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a changed comparison on a parameter the function shifts by a constant first no longer credits a test input off the boundary. With `count -= 1` ahead of `if count > 5:` changed to `>=`, `assert pages(5) == "few"` passes on both versions and now reads `weakly_exposed`; `pages(6)`, which the edit does change, keeps `exposed`. Only a leading `name -= K` or `name += K` with an integer literal is read; a scaled value, a second rebinding or a shift by another name keeps the previous reading (#20310).
