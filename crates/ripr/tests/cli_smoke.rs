@@ -4666,7 +4666,17 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
     std::fs::write(root.join("ripr.toml"), "not toml [")?;
     run_git(root, &["add", "ripr.toml"])?;
     advance_fixture_head(root, "repository configuration")?;
-    let governed = cli(&["pr-evidence", "--canonical-delta", "--root", "src"])?;
+    // An explicit base: the default base is read from the checkout's own
+    // `ripr.toml`, which is the broken file, and that refusal is not the one
+    // under test.
+    let governed = cli(&[
+        "pr-evidence",
+        "--canonical-delta",
+        "--root",
+        "src",
+        "--base",
+        "HEAD~1",
+    ])?;
     assert!(!governed.status.success());
     let message = String::from_utf8(governed.stderr)?;
     assert!(
