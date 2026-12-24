@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test that builds the same class twice into one local (`k = K(); ...; k = K(100)`) keeps the local as a receiver of the owner's method, so its exact assertion is credited instead of reading `weakly_exposed`. Every binding must be a plain construction of that class in the test function itself; a mock, another class, an unknown value or a binding inside a branch, loop, `with` or `try` stays unconfirmed (#20533).

@@ -1578,7 +1578,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    through the bound-receiver branch (`Cls.m(`, `Cls(...).m(`, or
    `v = Cls(...)` then `v.m(`, where `v` is assigned once; another
    construction of the class in the test, such as `expected = Cls(...)`,
-   leaves that binding intact, #17495; an exact-value operand may also name a
+   leaves that binding intact, #17495; `v` may be assigned more than once
+   when every binding is a `v = Cls(...)` statement of the test function
+   itself, with that call as the whole value: a binding under `if`, a loop,
+   `with`, `try` or `match`, any other value or binding form of `v`, a
+   parameter `v`, or a body that binds `Cls` leaves it unbound, #20533; an
+   exact-value operand may also name a
    local the test binds once to the whole `<bound receiver>.m(...)` result,
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line

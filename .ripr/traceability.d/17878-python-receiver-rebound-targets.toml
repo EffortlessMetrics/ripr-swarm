@@ -1,9 +1,11 @@
-# Registers the receiver rebound by another target form (#17878) under RIPR-SPEC-0238.
+# Registers the receiver rebound by another target form (#17878, #20533) under RIPR-SPEC-0238.
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/tests/python_receiver_rebound_targets.rs::a_receiver_rebound_by_another_target_form_is_not_bound_once",
   "crates/ripr/tests/python_receiver_rebound_targets.rs::a_receiver_named_only_in_values_keeps_its_one_binding",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::a_receiver_rebuilt_from_the_same_class_stays_bound",
+  "crates/ripr/tests/python_receiver_rebound_targets.rs::a_receiver_rebuilt_elsewhere_or_from_another_value_stays_weak",
 ]
 fixtures = [
   "fixtures/python_receiver_rebound_by_tuple_target",

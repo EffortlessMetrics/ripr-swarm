@@ -183,3 +183,46 @@ fn a_receiver_named_only_in_values_keeps_its_one_binding() -> Result<(), String>
     }
     Ok(())
 }
+
+/// A test that builds the class into `v` again still calls the changed method
+/// on every path (#20533): each binding is a construction of `Version`.
+#[test]
+fn a_receiver_rebuilt_from_the_same_class_stays_bound() -> Result<(), String> {
+    let assertion = "    assert v.bump_pre(\"\").pre == \"1\"\n";
+    let classes = classes_for("rebuilt", &format!("    v = Version(6)\n{assertion}"))?;
+    if classes != ["exposed"] {
+        return Err(format!(
+            "both bindings of `v` construct `Version`; expected one exposed finding, got {classes:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// A second binding that may leave `v` holding something else keeps the
+/// finding weak (#20533).
+#[test]
+fn a_receiver_rebuilt_elsewhere_or_from_another_value_stays_weak() -> Result<(), String> {
+    let assertion = "    assert v.bump_pre(\"\").pre == \"1\"\n";
+    let rebindings = [
+        ("other-class", "    v = Legacy(None)\n"),
+        ("factory", "    v = make_legacy()\n"),
+        ("conditional", "    v = Version(6) if v else Legacy(None)\n"),
+        ("branch", "    if v:\n        v = Version(6)\n"),
+        ("loop", "    for n in (6, 7):\n        v = Version(n)\n"),
+        ("walrus", "    (v := Legacy(None))\n"),
+        (
+            "class-rebound",
+            "    Version = make_legacy\n    v = Version()\n",
+        ),
+    ];
+    for (label, rebinding) in rebindings {
+        let classes = classes_for(label, &format!("{rebinding}{assertion}"))?;
+        if classes != ["weakly_exposed"] {
+            return Err(format!(
+                "{label}: `v` is not certainly a `Version`; expected one weakly_exposed finding, \
+                 got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}

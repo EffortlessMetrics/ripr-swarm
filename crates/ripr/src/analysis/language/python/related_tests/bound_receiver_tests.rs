@@ -48,12 +48,72 @@ fn a_construction_bound_to_another_local_is_not_the_receiver() -> Result<(), Str
         "Version",
         "bump_pre"
     ));
-    // A receiver assigned twice stays unbound.
-    let rebound = "    v = Version(5)\n    v = Version(6)\n    assert v.bump_pre(\"\") == Version(6, \"1\")\n";
-    assert!(bound_locals(rebound)?.is_empty());
-    assert!(!body_calls_method_on_owner_bound_receiver(
-        rebound, "Version", "bump_pre"
-    ));
+    Ok(())
+}
+
+fn rebound_reads_bound(rebinding: &str) -> Result<bool, String> {
+    let body =
+        format!("    v = Version(5)\n{rebinding}    assert v.bump_pre(\"\") == Version(6, \"1\")\n");
+    let locals = !bound_locals(&body)?.is_empty();
+    let relation = body_calls_method_on_owner_bound_receiver(&body, "Version", "bump_pre");
+    if locals != relation {
+        return Err(format!("the two readers disagree on {body:?}"));
+    }
+    Ok(relation)
+}
+
+#[test]
+fn a_local_rebuilt_from_the_same_class_stays_bound() -> Result<(), String> {
+    for rebinding in [
+        "    v = Version(6)\n",
+        "    assert v.bump_pre(\"\") == Version(5, \"1\")\n    v = Version(\n        6,\n        pre=None,\n    )\n",
+        "    v = Version(6); v = Version(7)\n",
+        "    assert isinstance(v, Version)\n    v = Version(6)\n",
+        "    from src.ver import Version\n    v = Version(6)\n",
+    ] {
+        assert!(rebound_reads_bound(rebinding)?, "rebuilt by {rebinding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_rebound_to_anything_else_is_not_a_receiver() -> Result<(), String> {
+    for rebinding in [
+        "    v = Legacy()\n",
+        "    v = MagicMock()\n",
+        "    v = Mock(spec=Version)\n",
+        "    v = make_version()\n",
+        "    v = Version\n",
+        "    v = Version(6).bumped\n",
+        "    v = Version(6)()\n",
+        "    v = Version(6) if flag else Legacy()\n",
+        "    v = Version(6) or Legacy()\n",
+        "    v = factory().Version(6)\n",
+        "    w = v = Version(6)\n",
+        "    v, w = Legacy(), 1\n",
+        "    v: object = Legacy()\n",
+        "    v += 1\n",
+        "    del v\n",
+        "    (v := Legacy())\n",
+        "    if flag:\n        v = Legacy()\n",
+        "    if flag:\n        v = Version(6)\n",
+        "    for x in xs:\n        v = Version(x)\n",
+        "    while flag:\n        v = Version(6)\n",
+        "    with ctx():\n        v = Version(6)\n",
+        "    try:\n        v = Version(6)\n    except ValueError:\n        pass\n",
+        "    for v in others:\n        pass\n",
+        "    with ctx() as v:\n        pass\n",
+        "    match x:\n        case [v]:\n            pass\n",
+        "    from helpers import v\n",
+        "    def swap():\n        nonlocal v\n        v = Legacy()\n    swap()\n",
+        "    Version = Legacy\n    v = Version(6)\n",
+        "    Version, other = Legacy, 1\n    v = Version(6)\n",
+        "    [Version] = [Legacy]\n    v = Version(6)\n",
+        "    for Version in kinds:\n        pass\n    v = Version(6)\n",
+        "    from legacy import Legacy as Version\n    v = Version(6)\n    Version = 1\n",
+    ] {
+        assert!(!rebound_reads_bound(rebinding)?, "rebound by {rebinding:?}");
+    }
     Ok(())
 }
 

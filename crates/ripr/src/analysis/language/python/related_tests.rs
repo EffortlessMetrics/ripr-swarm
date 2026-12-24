@@ -13,6 +13,7 @@ use crate::domain::{
     ExposureClass, OracleKind, OracleStrength, OwnerKind, ProbeFamily, RelatedTest,
 };
 use rayon::prelude::*;
+use rustpython_parser::ast::{Expr, Stmt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -3835,6 +3836,86 @@ pub(super) fn binding_target_for_construction(
     Some(name.to_string())
 }
 
+/// Whether `var`, bound more than once, holds an instance built by
+/// `class_local(...)` after every binding: each binding is a `var =
+/// class_local(...)` statement of the test function itself, with that call as
+/// the whole value. Such a test rebuilds its receiver (`k = K(); ...; k =
+/// K(100)`), so whichever instance a later call sees, it is the class's.
+///
+/// Fails closed on every other shape: another value (a mock, another class, a
+/// factory, a conditional expression), a binding under `if`, `for`, `while`,
+/// `with`, `try` or `match`, any other binding form of `var`, `var` as a
+/// parameter, and a body that binds the class spelling itself.
+fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
+    let root = class_local.split('.').next().unwrap_or(class_local);
+    if keyword_or_operator_binds_text(body, var, true)
+        || plain_assignment_lines(body, root) > 0
+        || keyword_or_operator_binds_text(body, root, false)
+    {
+        return false;
+    }
+    let Some((parameters, statements)) = super::sink_alignment::parse_test_function_scope(body)
+    else {
+        return false;
+    };
+    if parameters.iter().any(|parameter| parameter == var) {
+        return false;
+    }
+    // Any other statement that binds the class spelling. The scope walk asks
+    // for two bindings, so it reads the statements twice. An unaliased import
+    // of the name is the import the class is read from.
+    let mut twice: Vec<Stmt> = statements
+        .iter()
+        .filter(|statement| !is_unaliased_import(statement))
+        .cloned()
+        .collect();
+    twice.extend_from_within(..);
+    if super::module_constants::body_rebinds_name(&twice, root) {
+        return false;
+    }
+    let constructs = |statement: &Stmt| {
+        let Stmt::Assign(assign) = statement else {
+            return false;
+        };
+        let ([Expr::Name(target)], Expr::Call(call)) =
+            (assign.targets.as_slice(), assign.value.as_ref())
+        else {
+            return false;
+        };
+        target.id.as_str() == var
+            && spelled_as(call.func.as_ref(), class_local)
+    };
+    let (built, mut rest): (Vec<Stmt>, Vec<Stmt>) = statements.into_iter().partition(constructs);
+    // Keeping one construction, any further binding of `var` left in the
+    // body makes the shared scope walk see it bound twice.
+    let Some(first) = built.into_iter().next() else {
+        return false;
+    };
+    rest.push(first);
+    !super::module_constants::body_rebinds_name(&rest, var)
+}
+
+fn is_unaliased_import(statement: &Stmt) -> bool {
+    let names = match statement {
+        Stmt::Import(import) => &import.names,
+        Stmt::ImportFrom(import) => &import.names,
+        _ => return false,
+    };
+    names.iter().all(|alias| alias.asname.is_none())
+}
+
+/// Whether `callee` is the name or dotted attribute path `spelled`. A call
+/// inside the path (`K()()`, `factory().K()`) is another callee.
+fn spelled_as(callee: &Expr, spelled: &str) -> bool {
+    match callee {
+        Expr::Name(name) => name.id.as_str() == spelled,
+        Expr::Attribute(attribute) => spelled.rsplit_once('.').is_some_and(|(value, attr)| {
+            attribute.attr.as_str() == attr && spelled_as(&attribute.value, value)
+        }),
+        _ => false,
+    }
+}
+
 /// Counts the test body's bindings of `name` by assignment, so a reassigned
 /// binding is rejected. The count is the plain `name = ...` lines; one such
 /// line counts as two when the parsed scope holds another binding of the
@@ -5698,7 +5779,10 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
     // operand, #17495): the bound local's single assignment fixes its class.
     constructions.iter().any(|&idx| {
         binding_target_for_construction(body, idx).is_some_and(|var| {
-            assignment_count(body, &var) == 1
+            (assignment_count(body, &var) == 1 || rebuilt_only_by(body, &var, local))
+                // `(v := Other())`, `nonlocal v` and the like are not counted
+                // above.
+                && !keyword_or_operator_binds_text(body, &var, true)
                 && !repair_receiver::nested_parameter_named(body, &var)
                 && !nested_parameter_named_in_body(body, &var)
                 && contains_attribute_call(body, &var, method)
@@ -5733,7 +5817,8 @@ pub(super) fn owner_method_bound_locals(
         // local's single assignment to the class unambiguous.
         for &construction in &constructions {
             if let Some(var) = binding_target_for_construction(body, construction)
-                && assignment_count(body, &var) == 1
+                && (assignment_count(body, &var) == 1
+                    || rebuilt_only_by(body, &var, &class_local))
                 && !binds_other_than_assignment(test, &var)
                 && !nested_parameter_named_in_test(test, &var)
                 && contains_attribute_call(body, &var, method)
