@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — macro_argument_fn_shadows_owner (3)
+
+Reason:
+RIPR-SPEC-0175: history-sync join names the uncredited linkage; class unchanged
+
+Command:
+`cargo xtask goldens bless macro_argument_fn_shadows_owner --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
