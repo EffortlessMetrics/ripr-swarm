@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it",
   "crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_on_receiver_state_offers_no_repair_card",
+  "crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_beside_another_comparison_keeps_the_repair_refusal",
 ]
 fixtures = [
   "fixtures/python_operand_or_never_evaluated",

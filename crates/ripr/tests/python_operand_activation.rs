@@ -100,21 +100,28 @@ fn check_findings(root: &Path) -> Result<Vec<serde_json::Value>, String> {
         .ok_or_else(|| format!("no findings array:\n{stdout}"))
 }
 
-/// The skipped operand compares receiver state, which no test input binds
-/// (#18217). The finding stays weak and must not turn into a repair card that
-/// asks only for a call reaching the operand.
-#[test]
-fn a_skipped_operand_on_receiver_state_offers_no_repair_card() -> Result<(), String> {
+/// Runs one changed module with its test and requires a single
+/// `weakly_exposed` finding that carries no repair card.
+fn expect_weak_without_card(
+    source: &str,
+    test: &str,
+    (old, new): (&str, &str),
+) -> Result<serde_json::Value, String> {
     let root = tempfile::tempdir().map_err(|error| format!("tempdir: {error}"))?;
     let root = root.path();
-    let source = "class Gate:\n    def __init__(self, x):\n        self.x = x\n\n    def ok(self, flag):\n        if flag and self.x > 4:\n            return 1\n        return 0\n";
-    let test = "from gate import Gate\n\n\ndef test_ok():\n    assert Gate(5).ok(False) == 0\n";
-    let diff = "diff --git a/gate.py b/gate.py\n--- a/gate.py\n+++ b/gate.py\n@@ -5,4 +5,4 @@\n     def ok(self, flag):\n-        if flag and self.x > 3:\n+        if flag and self.x > 4:\n             return 1\n         return 0\n";
+    let line = source
+        .lines()
+        .position(|line| line == new)
+        .ok_or_else(|| format!("`{new}` is not a source line"))?
+        + 1;
+    let diff = format!(
+        "diff --git a/subject.py b/subject.py\n--- a/subject.py\n+++ b/subject.py\n@@ -{line} +{line} @@\n-{old}\n+{new}\n"
+    );
     for (path, text) in [
         ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
-        ("gate.py", source),
-        ("test_gate.py", test),
-        ("change.diff", diff),
+        ("subject.py", source),
+        ("test_subject.py", test),
+        ("change.diff", diff.as_str()),
     ] {
         fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
     }
@@ -126,6 +133,53 @@ fn a_skipped_operand_on_receiver_state_offers_no_repair_card() -> Result<(), Str
         return Err(format!(
             "expected weakly_exposed without a repair card, got {finding}"
         ));
+    }
+    Ok(finding.clone())
+}
+
+/// The skipped operand compares receiver state, which no test input binds
+/// (#18217). The finding stays weak and must not turn into a repair card that
+/// asks only for a call reaching the operand.
+#[test]
+fn a_skipped_operand_on_receiver_state_offers_no_repair_card() -> Result<(), String> {
+    expect_weak_without_card(
+        "class Gate:\n    def __init__(self, x):\n        self.x = x\n\n    def ok(self, flag):\n        if flag and self.x > 4:\n            return 1\n        return 0\n",
+        "from subject import Gate\n\n\ndef test_ok():\n    assert Gate(5).ok(False) == 0\n",
+        (
+            "        if flag and self.x > 3:",
+            "        if flag and self.x > 4:",
+        ),
+    )
+    .map(|_| ())
+}
+
+/// A condition of several comparisons has no bounded repair start (#13790),
+/// and the refusal reads its reason from the finding. The skipped operand
+/// must not replace that reason, under `or` or under `and`.
+#[test]
+fn a_skipped_operand_beside_another_comparison_keeps_the_repair_refusal() -> Result<(), String> {
+    for (old, new, call) in [
+        ("    if a < 0 or b > 1:", "    if a < 0 or b >= 1:", "-1, 0"),
+        (
+            "    if a > 0 and b > 1:",
+            "    if a > 0 and b >= 1:",
+            "0, 5",
+        ),
+        ("    if a < 0 or b > 1:", "    if a < 0 or b >= 1:", "5, 0"),
+    ] {
+        let source = format!("def check(a, b):\n{new}\n        return 1\n    return 1 - 1\n");
+        let expected = i32::from(call == "-1, 0");
+        let finding = expect_weak_without_card(
+            &source,
+            &format!(
+                "from subject import check\n\n\ndef test_check():\n    assert check({call}) == {expected}\n"
+            ),
+            (old, new),
+        )?;
+        let missing = finding["missing"].to_string();
+        if !missing.contains("holds 2 relational comparisons") {
+            return Err(format!("`{new}` with ({call}) lost its reason: {finding}"));
+        }
     }
     Ok(())
 }

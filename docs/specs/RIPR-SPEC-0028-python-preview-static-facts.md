@@ -3045,10 +3045,14 @@ the other rules.
 When the edited operand compares receiver state inside a
 compound condition (#18217), that rule's reading stands and no repair card
 names the operand, because no test input binds it.
+The same holds where the boundary rule names no input, such as a condition of
+several comparisons (#13790): its reason stays, and `ripr agent repair` refuses
+on it.
 
-Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`
+Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`,
+`crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_on_receiver_state_offers_no_repair_card`
 and
-`crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_on_receiver_state_offers_no_repair_card`.
+`crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_beside_another_comparison_keeps_the_repair_refusal`.
 Fixtures: `python_operand_or_never_evaluated`, `python_operand_and_added_true`
 (both stay `weakly_exposed`) and the credited control
 `python_operand_and_added_false`.
