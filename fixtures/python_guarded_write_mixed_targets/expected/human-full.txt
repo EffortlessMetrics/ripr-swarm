@@ -68,7 +68,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_noter.py
   suggested test: test_note
   pytest node: tests/test_noter.py::test_note
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_guarded_write_mixed_targets/input && python -m pytest tests/test_noter.py::test_note) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_guarded_write_mixed_targets/input && python -m pytest tests/test_noter.py::test_note)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -84,4 +85,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_guarded_write_mixed_targets/input --diff <cwd>/fixtures/python_guarded_write_mixed_targets/diff.patch --mode fast probe:shapes_noter.py:python_preview:a00e0fc8
   ripr context --root <cwd>/fixtures/python_guarded_write_mixed_targets/input --diff <cwd>/fixtures/python_guarded_write_mixed_targets/diff.patch --mode fast --at probe:shapes_noter.py:python_preview:a00e0fc8
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

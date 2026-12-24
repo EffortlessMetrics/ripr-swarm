@@ -106,8 +106,10 @@ to completion.
 An enabled preview adapter skips changed files under its excluded directories
 (for TypeScript/JavaScript: `vendor/`, `node_modules/`, `dist/`, `build/`,
 `coverage/`, `out/`, `.next/`, `.cache/`, `.direnv/`, `__generated__/`, plus `docs/` and tool configuration scripts such as
-`jest.config.ts`, `vitest.config.*` and `.eslintrc.cjs` for diff and repo
-analysis (the workspace walk still reads them; #15947); for
+`jest.config.ts`, `vitest.config.*` and `.eslintrc.cjs`, and files under the
+repository-root `scripts/` directory, for diff and repo analysis (the
+workspace walk still reads them; #15947, #17404; a nested `scripts/` may hold
+shipped code and stays a finding subject); for
 Python: the `PYTHON_EXCLUDED_DIRS` set plus `vendor/`, and for diff analysis only
 a Sphinx `conf.py` under `docs/` or `doc/`, files under `typing_tests/` and the
 repository-root `setup.py`/`noxfile.py` build scripts, #17404; a nested
@@ -145,7 +147,10 @@ then not read; when the changed files lie in several packages, the note names
 each of them and points at enabling Python at the root instead of one
 `--root` (#17537). A Rust or
 TypeScript/JavaScript root with a nested Python package is not a Python
-monorepo. JSON, agent, pilot and LSP output do not yet carry the list (#13761).
+monorepo. JSON `preview_languages[]`, `ripr check --format agent`, `ripr pilot`
+language routes and the LSP not-enabled notice carry the same `nested_packages`
+list, changed-package selection and optional `suggested_check_root` as the
+human note (#13761).
 
 ### Limitations of a language the diff does not touch
 
@@ -388,6 +393,10 @@ line as printed, runs `ripr config validate`, and reruns the check),
 
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read`
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root`
+- `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::json_agent_and_pilot_agree_on_single_nested_package_root`
+- `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::multi_package_changes_omit_suggested_root_in_json_and_agent`
+- `crates/ripr/src/output/nested_python_preview/tests.rs`
+- `crates/ripr/src/lsp/state/tests.rs::unavailable_adapter_nested_python_disclosure_uses_session_root`
 - `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_typescript_files_in_scope`
 - `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_python_files_in_scope`
 - `crates/ripr/src/output/human/tests.rs::typescript_advisory_names_javascript_and_mixed_files`

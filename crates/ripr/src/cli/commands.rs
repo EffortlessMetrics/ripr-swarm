@@ -1,14 +1,11 @@
 use crate::analysis;
-use crate::app::{self, CheckInput, Mode, OutputFormat};
+use crate::app;
 use crate::cli::help;
-use crate::cli::parse::{
-    base_with_diff_conflict_error, disclose_attached_terminal_stdin_read, expect_path_value,
-    expect_value, parse_mode, reconcile_root,
-};
+use crate::cli::parse::{expect_path_value, expect_value, reconcile_root};
 use crate::cli::suggest::{unknown_argument, unknown_value};
 #[cfg(test)]
 use crate::config::CONFIG_FILE_NAME;
-use crate::config::{CheckInputExplicit, RiprConfig, apply_to_check_input, load_for_root};
+use crate::config::load_for_root;
 use crate::output;
 use std::path::{Path, PathBuf};
 
@@ -45,6 +42,12 @@ mod cache_command;
 mod config_command;
 #[path = "commands/context.rs"]
 mod context;
+#[path = "commands/diff.rs"]
+mod diff;
+#[path = "commands/drill_in.rs"]
+mod drill_in;
+#[path = "commands/explain.rs"]
+mod explain;
 #[path = "commands/feedback.rs"]
 mod feedback_command;
 #[path = "commands/kani_report.rs"]
@@ -67,6 +70,15 @@ pub(super) use agent::{
     run_before_repair_with_identity, translate_agent_repair_seam_id, translate_seam_id_for,
 };
 pub(super) use context::context;
+pub(super) use diff::diff;
+pub(super) use drill_in::{
+    bind_diff_scope_flags, bind_member_drill_in_selector, dirty_tree_default_is_worktree,
+    drill_in_scope_conflict, missing_selector_error, take_flagged_finding_selector,
+};
+pub(super) use explain::explain;
+
+#[cfg(test)]
+pub(super) use diff::diff_changed_files_from_text;
 // Flag-documenting help bodies live beside their parsers so `cli::help`
 // suggestions mine the same text `--help` prints.
 pub(super) use feedback_command::{FEEDBACK_EXPORT_HELP, FEEDBACK_RECORD_HELP};
@@ -75,7 +87,7 @@ use policy_commands::{
     parse_policy_history_options, parse_policy_operations_options,
     parse_policy_preview_promotion_options, parse_policy_promotion_options,
     parse_policy_readiness_options, parse_policy_suppression_health_options,
-    parse_policy_waiver_aging_options,
+    parse_policy_waiver_aging_options, refuse_policy_history_output_naming_input,
 };
 use policy_commands::{
     policy_history, policy_operations, policy_preview_promotion, policy_promotion,
@@ -116,7 +128,7 @@ pub(super) use config_command::config;
 /// typed spelling and the cwd guard; an absolute output is the caller's choice.
 /// A root that is not a directory is left for the command's own root check,
 /// which names it and says what to pass.
-fn anchor_contained_output(root: &Path, out: &Path) -> Result<PathBuf, String> {
+pub(super) fn anchor_contained_output(root: &Path, out: &Path) -> Result<PathBuf, String> {
     let at_cwd = root.as_os_str().is_empty() || root == Path::new(".");
     if !out.is_absolute() && !at_cwd && root.is_dir() {
         crate::atomic_file::ensure_relative_output_contained_in(root, out)?;
@@ -161,7 +173,7 @@ pub(super) use baseline::baseline;
 mod ci_packet;
 #[path = "commands/ci_summary.rs"]
 mod ci_summary;
-#[path = "commands/pr_comments_github.rs"]
+#[path = "commands/pr/comments_github.rs"]
 mod pr_comments_github;
 
 #[path = "commands/check.rs"]
@@ -196,7 +208,7 @@ pub(crate) mod first_pr;
 pub(crate) mod impacted_evidence_command;
 #[path = "commands/pr_evidence.rs"]
 pub(crate) mod pr_evidence_command;
-#[path = "commands/pr_summary.rs"]
+#[path = "commands/pr/summary.rs"]
 pub(crate) mod pr_summary_command;
 #[path = "commands/reports.rs"]
 mod reports;
@@ -749,7 +761,22 @@ fn pr_evidence_ledger_record(args: &[String]) -> Result<(), String> {
 }
 
 fn pr_comments_plan(args: &[String]) -> Result<(), String> {
-    let options = parse_pr_comments_plan_options(args)?;
+    let mut options = parse_pr_comments_plan_options(args)?;
+    // #18181: `--root` anchors the default and relative plan paths; the
+    // guidance and existing-comments inputs are read as typed.
+    let mut resolved_root = PathBuf::from(&options.root);
+    resolve_implicit_command_root(&mut resolved_root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    refuse_output_naming_input(
+        "pr-comments plan",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            ("--existing-comments", options.existing_comments.as_deref()),
+        ],
+    )?;
     crate::cli::commands_context::ensure_command_root(
         Path::new(&options.root),
         "pr-comments plan",
@@ -1855,16 +1882,9 @@ fn parse_pr_comments_plan_options(args: &[String]) -> Result<PrCommentsPlanOptio
         return Err("pr-comments plan --max-inline-comments must be greater than zero; pass a whole number of 1 or more".to_string());
     }
 
-    refuse_output_naming_input(
-        "pr-comments plan",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--pr-guidance", pr_guidance.as_deref()),
-            ("--existing-comments", existing_comments.as_deref()),
-        ],
-    )?;
     Ok(PrCommentsPlanOptions {
         root,
+        root_explicit,
         pr_guidance,
         existing_comments,
         mode,
@@ -2438,739 +2458,6 @@ fn parse_outcome_format(value: &str) -> Result<OutcomeFormat, String> {
         "json" => Ok(OutcomeFormat::Json),
         _ => Err(unknown_value("outcome format", value, OUTCOME_FORMAT_NAMES)),
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DiffReportFormat {
-    Human,
-    Json,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DiffOptions {
-    root: PathBuf,
-    /// `true` when `--root` was typed, so implicit workspace-root resolution
-    /// must not rewrite `.` (#8872). Same opt-out as `ripr check`.
-    root_explicit: bool,
-    /// `None` when `--base` was omitted; resolved by the loader's base
-    /// authority at run time, never defaulted to a literal branch here.
-    base: Option<String>,
-    head: String,
-    mode: Mode,
-    format: DiffReportFormat,
-    include_unchanged_tests: bool,
-    explicit: CheckInputExplicit,
-}
-
-/// The `ripr diff --json` refusal envelope keys its document with the diff
-/// report's schema version (#7331). Owner: the `DiffReport.schema_version`
-/// literal in `output/diff_report.rs` (pinned there by the output-contract
-/// version gate), mirrored here because the report value exists only on the
-/// success path.
-const DIFF_REFUSAL_SCHEMA_VERSION: &str = "0.1";
-
-pub(super) fn diff(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        help::print_diff_help();
-        return Ok(());
-    }
-    let mut options = parse_diff_options(args)?;
-    let json = matches!(options.format, DiffReportFormat::Json);
-    // #8872: same implicit root `ripr check` uses; `--root .` opts out. A
-    // resolution failure is a post-argv failure, so a JSON run still gets the
-    // refusal envelope (#7331), keyed to the root as typed.
-    let typed_root = options.root.clone();
-    if let Err(error) = resolve_implicit_command_root(&mut options.root, options.root_explicit) {
-        if !json {
-            return Err(error);
-        }
-        return Err(crate::cli::commands_context::refuse_json_envelope(
-            DIFF_REFUSAL_SCHEMA_VERSION,
-            "diff",
-            Some(options.mode.as_str()),
-            &typed_root,
-            options.base.as_deref(),
-            crate::core_error::CoreError::from(error),
-        ));
-    }
-    // #15249: a missing or non-directory `--root` is the shared root refusal
-    // before config loading or default-base resolution, so it is not reported
-    // as an unresolvable base (which would misdirect the caller to `--base`).
-    if let Err(error) = crate::cli::commands_context::ensure_command_root(&options.root, "diff") {
-        if !json {
-            return Err(error);
-        }
-        return Err(crate::cli::commands_context::refuse_json_envelope(
-            DIFF_REFUSAL_SCHEMA_VERSION,
-            "diff",
-            Some(options.mode.as_str()),
-            &options.root,
-            options.base.as_deref(),
-            crate::core_error::CoreError::repository_root_unusable(error),
-        ));
-    }
-    // #7331: every post-argv-parse failure of a JSON diff run writes the
-    // shared refusal envelope (the diff report's own schema version) to
-    // stdout before the prose error reaches stderr. Argv usage errors above
-    // stay prose-only. Config loading comes first and has no merged mode
-    // yet, so its refusal names the parsed mode.
-    let config = load_for_root(&options.root).map_err(|err| {
-        let error = crate::cli::commands_context::config_load_refusal(&options.root, err);
-        if !json {
-            return error.to_string();
-        }
-        crate::cli::commands_context::refuse_json_envelope(
-            DIFF_REFUSAL_SCHEMA_VERSION,
-            "diff",
-            Some(options.mode.as_str()),
-            &options.root,
-            options.base.as_deref(),
-            error,
-        )
-    })?;
-    // Effective mode after config merging: `run_diff_check_from_file`
-    // applies `config.analysis.mode()` unless `--mode` was explicit, and a
-    // later refusal must name the mode the check actually ran with, not
-    // the pre-merge default (#7331 review).
-    let effective_mode = if options.explicit.mode {
-        options.mode.clone()
-    } else {
-        config
-            .analysis
-            .mode()
-            .cloned()
-            .unwrap_or_else(|| options.mode.clone())
-    };
-    let refuse = |error: crate::core_error::CoreError| -> String {
-        if !json {
-            return error.to_string();
-        }
-        crate::cli::commands_context::refuse_json_envelope(
-            DIFF_REFUSAL_SCHEMA_VERSION,
-            "diff",
-            Some(effective_mode.as_str()),
-            &options.root,
-            options.base.as_deref(),
-            error,
-        )
-    };
-    // #3952 / RIPR-SPEC-0084: an omitted --base resolves the repository's
-    // default branch through the same authority as `ripr check`, and an
-    // explicit one is verified there, instead of assuming `origin/main`.
-    // The typed core keeps the refusal identity (`base_unresolvable` /
-    // `repository_root_unusable`) that the String wrapper would flatten
-    // (#7331); Display is a pure projection, so stderr prose is unchanged.
-    let base = analysis::resolve_effective_base_core(&options.root, options.base.as_deref(), None)
-        .map_err(&refuse)?;
-    let diff_text = analysis::load_diff_range(&options.root, &base, &options.head)
-        .map_err(|err| refuse(crate::core_error::CoreError::from(err)))?;
-    let changed_files = diff_changed_files_from_text(&diff_text);
-    let diff_file = crate::app::temp_diff::write_temporary_diff_file(&diff_text)
-        .map_err(|err| refuse(crate::core_error::CoreError::from(err)))?;
-
-    let check_result = run_diff_check_from_file(&options, &base, &config, &diff_file);
-    let _ = std::fs::remove_file(&diff_file);
-    // The temporary diff lives in a per-invocation private directory
-    // (#2102); remove it too so runs do not accumulate empty dirs.
-    if let Some(parent) = diff_file.parent() {
-        let _ = std::fs::remove_dir(parent);
-    }
-    let output = check_result.map_err(|err| refuse(crate::core_error::CoreError::from(err)))?;
-
-    let report = output::diff_report::build_diff_report(
-        &output,
-        &base,
-        &options.head,
-        changed_files,
-        diff_receipt_path(&base, &options.head),
-    );
-    match options.format {
-        DiffReportFormat::Human => {
-            print!("{}", output::diff_report::render_diff_report_human(&report))
-        }
-        DiffReportFormat::Json => {
-            print!("{}", output::diff_report::render_diff_report_json(&report)?)
-        }
-    }
-    // Preserve the already-rendered report, including supported subjects in
-    // an unsupported input. A second refusal would corrupt JSON stdout.
-    crate::cli::commands_context::analysis_outcome_exit_result(
-        "diff",
-        output.analysis_outcome.as_ref(),
-    )
-}
-
-fn parse_diff_options(args: &[String]) -> Result<DiffOptions, String> {
-    let mut options = DiffOptions {
-        root: PathBuf::from("."),
-        root_explicit: false,
-        base: None,
-        head: "HEAD".to_string(),
-        mode: Mode::Draft,
-        format: DiffReportFormat::Human,
-        include_unchanged_tests: true,
-        explicit: CheckInputExplicit::default(),
-    };
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                let reconciled = reconcile_root(
-                    &options.root,
-                    options.root_explicit,
-                    expect_value(args, i, "--root")?,
-                    "diff",
-                )?;
-                options.root = reconciled;
-                options.root_explicit = true;
-            }
-            "--base" => {
-                i += 1;
-                options.base = Some(expect_value(args, i, "--base")?.to_string());
-            }
-            "--head" => {
-                i += 1;
-                options.head = expect_value(args, i, "--head")?.to_string();
-            }
-            "--mode" => {
-                i += 1;
-                options.mode = parse_mode(expect_value(args, i, "--mode")?)?;
-                options.explicit.mode = true;
-            }
-            "--format" => {
-                i += 1;
-                options.format = parse_diff_format(expect_value(args, i, "--format")?)?;
-            }
-            "--json" => options.format = DiffReportFormat::Json,
-            "--no-unchanged-tests" => {
-                options.include_unchanged_tests = false;
-                options.explicit.include_unchanged_tests = true;
-            }
-            other => return Err(unknown_argument("diff", other)),
-        }
-        i += 1;
-    }
-
-    if options
-        .base
-        .as_deref()
-        .is_some_and(|base| base.trim().is_empty())
-    {
-        return Err(crate::cli::usage_refusal::empty_value(
-            "--base",
-            "diff --base requires a non-empty revision",
-        ));
-    }
-    if options.head.trim().is_empty() {
-        return Err(crate::cli::usage_refusal::empty_value(
-            "--head",
-            "diff --head requires a non-empty revision",
-        ));
-    }
-
-    Ok(options)
-}
-
-fn parse_diff_format(value: &str) -> Result<DiffReportFormat, String> {
-    match value {
-        "human" | "text" | "md" | "markdown" => Ok(DiffReportFormat::Human),
-        "json" => Ok(DiffReportFormat::Json),
-        // Share the enum-value diagnostic and near-miss suggestion with
-        // pilot and outcome without changing diff's accepted aliases.
-        _ => Err(unknown_value(
-            "diff format",
-            value,
-            &["human", "text", "md", "markdown", "json"],
-        )),
-    }
-}
-
-fn run_diff_check_from_file(
-    options: &DiffOptions,
-    base: &str,
-    config: &RiprConfig,
-    diff_file: &Path,
-) -> Result<app::CheckOutput, String> {
-    let mut input = CheckInput {
-        root: options.root.clone(),
-        base: Some(base.to_string()),
-        diff_file: Some(diff_file.to_path_buf()),
-        mode: options.mode.clone(),
-        format: OutputFormat::Json,
-        include_unchanged_tests: options.include_unchanged_tests,
-        perl_facts_path: None,
-        suppression_policy: None,
-        git_timeout: None,
-        git_candidate: None,
-        scope: crate::analysis::DiffScopeFilter::default(),
-    };
-    apply_to_check_input(&mut input, config, options.explicit);
-    app::check_workspace_with_config(input, config)
-}
-
-fn diff_changed_files_from_text(diff_text: &str) -> Vec<output::diff_report::DiffChangedFile> {
-    analysis::parse_unified_diff(diff_text)
-        .into_iter()
-        .map(|file| {
-            let added_lines = file
-                .added_lines
-                .iter()
-                .map(|line| line.line)
-                .collect::<Vec<_>>();
-            let removed_lines = file
-                .removed_lines
-                .iter()
-                .map(|line| line.line)
-                .collect::<Vec<_>>();
-            output::diff_report::DiffChangedFile {
-                // Rendering policy lives in the output layer; this stays an
-                // adapter. The internal `PathBuf` remains platform-native for
-                // filesystem joins.
-                path: output::diff_report::portable_relative_path(&file.path),
-                added_count: added_lines.len(),
-                removed_count: removed_lines.len(),
-                added_lines,
-                removed_lines,
-            }
-        })
-        .collect()
-}
-
-fn diff_receipt_path(base: &str, head: &str) -> String {
-    format!(
-        "target/ripr/receipts/diff-first-{}-{}.json",
-        sanitize_ref_for_path(base),
-        sanitize_ref_for_path(head)
-    )
-}
-
-fn sanitize_ref_for_path(value: &str) -> String {
-    let sanitized = value
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string();
-    if sanitized.is_empty() {
-        "ref".to_string()
-    } else {
-        sanitized
-    }
-}
-
-/// A flag-shaped token can still name a file such as `-generated.rs:42`.
-fn is_finding_selector_argument(value: &str) -> bool {
-    !value.starts_with('-')
-        || value.rsplit_once(':').is_some_and(|(file, line)| {
-            !file.is_empty() && !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
-        })
-}
-
-fn take_flagged_finding_selector(
-    command: &str,
-    args: &[String],
-    i: &mut usize,
-    selector: &mut Option<String>,
-) -> Result<(), String> {
-    let flag = &args[*i];
-    if selector.is_some() {
-        return Err(crate::cli::usage_refusal::conflicting_flags(
-            flag,
-            &format!("ripr {command} takes one finding selector; pass it only once"),
-        ));
-    }
-    *i += 1;
-    let value = expect_value(args, *i, flag)?;
-    if value.trim().is_empty() || !is_finding_selector_argument(value) {
-        return Err(crate::cli::parse::missing_value(flag));
-    }
-    *selector = Some(value.to_string());
-    Ok(())
-}
-
-pub(super) fn explain(args: &[String]) -> Result<(), String> {
-    let mut input = CheckInput::default();
-    let mut explicit = CheckInputExplicit::default();
-    let mut selector: Option<String> = None;
-    // RIPR-SPEC-0140: `--from` loads a previously written check artifact
-    // instead of re-running the pipeline. Scope flags passed alongside it
-    // are assertions verified against the recording, not overrides.
-    // `--mode` and `--no-unchanged-tests` feed the identity recomputation:
-    // an artifact recorded with non-default values is only consumable when
-    // the same values resolve here (flag or config).
-    let mut from_artifact: Option<PathBuf> = None;
-    let mut base_explicitly_provided = false;
-    // `--worktree` matches `ripr check --worktree`: the finding may come
-    // from uncommitted edits the committed-history diff never sees.
-    let mut worktree = false;
-    let mut committed = false;
-    // #8739: same meaning as `ripr check --quiet`: stderr progress only.
-    let mut quiet = false;
-    // #12104: `--format human` (default) or `agent`.
-    let mut format = app::ExplainFormat::Human;
-    let mut root_explicitly_provided = false;
-    // #9340: same `--path`/`--exclude` narrowing `ripr check` binds, so a
-    // pasted drill-in from a scoped oversized-diff run re-analyzes the same
-    // files instead of tripping `diff_scope_oversized`.
-    let mut scope_include: Vec<String> = Vec::new();
-    let mut scope_exclude: Vec<String> = Vec::new();
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--quiet" => quiet = true,
-            "--format" => {
-                i += 1;
-                format = parse_explain_format(expect_value(args, i, "--format")?)?;
-            }
-            "--root" => {
-                i += 1;
-                let value = expect_value(args, i, "--root")?;
-                let reconciled =
-                    reconcile_root(&input.root, root_explicitly_provided, value, "explain")?;
-                input.root = reconciled;
-                root_explicitly_provided = true;
-            }
-            "--base" => {
-                i += 1;
-                input.base = Some(expect_value(args, i, "--base")?.to_string());
-                base_explicitly_provided = true;
-            }
-            "--diff" => {
-                i += 1;
-                input.diff_file = Some(PathBuf::from(expect_value(args, i, "--diff")?));
-            }
-            "--from" => {
-                i += 1;
-                from_artifact = Some(PathBuf::from(expect_value(args, i, "--from")?));
-            }
-            "--worktree" => worktree = true,
-            "--committed" => committed = true,
-            "--mode" => {
-                i += 1;
-                input.mode = parse_mode(expect_value(args, i, "--mode")?)?;
-                explicit.mode = true;
-            }
-            "--no-unchanged-tests" => {
-                input.include_unchanged_tests = false;
-                explicit.include_unchanged_tests = true;
-            }
-            "--perl-facts" => {
-                i += 1;
-                input.perl_facts_path = Some(PathBuf::from(expect_value(args, i, "--perl-facts")?));
-            }
-            "--suppression-policy" => {
-                i += 1;
-                input.suppression_policy = Some(PathBuf::from(expect_value(
-                    args,
-                    i,
-                    "--suppression-policy",
-                )?));
-            }
-            "--path" => {
-                i += 1;
-                scope_include.push(expect_value(args, i, "--path")?.to_string());
-            }
-            "--exclude" => {
-                i += 1;
-                scope_exclude.push(expect_value(args, i, "--exclude")?.to_string());
-            }
-            "--help" | "-h" => {
-                help::print_explain_help();
-                return Ok(());
-            }
-            "--at" => take_flagged_finding_selector("explain", args, &mut i, &mut selector)?,
-            value if selector.is_none() && is_finding_selector_argument(value) => {
-                selector = Some(value.to_string());
-            }
-            other => return Err(unknown_argument("explain", other)),
-        }
-        i += 1;
-    }
-    bind_diff_scope_flags(&mut input, scope_include, scope_exclude)?;
-    // #4319: the synopsis reads `[--base REV|--diff PATH]` — alternatives —
-    // but the loader gives `--diff` precedence and never validates `--base`
-    // beside it, so both flags on one command line silently analyzed the
-    // diff while appearing to assert the base. Fail at parse time, before
-    // any pipeline run. Only the fresh path conflicts: beside `--from`, both
-    // flags are assertions verified against the recording (RIPR-SPEC-0140),
-    // so that verification path is intentionally left alone.
-    if from_artifact.is_none() && base_explicitly_provided && input.diff_file.is_some() {
-        return Err(base_with_diff_conflict_error("explain"));
-    }
-    drill_in_scope_conflict(
-        "explain",
-        worktree,
-        committed,
-        input.diff_file.is_some(),
-        from_artifact.is_some(),
-    )?;
-    if selector.is_none() && !worktree && !committed {
-        return Err(missing_selector_error(
-            "missing finding selector",
-            "ripr check --json",
-        ));
-    }
-    // #8872: the implicit workspace root `ripr check` uses (this subsumes the
-    // `--worktree` resolution); `--root .` opts out. A member-relative
-    // `file:line` selector binds to the invocation directory.
-    let prefix = resolve_implicit_command_root(&mut input.root, root_explicitly_provided)?;
-    // With `--from` or `--diff` the named file need not exist in the working
-    // tree (for example a file the diff deletes), so a selector that binds to
-    // nothing is not refused. It is anchored to the invocation directory
-    // instead (never left as a bare suffix that could match a sibling member's
-    // finding); with an unmoved root it is used as typed.
-    let replay = from_artifact.is_some() || input.diff_file.is_some();
-    let selector = selector
-        .map(|item| bind_member_drill_in_selector(prefix.as_deref(), &input.root, item, replay))
-        .transpose()?;
-    let config = load_for_root(&input.root)?;
-    apply_to_check_input(&mut input, &config, explicit);
-    let worktree_from_default =
-        !worktree && dirty_tree_default_is_worktree(&input, from_artifact.is_some(), committed);
-    let worktree = worktree || worktree_from_default;
-    let Some(selector) = selector else {
-        return Err(missing_selector_error(
-            "missing finding selector",
-            &app::finding_navigation_with_worktree(&input, None, explicit.mode, worktree)
-                .list_command(),
-        ));
-    };
-    let asserted_base = if base_explicitly_provided {
-        input.base.clone()
-    } else {
-        None
-    };
-    // #4319: `--diff -` reads the diff from stdin. On an attached terminal
-    // that blocks until EOF with no visible sign of why, so the cli adapter
-    // discloses the read before dispatching; the analysis loader itself
-    // stays silent for library callers.
-    // #7352: a fresh explain run re-executes the full check pipeline to
-    // resolve one finding id; on a cold large repository the silent window
-    // looked like a hang. The same stderr-only stage lines `ripr check`
-    // projects disclose the work without touching machine stdout. The
-    // `--from` artifact path runs no pipeline and wires no sink.
-    // `--quiet` / `RIPR_QUIET` always silence it. `--format agent` is the
-    // compact report a coding agent reads, so it takes the same machine-format
-    // default as `ripr check --format agent`: silent on a non-terminal stderr
-    // unless `RIPR_PROGRESS` asks for the stream. The agent loop follows the
-    // `next=ripr explain ...` line check prints, which carries no `--quiet`.
-    if from_artifact.is_some()
-        && input.suppression_policy.is_some()
-        && format == app::ExplainFormat::Agent
-    {
-        return Err("`ripr explain --format agent` cannot apply `--suppression-policy` to a `--from` replay, so a suppressed finding could print as open; drop `--from` or `--suppression-policy`".to_string());
-    }
-    let machine_format = format == app::ExplainFormat::Agent;
-    let progress = (!crate::cli::progress::progress_silenced(quiet, machine_format)).then(|| {
-        crate::cli::progress::CliProgressSink::for_stderr(
-            crate::cli::progress::stderr_interactive(),
-            crate::cli::progress::ProgressPolicy::STANDARD,
-        )
-    });
-    let progress_sink = progress
-        .as_ref()
-        .map(|sink| sink as &dyn app::AnalysisProgressSink);
-    let rendered = match from_artifact.as_deref() {
-        Some(artifact_path) => app::explain_finding_from_artifact_with_navigation_mode(
-            input,
-            &selector,
-            &config,
-            artifact_path,
-            asserted_base.as_deref(),
-            explicit.mode,
-            format,
-        )?,
-        None => {
-            disclose_attached_terminal_stdin_read(input.diff_file.as_deref());
-            app::explain_finding_with_config_navigation_mode_and_progress(
-                input,
-                &selector,
-                &config,
-                explicit.mode,
-                worktree,
-                worktree_from_default,
-                app::ExplainRun {
-                    format,
-                    sink: progress_sink,
-                },
-            )?
-        }
-    };
-    // #7352 review: producer `completed` is held until `commit_success`;
-    // without this call the dropped sink projects `ripr progress: failed`
-    // despite the successful render, exactly the `ripr check` contract the
-    // stage lines borrow.
-    if let Some(progress) = &progress {
-        progress.commit_success();
-    }
-    println!("{rendered}");
-    Ok(())
-}
-
-/// `ripr explain --format`: the human explanation or the compact agent lines
-/// (#12104). `json` is deliberately not offered: `ripr context` is the JSON
-/// route for one finding, and the refusal says so.
-fn parse_explain_format(value: &str) -> Result<app::ExplainFormat, String> {
-    match value {
-        "human" | "text" => Ok(app::ExplainFormat::Human),
-        "agent" => Ok(app::ExplainFormat::Agent),
-        "json" => {
-            let message = "`ripr explain --format json` is not offered; use `ripr context --at <finding-id>` for the JSON packet, or `--format agent` for compact lines"
-                .to_string();
-            // #11584: a JSON-requesting caller gets the typed refusal too.
-            crate::cli::usage_refusal::note_unknown_value(
-                "json",
-                &message,
-                Some("ripr explain --help"),
-            );
-            Err(message)
-        }
-        other => Err(unknown_value(
-            "explain format",
-            other,
-            &["human", "text", "agent"],
-        )),
-    }
-}
-
-/// The selector-less `explain`/`context` error. `listing` lists finding ids
-/// for the same scope: a `--worktree` run names a worktree-scoped listing,
-/// since plain `ripr check --json` omits findings only uncommitted edits
-/// produce.
-pub(super) fn missing_selector_error(what: &str, listing: &str) -> String {
-    format!(
-        "{what}; pass a finding id (e.g. `probe:src_lib.rs:error_path:abc123`) or `file:line`. Run `{listing}` to list finding ids"
-    )
-}
-
-/// #8872/#8902: bind a member-relative `file:line` drill-in selector (`explain`
-/// and `context`) to the invocation directory. With `--from`/`--diff`
-/// (`replay`) the named file need not exist in the working tree (for example a
-/// file the diff deletes), so a selector that binds to nothing is not refused:
-/// it is anchored to the invocation directory instead (never left as a bare
-/// suffix that could match a sibling member's finding); with an unmoved root it
-/// is used as typed.
-fn bind_member_drill_in_selector(
-    prefix: Option<&str>,
-    root: &Path,
-    item: String,
-    replay: bool,
-) -> Result<String, String> {
-    match check::bind_member_selector_item(prefix, root, &item) {
-        Err(_) if replay => match prefix {
-            Some(prefix) => {
-                // Normalize `./` first so `./pkg/x.rs:2` is not prefixed twice.
-                let bare = item.trim_start_matches("./");
-                let anchored = if bare.starts_with(&format!("{prefix}/")) {
-                    bare.to_string()
-                } else {
-                    format!("{prefix}/{bare}")
-                };
-                match anchored.rsplit_once(':') {
-                    Some((file, _)) => {
-                        check::refuse_root_shadowed_selector(root, file).map(|()| anchored)
-                    }
-                    None => Ok(anchored),
-                }
-            }
-            None => Ok(item),
-        },
-        bound => bound,
-    }
-}
-
-/// `ripr check` reads the working tree by default when it holds uncommitted
-/// tracked edits, and prints finding ids from that run. `explain`/`context`
-/// must resolve those ids against the same subject, so a live-repository
-/// drill-in without a supplied scope (`--diff`, `--from`, candidate tree)
-/// follows the shared `app::diff_source` default instead of re-analysing
-/// committed history only.
-pub(super) fn dirty_tree_default_is_worktree(
-    input: &CheckInput,
-    from_artifact: bool,
-    committed: bool,
-) -> bool {
-    !committed
-        && !from_artifact
-        && input.diff_file.is_none()
-        && input.git_candidate.is_none()
-        && app::diff_source::select_live_diff_source(
-            &input.root,
-            app::diff_source::DiffSourceRequest::Default,
-            input.git_timeout,
-        )
-        .is_working_tree()
-}
-
-/// Bind `--path`/`--exclude` onto a drill-in command's [`CheckInput`] (#9340).
-/// Empty vectors leave the unrestricted default. Pattern errors use the same
-/// [`crate::analysis::DiffScopeFilter::new`] messages `ripr check` prints.
-pub(super) fn bind_diff_scope_flags(
-    input: &mut CheckInput,
-    include: Vec<String>,
-    exclude: Vec<String>,
-) -> Result<(), String> {
-    if include.is_empty() && exclude.is_empty() {
-        return Ok(());
-    }
-    input.scope = crate::analysis::DiffScopeFilter::new(include, exclude)?;
-    Ok(())
-}
-
-/// Explicit live sources are mutually exclusive and cannot override a supplied
-/// diff or an artifact. These are argv errors, before root or input reads.
-pub(super) fn drill_in_scope_conflict(
-    command: &str,
-    worktree: bool,
-    committed: bool,
-    diff_file: bool,
-    from_artifact: bool,
-) -> Result<(), String> {
-    if committed && worktree {
-        return Err(crate::cli::usage_refusal::conflicting_flags(
-            "--worktree",
-            &format!(
-                "{command} --committed and --worktree select different diff sources; pass one"
-            ),
-        ));
-    }
-    if committed && diff_file {
-        return Err(crate::cli::usage_refusal::conflicting_flags(
-            "--committed",
-            &format!("{command} --committed cannot be combined with --diff"),
-        ));
-    }
-    if committed && from_artifact {
-        return Err(crate::cli::usage_refusal::conflicting_flags(
-            "--committed",
-            &format!(
-                "{command} --committed cannot be combined with --from: the artifact already records the diff it was written from"
-            ),
-        ));
-    }
-    if worktree && diff_file {
-        return Err(crate::cli::usage_refusal::conflicting_flags(
-            "--worktree",
-            &format!("{command} --worktree cannot be combined with --diff"),
-        ));
-    }
-    if worktree && from_artifact {
-        return Err(crate::cli::usage_refusal::conflicting_flags(
-            "--worktree",
-            &format!(
-                "{command} --worktree cannot be combined with --from: the artifact already records the diff it was written from"
-            ),
-        ));
-    }
-    Ok(())
 }
 
 /// `ripr pr-summary` — binary-first PR readiness summary (Campaign 31 item 8).

@@ -84,7 +84,7 @@ TypeScript repair packet (advisory)
   oracle: expect(applyDiscount(100)).toBe(expected)
   edit surface: test/price.test.ts
   verify: npx --no-install vitest run test/price.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:9795f3c2 --verify-command 'npx --no-install vitest run test/price.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-9795f3c2.json
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:9795f3c2 --verify-command 'npx --no-install vitest run test/price.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A9795f3c2.json'
   must not change:
     - Do not edit production code unless the focused proof exposes a real product defect.
     - Do not broaden the change beyond this GapRecord and its repair route.
@@ -101,4 +101,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_vitest_renamed_import_off_boundary/input --diff <cwd>/fixtures/typescript_vitest_renamed_import_off_boundary/diff.patch --mode fast probe:src_price.ts:typescript_preview:9795f3c2
   ripr context --root <cwd>/fixtures/typescript_vitest_renamed_import_off_boundary/input --diff <cwd>/fixtures/typescript_vitest_renamed_import_off_boundary/diff.patch --mode fast --at probe:src_price.ts:typescript_preview:9795f3c2
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

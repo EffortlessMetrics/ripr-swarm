@@ -26,6 +26,14 @@
 //!   `await <module>.resolve(X)` with exactly that one argument, with or
 //!   without type arguments; `resolve` returns a Promise, so an unawaited
 //!   `resolve` hands back the Promise rather than the class.
+//!
+//! Body form: a test callback that compiles the module itself and declares
+//! `const service = module.get(AppService);` binds `service` the same way,
+//! under the same rules, when the body writes `service` only at its
+//! declaration and binds it nowhere else in the callback (a parameter or
+//! `catch` binding of that name refuses it). Extraction records those names
+//! on the test (`testing_module_receivers`) so the relation readers need no
+//! reparse.
 
 use super::*;
 
@@ -197,4 +205,69 @@ pub(super) fn resolved_class(
                 .any(|listed| listed == class.name.as_str())
         })
         .map(|_| class.name.to_string())
+}
+
+/// Body form (#18085): the locals a test callback's own top-level
+/// statements declare as `const name = <module>.get(X)` (or `await
+/// <module>.resolve(X)`) from a testing module the same statements compile,
+/// each paired with `X` and the byte offset of its declared name. A name the
+/// callback binds anywhere else (a parameter, a `catch` binding, a nested
+/// declaration) may hold another object at a call, so it is left out; the
+/// caller also drops a name written anywhere but its declaration. Empty
+/// unless the file imports from `@nestjs/testing`.
+pub(super) fn body_receivers(
+    callback: &Argument<'_>,
+    statements: &[Statement<'_>],
+    source: &str,
+) -> Vec<(String, String, usize)> {
+    let modules = testing_modules(statements);
+    if modules.is_empty() || !imports_nest_testing(source) {
+        return Vec::new();
+    }
+    let mut receivers = Vec::new();
+    for statement in statements {
+        let Statement::VariableDeclaration(declaration) = statement else {
+            continue;
+        };
+        if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+            continue;
+        }
+        for declarator in &declaration.declarations {
+            if let BindingPattern::BindingIdentifier(identifier) = &declarator.id
+                && let Some(init) = &declarator.init
+                && let Some(class) = resolved_class(init, &modules)
+            {
+                receivers.push((
+                    identifier.name.to_string(),
+                    class,
+                    identifier.span.start as usize,
+                ));
+            }
+        }
+    }
+    if receivers.is_empty() {
+        return receivers;
+    }
+    let bindings = binding_counts(callback);
+    receivers.retain(|(name, _, _)| bindings.get(name.as_str()) == Some(&1));
+    receivers
+}
+
+/// How many times each name is bound anywhere in `callback`: parameters,
+/// `catch` bindings, declarations, function and class names, nested ones
+/// included.
+fn binding_counts<'a>(callback: &Argument<'a>) -> std::collections::HashMap<&'a str, usize> {
+    use oxc_ast_visit::Visit;
+    #[derive(Default)]
+    struct Bindings<'a> {
+        counts: std::collections::HashMap<&'a str, usize>,
+    }
+    impl<'a> Visit<'a> for Bindings<'a> {
+        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+            *self.counts.entry(id.name.as_str()).or_default() += 1;
+        }
+    }
+    let mut bindings = Bindings::default();
+    bindings.visit_argument(callback);
+    bindings.counts
 }

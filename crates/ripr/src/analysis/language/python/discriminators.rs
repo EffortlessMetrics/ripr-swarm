@@ -602,7 +602,7 @@ pub(super) fn top_level_equals(text: &str) -> Option<usize> {
     top_level_delimiter(text, '=')
 }
 
-fn top_level_colon(text: &str) -> Option<usize> {
+pub(super) fn top_level_colon(text: &str) -> Option<usize> {
     top_level_delimiter(text, ':')
 }
 

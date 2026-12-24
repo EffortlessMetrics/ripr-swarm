@@ -16,11 +16,12 @@ Updated:
 ## Pending — python_approx_default_band_absorbs (1)
 
 Reason:
-RIPR-SPEC-0082: preview note wording (#17751)
+RIPR-SPEC-0238: approx unsupported_syntax limit names pytest defaults rel=1e-6 and abs=1e-12 (#19328)
 
 Command:
 `cargo xtask goldens bless python_approx_default_band_absorbs --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`

@@ -135,7 +135,9 @@ native host, that is `target_family = "wasm"`, `target_arch = "wasm32"` or
 is compiled. The rule applies only when nothing visible to the analysis may
 select another target: `CARGO_BUILD_TARGET` is unset, and no
 `.cargo/config` / `.cargo/config.toml` at the root, an ancestor or the Cargo
-home sets `[build] target` or fails to read or parse
+home sets `[build] target`, has a top-level `include` key (#17877: Cargo
+merges the named files, any of which may set the target, and they are not
+read) or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
@@ -209,6 +211,15 @@ observation or discrimination while another related test reaches the owner. A
 reaching test with no assertion therefore yields `reachable_unrevealed`, and the
 unrelated assertion stays visible as `no_call_path`. A test that reaches the
 owner through a helper keeps its credit.
+
+A same-file/module test "may reach" the owner through a call ripr does not
+index (a std or dependency method such as `to_string`) only when the owner is,
+or is reached from, a trait method or a function of unknown container (#17469).
+Unindexed code reaches crate code only through such a method, so without one
+a derived `Size::default()` or a std `iter().sum()` in an unrelated test does
+not keep that test's exact assertion credited. A real cargo-mutants mutant on
+bytesize (`size * EB` to `size + EB`) survived while that credit read
+`exposed`.
 
 For a changed Rust field assignment, the producer may also account for uses
 of the owner itself (#16213). In a dependency-closed, single-source library with
@@ -904,8 +915,11 @@ under `rust_indirect_owner_call_unresolved`:
   related test's assertion cannot be paired with the changed value. When both
   the new invocation and the old one (the probe's `before` text read against
   the same definition) fit the bounded expansion below, ripr reads the
-  function the macro defines and the advice says so; the finding stays
-  withheld under the same limit (#9478).
+  function the macro defines. A one-line edit of that invocation is then
+  classified through the generated function (RIPR-SPEC-0197, "Generated
+  owners"), and an assertion that pins its return credits it before this
+  limit is consulted. Every other case stays withheld under the same limit,
+  and the advice says ripr read the generated function (#9478).
 - **executor-wrapped call**: the owner is an `async fn`, and a related
   `direct_owner_call` test passes the owner call as the only argument of
   `block_on(..)`, written as a path (`futures::executor::block_on`) or as a
@@ -947,16 +961,18 @@ the invocation line. The fact is never registered in the index: probe
 ownership, call identity, item nesting and rival-definition readers keep
 seeing no function at the invocation, which is the fail-closed reading. Only a
 caller that asks for the generated owner of one changed line gets it, with its
-macro name.
+macro name. The one such caller that can credit is the generated-owner
+classification in RIPR-SPEC-0197.
 
 These forms are limited, not credited: crediting an unresolved iterator path,
 an executor's return evaluated without a verified poll loop, or a macro-generated
-owner still needs evidence ripr does not have, and a wrong credit is worse than
-an honest unknown. Both `credited` and `limited` satisfy the corpus rows
-`shape-hostile-owner-through-fn-pointer`,
-`shape-async-fn-block-on` and `shape-hostile-macro-defined-owner`; bounded
-`.map(owner)` with a resolved path and literal expectation satisfies
-`shape-hostile-owner-as-path-value` as `credited`.
+owner outside the bounded expansion still needs evidence ripr does not have,
+and a wrong credit is worse than an honest unknown. Both `credited` and
+`limited` satisfy the corpus rows `shape-hostile-owner-through-fn-pointer` and
+`shape-async-fn-block-on`; bounded `.map(owner)` with a resolved path and
+literal expectation satisfies `shape-hostile-owner-as-path-value` as
+`credited`, and the pinned generated owner satisfies
+`shape-hostile-macro-defined-owner` as `credited`.
 
 Two reading defects behind a neighbouring row are fixed instead of limited:
 
@@ -1474,7 +1490,7 @@ test is not read as an oracle.
   their `any`/`all` forms reads `exposed` like the ungated control, while a
   positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
   `not(any(wasm32, unix))`, and a Cargo configuration that sets or may set
-  `[build] target` do not.
+  `[build] target` (an `include` of another file among them, #17877) do not.
 - `native_host_compiled_out_items.rs` pins the positive form (#17829): a
   wasm-only `use .. as test` and a wasm-only item macro read `exposed` like
   the file without them, while the same lines ungated, under `cfg(unix)`, a

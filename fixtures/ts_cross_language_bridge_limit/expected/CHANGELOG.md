@@ -704,3 +704,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_cross_language_bridge_limit (41)
+
+Reason:
+RIPR-SPEC-0243: mocked_module limitation sample cites the mock call site (#17574)
+
+Command:
+`cargo xtask goldens bless ts_cross_language_bridge_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

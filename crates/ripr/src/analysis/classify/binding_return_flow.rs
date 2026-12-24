@@ -29,6 +29,7 @@
 //! caller keeps `static_unknown`.
 
 use self::aggregate::{name_redeclared, struct_declaration, test_reads_file_items};
+use super::call_identity::free_fn_declarations_in_macro_bodies;
 use super::const_flow::expr::{
     Expr, Machine, Reader, Ty, Value, inline_helpers, parse_assertion, parse_assertion_extended,
     parse_expression, parse_expression_extended, parse_fn_header, parse_fn_header_extended,
@@ -36,7 +37,9 @@ use super::const_flow::expr::{
 };
 use super::const_flow::{mentions_call, module_scopes};
 use crate::analysis::diff::ChangedFile;
-use crate::analysis::facts::{FunctionImplContext, FunctionSourceRole, FunctionSummary};
+use crate::analysis::facts::{
+    FunctionImplContext, FunctionSourceRole, FunctionSummary, OracleFact,
+};
 use crate::analysis::language::{changed_let_binding, mask_rust_comments_and_strings};
 use crate::analysis::probes::{
     ReturnFlowKind, resolve_changed_binding_return, struct_literal_fields, tuple_literal_elements,
@@ -77,6 +80,21 @@ pub(in crate::analysis) struct BindingReturnFlowDetail {
     pub struct_field: bool,
 }
 
+/// Same-file `fn` declarations with `name`, indexed and inside `macro_rules!`
+/// bodies (`fn r#name` counts as `name`, #19605).
+pub(in crate::analysis) fn same_file_functions_named(
+    source: &str,
+    functions: impl IntoIterator<Item = impl AsRef<str>>,
+    name: &str,
+) -> usize {
+    let plain = unraw_identifier(name);
+    let indexed = functions
+        .into_iter()
+        .filter(|function| unraw_identifier(function.as_ref()) == plain)
+        .count();
+    indexed + free_fn_declarations_in_macro_bodies(source, plain)
+}
+
 /// What the tuple-element reading (#17430) needs beyond the owner: the
 /// owner file's text, for its byte-string tables, and the changed file, to
 /// show that the diff changed nothing else the tuple reads.
@@ -91,7 +109,7 @@ pub(in crate::analysis) struct TupleFlowContext<'a> {
 /// owner whose name is shared is not the function the test's call reaches.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the owner, its tests and helpers, the import context, and the #17430 tuple context"
+    reason = "the owner, its tests and helpers, the import context, the #17430 tuple context and the #18859 execution admission"
 )]
 pub(in crate::analysis) fn evaluate_binding_return_flow(
     probe: &Probe,
@@ -102,6 +120,7 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
     import_sources: &[&str],
     crate_names: &BTreeSet<String>,
     tuple_context: Option<TupleFlowContext<'_>>,
+    assertion_runs: &dyn Fn(&TestSummary, &OracleFact) -> bool,
 ) -> Option<BindingReturnFlow> {
     if !matches!(owner.impl_context, FunctionImplContext::Free)
         || functions_named(&owner.name) != 1
@@ -119,7 +138,7 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
     } else {
         parse_fn_header(&owner.body)?
     };
-    if header_name != owner.name {
+    if unraw_identifier(&header_name) != unraw_identifier(&owner.name) {
         return None;
     }
     let offset = probe.location.line.checked_sub(owner.start_line)?;
@@ -192,6 +211,14 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
         for oracle in &test.assertions {
             if !mentions_call(&oracle.text, owner_name) {
                 continue;
+            }
+            // #18859: an assertion that never runs (an uncalled closure, a
+            // literal-false block, after a `return`, a `should_panic` test)
+            // cannot notice either initializer, so it is not evaluated as a
+            // pin. The flow stays unread rather than reading the other
+            // assertions as the whole test.
+            if !assertion_runs(test, oracle) {
+                return None;
             }
             let assertion = if aggregate {
                 parse_assertion_extended(&oracle.text)?
@@ -272,6 +299,20 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
     }
 }
 
+/// #18859: the shared RIPR-SPEC-0197 execution and macro-binding admission
+/// for a plain returned-value equality, the same one the tier flow reads.
+/// An assertion in an uncalled closure, a literal-false block, after a
+/// `return`, in a `should_panic` or ignored test, or behind a shadowed macro
+/// is refused.
+pub(in crate::analysis) fn binding_return_assertion_runs(
+    syntax: &super::OwnerPinSyntax,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    index: &RustIndex,
+) -> bool {
+    syntax.admits_tier_return_assertion(test, assertion, index)
+}
+
 /// Same-file unique free helpers whose bodies are one value-closed expression.
 pub(in crate::analysis) fn same_file_binding_helpers<'a>(
     owner: &'a FunctionSummary,
@@ -300,7 +341,7 @@ pub(in crate::analysis) fn same_file_binding_helpers<'a>(
     // One scope table for the file, not one per candidate helper (#13577).
     let scopes = module_scopes(&facts.source);
     for function in facts.functions.iter() {
-        if function.name == owner.name
+        if unraw_identifier(&function.name) == unraw_identifier(&owner.name)
             || function.source_role != FunctionSourceRole::Production
             || !matches!(function.impl_context, FunctionImplContext::Free)
             || !scopes.shares(owner.start_line, &[function.start_line])
@@ -661,7 +702,9 @@ fn helper_readers(
 ) -> Option<BTreeMap<String, Reader>> {
     let mut readers = BTreeMap::new();
     for helper in helpers {
-        if helper.name == owner.name || functions_named(&helper.name) != 1 {
+        if unraw_identifier(&helper.name) == unraw_identifier(&owner.name)
+            || functions_named(&helper.name) != 1
+        {
             return None;
         }
         if !matches!(helper.impl_context, FunctionImplContext::Free) {

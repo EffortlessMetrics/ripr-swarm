@@ -333,10 +333,12 @@ decisive stages behind a remainder count (#4324):
 The digest keeps that one `Terms:` pointer beside the compact line on runs that
 print no legend block, so the finding, its missing evidence and its next step
 stay adjacent. On a first run (and on `--legend`) the full legend prints once,
-after the top finding and its routes (`Next:` drill-down and any repair or stub
-start), under an `Evidence terms:` heading (#10481), and the `Terms:` pointer is
-omitted: telling the reader to rerun with `--legend` above the legend the same
-output already shows is a doubled, circular line (#17342):
+under an `Evidence terms:` heading (#10481), and the `Terms:` pointer is
+omitted: telling the reader to rerun with `--legend` beside the legend the same
+output already shows is a doubled, circular line (#17342). The block closes the
+report header, above `Start here:`, so the last rows of the report are the
+finding's own routes (`Next:` drill-down and any repair or stub start) and an
+80x24 terminal ends on the next action, not on the glossary (#17835):
 
 ```text
   Evidence terms:
@@ -370,8 +372,8 @@ rendered; later runs omit the block and keep only the `Terms:` pointer to
 callers and an unwritable output tree always get the full legend (#10481).
 No legend block renders when there is no selected digest (empty, all-suppressed,
 base-side-only, or unresolved-currentness-only findings). The block adds a fixed
-twelve lines (the `Evidence terms:` heading and eleven legend lines) after the
-routes and replaces the one `Terms:` pointer line, so a first run is eleven lines
+twelve lines (the `Evidence terms:` heading and eleven legend lines) above
+`Start here:` and replaces the one `Terms:` pointer line, so a first run is eleven lines
 longer than a later run; it does not expand the per-stage detail window. Full human and
 machine formats retain their existing contracts. This addresses item 1 and #9244
 item 4 only; the shared class vocabulary and per-class discoverability in items 2
@@ -643,7 +645,10 @@ the line instead opens `Check the existing tests first: ripr could not confirm
 that any test reaches this change, ... If none checks it, write this test by
 hand: ...`, so it agrees with the Next step above it; real mutation runs caught
 most changes read this way (#2379). A refusal that already names the existing test to
-strengthen (the weak-assertion pointer) gets no such line. When several seams
+strengthen (the weak-assertion pointer) gets no such line. When the proposed
+boundary input has the same known return value under both comparison operators,
+the guidance asks the reader to inspect the intended behavior and look for a
+distinguishing input or observable side effect before adding a test. When several seams
 share the line and exactly one is the finding's changed expression, the block
 prints the stub command for that seam (`--seam-id`) instead of listing the
 others, so every printed `ripr agent stub` command produces a stub. When the
@@ -943,7 +948,7 @@ literal the owner does not return are refused by name.
 | State | Meaning |
 | --- | --- |
 | `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line points at the instruction the digest prints (#14173): `Safe next action: follow the Next step below; this is static advisory evidence only` when the digest carries a `Next step` line, and `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only` when it carries none. |
-| `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, which is never an edit target`; see Removed-code-only runs) and the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
+| `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, so ripr suggests no new test`; see Removed-code-only runs, whose action line asks the user to check the removal instead); when some finding left is not a removed line, the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
 | `preview_limited` | The selected finding is from a preview-language adapter; evidence is advisory until the preview contract explicitly promotes it. |
 | `static_limited` | The selected finding is no-path, unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. |
 | `missing_scope` | The run produced no findings because no analysis scope was provided. This empty output is not an all-clear. |
@@ -991,7 +996,13 @@ completeness, with the shared repair-packet validator as the only authority:
   `infection_unknown`, `propagation_unknown`, for example a Bun-bridge
   visibility limit); otherwise add or strengthen a test by hand. The routing
   and manual-step parts are never truncated. The renderer only reads
-  readiness; it never decides it.
+  readiness; it never decides it. When the Next step of a TypeScript or JavaScript
+  `no_static_path` finding asks for inspection of existing test calls first,
+  the `no repair start offered` line under it names that same step (and a new
+  test only when none observes the change) instead of summarising it as adding
+  or strengthening a test. A `no_static_path` finding whose Next step names
+  another action, such as a method or module-initializer owner, keeps the
+  general line (#18347).
 - A preview finding with no projected actionability (for example Perl, whose
   production findings do not yet carry the projected actionability evidence)
   keeps the generic line directing the operator to complete the missing
@@ -1317,6 +1328,16 @@ lowering any gate:
    has no complete repair packet for this <language> finding (<cause>); ...`
    instead of the missing-seam sentence. A TypeScript or JavaScript finding with
    any other cause keeps the existing advisory.
+4. The sentence ends with the recovery its `Next step` names. A finding that
+   reads `static_unknown` with no structured static limit has a `Next step`
+   asking for a hand check (reach through a caller, an unresolved callback, a
+   test registered under a condition or loop that may never run), so the line
+   says whether a test notices the change is not established and asks for that
+   hand check before a test is added or strengthened (#19440). A
+   production-side limit keeps its own ending (#17693), a finding whose calls
+   skip the changed input still asks for that missing input, and every other
+   TypeScript or JavaScript finding keeps `add or strengthen the test by hand
+   as the Next step above says`.
 
 The wording reads existing evidence only. Readiness, `actionability_category`,
 `repair_packet_ready`, the shared validator and every eligibility guard are
@@ -1326,13 +1347,16 @@ unchanged, and the lines claim no runtime outcome.
 
 When no finding is selected and every omitted finding is a removed line
 (`source_currentness: base_deleted`), the `State:` line reads `every finding
-left is on removed code, which is never an edit target` instead of `no gap
+left is on removed code, so ripr suggests no new test` instead of `no gap
 selected for repair`. It describes the findings left after suppression, not
 the whole diff: a policy-suppressed finding on added code is not counted, so
 the line does not claim the diff only removes code.
 
-The `Safe next action` line says that the diff removes code, that removed code is never an edit target, and so
-nothing is selected for repair. It then gives the static evidence on the
+The `Safe next action` line says that the diff removes code, so ripr
+suggests no new test, and what the user can still check: a test that appears
+to check removed behavior may need updating, and removed behavior no test
+checks deserves a manual look (#17401: the earlier wording read as "nothing to
+check" on a deletion-only diff). It then gives the static evidence on the
 removed code as class counts in the Summary line's plain words and order
 (`appear noticed by tests`, `partly noticed`, `reached but not noticed`,
 `no test path`, `unclear`), leaving out zero counts, and points to
@@ -1593,6 +1617,24 @@ was applied, these drill-ins retain the existing human command: the projection
 does not distinguish live from artifact navigation, and artifact replay cannot
 apply that policy. Context and other commands do not inherit the option (#13157).
 
+### Explicit `--suppression-policy` on `check --format agent` (#13185)
+
+The compact agent format admits explicit policy through the same check
+application path as human, JSON and GitHub. Without a policy the bytes are
+unchanged. When `CheckOutput.suppression` is present, one `policy=PATH|original=O|considered=C|suppressed=S` line follows the header and
+reconciles counts: `original` is `findings.len()`, `suppressed` is the policy
+match count, and `considered` is the unsuppressed/unwithheld finding count.
+Optional `opt_out=W` names owner opt-out withholding that is not also
+policy-suppressed. Up to five `suppressed=FINDING_ID|selector=SELECTOR`
+preview lines and three `policy_warning=TEXT` lines may follow; additional
+entries keep exact `+K more …` lines pointing at `--format json`. All-suppressed
+output is always `stop=all findings are suppressed by policy` (or the mixed
+opt-out wording), never `done=` or a clean no-analysis result. Incomplete,
+empty and partial analysis outcomes keep their independent `analysis=` and
+`stop=` semantics; a policy cannot upgrade them. Malformed or missing policy
+files keep the existing native refusal envelope; saved-artifact replay with
+`--from` and `--suppression-policy` stays refused for explain agent.
+
 `--format json` is refused toward `ripr context`, which remains the JSON packet.
 The format adds no verdict and claims no runtime outcome.
 
@@ -1608,9 +1650,13 @@ Human output prints a Python preview finding's producer repair placement
 (suggested test file, name, pytest node and verify command) and its first
 `missing` line as `Missing check`, and JSON carries the same facts in
 `repair_placement` and `missing[]`, whether or not the finding has a
-`python_repair_card`. The agent, GitHub and SARIF formats project them from
-one shared route (`output::python_repair_card::python_repair_route`), defined
-for a candidate-current, not base-side, Python preview `weakly_exposed` or
+`python_repair_card`. When human output prints the pytest route as a Bash
+command, the command line contains only executable Bash; the verify confidence
+prints on its own adjacent labelled line, so copying the command verbatim does
+not copy display metadata (#17363). The agent, GitHub and SARIF formats
+project them from one shared route
+(`output::python_repair_card::python_repair_route`), defined for a
+candidate-current, not base-side, Python preview `weakly_exposed` or
 `reachable_unrevealed` finding with no `static_limit_kind`, not heuristic-only
 (the Python no-action `heuristic_only` state), whose evidence names a
 suggested test file, name, verify command and confidence. Everything else
@@ -1668,12 +1714,34 @@ drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.
 
+### Owner Lines On Every Agent Record
+
+Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
+alike, with or without `missing=`) is followed after its `stages=` row by an
+`owner=NAME` line when its owner differs from the directly preceding record's,
+compared by the producer's full owner id so a same-named function in another
+file still gets its own line (#19717). A row whose `missing=` already names the check needs no `ripr
+explain`, so without this line an agent reading only the find output could not
+tell which function its test must call. The line names the producer's probe
+owner and nothing else; it adds no verdict.
+
 ## Test Mapping
 
 - `crates/ripr/src/output/human/triage/removal_action.rs::tests::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
 - `crates/ripr/src/output/human/triage/removal_action.rs::tests::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
 - `crates/ripr/src/output/human/triage/removal_action.rs::tests::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
 - `crates/ripr/src/output/human/agent_tests.rs::agent_explain_navigation_preserves_scope_format_and_policy_compatibility` — three branches, source scopes, quoting and explicit-policy fallback.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::no_explicit_policy_leaves_bytes_unchanged` — default agent bytes omit `policy=`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::empty_policy_match_still_discloses_policy_presence` — zero matches still print `policy=`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::mixed_suppression_keeps_unsuppressed_gap_and_discloses_policy` — one suppressed, one gap retained.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::all_suppressed_is_a_policy_stop_not_done_or_clean` — explicit policy stop, not `done=`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::policy_warnings_are_bounded_with_exact_omitted_count` — bounded `policy_warning=` plus `+K more`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::incomplete_analysis_survives_explicit_policy` — `analysis=incomplete` independent of policy.
+- `crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::suppression_policy_is_not_refused_on_agent` — CLI admission for `agent`.
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_empty_policy_discloses_exact_counts_from_foreign_cwd` — foreign-cwd CLI count reconciliation (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_all_suppressed_is_policy_stop_from_foreign_cwd` — all-suppressed policy stop (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_malformed_policy_fails_closed_from_foreign_cwd` — malformed policy refusal (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_live_explain_from_next_preserves_scope_and_policy` — live explain preserves scope and policy (#13185).
 - `crates/ripr/tests/agent_compact_navigation.rs::compact_check_explain_context_journey_preserves_the_selected_subject` — literal built-binary check, explain and context journeys.
 - `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594: the limited finding is named by a row with neither `missing=` nor `limit=`; `limits=` and drill-in kept.
 - `crates/ripr/src/output/human/agent_tests.rs::preview_limited_records_with_discriminators_cap_and_count_the_rest` — #13594 positive: discriminator records capped and counted.

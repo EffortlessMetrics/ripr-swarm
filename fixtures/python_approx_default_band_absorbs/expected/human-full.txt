@@ -46,7 +46,7 @@ Evidence
   - related test tests/test_fmt.py:10 test_rounding_by_fmt uses strong exact value oracle: assert rounding_by_fmt(fmt, value) == pytest.approx(expected)
 
 Weakness
-  - Analysis limit (syntax ripr does not model): a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance
+  - Analysis limit (syntax ripr does not model): a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`, `abs=1e-12`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)
@@ -60,4 +60,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_approx_default_band_absorbs/input --diff <cwd>/fixtures/python_approx_default_band_absorbs/diff.patch --mode fast probe:fmt.py:python_preview:d4b6a6d4
   ripr context --root <cwd>/fixtures/python_approx_default_band_absorbs/input --diff <cwd>/fixtures/python_approx_default_band_absorbs/diff.patch --mode fast --at probe:fmt.py:python_preview:d4b6a6d4
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

@@ -354,9 +354,11 @@ rejected alternative. Any can be reversed later without touching the rest.
    - separately, a `return_value` probe on the same owner shape demotes from
      `exposed` to `weakly_exposed` when any struct field initializer or
      non-record array element may exit during array construction (blocks,
-     calls, macros and similar exit-capable shapes). Ordinary arithmetic on
+     calls, macros and similar exit-capable shapes); where that exit always
+     runs, the owner is an exiting helper and the return value reads
+     `reachable_unrevealed` (#19595). Ordinary arithmetic on
      literals and paths does not demote (#8084,
-     `crates/ripr/src/analysis/classifier/evidence.rs::a_sibling_field_that_may_exit_keeps_return_value_weakly`);
+     `crates/ripr/src/analysis/classifier/evidence.rs::a_sibling_field_that_may_exit_keeps_return_value_below_exposed`);
 
    - the owner's name is the name of no other indexed function, because the
      owner call is matched by name and a nested module's `super::rows` or a
@@ -609,19 +611,19 @@ rejected alternative. Any can be reversed later without touching the rest.
     at the owner's first line (a comment deleted over the signature) is not
     counted.
 
-    Rejected (review round 12): crediting a pin main's mixed reading refuses
-    because the exact old field value equals it (the issue's honest pin of
-    5). The exact reading checks only the changed field, so such a credit
-    needs a proof that the whole old version passes the test. Rounds 8 to 11
-    built one (shorthand siblings pinned to the call's arguments, every old
-    `let` provably running, prefix lines equal to the new ones, the literal
-    holding the field, no change after it), and each round still found a
-    pin that fails on both versions (a chain of literal-only `let`s that
-    overflows `i32`, `MIN % -1`, a statement on the literal's opener line).
-    The honest old-value pin therefore stays `weakly_exposed`, as on main: a
-    missed credit, the safe direction. This also over-refuses: an unshown
-    old prefix refuses an honest pin, as do an old last field without a
-    trailing comma and an old field line carrying a comment.
+    Adopted (2026-12-19, #19572): crediting a pin main's mixed reading
+    refuses because only the changed field matches is allowed when the whole
+    old owner provably passes the test. The proof from rounds 8 to 11 is kept
+    (shorthand siblings pinned to the call's arguments, every old `let`
+    provably running, prefix lines equal to the new ones outside `let`s, the
+    returned literal holding the field, no owner line after the field changed),
+    and round-12 refusal shapes remain refusals (a chain of literal-only `let`s
+    that overflows `i32`, `MIN % -1`, a statement on the function or literal
+    opener line, plus every shape rounds 8 to 11 already refused). The honest
+    old-value pin in `fixtures/whole_value_earlier_let_old_pin` reads
+    `exposed`. An unshown old prefix still refuses every pin; so do an old
+    last field without a trailing comma and an old field line carrying a
+    comment when the proof cannot be formed.
 
 ## Required Evidence
 
@@ -768,8 +770,9 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/whole_value_earlier_let_unshown_old_pin`,
   `fixtures/whole_value_earlier_let_old_only_let`,
   `fixtures/whole_value_wrapped_old_renamed_let` and
-  `fixtures/whole_value_earlier_let_old_pin` (the recorded missed credit),
-  all must not promote, with their honesty-corpus rows.
+  `fixtures/whole_value_earlier_let_unshown_old_pin` and the other refusal
+  fixtures must not promote; `fixtures/whole_value_earlier_let_old_pin` reads
+  `exposed` (#19572), with its honesty-corpus row.
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 

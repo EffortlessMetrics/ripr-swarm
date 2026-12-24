@@ -58,7 +58,8 @@ Repair placement
   suggested file: tests/test_t.py
   suggested test: test_expired
   pytest node: tests/test_t.py::test_expired
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_multiline_def_boundary_off/input && python -m pytest tests/test_t.py::test_expired) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_multiline_def_boundary_off/input && python -m pytest tests/test_t.py::test_expired)
+  verify confidence: high
 
 Next step
   Inspect the related test inputs to `expired` and run the focused test to check whether it distinguishes this boundary change
@@ -67,4 +68,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_multiline_def_boundary_off/input --diff <cwd>/fixtures/python_multiline_def_boundary_off/diff.patch --mode fast probe:src_fx_core.py:python_preview:c1582ce6
   ripr context --root <cwd>/fixtures/python_multiline_def_boundary_off/input --diff <cwd>/fixtures/python_multiline_def_boundary_off/diff.patch --mode fast --at probe:src_fx_core.py:python_preview:c1582ce6
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

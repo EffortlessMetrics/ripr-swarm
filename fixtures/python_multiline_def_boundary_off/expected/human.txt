@@ -26,7 +26,8 @@ Start here:
   Suggested test file: tests/test_t.py
   Suggested test: test_expired
   Test node: tests/test_t.py::test_expired
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_multiline_def_boundary_off/input && python -m pytest tests/test_t.py::test_expired) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_multiline_def_boundary_off/input && python -m pytest tests/test_t.py::test_expired)
+  Verify confidence: high
   Next step: Inspect the related test inputs to `expired` and run the focused test to check whether it distinguishes this boundary change
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
@@ -56,4 +57,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

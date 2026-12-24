@@ -54,10 +54,11 @@ Repair placement
   suggested file: tests/test_core.py
   suggested test: test_join_items
   pytest node: tests/test_core.py::test_join_items
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_starred_pytest_row_equal_return/input && python -m pytest tests/test_core.py::test_join_items) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_starred_pytest_row_equal_return/input && python -m pytest tests/test_core.py::test_join_items)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_starred_pytest_row_equal_return/input --diff <cwd>/fixtures/python_starred_pytest_row_equal_return/diff.patch --mode fast probe:src_core.py:python_preview:97113509
   ripr context --root <cwd>/fixtures/python_starred_pytest_row_equal_return/input --diff <cwd>/fixtures/python_starred_pytest_row_equal_return/diff.patch --mode fast --at probe:src_core.py:python_preview:97113509
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

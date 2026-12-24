@@ -18,23 +18,24 @@ use super::{
     AGENT_BRIEF_HELP, AGENT_CARD_HELP, AGENT_HELP, AGENT_PACKET_HELP, AGENT_RECEIPT_HELP,
     AGENT_REPAIR_HELP, AGENT_REVIEW_SUMMARY_HELP, AGENT_START_HELP, AGENT_STATUS_HELP,
     AGENT_VERIFY_HELP, ANNOTATIONS_HELP, ASSISTANT_LOOP_HELP, BASELINE_HELP, CACHE_CLEAR_HELP,
-    CACHE_STATUS_HELP, CALIBRATE_HELP, CAPABILITIES_HELP, CHECK_HELP, CONFIG_HELP, CONTEXT_HELP,
-    COVERAGE_GRIP_HELP, DIFF_HELP, DOCTOR_HELP, EVIDENCE_HEALTH_HELP, EXPLAIN_HELP,
-    FEEDBACK_EXPORT_HELP, FEEDBACK_RECORD_HELP, FIRST_ACTION_HELP, FIRST_PR_HELP, GATE_HELP, HELP,
-    HELP_ALL, IMPACTED_EVIDENCE_HELP, INIT_HELP, LSP_HELP, OUTCOME_HELP, PILOT_HELP, PLUS_HELP,
-    POLICY_HELP, PR_COMMENTS_HELP, PR_EVIDENCE_HELP, PR_LEDGER_HELP, PR_REVIEW_HELP,
-    PR_SUMMARY_HELP, REPORTS_HELP, RERUN_HELP, REVIEW_COMMENTS_HELP, SWARM_HELP, SWARM_INGEST_HELP,
-    SWARM_QUEUE_HELP, ZERO_HELP, print_agent_brief_help, print_agent_card_help, print_agent_help,
-    print_agent_packet_help, print_agent_receipt_help, print_agent_repair_help,
-    print_agent_review_summary_help, print_agent_start_help, print_agent_status_help,
-    print_agent_verify_help, print_assistant_loop_help, print_baseline_help, print_calibrate_help,
-    print_check_help, print_config_help, print_context_help, print_coverage_grip_help,
-    print_diff_help, print_doctor_help, print_evidence_health_help, print_explain_help,
-    print_first_action_help, print_gate_help, print_help, print_help_all, print_init_help,
-    print_lsp_help, print_outcome_help, print_pilot_help, print_policy_help,
-    print_pr_comments_help, print_pr_ledger_help, print_pr_review_help, print_reports_help,
-    print_rerun_help, print_review_comments_help, print_swarm_help, print_swarm_ingest_help,
-    print_swarm_queue_help, print_zero_help,
+    CACHE_STATUS_HELP, CALIBRATE_HELP, CAPABILITIES_HELP, CHECK_HELP, CONFIG_HELP,
+    CONFIG_SHOW_HELP, CONTEXT_HELP, COVERAGE_GRIP_HELP, DIFF_HELP, DOCTOR_HELP,
+    EVIDENCE_HEALTH_HELP, EXPLAIN_HELP, FEEDBACK_EXPORT_HELP, FEEDBACK_RECORD_HELP,
+    FIRST_ACTION_HELP, FIRST_PR_HELP, GATE_HELP, HELP, HELP_ALL, IMPACTED_EVIDENCE_HELP, INIT_HELP,
+    LSP_HELP, OUTCOME_HELP, PILOT_HELP, PLUS_HELP, POLICY_HELP, PR_COMMENTS_HELP, PR_EVIDENCE_HELP,
+    PR_LEDGER_HELP, PR_REVIEW_HELP, PR_SUMMARY_HELP, REPORTS_HELP, RERUN_HELP,
+    REVIEW_COMMENTS_HELP, SWARM_HELP, SWARM_INGEST_HELP, SWARM_QUEUE_HELP, ZERO_HELP,
+    print_agent_brief_help, print_agent_card_help, print_agent_help, print_agent_packet_help,
+    print_agent_receipt_help, print_agent_repair_help, print_agent_review_summary_help,
+    print_agent_start_help, print_agent_status_help, print_agent_verify_help,
+    print_assistant_loop_help, print_baseline_help, print_calibrate_help, print_check_help,
+    print_config_help, print_context_help, print_coverage_grip_help, print_diff_help,
+    print_doctor_help, print_evidence_health_help, print_explain_help, print_first_action_help,
+    print_gate_help, print_help, print_help_all, print_init_help, print_lsp_help,
+    print_outcome_help, print_pilot_help, print_policy_help, print_pr_comments_help,
+    print_pr_ledger_help, print_pr_review_help, print_reports_help, print_rerun_help,
+    print_review_comments_help, print_swarm_help, print_swarm_ingest_help, print_swarm_queue_help,
+    print_zero_help,
 };
 use crate::cli::command::known_commands;
 
@@ -44,6 +45,7 @@ use crate::cli::command::known_commands;
 #[test]
 fn help_all_mentions_supported_commands() {
     assert!(HELP_ALL.contains("ripr init"));
+    assert!(HELP_ALL.contains("ripr config show"));
     assert!(HELP_ALL.contains("ripr config validate"));
     assert!(HELP_ALL.contains("ripr pilot"));
     assert!(HELP_ALL.contains("ripr outcome"));
@@ -671,6 +673,7 @@ fn command_specific_help_usage_lines_are_stable() {
     // #9807: help names the volatile timing fields, the byte-stable
     // default, and the opt-in that restores them.
     assert!(DOCTOR_HELP.contains("--timings"));
+    assert!(DOCTOR_HELP.contains("--quiet"));
     assert!(DOCTOR_HELP.contains("byte-stable"));
     assert!(DOCTOR_HELP.contains("elapsed_ms"));
     assert!(DOCTOR_HELP.contains("Cargo.toml"));
@@ -926,12 +929,14 @@ const AGENT_PARSER_RS: &str = include_str!("../agent.rs");
 const CLI_COMMANDS_RS: &str = include_str!("../commands.rs");
 const CHECK_PARSER_RS: &str = include_str!("../commands/check.rs");
 const CI_PACKET_PARSER_RS: &str = include_str!("../commands/ci_packet.rs");
-const PR_COMMENTS_GITHUB_PARSER_RS: &str = include_str!("../commands/pr_comments_github.rs");
+const PR_COMMENTS_GITHUB_PARSER_RS: &str = include_str!("../commands/pr/comments_github.rs");
 const CI_SUMMARY_PARSER_RS: &str = include_str!("../commands/ci_summary.rs");
 const REVIEW_COMMENTS_PARSER_RS: &str = include_str!("../commands/review_comments.rs");
 const CAPABILITIES_PARSER_RS: &str = include_str!("../commands/capabilities.rs");
 const COMPLETIONS_PARSER_RS: &str = include_str!("../commands/completions.rs");
 const CONTEXT_PARSER_RS: &str = include_str!("../commands/context.rs");
+const DIFF_PARSER_RS: &str = include_str!("../commands/diff.rs");
+const EXPLAIN_PARSER_RS: &str = include_str!("../commands/explain.rs");
 const CONFIG_PARSER_RS: &str = include_str!("../commands/config.rs");
 const DOCTOR_PARSER_RS: &str = include_str!("../commands/doctor.rs");
 const GATE_PARSER_RS: &str = include_str!("../commands/gate.rs");
@@ -949,7 +954,7 @@ const SWARM_QUEUE_PARSER_RS: &str = include_str!("../commands/swarm/queue.rs");
 const SWARM_INGEST_PARSER_RS: &str = include_str!("../commands/swarm/ingest.rs");
 const RERUN_PARSER_RS: &str = include_str!("../rerun.rs");
 const MCP_PARSER_RS: &str = include_str!("../../mcp/mod.rs");
-const PR_SUMMARY_PARSER_RS: &str = include_str!("../commands/pr_summary.rs");
+const PR_SUMMARY_PARSER_RS: &str = include_str!("../commands/pr/summary.rs");
 const ANNOTATIONS_PARSER_RS: &str = include_str!("../commands/annotations.rs");
 const PR_EVIDENCE_PARSER_RS: &str = include_str!("../commands/pr_evidence.rs");
 const IMPACTED_EVIDENCE_PARSER_RS: &str = include_str!("../commands/impacted_evidence.rs");
@@ -1065,6 +1070,11 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
     ("completions", COMPLETIONS_PARSER_RS, &["completions"]),
     ("check", CHECK_PARSER_RS, &["check_inner"]),
     (
+        "config show",
+        CONFIG_PARSER_RS,
+        &["config", "parse_show_options"],
+    ),
+    (
         "config validate",
         CONFIG_PARSER_RS,
         &["config", "parse_validate_root"],
@@ -1076,14 +1086,14 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
         CLI_COMMANDS_RS,
         &["parse_coverage_grip_frontier_options"],
     ),
-    ("diff", CLI_COMMANDS_RS, &["parse_diff_options"]),
+    ("diff", DIFF_PARSER_RS, &["parse_diff_options"]),
     ("doctor", DOCTOR_PARSER_RS, &["doctor"]),
     (
         "evidence-health",
         CLI_COMMANDS_RS,
         &["parse_evidence_health_options"],
     ),
-    ("explain", CLI_COMMANDS_RS, &["explain"]),
+    ("explain", EXPLAIN_PARSER_RS, &["explain"]),
     (
         "feedback export",
         FEEDBACK_PARSER_RS,
@@ -1110,7 +1120,7 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
     ),
     ("init", INIT_PARSER_RS, &["parse_init_options"]),
     ("lsp", LSP_PARSER_RS, &["lsp_with_serve"]),
-    ("mcp", MCP_PARSER_RS, &["run"]),
+    ("mcp", MCP_PARSER_RS, &["run", "serve"]),
     ("outcome", CLI_COMMANDS_RS, &["parse_outcome_options"]),
     ("pilot", PILOT_PARSER_RS, &["parse_pilot_options"]),
     ("plus", RIPR_PLUS_PARSER_RS, &["parse_options"]),
@@ -1887,12 +1897,17 @@ fn help_flags_are_consistent_for_key_commands() {
             ],
         ),
         ("gate", GATE_HELP, &["--pr-guidance", "--mode"]),
-        ("doctor", DOCTOR_HELP, &["--root", "--json", "--profile"]),
+        (
+            "doctor",
+            DOCTOR_HELP,
+            &["--root", "--json", "--quiet", "--profile"],
+        ),
         (
             "capabilities",
             CAPABILITIES_HELP,
             &["--language", "--json", "--markdown"],
         ),
+        ("config show", CONFIG_SHOW_HELP, &["--root", "--json"]),
         ("config validate", CONFIG_HELP, &["--root"]),
         (
             "pilot",

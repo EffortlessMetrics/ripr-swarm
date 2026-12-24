@@ -2,8 +2,10 @@
 //!
 //! `ripr check` and `ripr agent repair` must not each point at an identifier
 //! or route the other never prints. The finding is `weakly_exposed` under an
-//! exact assertion on a changed default parameter value the adapter cannot
-//! turn into a repair packet. Every step runs the real binary.
+//! exact assertion on a changed default parameter whose old/new defaults agree
+//! on the omitting call, so value-aware promotion stays off while the adapter
+//! still cannot turn the finding into a repair packet. Every step runs the
+//! real binary.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -78,7 +80,7 @@ fn repo_in(ext: &str) -> Result<Repo, String> {
     write(
         root,
         &format!("src/f.test.{ext}"),
-        "import { test, expect } from 'vitest';\nimport { f } from './f';\ntest('pins', () => { expect(f(2)).toBe(6); });\n",
+        "import { test, expect } from 'vitest';\nimport { f } from './f';\ntest('pins', () => { expect(f(0)).toBe(0); });\n",
     )?;
     git(root, &["add", "-A"])?;
     git(root, &["commit", "-q", "-m", "base"])?;

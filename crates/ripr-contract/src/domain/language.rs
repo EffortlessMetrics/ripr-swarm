@@ -659,6 +659,15 @@ pub enum StaticLimitKind {
     /// credited; this names the unestablished activation, not a coverage
     /// claim (#19342).
     TestActivationUnresolved,
+    /// A changed Rust `match` arm's input is computed inside its owner (a
+    /// tuple of parsed values, an iterator's `next()`), not read from a
+    /// parameter or `self`, so ripr cannot tell which arm a test's inputs
+    /// select. A related test already pins the owner's result with an exact
+    /// direct-call assertion, so the gap is not a missing assertion. The
+    /// class stays `weakly_exposed`: this label names the unknown arm
+    /// selection, not a coverage claim, and no repair packet is offered.
+    /// See RIPR-SPEC-0229 / #15320.
+    RustComputedArmInput,
 }
 
 impl StaticLimitKind {
@@ -747,6 +756,7 @@ impl StaticLimitKind {
                 "rust_unowned_literal_reader_unresolved"
             }
             StaticLimitKind::TestActivationUnresolved => "test_activation_unresolved",
+            StaticLimitKind::RustComputedArmInput => "rust_computed_arm_input",
         }
     }
 
@@ -850,8 +860,10 @@ impl StaticLimitKind {
             }
             StaticLimitKind::PythonTransitiveReachUnresolved => {
                 "A Python test may reach this change through another method on the owner's \
-                 class, a bound-method alias, or a protocol entry point that ripr does not \
-                 fully trace. This is a named limitation, not a coverage claim."
+                 class, a bound-method alias, a protocol entry point, a function that holds \
+                 this owner as a value (dispatch table, partial or callback), or a chain of \
+                 callers that ripr does not fully trace. This is a named limitation, not a \
+                 coverage claim."
             }
             StaticLimitKind::RustAssertionContextUnresolved => {
                 "A related Rust test has an `assert_eq!`, but ripr could not read whether it runs \
@@ -982,6 +994,13 @@ impl StaticLimitKind {
                  entry, a command-line selection or a collection hook controls whether the \
                  related test runs, so ripr cannot confirm that its assertions run. ripr does \
                  not claim a gap; this is a named limitation, not a coverage claim."
+            }
+            StaticLimitKind::RustComputedArmInput => {
+                "Arm selection not established: the changed match arm's input is computed inside \
+                 the owner, so ripr cannot tell which arm a test's inputs select. A related \
+                 test already asserts an exact value on the owner's result, so the missing piece \
+                 is the arm selection, not an assertion. This is a named limitation, not a \
+                 coverage claim."
             }
         }
     }

@@ -62,14 +62,15 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: parse_release
   changed behavior: exception_path changed at src/verlib/version.py:7: `raise InvalidVersion("invalid version")`
-  current test evidence: tests/test_version.py:12 test_parses_digits currently has oracle_strength=unknown, oracle_kind=unknown
+  current test evidence: tests/test_version.py:7 test_rejects_letters currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(InvalidVersion, match="invalid version")
   missing discriminator: pytest.raises(InvalidVersion) on a class distinct from ValueError
   recommended test shape: Strengthen the existing pytest exception assertion for `pytest.raises(InvalidVersion) on a class distinct from ValueError`.
   suggested assertion: with pytest.raises(<expected exception>): ...
   suggested file: tests/test_version.py
-  suggested test: test_parses_digits
-  pytest node: tests/test_version.py::test_parses_digits
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_imported_builtin_alias_raise_match/input && python -m pytest tests/test_version.py::test_parses_digits) (high)
+  suggested test: test_rejects_letters
+  pytest node: tests/test_version.py::test_rejects_letters
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_imported_builtin_alias_raise_match/input && python -m pytest tests/test_version.py::test_rejects_letters)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -85,4 +86,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_imported_builtin_alias_raise_match/input --diff <cwd>/fixtures/python_imported_builtin_alias_raise_match/diff.patch --mode fast probe:src_verlib_version.py:python_preview:v1-95a569c4
   ripr context --root <cwd>/fixtures/python_imported_builtin_alias_raise_match/input --diff <cwd>/fixtures/python_imported_builtin_alias_raise_match/diff.patch --mode fast --at probe:src_verlib_version.py:python_preview:v1-95a569c4
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

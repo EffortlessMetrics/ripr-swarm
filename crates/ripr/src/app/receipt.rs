@@ -376,12 +376,17 @@ pub(crate) fn check_receipt_report(
     let (cross_ref, ledger_fingerprint, rewrite_passes) =
         cross_reference_receipt(&canonical_gap_id, opts.ledger.as_deref())?;
 
-    let message = format!(
+    let mut message = format!(
         "receipt at {} is structurally valid; cross_reference: {} ({})",
         path.display(),
         cross_ref.as_str(),
         cross_ref.meaning()
     );
+    // A ledger-printed receipt command records `--status not_run`; the
+    // receipt says nothing passed until it is rewritten after verifying.
+    if value["verify_status"].as_str() == Some("not_run") {
+        message.push_str(not_run_rewrite_hint());
+    }
     Ok(ReceiptCheckReport {
         message,
         cross_ref,
@@ -390,6 +395,15 @@ pub(crate) fn check_receipt_report(
         ledger_fingerprint,
         rewrite_passes,
     })
+}
+
+/// The step that turns a `not_run` receipt into a verification record: run
+/// its verify command, then rewrite it with the observed status. It names no
+/// shell command, so a recorded verify command is never re-quoted here.
+fn not_run_rewrite_hint() -> &'static str {
+    "; verify_status is not_run, so it records no verification yet: run its verify_command, \
+     then rewrite it with `ripr receipt write` using the same --gap, --verify-command and --out, and \
+     `--status passed` (or `--status failed`)"
 }
 
 /// Cross-reference a receipt's `canonical_gap_id` against the live gap set in
@@ -504,7 +518,12 @@ const MAX_RECEIPT_FILENAME_STEM_LEN: usize =
 const RECEIPT_FILENAME_HASH_HEX_LEN: usize = 64;
 
 pub(crate) fn receipt_default_path(canonical_gap_id: &str) -> PathBuf {
-    PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join(format!(
+    receipt_path_in(Path::new(RECEIPT_DEFAULT_DIRECTORY), canonical_gap_id)
+}
+
+/// The same bounded filename under a caller-selected receipt directory.
+pub(crate) fn receipt_path_in(directory: &Path, canonical_gap_id: &str) -> PathBuf {
+    directory.join(format!(
         "{}.json",
         bounded_receipt_file_stem(canonical_gap_id)
     ))

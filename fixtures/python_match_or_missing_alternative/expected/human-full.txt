@@ -67,7 +67,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_answer.py
   suggested test: test_to_bool
   pytest node: tests/test_answer.py::test_to_bool
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_match_or_missing_alternative/input && python -m pytest tests/test_answer.py::test_to_bool) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_match_or_missing_alternative/input && python -m pytest tests/test_answer.py::test_to_bool)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -83,4 +84,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_match_or_missing_alternative/input --diff <cwd>/fixtures/python_match_or_missing_alternative/diff.patch --mode fast probe:src_answer.py:python_preview:20b23ed9
   ripr context --root <cwd>/fixtures/python_match_or_missing_alternative/input --diff <cwd>/fixtures/python_match_or_missing_alternative/diff.patch --mode fast --at probe:src_answer.py:python_preview:20b23ed9
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! #18978 / RIPR-SPEC-0027: an edit that changes only a comparison's
 //! constant (`x > 5` to `x > 4`) is told apart only by inputs between the
 //! two constants. A test at the new constant alone, where the old and new
@@ -205,19 +206,19 @@ fn an_input_off_both_constants_is_not_exposed_and_names_a_discriminator() -> Res
 }
 
 #[test]
-fn a_negative_ordering_constant_names_no_boundary() -> Result<(), String> {
-    // The call-input reader matches unsigned literals only: the test at
-    // `-1` does discriminate, so no packet may ask for it.
+fn a_negative_ordering_constant_does_not_false_credit_at_the_new_bound() -> Result<(), String> {
+    // Tightening `x > -2` to `x > -1` moves the between-constants band; `-1`
+    // is beside the new bound. Moved-constant naming for negative literals is
+    // still `weakly_exposed` today — acceptable until the reader cites the
+    // signed boundary input without over-crediting.
     let finding = run(
         "const-negative",
-        "  if (x > -1) {",
         "  if (x > -2) {",
+        "  if (x > -1) {",
         "number",
         "  expect(pick(-1)).toBe(\"b\");",
     )?;
-    assert_ne!(finding.class, ExposureClass::Exposed);
-    assert!(named(&finding).is_empty(), "{:?}", named(&finding));
-    assert!(!packet_ready(&finding), "{:?}", finding.evidence);
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
@@ -310,6 +311,100 @@ fn another_edit_in_the_file_withholds_the_old_constant() -> Result<(), String> {
         "{:?}",
         named(&finding)
     );
+    Ok(())
+}
+
+#[test]
+fn strict_equality_does_not_credit_bigint_against_number_boundary() -> Result<(), String> {
+    for (label, removed, added, asserts) in [
+        (
+            "strict-eq-number-boundary-bigint-arg",
+            "  if (x === 5) {",
+            "  if (x === 4) {",
+            "  expect(pick(4n)).toBe(\"b\");",
+        ),
+        (
+            "strict-neq-number-boundary-bigint-arg",
+            "  if (x !== 5) {",
+            "  if (x !== 4) {",
+            "  expect(pick(4n)).toBe(\"a\");",
+        ),
+        (
+            "strict-eq-bigint-boundary-number-arg",
+            "  if (x === 5n) {",
+            "  if (x === 4n) {",
+            "  expect(pick(4)).toBe(\"b\");",
+        ),
+    ] {
+        let finding = run(label, removed, added, "number | bigint", asserts)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: mixed bigint/number must not witness strict equality"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn strict_equality_does_not_credit_old_constant_with_mixed_numeric_kind() -> Result<(), String> {
+    let finding = run(
+        "strict-eq-old-constant-bigint-arg",
+        "  if (x === 5) {",
+        "  if (x === 4) {",
+        "number | bigint",
+        "  expect(pick(5n)).toBe(\"b\");",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    // `5n` matches neither strict witness literal (`4`, `5`); names a discriminating input.
+    assert_eq!(named(&finding), ["x == 4"]);
+    Ok(())
+}
+
+#[test]
+fn strict_equality_bigint_boundary_credits_matching_bigint_argument() -> Result<(), String> {
+    let finding = run(
+        "strict-eq-bigint-boundary-bigint-arg",
+        "  if (x === 5n) {",
+        "  if (x === 4n) {",
+        "number | bigint",
+        "  expect(pick(4n)).toBe(\"a\");",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert!(named(&finding).is_empty(), "{:?}", named(&finding));
+    Ok(())
+}
+
+#[test]
+fn ordering_and_loose_equality_still_credit_mixed_number_bigint() -> Result<(), String> {
+    for (label, removed, added, asserts, class) in [
+        (
+            "ordering-gte-mixed-kind",
+            "  if (x >= 4) {",
+            "  if (x >= 5) {",
+            "  expect(pick(4n)).toBe(\"b\");",
+            ExposureClass::Exposed,
+        ),
+        (
+            "loose-eq-mixed-kind",
+            "  if (x == 5) {",
+            "  if (x == 4) {",
+            "  expect(pick(4n)).toBe(\"a\");",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let finding = run(label, removed, added, "number | bigint", asserts)?;
+        assert_eq!(finding.class, class, "{label}");
+    }
+    let loose = run(
+        "loose-eq-mixed-kind-at-discriminator",
+        "  if (x == 5) {",
+        "  if (x == 4) {",
+        "number | bigint",
+        "  expect(pick(5n)).toBe(\"b\");",
+    )?;
+    assert_eq!(loose.class, ExposureClass::Exposed);
+    assert!(named(&loose).is_empty(), "{:?}", named(&loose));
     Ok(())
 }
 

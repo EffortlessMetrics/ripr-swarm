@@ -151,8 +151,17 @@ fn membership_parse_failures_stay_with_their_file() -> Result<(), String> {
             (OWNER_FILE, valid, true),
         ] {
             let sites = memo.membership_sites(Path::new(path));
-            let gap =
-                python_membership_member_gap(&sites, owner, source, line, new, old, &[], &focus);
+            let gap = python_membership_member_gap(
+                &sites,
+                owner,
+                source,
+                line,
+                new,
+                old,
+                None,
+                &[],
+                &focus,
+            );
             assert_eq!(gap.is_some(), expected, "{path}:{line}");
         }
     }
@@ -622,6 +631,213 @@ fn a_walrus_or_while_body_rebinding_withholds_credit_even_when_a_row_passes_the_
     assert_eq!(
         class_at(plain, 2, looped_old, &truthy_cases(CASES.1))?,
         ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// #17643: the python-dotenv shape, a subject read once from the environment.
+const ENV_OWNER: &str = "import os\n\n\ndef disabled():\n    value = os.environ.get(\"PKG_DISABLED\", \"\")\n    return value.casefold() in {\"1\", \"true\"}\n";
+const ENV_OLD: &str = "    return value.casefold() in {\"1\", \"true\", \"y\"}";
+
+fn env_tests(flag_values: &str) -> String {
+    format!(
+        "import os\nfrom src.conv import disabled\n\n\n@pytest.mark.parametrize(\"flag\", [{flag_values}])\ndef test_disabled(flag, monkeypatch):\n    monkeypatch.setenv(\"PKG_DISABLED\", flag)\n    assert disabled() is True\n"
+    )
+}
+
+#[test]
+fn an_environment_read_subject_withholds_credit() -> Result<(), String> {
+    let finding = finding_at(ENV_OWNER, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["value.casefold() == \"y\"".to_string()]
+    );
+    // `os.getenv`, a subscript read, a method chain on the read and a
+    // trailing comment engage the same way.
+    for read in [
+        "os.getenv(\"PKG_DISABLED\", \"\")",
+        "os.environ[\"PKG_DISABLED\"]",
+        "os.getenv(\"PKG_DISABLED\", \"\").strip()",
+        "os.environ.get(\"PKG_DISABLED\", \"\")  # one flag",
+    ] {
+        let owner = ENV_OWNER.replace("os.environ.get(\"PKG_DISABLED\", \"\")", read);
+        assert_eq!(
+            class_at(&owner, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?,
+            ExposureClass::WeaklyExposed,
+            "{read}"
+        );
+    }
+    // An annotated binding reads the same value (CodeRabbit on #17702).
+    let annotated = ENV_OWNER.replace("    value = os.environ", "    value: str = os.environ");
+    assert_eq!(
+        class_at(&annotated, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn the_advised_environment_case_clears_the_gap() -> Result<(), String> {
+    // #17706: a case that sets the removed member may place it, so the rule
+    // no longer names it and the other rules' verdict stands. `casefold()`
+    // admits the upper-case spelling.
+    for flag in ["\"y\"", "\"Y\""] {
+        assert_eq!(
+            class_at(ENV_OWNER, 6, ENV_OLD, &env_tests(&format!("\"1\", {flag}")))?,
+            ExposureClass::Exposed,
+            "{flag}"
+        );
+    }
+    // A test that sets nothing uses the read's own default.
+    let default = ENV_OWNER.replace("\"PKG_DISABLED\", \"\"", "\"PKG_DISABLED\", \"y\"");
+    let unset =
+        "from src.conv import disabled\n\n\ndef test_default():\n    assert disabled() is True\n";
+    assert_eq!(
+        class_at(&default, 6, ENV_OLD, unset)?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        class_at(ENV_OWNER, 6, ENV_OLD, unset)?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn an_environment_patched_in_the_test_body_still_names_the_member() -> Result<(), String> {
+    // `mock.patch.dict` in the body is readable text, so nothing hides `"y"`.
+    let tests = "import os\nfrom unittest import mock\n\nfrom src.conv import disabled\n\n\ndef test_disabled():\n    with mock.patch.dict(os.environ, {\"PKG_DISABLED\": \"1\"}, clear=True):\n        assert disabled() is True\n";
+    let finding = finding_at(ENV_OWNER, 6, ENV_OLD, tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["value.casefold() == \"y\"".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_environment_value_set_outside_the_test_body_names_no_member() -> Result<(), String> {
+    // Each of these already runs the owner with the removed `"y"`, from text
+    // the test body does not show: no case is advised.
+    let body = "    assert disabled() is True\n";
+    for (name, tests) in [
+        (
+            "a named case table",
+            format!(
+                "CASES = [\"1\", \"y\"]\n\n\n@pytest.mark.parametrize(\"flag\", CASES)\ndef test_disabled(flag, monkeypatch):\n    monkeypatch.setenv(\"PKG_DISABLED\", flag)\n{body}"
+            ),
+        ),
+        (
+            "a patch decorator",
+            format!(
+                "@mock.patch.dict(os.environ, {{\"PKG_DISABLED\": \"y\"}})\ndef test_disabled():\n{body}"
+            ),
+        ),
+        (
+            "an autouse fixture",
+            format!(
+                "@pytest.fixture(autouse=True)\ndef flag(monkeypatch):\n    monkeypatch.setenv(\"PKG_DISABLED\", \"y\")\n\n\ndef test_disabled():\n{body}"
+            ),
+        ),
+        (
+            "a fixture named by a mark",
+            format!("@pytest.mark.usefixtures(\"disabled_flag\")\ndef test_disabled():\n{body}"),
+        ),
+        (
+            "a fixture with no attached definition",
+            format!("def test_disabled(disabled_flag):\n{body}"),
+        ),
+    ] {
+        let tests = format!(
+            "import os\nfrom unittest import mock\n\nimport pytest\nfrom src.conv import disabled\n\n\n{tests}"
+        );
+        let finding = finding_at(ENV_OWNER, 6, ENV_OLD, &tests)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{name}");
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.contains("\"y\"")),
+            "{name}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_environment_value_from_unread_text_names_no_member() -> Result<(), String> {
+    // The table, the constant or the computed value may already be `"y"`:
+    // credit is withheld and no case is advised.
+    for value in [
+        "FLAGS[0]",
+        "FLAG",
+        "settings.FLAG",
+        "chr(121)",
+        "\"\" + \"\"",
+        "make_flag()",
+    ] {
+        let tests = format!(
+            "from src.conv import disabled\nfrom tests.support import FLAG, FLAGS, make_flag, settings\n\n\ndef test_disabled(monkeypatch):\n    monkeypatch.setenv(\"PKG_DISABLED\", {value})\n    assert disabled() is True\n"
+        );
+        let finding = finding_at(ENV_OWNER, 6, ENV_OLD, &tests)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{value}");
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|named| !named.starts_with("value.casefold()")),
+            "{value}: {:?}",
+            discriminators(&finding)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_from_another_source_keeps_the_existing_verdict() -> Result<(), String> {
+    // Not an environment read: the rule does not engage, so the verdict is
+    // whatever the other rules give (today `exposed` through the owner name).
+    let other = ENV_OWNER.replace(
+        "os.environ.get(\"PKG_DISABLED\", \"\")",
+        "load_flag(\"PKG_DISABLED\")",
+    );
+    let finding = finding_at(&other, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+    assert!(
+        discriminators(&finding)
+            .iter()
+            .all(|value| !value.starts_with("value.casefold()")),
+        "{:?}",
+        discriminators(&finding)
+    );
+    // A right-hand side that can select a value other than the environment
+    // read (#17682 review): a test passing `supplied` directly checks the
+    // edit, so the rule must not engage and claim no input reaches it.
+    for selecting in [
+        "os.getenv(\"PKG_DISABLED\") if from_env else supplied",
+        "os.getenv(\"PKG_DISABLED\") or supplied",
+        "os.environ.get(\"PKG_DISABLED\", \"\") + supplied",
+        "os.getenv(\"A\"), os.getenv(\"B\")",
+    ] {
+        let owner = ENV_OWNER.replace("os.environ.get(\"PKG_DISABLED\", \"\")", selecting);
+        let finding = finding_at(&owner, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.starts_with("value.casefold()")),
+            "{selecting}: {:?}",
+            discriminators(&finding)
+        );
+    }
+    // An environment read bound twice is not one environment value.
+    let rebound = ENV_OWNER.replace(
+        "    value = os.environ.get(\"PKG_DISABLED\", \"\")\n",
+        "    value = os.environ.get(\"PKG_DISABLED\", \"\")\n    value = value or \"0\"\n",
+    );
+    let rebound_finding = finding_at(&rebound, 7, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+    assert!(
+        discriminators(&rebound_finding)
+            .iter()
+            .all(|value| !value.starts_with("value.casefold()"))
     );
     Ok(())
 }

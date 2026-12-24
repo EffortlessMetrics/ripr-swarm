@@ -69,7 +69,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_sign.py
   suggested test: test_positive_sign
   pytest node: tests/test_sign.py::test_positive_sign
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_else_arm_no_exposed_credit/input && python -m pytest tests/test_sign.py::test_positive_sign) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_else_arm_no_exposed_credit/input && python -m pytest tests/test_sign.py::test_positive_sign)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -85,4 +86,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_else_arm_no_exposed_credit/input --diff <cwd>/fixtures/python_else_arm_no_exposed_credit/diff.patch --mode fast probe:src_sign.py:python_preview:6169374f
   ripr context --root <cwd>/fixtures/python_else_arm_no_exposed_credit/input --diff <cwd>/fixtures/python_else_arm_no_exposed_credit/diff.patch --mode fast --at probe:src_sign.py:python_preview:6169374f
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

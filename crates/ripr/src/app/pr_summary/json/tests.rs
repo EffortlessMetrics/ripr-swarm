@@ -1585,3 +1585,53 @@ fn library_builder_projects_nothing_from_an_unsupported_ledger_version() {
         "a readable ledger still compares against the baseline"
     );
 }
+
+#[test]
+fn baseline_without_a_numeric_actionable_count_projects_no_deltas() {
+    // #19723: an unreadable baseline count is not zero; it would report every
+    // current gap as new.
+    let ledger = serde_json::json!({
+        "schema_version": "0.1",
+        "kind": "gap_decision_ledger",
+        "summary": {"repairable_total": 7, "static_limitation_total": 0},
+        "records": []
+    });
+    for baseline in [
+        serde_json::json!({"gaps": {"total_actionable": "not_available"}}),
+        serde_json::json!({"gaps": {}}),
+        serde_json::json!({}),
+    ] {
+        let summary =
+            build_pr_evidence_summary(None, Some(&ledger), None, None, Some(&baseline), None);
+        assert!(
+            matches!(summary.gaps.total_actionable, U64OrNotAvailable::Value(7)),
+            "the current count is still projected for {baseline}"
+        );
+        assert!(
+            matches!(summary.gaps.new_actionable, NullableU64::Null),
+            "no new count against {baseline}"
+        );
+        assert!(
+            matches!(summary.gaps.resolved, NullableU64::Null),
+            "no resolved count against {baseline}"
+        );
+        assert!(
+            matches!(summary.gaps.regressed, NullableU64::Null),
+            "no regressed count against {baseline}"
+        );
+        assert!(
+            summary
+                .gaps
+                .gap_delta_note
+                .as_deref()
+                .is_some_and(|note| note.contains("baseline has no actionable count")),
+            "the missing baseline count is named for {baseline}"
+        );
+    }
+    let numeric = serde_json::json!({"gaps": {"total_actionable": 5}});
+    let compared = build_pr_evidence_summary(None, Some(&ledger), None, None, Some(&numeric), None);
+    assert!(
+        matches!(compared.gaps.new_actionable, NullableU64::Value(2)),
+        "a numeric baseline still yields deltas"
+    );
+}

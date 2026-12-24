@@ -85,13 +85,32 @@ Three wrong outcomes follow:
 
 For a changed `match_arm` probe, activation collects every related test's
 owner calls whose scrutinee is a parameter of the owner (or, by decision 6,
-one integer `/` or `%` of it by a literal), not shadowed or reassigned
-before the `match`. Each call is either resolved (its argument is
+one integer `/` or `%` of it by a literal), or a tuple of two or more
+distinct plain parameters (`match (a, b)`, #17419), not shadowed or
+reassigned before the `match`. Each call is either resolved (its argument is
 statically resolved, below) or unresolved; an unresolved call is kept as a
 blocker, never dropped. A resolved call **provably selects** an arm when, in
 source order,
 every earlier arm provably does not match the argument and that arm provably
 does.
+
+For a tuple scrutinee the call's input is the tuple of the arguments at
+those parameter positions, and a tuple alternative is judged component by
+component: it matches when every component provably matches, does not match
+when some component provably does not, and is otherwise unknown. An arity
+difference, or a component that cannot be read, stays unknown. Without
+component-type evidence, an input component reads only as a
+literal or as the prelude's `Some`, `None`, `Ok` or `Err`; another bare
+name (`Zero`, `Make(1)`) may be a test-side constant or function and
+cannot be read. The typed-component reading below (#19663) adds the
+component parameter's declared type when it is known. A tuple that
+repeats a parameter, names `self`, a field, a call or one element is not
+read as a tuple scrutinee, and its arms stay unknown.
+A tuple scrutinee's calls are read only in a test file whose bare
+assertion macros its own parse can see: the owner's crate-root file or a
+direct `tests/<target>.rs` root, with no composition provenance (the rule the
+#1714 tuple witness already applies). A call in a child module file may
+assert through a parent's `assert_eq!`, so it selects no arm there.
 
 Provable matching is defined for this pattern grammar and no other:
 
@@ -432,8 +451,9 @@ Implemented:
 
 Not yet implemented (each reads as not provable):
 
-- char ranges, path-bounded ranges, tuple patterns, refutable payload
-  subpatterns and `@`;
+- char ranges, path-bounded ranges, tuple patterns against any scrutinee
+  other than a tuple of distinct plain parameters, refutable payload
+  subpatterns other than literal entries (#17419) and `@`;
 - arguments resolved through an immutable `let` in the test;
 - credit through a `let` binding of the call (RIPR-SPEC-0186 pairing).
 
@@ -538,6 +558,80 @@ implies but does not spell out:
   `Zero` arm takes `Some(0)`, so that input cannot rule it out (#18857).
   `None` is demoted only by an explicit declaration or import of that
   name. Otherwise the arm is not provable;
+- the same holds on the input side (#19656): a bare CamelCase test input
+  (`reason(Zero)`) is read as a variant only when it names one of the
+  scrutinee's variants (a variant of the enum the owner's file declares for
+  it, or `Some`/`None` and `Ok`/`Err` for an `Option`/`Result` scrutinee)
+  and no `const` or `static` of that name sits in the test's file or the
+  owner's file, which would shadow a glob-imported variant (a raw
+  `const r#Zero` counts as `Zero`, #20056). Otherwise the
+  input is not provable, so with `const Zero: Option<u32> = Some(0);` in the
+  test file `reason(Zero)` neither rules out the `Some(_)` arm nor selects a
+  later one. When the scrutinee's variants are not known (another enum the
+  owner's file does not declare, or an alias such as `type Opt =
+  Option<u32>`), a bare input keeps the earlier reading unless the test's
+  file has a glob import of a module (`use common::*`, `use super::*`),
+  which may bring in a constant of that name from another file. A name of
+  a known variant is read as one only when the test's file imports it as a
+  variant (`use demo::Kind::*`, `use demo::Kind::Beta`) or has no module
+  glob other than `use super::*`: `use demo::consts::*` may bring `pub const
+  Beta: Kind = Kind::Alpha` instead. A CamelCase module name (`mod Consts`)
+  is read as a type, a known limit;
+- the module `super` names can bind the input's name too (#19659). A test
+  file whose file-root `use super::*` provably names a parent module reads that
+  module's own `use` items and `const`/`static` items; a test module inline in
+  the owner's file reads the module enclosing the innermost module holding the
+  glob. The parent is established only when the workspace index records every
+  provenance edge of the test file as a resolved `mod` edge (`#[path]`
+  included), and the scope that holds that `mod` declaration is the parent:
+  when it sits inside an inline module (`pub mod outer { mod tests; }`), the
+  inline module's own items are read, not the declaring file's root. A
+  declaration inside an inline module records no provenance edge; then the
+  parent is established only when exactly one indexed inline declaration's
+  default (or `#[path]`) file layout names the test file. That layout reads
+  the `#[path]` literal and the module name from the parsed declaration
+  (#20074): a doc comment mentioning `#[path = ".."]` is not a path
+  attribute, `#[path = "tz.rs"] mod tests;` names `tz.rs` under the name
+  `tests` (not the file stem), and `mod r#tests;` binds `tests`. A
+  declaration whose name matches the file is preferred; a declaration
+  of another name is read only when no own-name declaration names the
+  file, and its `#[path]` is not resolved against the declaring file's
+  parent. Raw-string `#[path]` literals (`r".."`, `r#".."#`) read their
+  inner text. A declaring file directly under `src/bin/` is a binary crate
+  root, so its inline modules resolve from `src/bin/` itself rather than from
+  a directory named after the file, exactly as `lib.rs` and `main.rs` roots
+  do; the stem-directory layout is still tried for the same file's module
+  role. The same layout declared under more than one crate root (`lib.rs`,
+  `main.rs` or a `src/bin/` root) establishes a single parent only when every root's parent scope chain binds the
+  same names; differing scopes anywhere in the chain are ambiguous, and a
+  bare input is not read as the variant through them (#20074). `super::super::*`
+  climbs that many modules (a climb may stay in the same file), and a parent
+  that itself globs `super::*` is read up the chain (at most four modules).
+  When the parent is not established, the earlier reading stands. A known variant name is then not
+  read as the variant when the parent declares a constant of that name, imports
+  the name (explicitly, in a `{..}` list, `pub use`, or `as` the name) from
+  anywhere but the scrutinee's enum, or globs a module (`use consts::*`)
+  without also bringing the name in from the enum (`use Kind::*`,
+  `use self::Kind::{Alpha, Beta}`). Imports from the enum keep the reading.
+  A glob rooted at `std`, `core` or `alloc`, or of another type's variants,
+  does not count, unless the parent itself rebinds that root (`mod std;`,
+  `use other as alloc;`); `::std` always names the library. `r#Beta` binds
+  the same name as `Beta`. A parent that defines a `macro_rules!` item
+  and invokes that same macro at module level may generate such a binding
+  (a `const` or a `use` the direct items do not show), so the name is not
+  read as the variant there either; a macro that is only defined, or a
+  different macro that is invoked instead, expands nothing of the defined
+  macro and keeps the reading (#20056). The module-glob refusal is
+  conservative:
+  `use prelude::*` where `prelude` re-exports the variants, or a glob of a
+  workspace module that brings nothing of that name, loses credit for a
+  discriminating test. Known limits that keep the earlier reading: a module
+  named like the scrutinee's enum or in CamelCase (`mod Consts`), and a
+  binding a macro generates in a parent that invokes a macro defined
+  elsewhere, whose expansion this reading does not see;
+- an import counts as bringing the name in "as a variant" only when its
+  enclosing module or block holds the test, so a `use demo::Kind::*` inside a
+  sibling `mod m { .. }` does not exempt `use demo::consts::*` (#19659);
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
@@ -617,7 +711,7 @@ implies but does not spell out:
 - Except the bounded direct-record field input described below, no scrutinee
   that is not a direct owner parameter (fields, method results,
   computed tuples), except decision 6's single integer `/` or `%` by a
-  literal.
+  literal and a tuple of two or more distinct plain parameters (#17419).
 - No exhaustiveness checking beyond source-order first match.
 - No change to RIPR-SPEC-0164 helper transfer, which keeps its own refusals.
 - No new probe family, class, `static_limit_kind` or schema field.
@@ -843,6 +937,96 @@ therefore refuse these rows as analyzer uncertainty. This is not exposure,
 resolved test debt, or evidence that a consumer's strict qualification passed.
 The supported direct-parameter genuine-gap case retains its canonical identity
 and missing discriminator.
+
+## Computed arm input (#15320)
+
+A changed, unguarded arm whose scrutinee is computed inside the owner (a call
+or method call in a tuple or other expression) is outside every selector rule:
+ripr cannot match a test's input against it statically, so the finding stays
+`weakly_exposed` whatever the tests assert. The limit is named only when the
+scrutinee reads at least one owner parameter, `self` or local binding derived
+from one, and the
+arm's value reaches the owner's result: the arm body is `return ..`, or its
+`match` is the owner's tail expression, the operand of a `return`, or bound by
+`let NAME = match ..` where `NAME` is later the tail or a `return` operand. An
+arm whose value only feeds something else (a log, a stored field) keeps its
+ordinary gap, as does a scrutinee built only from literals and constants.
+When a contributing related test calls the owner
+directly with a `strong` oracle (`Finding::exact_owner_pin`) and the finding is
+candidate-current with reach `yes`, discrimination `weak` and no input-boundary
+discriminator, the producer names `rust_computed_arm_input`. The limit needs all five of: (1) the exact assertion is on the owner call's own result: an `assert_eq!`/`assert_ne!` operand is the owner call itself (`owner(..)`, `x.owner(..)`, `Self::owner(..)`, optionally behind `&` and followed only by `?`, `.unwrap()` or `.await`), not an assertion on state beside a direct call, a value derived from the call (`owner(..).len()`), the call wrapped in another call or beside an operator, or another assertion macro; (2) the arm is unguarded at head and its pattern (and any base-side guard) is unchanged apart from binding names (`(Ok(_), Ok(_))` -> `(Ok(x), Ok(y))`), or the arm is new and the diff removed no arm line in the owner; a narrowed or widened pattern (`Ok(0) | Err(_)` -> `Err(_)`), a changed literal, constructor or guard, an old arm that cannot be paired unambiguously (more than one removed arm line in the owner) and an unavailable base-side text keep the ordinary gap, because the discriminating input is then the one that no longer takes the arm; (3) the match input is computed inside the owner from a parameter, `self` or a local whose value derives from one through `let`, `for` or arm bindings (a local bound only from literals or constants is the same on every call; names are tracked for the whole owner, so a name that any site binds from a non-input, such as `for i in 0..3` beside `for i in items`, a shadowing `let x = 3;`, a `let` with no initializer or a closure parameter, is not an input anywhere in the owner); (4) the arm's value reaches the owner's result, and the arm produces one: an arm whose body holds `panic!`, `unreachable!`, `todo!`, `unimplemented!`, a call of `exit`/`abort`, `continue` or `break` anywhere keeps its ordinary gap, since an assertion on the owner's result cannot observe it, and so does a `match` inside a closure (a `|` in the head of an enclosing block, which also refuses a `match` nested in an or-pattern arm's block), whose `return` and tail are the closure's; and (5) the diff changes no line of the owner from its first line through the `match` head, because a changed match input or a changed binding before it changes what selects every arm. The limit does not establish that any test input takes the arm, including when an earlier arm changed in the same diff or when the scrutinee mixes an owner input with a value no test controls (a clock, the environment): the `stop=` text asks for one exact assertion whose inputs take the arm. A shorthand field in a struct pattern (`P { x, .. }`) names the field it reads, so renaming it is a pattern change, not a binding rename. It is set last, so
+any other named limit wins. A parameter, field or local-name scrutinee, a
+guarded or removed arm, an owner with no input, an arm another test input
+positively leaves unselected, and an owner with no exact pin keep their
+ordinary reading. Class, stages and `verify=` refusal are unchanged and the
+canonical repair gap is withheld. The agent format prints a record (location,
+id, the pinning test) and `stop=` naming the computed input; the human digest
+says the exact assertion exists and the arm selection is unknown. Proof:
+`crates/ripr/tests/computed_arm_input.rs`.
+
+## Dereferenced and borrowed parameter scrutinees (#19663)
+
+Two closed spellings of a parameter scrutinee are selected like a plain
+`match k`, so the same input-ambiguity, constant (#19656) and first-match
+checks apply and the variant-token fallback does not credit them:
+
+```rust
+pub fn f(k: &Kind) -> u32 { match *k { Kind::Beta => 7, .. } }   // `*p`, p: &T
+pub fn g(k: Kind) -> u32 { match &k { Kind::Beta => 7, .. } }    // `&p`, p: T
+```
+
+- `match *p`: `p` is a non-`mut` parameter declared with exactly one `&`
+  (`&T` or `&'a T`, never `&mut T`, `&&T`, `Box<T>` or a generic). A call
+  input is read only when the argument is exactly `&<expr>` (one leading `&`,
+  not `&mut`); `<expr>` is then read like a plain argument. Any other
+  argument (a variable, `&&x`, a call, `&mut x`) is unreadable: it selects
+  nothing and does not count as selecting another arm.
+- `match &p`: `p` is a by-value, non-`mut` parameter, and no arm pattern of
+  the match contains `&` or `ref`, so the arms see `p`'s own variants.
+  Arguments are read as for `match p`.
+- The existing refusals (a guarded changed arm, a parameter that may be
+  rebound or reassigned, a `mut` parameter, a result consumed after the
+  match) apply unchanged. Method owners reading `*self` are unchanged.
+- A tuple scrutinee may carry one deref or borrow component
+  (`match (*k, n)`, `match (&k, n)`): that component reads under the same
+  closed forms above (a shared-reference parameter and an argument that is
+  exactly `&<expr>` for a deref; a by-value parameter whose arms do not see
+  through the borrow for a borrow), and its input is judged without a
+  scrutinee type, so only literal and prelude variant components select
+  (unlike a plain component, which the typed-component reading below
+  judges against its declared type). A second reference component, a
+  projection behind one, or a name another component uses leaves the
+  scrutinee unread.
+
+A test that fed `f(&Beta)` with `const Beta: Kind = Kind::Alpha;` therefore
+no longer reads `exposed` for a changed `Kind::Beta` arm, and a wildcard arm
+is credited when an input provably reaches it. A discriminating call whose
+argument is not exactly `&<expr>` (`f(&mut Kind::Beta)`, `f(&&Kind::Beta)`) or
+whose input is not readable under the plain rules (`Kind::Beta.clone()`) now
+reads `weakly_exposed`, the same as for a plain parameter.
+
+## Tuple scrutinee component types (#19663)
+
+For a plain tuple scrutinee (`match (k, n)`), each component parameter's
+declared type is recorded, and its enum variants are resolved from the
+owner's file (or the one workspace file its import names) exactly as for
+a plain scrutinee. An input component then also reads as a variant when
+it is qualified by that component's type (`Kind::Beta`, or
+`demo::Kind::Beta` from a workspace root) and names one of its variants,
+or when it is a bare name that is a variant of that type, subject to the
+same constant and import-ambiguity checks as a plain input (#19656): a
+test-side `const Beta: Kind = Kind::Alpha;` is that constant, not the
+variant, so `f(Beta, 0)` asserting the `Kind::Alpha` arm's value does
+not credit a changed `(Kind::Beta, _)` arm. A discriminating call
+(`f(Kind::Beta, 0)`, `f(Beta, 0)` under `use demo::Kind::*;`) keeps
+`exposed`. A component whose parameter type is written qualified
+(`remote::Kind`) records no type, as a plain scrutinee of that type
+does, and a test file that may bind the component type's name itself
+(its own `struct Kind` with an associated constant, or a glob import)
+leaves a qualified or uncased input at that position unreadable, the
+same rebinding distrust as for a plain input (#7620). Projected components (`a.1`), deref/borrow components
+(`*k`, `&k`) and components whose type or variants are unknown keep
+the untyped reading above.
 
 ## Direct record field inputs (#5500 / #5502)
 

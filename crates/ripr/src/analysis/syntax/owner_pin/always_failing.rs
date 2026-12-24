@@ -31,6 +31,15 @@
 //! `macro_rules!`/`macro` definition, a `macro_use` or `no_implicit_prelude`
 //! token, or an import that binds one of the read macro names. A rebinding
 //! from another file is refused earlier by the shared binding authority.
+//!
+//! #20115: `pretty_assertions::assert_eq!` and `assert_ne!` fail on the same
+//! operands as the standard macros, so an unrenamed import of exactly
+//! `pretty_assertions::assert_eq` or `pretty_assertions::assert_ne` is not a
+//! rebinding for this reading, and the path-qualified spelling is read as the
+//! standard macro is. Whether that crate is the registry package is the
+//! binding authority's question, as for any other file's binding. A file
+//! that declares a module or alias named `pretty_assertions` (`mod`, `use ..
+//! as`, `extern crate .. as`) keeps the earlier refusal for both spellings.
 //! Nothing is read either in a file that names `exit` or `abort` anywhere
 //! outside a string or comment: an alias or a same-file helper could end the
 //! test early with a passing status.
@@ -62,10 +71,119 @@ fn standard_macro_name(call: &ast::MacroCall) -> Option<String> {
     if !path.contains("::") {
         return Some(path);
     }
+    if let Some(name) = drop_in_macro_path(&path) {
+        return (!file_declares_drop_in_name(call.syntax())).then(|| name.to_string());
+    }
     if !super::std_macro_root_is_unrebound(&path, call.syntax()) {
         return None;
     }
     path.rsplit("::").next().map(str::to_string)
+}
+
+/// The crate whose `assert_eq!` and `assert_ne!` fail exactly when the
+/// standard ones do (#20115).
+const DROP_IN_CRATE: &str = "pretty_assertions";
+
+/// The macro a whitespace-free path names when it is exactly
+/// `pretty_assertions::assert_eq` or `pretty_assertions::assert_ne`, with or
+/// without a leading `::`.
+fn drop_in_macro_path(path: &str) -> Option<&str> {
+    let name = path
+        .strip_prefix("::")
+        .unwrap_or(path)
+        .strip_prefix(DROP_IN_CRATE)?
+        .strip_prefix("::")?;
+    matches!(name, "assert_eq" | "assert_ne").then_some(name)
+}
+
+/// The whole path a use tree names, read through every enclosing tree.
+/// Comments and whitespace inside the path are not part of it.
+fn whole_use_path(item: &ast::UseTree) -> String {
+    let mut paths: Vec<String> = item
+        .syntax()
+        .ancestors()
+        .filter_map(ast::UseTree::cast)
+        .filter_map(|tree| tree.path())
+        .map(|path| {
+            path.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .map(|token| token.text().to_string())
+                .collect()
+        })
+        .collect();
+    paths.reverse();
+    paths.join("::")
+}
+
+/// Whether `item` is a plain import that binds the drop-in crate's name to
+/// something reached through a longer path (`use helpers::pretty_assertions;`,
+/// `use helpers::pretty_assertions::{self}`): a module of that name declared
+/// in another file then stands where the crate would.
+fn imports_drop_in_name(item: &ast::UseTree) -> bool {
+    if item.rename().is_some() || item.star_token().is_some() || item.use_tree_list().is_some() {
+        return false;
+    }
+    let path = whole_use_path(item);
+    let mut segments: Vec<&str> = path
+        .trim_start_matches("::")
+        .split("::")
+        .map(|segment| segment.trim_start_matches("r#"))
+        .collect();
+    if segments.len() > 1 && segments.last() == Some(&"self") {
+        segments.pop();
+    }
+    segments.len() > 1 && segments.last() == Some(&DROP_IN_CRATE)
+}
+
+/// Whether `item` imports one of the drop-in macros under its own name: the
+/// whole path, read through every enclosing use tree, is exactly the drop-in
+/// path and no `as` renames it.
+fn imports_drop_in_macro(item: &ast::UseTree) -> bool {
+    if item.star_token().is_some() || item.use_tree_list().is_some() {
+        return false;
+    }
+    let path = whole_use_path(item);
+    let Some(name) = drop_in_macro_path(&path).map(str::to_string) else {
+        return false;
+    };
+    // `as assert_eq` on `assert_eq` binds the same name; any other alias is
+    // left to the reading of bound names below.
+    item.rename().is_none_or(|rename| {
+        rename
+            .name()
+            .is_some_and(|alias| alias.text() == name.as_str())
+    })
+}
+
+/// Whether the file holding `node` declares a module or alias named like the
+/// drop-in crate: a `mod`, an `as` alias or an `extern crate` rename could
+/// put another `assert_eq!` behind that path.
+fn file_declares_drop_in_name(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    with_file_facts(node, |facts, root| {
+        *facts
+            .declares_drop_in_name
+            .get_or_insert_with(|| declares_drop_in_name(root))
+    })
+}
+
+fn declares_drop_in_name(root: &ra_ap_syntax::SyntaxNode) -> bool {
+    // Only a module, an alias or an import of the name can stand at the root
+    // of a path; a function or constant of that name lives in another
+    // namespace.
+    root.descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|item| imports_drop_in_name(&item))
+        || root
+            .descendants()
+            .filter_map(ast::Name::cast)
+            .filter(|name| {
+                name.syntax().parent().is_some_and(|parent| {
+                    ast::Module::can_cast(parent.kind()) || ast::Rename::can_cast(parent.kind())
+                })
+            })
+            .any(|name| name.text().trim_start_matches("r#") == DROP_IN_CRATE)
 }
 
 /// The macro names this reading matches as text.
@@ -124,7 +242,17 @@ const NON_EXITING_MACROS: &[&str] = &[
 /// another file is the shared binding authority's question at admission,
 /// which runs before this reading.
 fn file_may_rebind_read_macro(node: &ra_ap_syntax::SyntaxNode) -> bool {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    with_file_facts(node, |facts, root| {
+        *facts
+            .may_rebind_read_macro
+            .get_or_insert_with(|| read_file_may_rebind_read_macro(root))
+    })
+}
+
+fn read_file_may_rebind_read_macro(root: &ra_ap_syntax::SyntaxNode) -> bool {
+    // Read here rather than through the file facts, which this read is
+    // already filling.
+    let declares_drop_in_name = declares_drop_in_name(root);
     root.descendants_with_tokens().any(|element| match element {
         ra_ap_syntax::NodeOrToken::Token(token) => {
             token.kind() == SyntaxKind::MACRO_KW
@@ -150,6 +278,7 @@ fn file_may_rebind_read_macro(node: &ra_ap_syntax::SyntaxNode) -> bool {
             tree.syntax()
                 .descendants()
                 .filter_map(ast::UseTree::cast)
+                .filter(|item| declares_drop_in_name || !imports_drop_in_macro(item))
                 .any(|item| {
                     let bound = match item.rename() {
                         Some(rename) => rename.name().map(|name| name.text().to_string()),
@@ -168,9 +297,75 @@ fn file_may_rebind_read_macro(node: &ra_ap_syntax::SyntaxNode) -> bool {
     })
 }
 
+/// Facts read from a whole file, kept for the last file this thread read
+/// (#19695). Every test body of a file asks the same questions of the same
+/// root, so a module of 2,000 tests otherwise walked the file 2,000 times.
+#[derive(Default)]
+struct FileFacts {
+    never_returning: Option<BTreeSet<String>>,
+    shadows_none: Option<bool>,
+    may_rebind_read_macro: Option<bool>,
+    declares_drop_in_name: Option<bool>,
+}
+
+std::thread_local! {
+    /// The root these facts were read from. Holding it keeps that one tree
+    /// alive until the thread reads another file; two equal roots share a
+    /// green node and so have the same text.
+    static FILE_FACTS: std::cell::RefCell<Option<(ra_ap_syntax::SyntaxNode, FileFacts)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FILE_FACT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread started reading a new file's facts since the
+/// last call.
+#[cfg(test)]
+fn take_file_fact_reads() -> usize {
+    FILE_FACT_READS.with(|reads| reads.replace(0))
+}
+
+#[cfg(test)]
+mod file_facts_tests;
+
+#[cfg(test)]
+mod drop_in_tests;
+
+/// Answers `read` from the facts of `node`'s file, reading them once per
+/// file.
+fn with_file_facts<T>(
+    node: &ra_ap_syntax::SyntaxNode,
+    read: impl FnOnce(&mut FileFacts, &ra_ap_syntax::SyntaxNode) -> T,
+) -> T {
+    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    FILE_FACTS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_ref().is_none_or(|(cached, _)| *cached != root) {
+            #[cfg(test)]
+            FILE_FACT_READS.with(|reads| reads.set(reads.get() + 1));
+            *slot = Some((root.clone(), FileFacts::default()));
+        }
+        match slot.as_mut() {
+            Some((_, facts)) => read(facts, &root),
+            None => read(&mut FileFacts::default(), &root),
+        }
+    })
+}
+
 /// The same-file functions declared `-> !`.
 fn never_returning_functions(node: &ra_ap_syntax::SyntaxNode) -> BTreeSet<String> {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    with_file_facts(node, |facts, root| {
+        facts
+            .never_returning
+            .get_or_insert_with(|| read_never_returning_functions(root))
+            .clone()
+    })
+}
+
+fn read_never_returning_functions(root: &ra_ap_syntax::SyntaxNode) -> BTreeSet<String> {
     root.descendants()
         .filter_map(ast::Fn::cast)
         .filter(|function| {
@@ -326,7 +521,14 @@ fn has_cfg_attribute(node: &ra_ap_syntax::SyntaxNode) -> bool {
 /// Whether the file declares or imports its own `None`, so an unqualified
 /// `None` may not be `Option::None`.
 fn file_shadows_none(node: &ra_ap_syntax::SyntaxNode) -> bool {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    with_file_facts(node, |facts, root| {
+        *facts
+            .shadows_none
+            .get_or_insert_with(|| read_file_shadows_none(root))
+    })
+}
+
+fn read_file_shadows_none(root: &ra_ap_syntax::SyntaxNode) -> bool {
     root.descendants().any(|node| {
         if let Some(variant) = ast::Variant::cast(node.clone()) {
             return variant.name().is_some_and(|name| name.text() == "None");

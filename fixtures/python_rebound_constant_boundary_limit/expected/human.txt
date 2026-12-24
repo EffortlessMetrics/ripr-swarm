@@ -26,7 +26,8 @@ Start here:
   Suggested test file: tests/test_pricing.py
   Suggested test: test_discount_far_above_threshold
   Test node: tests/test_pricing.py::test_discount_far_above_threshold
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_rebound_constant_boundary_limit/input && python -m pytest tests/test_pricing.py::test_discount_far_above_threshold) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_rebound_constant_boundary_limit/input && python -m pytest tests/test_pricing.py::test_discount_far_above_threshold)
+  Verify confidence: high
   Next step: Inspect the related test inputs to `discounted_total` and run the focused test to check whether it distinguishes this boundary change
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
@@ -56,4 +57,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

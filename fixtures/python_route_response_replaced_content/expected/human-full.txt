@@ -68,7 +68,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_app.py
   suggested test: test_price_total
   pytest node: tests/test_app.py::test_price_total
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_route_response_replaced_content/input && python -m pytest tests/test_app.py::test_price_total) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_route_response_replaced_content/input && python -m pytest tests/test_app.py::test_price_total)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -84,4 +85,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_route_response_replaced_content/input --diff <cwd>/fixtures/python_route_response_replaced_content/diff.patch --mode fast probe:shop_app.py:python_preview:461fca69
   ripr context --root <cwd>/fixtures/python_route_response_replaced_content/input --diff <cwd>/fixtures/python_route_response_replaced_content/diff.patch --mode fast --at probe:shop_app.py:python_preview:461fca69
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

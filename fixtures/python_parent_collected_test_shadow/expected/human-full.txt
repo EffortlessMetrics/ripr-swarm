@@ -68,7 +68,8 @@ Python repair card (preview/advisory)
   suggested file: svc/a/tests/unit/test_x.py
   suggested test: test_price
   pytest node: svc/a/tests/unit/test_x.py::test_price
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_parent_collected_test_shadow/input/svc/a && python -m pytest tests/unit/test_x.py::test_price) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_parent_collected_test_shadow/input/svc/a && python -m pytest tests/unit/test_x.py::test_price)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -84,4 +85,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_parent_collected_test_shadow/input --diff <cwd>/fixtures/python_parent_collected_test_shadow/diff.patch --mode fast probe:svc_a_core.py:python_preview:50a98324
   ripr context --root <cwd>/fixtures/python_parent_collected_test_shadow/input --diff <cwd>/fixtures/python_parent_collected_test_shadow/diff.patch --mode fast --at probe:svc_a_core.py:python_preview:50a98324
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

@@ -28,11 +28,12 @@ Updated:
 ## Pending — javascript_cjs_entry_rebound_exports (3)
 
 Reason:
-RIPR-SPEC-0002: #17731 item 5 names JavaScript in the withheld repair-start reason; wording only, no verdict change
+docs/OUTPUT_SCHEMA.md verify cwd, RIPR-SPEC-0243: a nested TypeScript package's verify command names the directory it runs from (#18019)
 
 Command:
 `cargo xtask goldens bless javascript_cjs_entry_rebound_exports --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`

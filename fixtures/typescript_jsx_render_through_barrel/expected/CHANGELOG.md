@@ -16,11 +16,12 @@ Updated:
 ## Pending — typescript_jsx_render_through_barrel (2)
 
 Reason:
-RIPR-SPEC-0082: preview note wording (#17751)
+docs/OUTPUT_SCHEMA.md verify cwd, RIPR-SPEC-0243: a nested TypeScript package's verify command names the directory it runs from (#18019)
 
 Command:
 `cargo xtask goldens bless typescript_jsx_render_through_barrel --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`

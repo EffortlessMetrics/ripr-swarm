@@ -62,13 +62,13 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: one
   changed behavior: exception_path changed at src/picks.py:9: `raise ValueError("too few items (expected 2)")`
-  current test evidence: tests/test_picks.py:7 test_basic currently has oracle_strength=unknown, oracle_kind=unknown
+  current test evidence: tests/test_picks.py:10 test_too_short currently has oracle_strength=weak, oracle_kind=broad_error: self.assertRaises(ValueError, lambda: one(iter([])))
   missing discriminator: message "too few items (expected 2)"
   recommended test shape: Strengthen the existing unittest exception assertion for `message "too few items (expected 2)"`.
   suggested assertion: with self.assertRaises(<expected exception>): ...
   suggested file: tests/test_picks.py
-  suggested test: test_basic
-  suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_picks.OneTests.test_basic
+  suggested test: test_too_short
+  suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_picks.OneTests.test_too_short
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -84,4 +84,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_sibling_raise_message_pattern_no_credit/input --diff <cwd>/fixtures/python_sibling_raise_message_pattern_no_credit/diff.patch --mode fast probe:src_picks.py:python_preview:v1-ccf16636
   ripr context --root <cwd>/fixtures/python_sibling_raise_message_pattern_no_credit/input --diff <cwd>/fixtures/python_sibling_raise_message_pattern_no_credit/diff.patch --mode fast --at probe:src_picks.py:python_preview:v1-ccf16636
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

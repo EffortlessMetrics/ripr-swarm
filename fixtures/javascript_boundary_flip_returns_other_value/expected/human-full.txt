@@ -52,7 +52,7 @@ Evidence
   - propagation unknown: JavaScript preview adapter does not yet model propagation
   - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator weak: JavaScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `value == lo`
-  - related test tests/clamp.test.js:4 clamps low uses strong exact value oracle: expect(...).toBe(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
+  - related test tests/clamp.test.js:4 clamps low uses strong exact value oracle: expect(...).toBe(...); misses: no input this test passes was seen reaching `value == lo`
 
 Weakness
   - Related tests reach `clamp` with a strong oracle, but no strong assertion observes a `clamp(...)` call at the changed predicate boundary `value == lo`; inputs on one side of the boundary do not discriminate the changed comparison
@@ -84,7 +84,7 @@ JavaScript repair packet (advisory)
   oracle: expect(clamp(0, 0, 10)).toBe(expected)
   edit surface: tests/clamp.test.js
   verify: npx --no-install vitest run tests/clamp.test.js
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:8540d4f5 --verify-command 'npx --no-install vitest run tests/clamp.test.js' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-8540d4f5.json
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:8540d4f5 --verify-command 'npx --no-install vitest run tests/clamp.test.js' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A8540d4f5.json'
   must not change:
     - Do not edit production code unless the focused proof exposes a real product defect.
     - Do not broaden the change beyond this GapRecord and its repair route.
@@ -101,4 +101,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_boundary_flip_returns_other_value/input --diff <cwd>/fixtures/javascript_boundary_flip_returns_other_value/diff.patch --mode fast probe:src_clamp.js:typescript_preview:8540d4f5
   ripr context --root <cwd>/fixtures/javascript_boundary_flip_returns_other_value/input --diff <cwd>/fixtures/javascript_boundary_flip_returns_other_value/diff.patch --mode fast --at probe:src_clamp.js:typescript_preview:8540d4f5
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

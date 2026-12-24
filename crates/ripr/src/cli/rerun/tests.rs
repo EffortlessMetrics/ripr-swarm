@@ -7,9 +7,8 @@ use super::{
     add_cache_stats, apply_before, cache_from, compare_selector_scoped_seams,
     entry_matches_selected_gap, graph_provenance_unavailable_fields, input_fingerprint_changes,
     normalize_changed_test, parity_mismatch_fields, parse_options, render_human,
-    rerun_changed_test, rerun_gap, resolve_gap_records, resolve_output_path,
-    route_from_gap_records, same_root, scopes_from_gap_records, seam_from,
-    seam_matches_resolved_scope, write_text_file,
+    rerun_changed_test, rerun_gap, resolve_gap_records, route_from_gap_records, same_root,
+    scopes_from_gap_records, seam_from, seam_matches_resolved_scope, write_text_file,
 };
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::classify_seam;
@@ -32,6 +31,7 @@ use crate::domain::{
 use crate::output::gap_decision_ledger::{GapAnchor, GapRecord};
 #[cfg(feature = "lang-typescript")]
 use crate::output::typescript_packet_projection::typescript_canonical_gap_id;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -841,7 +841,7 @@ fn verify_spec_fixture(
 ) -> crate::domain::CommandSpec {
     crate::domain::CommandSpec {
         schema_version: crate::domain::CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: command_id.to_string(),
+        command_id: crate::testing::fixture_command_id(command_id),
         role: crate::domain::CommandRole::Verify,
         execution_mode: crate::domain::CommandExecutionMode::Direct,
         program: "ripr".to_string(),
@@ -915,7 +915,7 @@ fn targeted_rerun_route_carries_typed_specs() -> Result<(), String> {
     );
     let receipt_spec = crate::domain::CommandSpec {
         schema_version: crate::domain::CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: "ripr:agent:receipt".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:receipt"),
         role: crate::domain::CommandRole::Receipt,
         authority_boundary: crate::domain::CommandAuthorityBoundary::ReceiptRouteOnly,
         display: "ripr agent receipt --json".to_string(),
@@ -1113,7 +1113,7 @@ fn conflicted_legacy_receipts_drop_the_typed_receipt_spec() -> Result<(), String
     );
     let receipt_spec = crate::domain::CommandSpec {
         schema_version: crate::domain::CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: "ripr:agent:receipt".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:receipt"),
         role: crate::domain::CommandRole::Receipt,
         authority_boundary: crate::domain::CommandAuthorityBoundary::ReceiptRouteOnly,
         display: "ripr agent receipt --json".to_string(),
@@ -1168,7 +1168,7 @@ fn conflicted_legacy_receipts_drop_the_typed_receipt_spec() -> Result<(), String
 fn typed_spec_divergence_from_legacy_strings_is_published_as_is() -> Result<(), String> {
     let verify_spec = crate::domain::CommandSpec {
         schema_version: crate::domain::CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: "ripr:agent:verify".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:verify"),
         role: crate::domain::CommandRole::Verify,
         execution_mode: crate::domain::CommandExecutionMode::Direct,
         program: "ripr".to_string(),
@@ -1937,6 +1937,7 @@ fn error_variant_entry() -> ClassifiedSeam {
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     let class = classify_seam(&seam, &evidence);
@@ -2206,21 +2207,6 @@ fn normalize_changed_test_refuses_absolute_paths_outside_the_root() -> Result<()
     assert_eq!(
         normalize_changed_test(&root, Path::new("tests/a.rs"))?,
         PathBuf::from("tests/a.rs")
-    );
-    Ok(())
-}
-
-#[test]
-fn resolve_output_path_joins_relative_and_keeps_absolute() -> Result<(), String> {
-    let root = unique_temp_root("out-root")?;
-    assert_eq!(
-        resolve_output_path(&root, Path::new("target/r.json")),
-        root.join("target/r.json")
-    );
-    let absolute = root.join("elsewhere.json");
-    assert_eq!(
-        resolve_output_path(Path::new("/ignored"), &absolute),
-        absolute
     );
     Ok(())
 }

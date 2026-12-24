@@ -22,7 +22,15 @@ fn kept_flow(body: &str, assertion: &str, kept_field: Option<&str>) -> OwnerValu
         let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
         generated: None,
     };
-    owner_field_value_flow(&test, assertion, "over", kept_field, None, &|_| false)
+    let oracle = OracleFact {
+        text: assertion.to_string(),
+        line: 1,
+        kind: crate::domain::OracleKind::ExactValue,
+        strength: crate::domain::OracleStrength::Strong,
+        observed_tokens: Vec::new(),
+        ok_value_observed: None,
+    };
+    owner_field_value_flow(&test, &oracle, "over", kept_field, None, &|_| false)
 }
 
 /// #14726: under the strict pairing reading, one reaching part does not
@@ -257,6 +265,107 @@ fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
     }
 }
 
+/// #16006: with tuple component `1` kept, only a whole-tuple or `.1` read
+/// on the owner call reaches; a projection to another component masks.
+#[test]
+fn a_kept_tuple_component_refuses_other_field_reads() {
+    let (_, let_bindings) = shadow_facts_for_body_text("");
+    let test = TestSummary {
+        name: "t".to_string(),
+        body: String::new().into(),
+        assertions: Vec::new(),
+        file: "src/lib.rs".into(),
+        start_line: 1,
+        end_line: 1,
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
+        generated: None,
+    };
+    let mask_helper = |_: &str| false;
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(pair(0).0, 0);",
+        "pair",
+        1,
+        &mask_helper,
+    ));
+    assert!(!owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(pair(0), (0, true));",
+        "pair",
+        1,
+        &mask_helper,
+    ));
+    assert!(!owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(pair(0).1, true);",
+        "pair",
+        1,
+        &mask_helper,
+    ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(pair(0), (_, 3)));",
+        "pair",
+        0,
+        &mask_helper,
+    ));
+    assert!(!owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(pair(0), (true, 3)));",
+        "pair",
+        0,
+        &mask_helper,
+    ));
+    let body = "#[test] fn t() { let r = pair(0); assert!(matches!(r, (_, 3))); }";
+    let (_, let_bindings) = shadow_facts_for_body_text(body);
+    let test = TestSummary {
+        name: "t".to_string(),
+        body: body.into(),
+        assertions: Vec::new(),
+        file: "src/lib.rs".into(),
+        start_line: 1,
+        end_line: 1,
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
+        generated: None,
+    };
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(r, (_, 3)));",
+        "pair",
+        0,
+        &mask_helper,
+    ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(f(10, 3), (true | false, 3)));",
+        "f",
+        0,
+        &mask_helper,
+    ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(snd(f(10, 3)), 3);",
+        "f",
+        0,
+        &mask_helper,
+    ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(f(10, 3).snd(), 3);",
+        "f",
+        0,
+        &mask_helper,
+    ));
+}
+
 /// #14562: with the changed field `big` kept, the owner's record reaches
 /// the compared operand whole or through `big` only.
 #[test]
@@ -475,6 +584,61 @@ fn a_single_let_binding_is_followed_to_its_initializer() {
         ),
         OwnerValueFlow::Masked
     );
+}
+
+/// #19988: subtracting the same owner-derived value from itself agrees on
+/// both versions; a different call, a changed input, a different string
+/// argument or a merely similar name still reaches.
+#[test]
+fn a_subtraction_of_the_same_owner_value_reads_masked() {
+    for (body, assertion) in [
+        (
+            "let a = over(10) as u32; assert_eq!(a - a, 0);",
+            "assert_eq!(a - a, 0);",
+        ),
+        (
+            "let a = over(10) as u32; let b = over(10) as u32; assert_eq!(a - b, 0);",
+            "assert_eq!(a - b, 0);",
+        ),
+        (
+            "let a = over(10) as u32; assert_eq!(a.wrapping_sub(a), 0);",
+            "assert_eq!(a.wrapping_sub(a), 0);",
+        ),
+        (
+            "let a = over(10) as u32; assert_eq!(a.saturating_sub(a), 0);",
+            "assert_eq!(a.saturating_sub(a), 0);",
+        ),
+    ] {
+        assert_eq!(flow(body, assertion), OwnerValueFlow::Masked, "{body}");
+    }
+    for (body, assertion) in [
+        (
+            "let a = over(10) as u32; let b = over(9) as u32; assert_eq!(a - b, 1);",
+            "assert_eq!(a - b, 1);",
+        ),
+        (
+            "let a = over(10) as u32; assert_eq!(a - 0, 1);",
+            "assert_eq!(a - 0, 1);",
+        ),
+        (
+            "let mut q = 10; let a = over(q) as u32; q = 9; assert_eq!(a - over(q) as u32, 1);",
+            "assert_eq!(a - over(q) as u32, 1);",
+        ),
+        (
+            "let a = over(\"1234567890\") as u32; let b = over(\"123456789\") as u32; assert_eq!(a - b, 1);",
+            "assert_eq!(a - b, 1);",
+        ),
+        (
+            "let a = over(\"a  b\") as u32; let b = over(\"a b\") as u32; assert_eq!(a - b, 1);",
+            "assert_eq!(a - b, 1);",
+        ),
+        (
+            "let a = 1; let aasu32 = 2; let v = over(a as u32) as u32; let w = over(aasu32) as u32; assert_eq!(v - w, 1);",
+            "assert_eq!(v - w, 1);",
+        ),
+    ] {
+        assert_eq!(flow(body, assertion), OwnerValueFlow::Reaches, "{body}");
+    }
 }
 
 #[test]
