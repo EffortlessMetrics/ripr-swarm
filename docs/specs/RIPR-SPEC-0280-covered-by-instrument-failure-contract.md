@@ -380,6 +380,11 @@ under `target/ripr/reports`, using exclusive temporary files, and write
 result requires both current successful jobs, matching ordered declaration
 digests and counts, ledger, lockfile, repository, checkout, tree, run,
 attempt and plan digest. The packed summary also binds the producer digest.
+For each compatible selector, Result filters the complete Nextest list in
+the same partition-one upload the verifier used. For other applicable
+selectors it reads the original libtest output retained by the gate. Both
+inventories must match their filters and agree on overlapping selections
+for each target. Receipt version 3 requires these comparisons.
 Standalone diagnostic receipts and previous-attempt listings carry no
 authority here. Test execution, shard verification and doctests remain
 separate requirements. Rollback restores the complete `ci-policy` command

@@ -131,7 +131,7 @@ covered_by = ["cargo test -p ripr --lib", "cargo test -p ripr --test portable_co
 """
 
 
-def inventories(root, env, mutate=lambda doc: None):
+def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None):
     digest = inventory["digest"]
     policy = root / "policy"
     policy.mkdir()
@@ -158,11 +158,19 @@ def inventories(root, env, mutate=lambda doc: None):
     (policy / "binaries.json").write_bytes(binaries)
     (policy / "producer.json").write_bytes(producer)
     env["PRODUCER"] = digest(producer)
+    listed = root / "policy-list" / "nextest" / "ci"
+    listed.mkdir(parents=True)
+    portable = sorted(inventory["PACKET"]["ripr"][2])
+    (listed / "list-all.txt").write_text("ripr case\n" + "".join(
+        f"ripr::portable_consumer_packet {case}\n" for case in portable))
+    (listed / "run-context.txt").write_text(
+        f"repository={REPO}\ncheckout_sha={HEAD}\nrun_id=123\nrun_attempt=1\nprofile=ci\n"
+        f"shard=1/2\nproducer_sha256={env['PRODUCER']}\nnextest_exit=0\n")
     def declarations(data):
         return digest(json.dumps(data, separators=(",", ":")).encode())
     for side, declared in (("gate", gate), ("ripr", ripr)):
         prepared = side == "ripr"
-        context = dict(schema="ripr.file-policy-native-receipt.v2", repository=REPO, checkout=HEAD,
+        context = dict(schema="ripr.file-policy-native-receipt.v3", repository=REPO, checkout=HEAD,
                        tree=env["PLAN_TREE"], plan_digest=env["PLAN_SHA"], ledger_sha256=digest(ledger),
                        run="123", attempt="1", lock_sha256="7" * 64, gate_count=2, ripr_count=3,
                        gate_sha256=declarations(gate), ripr_sha256=declarations(ripr), side=side,
@@ -171,25 +179,30 @@ def inventories(root, env, mutate=lambda doc: None):
         rows = [dict(line=n, command=c, declared_host=h,
                      selected=None if h == "windows" else ["case"]) for n, c, h in declared]
         rows[0]["selected"] = sorted(inventory["PACKET"][side][2])
+        if prepared:
+            rows[2]["selected"] = portable.copy()
         products = [dict(kind=k, target=t, product=dict(package="ripr", executable="/deps/" + t,
                           sha256="3" * 64, build_script_out_dir="/build/out", library_cfgs=[]))
                     for k, t in [("lib", "ripr"), ("test", "portable_consumer_packet")]] if prepared else None
         doc = dict(context=context, rows=rows, products=products, cargo="cargo 1", rustc="rustc 1", host="linux")
         if prepared:
             mutate(doc)
+        else:
+            rows[0]["listing"] = "".join(f"{case}: test\n" for case in rows[0]["selected"])
+            gate_mutate(doc)
         raw = json.dumps(doc).encode()
         (policy / f"file-policy-native-{side}.json").write_bytes(raw)
         env[side.upper() + "_RECEIPT"] = json.dumps(dict(context, inventory_sha256=digest(raw)))
 
 
 class InventoryTests(unittest.TestCase):
-    def check_pair(self, mutate=lambda doc: None, oversized=None, damage=None, **overrides):
+    def check_pair(self, mutate=lambda doc: None, oversized=None, damage=None, gate_mutate=lambda doc: None, **overrides):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "issued").mkdir()
             env = dict(packet()[2], PLAN_TREE="c" * 40, PLAN_SHA="e" * 64, PRODUCER="d" * 64,
                        ONE="11", TWO="12", ARTIFACT_ID="10", VERIFIED="verified:13")
-            inventories(root, env, mutate)
+            inventories(root, env, mutate, gate_mutate)
             if damage:
                 filename, missing = damage
                 path = root / "policy" / filename
@@ -201,6 +214,34 @@ class InventoryTests(unittest.TestCase):
                 with (root / "policy" / f"file-policy-native-{oversized}.json").open("r+b") as stream:
                     stream.truncate(64 * 1024 * 1024 + 1)
             return inventory["verify"](ledger, root / "policy", {**env, **overrides})
+
+    def test_compatible_selectors_match_the_partition_one_workspace_listing(self):
+        for filename, missing in (("list-all.txt", True), ("list-all.txt", False),
+                                  ("run-context.txt", True), ("run-context.txt", False)):
+            with self.subTest(filename=filename, missing=missing), self.assertRaises(ValueError):
+                self.check_pair(damage=("../policy-list/nextest/ci/" + filename, missing))
+        for index, names in [(1, ["other"]), (1, ["case", "extra"]), (2, ["case"]),
+                             (2, sorted(inventory["PACKET"]["ripr"][2])[:1])]:
+            with self.subTest(index=index, names=names), self.assertRaises(ValueError):
+                self.check_pair(lambda doc: doc["rows"][index].update(selected=names))
+
+    def test_incompatible_native_filters_and_repeated_listings_must_agree(self):
+        observed = {}
+        check = inventory["check_selector"]
+        cmd = "cargo test -p xtask --bin xtask"
+        check(cmd, ["scope::a", "scope::b", "other"], observed, None)
+        check(cmd + " --offline scope", ["scope::b", "scope::a"], observed, None)
+        for suffix, names in [(" scope", ["different"]), (" scope", ["scope::a"]),
+                              ("", ["other"]), (" --locked scope::b", ["scope::b", "scope::bad"])]:
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                check(cmd + suffix, names, observed, None)
+
+    def test_gate_names_must_come_from_its_own_native_output(self):
+        for mutation in [lambda d: d["rows"][0]["selected"].append("portable_consumer::made_up"),
+                         lambda d: d["rows"][0].pop("listing"),
+                         lambda d: d["rows"][0].update(listing="portable_consumer::other: test\n")]:
+            with self.assertRaisesRegex(ValueError, "gate listing"):
+                self.check_pair(gate_mutate=mutation)
 
     def test_manifests_must_be_present_and_unchanged(self):
         for filename in ("producer.json", "binaries.json"):

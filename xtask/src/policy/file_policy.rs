@@ -348,6 +348,8 @@ struct TestCoverageObservation {
     host: FilePolicyHost,
     // None is explicitly inapplicable, never a successful empty enumeration.
     selected: Option<Vec<String>>,
+    // Retain the original libtest output for the controller to parse independently.
+    listing: Option<String>,
     // The tests were read from source, not listed from a built test target.
     resolved_in_source: bool,
     // Not built or listed: the local change set cannot reach the selector's
@@ -612,6 +614,7 @@ fn partition_unreached_packages(
                 selector: selector.clone(),
                 host,
                 selected: None,
+                listing: None,
                 resolved_in_source: false,
                 package_unreached: true,
             });
@@ -651,6 +654,7 @@ fn partition_resolved_in_source(
                 selector: selector.clone(),
                 host,
                 selected: Some(tests),
+                listing: None,
                 resolved_in_source: true,
                 package_unreached: false,
             }),
@@ -1287,6 +1291,7 @@ fn validate_test_covered_by_with(
                 selector: selector.clone(),
                 host,
                 selected: None,
+                listing: None,
                 resolved_in_source: false,
                 package_unreached: false,
             });
@@ -1318,11 +1323,12 @@ fn validate_test_covered_by_with(
                 "{path}:{line} test-valued `covered_by` selects zero tests: `{command}`"
             ));
         }
-        enumerated.entry(args).or_insert((success, stdout, stderr));
+        let raw = enumerated.entry(args).or_insert((success, stdout, stderr));
         observations.push(TestCoverageObservation {
             selector: selector.clone(),
             host,
             selected: Some(selected),
+            listing: Some(raw.1.clone()),
             resolved_in_source: false,
             package_unreached: false,
         });
@@ -2758,10 +2764,11 @@ mod tests {
                 FilePolicyHost::Unix,
                 |_| {
                     calls += 1;
-                    Ok((true, format!("{subject}: test\n"), String::new()))
+                    Ok((true, format!("log\n{subject}: test\n"), String::new()))
                 },
             )?;
             for observation in observations {
+                assert_eq!(observation.listing, Some(format!("log\n{subject}: test\n")));
                 assert_eq!(observation.selected, Some(vec![subject.to_string()]));
             }
         }
