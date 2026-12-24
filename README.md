@@ -150,7 +150,7 @@ Or run `ripr check`, then run the follow-up commands it
 prints exactly as printed; their IDs belong to that run. When an eligible
 repair exists, `ripr check` prints the `ripr repair` command.
 Add `--format json` for machine-readable results, or `--format json-terse` for
-the same findings in a shorter form. The shorter form leaves out the follow-up
+the same findings in a shorter form. The shorter form leaves out the per-finding
 commands, including `ripr repair`; take those from the default output or
 `json`. Repair-attempt file rules, card handoff and exit codes are in the
 [agent repair details](docs/QUICKSTART.md#agent-repair-details),

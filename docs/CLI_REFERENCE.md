@@ -1688,7 +1688,7 @@ Options:
                            machine consumer (jq, CI scripts) -> json (--json);
                            same document with less whitespace for a machine
                            -> json-compact;
-                           same findings, shorter and without follow-up
+                           same findings, shorter and without per-finding
                            commands, for a coding agent -> json-terse;
                            shortest report for a coding agent -> agent;
                            one sorted path:line:col gap line per actionable
