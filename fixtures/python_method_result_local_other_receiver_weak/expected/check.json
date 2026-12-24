@@ -30,9 +30,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:app_cache.py:python_preview:faf3b5d9",
         "family": "predicate",
@@ -43,25 +43,25 @@
         "owner": "python:app/cache.py::View.patch_cache_headers"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `patch_cache_headers`"},
+        "reach": {"state":"weak","confidence":"low","summary":"1 heuristic Python test link(s) found for owner `patch_cache_headers`; relation is uncertain"},
         "infect": {"state":"yes","confidence":"low","summary":"Changed Python expression can alter preview-classified predicate behavior: `cacheable = response.status_code in (200,) and self.max_age`"},
         "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
-        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
         {"stage":"infect","state":"yes","confidence":"low"},
         {"stage":"propagate","state":"weak","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `patch_cache_headers`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `cacheable = response.status_code in (200,) and self.max_age`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: cacheable = response.status_code in (200,) and self.max_age (line 11)", "related test tests/test_cache.py:10 test_patch_cache_headers uses strong exact value oracle: assert response[\"Cache-Control\"] == \"public, max-age=30\""],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `patch_cache_headers`; relation is uncertain", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `cacheable = response.status_code in (200,) and self.max_age`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: cacheable = response.status_code in (200,) and self.max_age (line 11)", "related test tests/test_cache.py:10 test_patch_cache_headers uses no oracle"],
       "flow_sinks": [
         {"kind":"unknown","text":"cacheable = response.status_code in (200,) and self.max_age","line":11}
       ],
-      "evidence": ["owner: View.patch_cache_headers", "owner_kind: method", "test_framework: pytest (test_patch_cache_headers)", "test_verify_command: python -m pytest tests/test_cache.py::test_patch_cache_headers (test_patch_cache_headers)", "related_test_relation: syntactic_call (test_patch_cache_headers)", "test_oracle: exact_value strong (test_patch_cache_headers)", "test_oracle_shape: field_assertion (test_patch_cache_headers)"],
-      "missing": ["A strong Python oracle reaches `patch_cache_headers`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "evidence": ["owner: View.patch_cache_headers", "owner_kind: method", "test_framework: pytest (test_patch_cache_headers)", "test_verify_command: python -m pytest tests/test_cache.py::test_patch_cache_headers (test_patch_cache_headers)", "related_test_relation: same_stem (test_patch_cache_headers)", "related_test_uncertain: same_stem (test_patch_cache_headers)"],
+      "missing": ["Only heuristic Python test links were found for `patch_cache_headers`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {
@@ -80,23 +80,22 @@
           "name": "test_patch_cache_headers",
           "file": "tests/test_cache.py",
           "line": 10,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert response[\"Cache-Control\"] == \"public, max-age=30\""
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": ""
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "",
       "suggested_next_action": "",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "method",
       "changed_sink": "cacheable, response, status_code, max_age",
-      "observed_sink": "assert response[\"Cache-Control\"] == \"public, max-age=30\"",
-      "oracle_alignment": "orthogonal",
-      "alignment_reason": "strong_oracle_observes_different_sink",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
       "source_currentness": "candidate_current"
     }
   ],
