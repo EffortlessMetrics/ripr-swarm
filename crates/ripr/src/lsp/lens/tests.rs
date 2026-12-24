@@ -194,6 +194,7 @@ fn make_snapshot_with_findings(root: &str, findings: Vec<Finding>) -> AnalysisSn
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     }

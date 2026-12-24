@@ -28,3 +28,73 @@ fn empty_scope_retry_route_names_only_accepted_base_settings() -> Result<(), Str
     }
     Ok(())
 }
+
+/// #20388: when untracked files ripr reads exist, an empty scope names them
+/// and the staging remedy instead of base advice, and a scope that has
+/// findings or no untracked file keeps its own sentence.
+#[test]
+fn empty_scope_disclosure_names_untracked_files_instead_of_base_advice() -> Result<(), String> {
+    use crate::analysis_outcome::AnalysisOutcomeKind;
+    use crate::analysis_outcome::{AnalysisIdentity, AnalysisOutcome, AnalysisOutcomeCounts};
+    let untracked = vec!["src/fresh.rs".to_string(), "src/line\nbreak.rs".to_string()];
+    for kind in [
+        AnalysisOutcomeKind::NoScope,
+        AnalysisOutcomeKind::NoChangedLines,
+        AnalysisOutcomeKind::NoBehavioralCandidates,
+    ] {
+        // A comment-only edit: changed lines, no behavioral candidate.
+        let counts = if kind == AnalysisOutcomeKind::NoBehavioralCandidates {
+            AnalysisOutcomeCounts {
+                changed_file_count: 1,
+                changed_line_count: 1,
+                ..AnalysisOutcomeCounts::default()
+            }
+        } else {
+            AnalysisOutcomeCounts::default()
+        };
+        let outcome = AnalysisOutcome::new(
+            kind,
+            AnalysisIdentity {
+                base_revision: Some("origin/main".to_string()),
+                ..AnalysisIdentity::default()
+            },
+            counts,
+            Vec::new(),
+        )?;
+        let message = empty_scope_disclosure(Some(&outcome), None, false, &untracked)
+            .ok_or_else(|| format!("disclosure expected for {kind:?}"))?;
+        if !message.contains("src/fresh.rs")
+            || !message.contains("src/linebreak.rs")
+            || message.contains('\n')
+            || !message.contains("`git add -N <path>`")
+            || !message.contains("run ripr.refresh")
+            || !message.ends_with("This is not an all-clear.")
+            || message.contains("baseRef")
+            || message.contains("ripr check")
+        {
+            return Err(format!(
+                "{kind:?}: untracked files must be named: {message}"
+            ));
+        }
+        // Control: no untracked file keeps the base route.
+        let message = empty_scope_disclosure(Some(&outcome), None, false, &[])
+            .ok_or_else(|| format!("disclosure expected for {kind:?}"))?;
+        if message.contains("Untracked") || !message.contains("baseRef") {
+            return Err(format!("{kind:?}: base route expected: {message}"));
+        }
+        // Control: a projection that has items stays silent.
+        if empty_scope_disclosure(Some(&outcome), None, true, &untracked).is_some() {
+            return Err(format!("{kind:?}: a scope with items must stay silent"));
+        }
+    }
+    let complete = AnalysisOutcome::new(
+        AnalysisOutcomeKind::CompleteNoFindings,
+        AnalysisIdentity::default(),
+        AnalysisOutcomeCounts::default(),
+        Vec::new(),
+    )?;
+    if empty_scope_disclosure(Some(&complete), None, false, &untracked).is_some() {
+        return Err("a complete analysis must stay silent".to_string());
+    }
+    Ok(())
+}
