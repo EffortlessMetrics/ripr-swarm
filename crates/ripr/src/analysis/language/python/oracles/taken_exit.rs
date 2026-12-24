@@ -37,6 +37,7 @@ use super::super::module_constants::visit_exprs_in_statements;
 use super::super::related_tests::is_python_identifier_char;
 use super::super::source_facts::parse_module_result;
 use super::super::test_local_literal::sole_body_binding;
+use super::compound_exit::literal_truth;
 use super::{constant_truth, expr_full_name, statement_exits_test};
 use rustpython_parser::ast::{self, Expr, ExprContext, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
@@ -173,7 +174,7 @@ fn condition_truth(
     body: &[Stmt],
     scope: &ExitScope<'_>,
 ) -> Option<bool> {
-    if let Some(truth) = constant_truth(expr) {
+    if let Some(truth) = literal_truth(expr) {
         return Some(truth);
     }
     match expr {
