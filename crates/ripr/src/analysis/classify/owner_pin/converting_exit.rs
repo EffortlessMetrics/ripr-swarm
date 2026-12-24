@@ -80,7 +80,7 @@ fn standard_receiver(receiver: &ast::Expr) -> Option<(String, Held)> {
                 .args()
                 .all(|argument| matches!(argument, ast::Expr::Literal(_)));
             literal_arguments
-                .then(|| method_type(held, &call.name_ref()?.text()))
+                .then(|| method_type(held, call.name_ref()?.text()))
                 .flatten()
                 .map(|held| (name, held))
         }
@@ -193,7 +193,7 @@ pub(super) fn names_only_a_str_parameter(text: &str, name: &str) -> bool {
             .find_map(ast::Fn::cast)?;
         let parameter = function.param_list()?.params().find(|parameter| {
             matches!(parameter.pat(), Some(ast::Pat::IdentPat(pattern))
-                if pattern.name().is_some_and(|bound| same_name(&bound.text())))
+                if pattern.name().is_some_and(|bound| same_name(bound.text())))
         })?;
         let Some(ast::Type::RefType(reference)) = parameter.ty() else {
             return None;
@@ -205,7 +205,7 @@ pub(super) fn names_only_a_str_parameter(text: &str, name: &str) -> bool {
             .syntax()
             .descendants()
             .filter_map(ast::IdentPat::cast)
-            .filter(|pattern| pattern.name().is_some_and(|bound| same_name(&bound.text())))
+            .filter(|pattern| pattern.name().is_some_and(|bound| same_name(bound.text())))
             .count();
         let nested_item =
             function.body()?.syntax().descendants().any(|node| {
