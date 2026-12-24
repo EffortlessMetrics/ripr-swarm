@@ -1934,14 +1934,21 @@ on its own.
 
 A `cfg` gate may compile the changed owner out for a twin the related tests
 run instead (#15104). Before any direct-return witness completes for a
-changed whole-body constant tail, the classifier asks
+changed whole-body constant tail, a bare-name tail, or a sibling whole-body
+direct-return tail (a `format!` or `concat!` tail, a whole-body tail of fixed
+value such as `Ok(2)` or `u32::MAX`, an admitted `Result::map` rewrite or a
+scalar early return, #15198), the classifier asks
 `diff::owner_may_be_swapped`, the new-side half of the shared base-owner gate
 decision: a `cfg`/`cfg_attr` on the function, an enclosing item or the file,
 a same-path same-name twin, or a gated or changed module declaration on the
 owner's chain. When it answers yes, or when the source or the module
 declarations cannot be read, no witness completes and propagation reads
 `unknown` (`cfg_gated_owner`), so the finding reads no stronger than
-`propagation_unknown`. Ungated owners, an owner beside an unrelated
+`propagation_unknown`. A whole-body tail that computes its value (`x + 1`,
+`x.map(double)`) asks the same question only when the owner's file holds
+another function of the same attribute-free path (#15198): for a gated or
+mounted owner with no such twin, the rules that read its tests and gates
+decide. Ungated owners, an owner beside an unrelated
 `cfg(test)` module and a same-named function on another path keep the
 credit. A `#[path]` module declaration gates the owners it may reach:
 the file its relative literal names, resolved against the declaring file's
@@ -1980,7 +1987,9 @@ two values apart (`{:.0}`, a lossy `Display`) is not settled here, as
 integer division is not for an arithmetic tail. Without this witness
 `assert_eq!(label(4), "w12")` on `fn label(x: u32) -> String { format!("w{}", x * 3) }`
 read as a false `weakly_exposed` gap, because the current-path witness
-refuses any macro in the path.
+refuses any macro in the path. Like a constant tail, a format tail completes
+only when `owner_may_be_swapped` answers no; a `cfg` twin the related tests
+may run instead leaves propagation `unknown` (#15198).
 
 ### Unchanged closures in a returned tail (#6578)
 
@@ -4031,6 +4040,56 @@ message can still tell the versions apart. Any other opaque macro keeps its
 reading too, because a snapshot or third-party assertion is the oracle the
 grip reads. A macro name a workspace file may rebind stays a fail-closed limit
 of `check` that the repo grip does not yet read.
+
+### Same-named method on a number receiver (#20159)
+
+An assertion that spells the changed inherent method's name does not observe
+the owner when every call of that name in it is a method call on a number the
+test wrote, and the primitive defines that method itself. Three conditions
+hold together:
+
+1. The receiver is a decimal literal with a type suffix
+   (`5u32.wrapping_add(5)`), or a number local: a name the test function
+   declares exactly once, by an immutable, unattributed `let` that is a direct
+   statement of the function body and the name's first mention in the test,
+   bound to a decimal number literal that is suffixed or ascribed a primitive
+   number type of the literal's own kind (`let b = 5u32;`, `let b: u32 = 5;`,
+   `let x = 2.5f64;`). A test has no number local at all when it holds a
+   nested item (a `use` in an inner block renames a local there), a macro
+   call other than a standard assertion, a macro declaration, a raw
+   identifier or non-ASCII text. The arguments of a standard assertion are
+   not searched for these: what one binds or imports inside its own braces
+   ends there, and condition 3 refuses an assertion that holds a block.
+2. The method is on a closed list of methods that every integer primitive
+   (`wrapping_add`, `checked_mul`, `pow`, `count_ones`, ...) or both float
+   primitives (`min`, `max`, `clamp`, `is_nan`, `is_finite`, `is_infinite`,
+   `to_bits`) define inherently and take `self` by value. Such a method is
+   chosen before any trait method, so no workspace or external trait can be
+   what the call runs.
+3. The assertion is a standard `assert!`, `assert_eq!` or `assert_ne!` (or the
+   `debug_` form) whose ASCII text holds only number literals, number locals,
+   method calls of the name and punctuation. One more kind of word is read:
+   a local bound the same strict way to an initializer of that same closed
+   kind (`let got = b.wrapping_add(5);`), one step deep. Any other word, a
+   bare mention of the name, another method or a call, a path, a block, a
+   closure or a nested macro keeps the earlier reading, since it may carry
+   the owner's result into the number method.
+
+The assertion must be written in the test function itself. An assertion a
+helper lends to the test names the helper's parameters and locals, so it
+keeps the earlier reading.
+
+A test whose only assertion naming the method is such a number assertion
+loses the credit that assertion gave, also when the test would notice the
+change another way that no assertion states (an arithmetic overflow or an
+index on the owner's dropped result). The reading is then the one the test
+has without the number assertion.
+
+Left as before: a receiver whose number type is not written in the test (a
+function's return, a field, a constant, an unsuffixed and unascribed literal,
+a `mut` local, a hex, octal or binary literal, a parenthesised or cast
+literal), a method name off the closed list, and an assertion that also calls
+the name on another receiver.
 
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 

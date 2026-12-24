@@ -8,7 +8,9 @@
 //! A golden written before the change therefore matches the new output, in
 //! whichever order the wording PR and the queued fixture PRs land, and every
 //! other difference (including output that regresses to `old`) is still drift.
-//! JSON surfaces never migrate: their text is a contract.
+//! JSON surfaces never migrate: their text is a contract. Migration is check
+//! equivalence only; bless planning still sees the canonical-byte change so an
+//! explicit bless can drain old wording without first deleting the entry.
 //!
 //! Draining: once the queue has turned over, a sweep PR re-blesses the goldens
 //! that still carry `old` and deletes the entry. Keep the table short.
@@ -21,6 +23,13 @@
 //! accepts the actual line only when it is the same line with that span
 //! replaced by one of `new`. Every other line must still be identical (after
 //! the plain entries above), so a rule cannot hide unrelated drift.
+//!
+//! Split rules (#17363): the Python verify-command migration cannot be a
+//! plain or line rule because the command carries both a fixture root and a
+//! test selector, and one old line becomes two output lines. The narrow
+//! matcher below rewrites only an exact Bash verify-command line carrying a
+//! trailing confidence into the bare command plus its adjacent confidence
+//! line. Every other line must still be identical after all migrations.
 
 /// One approved wording change. `old` and `new` are exact text, `old` at least
 /// 24 bytes, chosen so they cannot alias unrelated lines.
@@ -118,6 +127,19 @@ pub(super) const LINE_MIGRATIONS: &[LineMigration] = &[
     },
 ];
 
+/// One approved one-to-two-line migration. The transformation is intentionally
+/// specific because the command text carries variable root and selector data.
+pub(super) struct VerifyConfidenceSplitMigration {
+    /// The issue or PR that changed the wording, for the sweep.
+    pub(super) issue: u32,
+}
+
+/// Active verify-confidence split rules, oldest first.
+pub(super) const VERIFY_CONFIDENCE_SPLIT_MIGRATIONS: &[VerifyConfidenceSplitMigration] = &[
+    // #17363: confidence moved out of executable Python Bash verify commands.
+    VerifyConfidenceSplitMigration { issue: 17363 },
+];
+
 fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<String> {
     let mut text: Option<String> = None;
     for migration in migrations {
@@ -131,6 +153,55 @@ fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<Strin
         }
     }
     text
+}
+
+/// Split one old Python Bash verify-command line into the executable command
+/// and its adjacent confidence line. The command shape stays narrow so a
+/// lookalike sentence cannot migrate.
+fn split_verify_confidence_line(line: &str) -> Option<(String, String)> {
+    let (before_confidence, confidence) = line.rsplit_once(" (")?;
+    let confidence = confidence.strip_suffix(')')?;
+    if !matches!(confidence, "high" | "medium" | "low") {
+        return None;
+    }
+    let (command, confidence_label) =
+        if let Some(command) = before_confidence.strip_prefix("  Verify command (Bash): ") {
+            (command, "  Verify confidence: ")
+        } else {
+            let command = before_confidence.strip_prefix("  verify (Bash): ")?;
+            (command, "  verify confidence: ")
+        };
+    if !command.starts_with("(cd -P -- ")
+        || !command.contains(" && python -m pytest ")
+        || !command.ends_with(')')
+    {
+        return None;
+    }
+    Some((
+        before_confidence.to_string(),
+        format!("{confidence_label}{confidence}"),
+    ))
+}
+
+fn migrate_verify_confidence_splits_with(
+    migrations: &[VerifyConfidenceSplitMigration],
+    expected: &str,
+) -> Option<String> {
+    if !migrations.iter().any(|migration| migration.issue != 0) {
+        return None;
+    }
+    let mut applied = false;
+    let mut lines = Vec::new();
+    for line in expected.split('\n') {
+        if let Some((command, confidence)) = split_verify_confidence_line(line) {
+            lines.push(command);
+            lines.push(confidence);
+            applied = true;
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    applied.then(|| lines.join("\n"))
 }
 
 /// Whether `expected` (already normalized) matches `actual` only through the
@@ -155,7 +226,17 @@ fn matches_with(
     if surface.ends_with(".json") {
         return false;
     }
-    let migrated = migrate_with(migrations, expected);
+    let plain_migrated = migrate_with(migrations, expected);
+    let split_migrations = if matches!(surface, "human.txt" | "human-full.txt") {
+        VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+    } else {
+        &[]
+    };
+    let split_migrated = {
+        let after_plain = plain_migrated.as_deref().unwrap_or(expected);
+        migrate_verify_confidence_splits_with(split_migrations, after_plain)
+    };
+    let migrated = split_migrated.or(plain_migrated);
     if migrated.as_deref() == Some(actual) {
         return true;
     }
@@ -289,6 +370,11 @@ mod tests {
     fn active_table_is_well_formed() {
         assert_eq!(table_problems(WORDING_MIGRATIONS), Vec::<String>::new());
         assert_eq!(line_table_problems(LINE_MIGRATIONS), Vec::<String>::new());
+        assert!(
+            VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+                .iter()
+                .all(|migration| migration.issue != 0)
+        );
     }
 
     const PREFIX: &str = "covers Rust files only, so this Python finding in `";
@@ -304,6 +390,32 @@ mod tests {
 
     fn old_line(path: &str) -> String {
         format!("  no repair start offered: {PREFIX}{path}{SUFFIX}")
+    }
+
+    const VERIFY_COMMAND: &str =
+        "(cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)";
+
+    fn old_verify_line(uppercase: bool, confidence: &str) -> String {
+        let label = if uppercase {
+            "Verify command"
+        } else {
+            "verify"
+        };
+        format!("  {label} (Bash): {VERIFY_COMMAND} ({confidence})")
+    }
+
+    fn new_verify_lines(uppercase: bool, confidence: &str) -> String {
+        let command_label = if uppercase {
+            "Verify command"
+        } else {
+            "verify"
+        };
+        let confidence_label = if uppercase {
+            "Verify confidence"
+        } else {
+            "verify confidence"
+        };
+        format!("  {command_label} (Bash): {VERIFY_COMMAND}\n  {confidence_label}: {confidence}")
     }
 
     #[test]
@@ -369,6 +481,87 @@ mod tests {
         assert!(matches_with(ONE, RULE, "human.txt", &expected, &actual));
         let half = format!("{OLD}\n  no repair start offered: {NEW_B}\n");
         assert!(!matches_with(ONE, RULE, "human.txt", &expected, &half));
+    }
+
+    #[test]
+    fn verify_confidence_split_migration_accepts_the_exact_line_split() {
+        for (uppercase, confidence) in [(true, "high"), (false, "medium")] {
+            let old = old_verify_line(uppercase, confidence);
+            let new = new_verify_lines(uppercase, confidence);
+            let expected = format!("head\n{old}\ntail\n");
+            let actual = format!("head\n{new}\ntail\n");
+            assert!(
+                matches_with(&[], &[], "human.txt", &expected, &actual),
+                "uppercase={uppercase} confidence={confidence}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_confidence_split_migration_applies_every_occurrence() {
+        let first = old_verify_line(true, "high");
+        let second = old_verify_line(false, "high");
+        let expected = format!("head\n{first}\nmiddle\n{second}\ntail\n");
+        let actual = format!(
+            "head\n{}\nmiddle\n{}\ntail\n",
+            new_verify_lines(true, "high"),
+            new_verify_lines(false, "high")
+        );
+        assert!(matches_with(&[], &[], "human.txt", &expected, &actual));
+    }
+
+    #[test]
+    fn verify_confidence_split_migration_never_hides_other_drift() {
+        let old = old_verify_line(true, "high");
+        let new = new_verify_lines(true, "high");
+        let command = format!("  Verify command (Bash): {VERIFY_COMMAND}");
+        let expected = format!("head\n{old}\ntail\n");
+        for (name, actual) in [
+            ("missing confidence", format!("head\n{command}\ntail\n")),
+            (
+                "wrong confidence",
+                format!("head\n{command}\n  Verify confidence: low\ntail\n"),
+            ),
+            (
+                "wrong confidence label",
+                format!("head\n{command}\n  verify confidence: high\ntail\n"),
+            ),
+            ("extra line", format!("head\n{new}\nextra\ntail\n")),
+            ("unrelated drift", format!("head changed\n{new}\ntail\n")),
+        ] {
+            assert!(
+                !matches_with(&[], &[], "human.txt", &expected, &actual),
+                "{name}"
+            );
+        }
+        let split_actual = format!("head\n{new}\ntail\n");
+        assert!(!matches_with(
+            &[],
+            &[],
+            "check.json",
+            &expected,
+            &split_actual
+        ));
+        assert!(!matches_with(
+            &[],
+            &[],
+            "github.txt",
+            &expected,
+            &split_actual
+        ));
+        let lookalike = "  Verify command (Bash): echo hi (high)";
+        let expected = format!("head\n{lookalike}\ntail\n");
+        let actual = "head\n  Verify command (Bash): echo hi\n  Verify confidence: high\ntail\n";
+        assert!(!matches_with(&[], &[], "human.txt", &expected, actual));
+    }
+
+    #[test]
+    fn verify_confidence_split_composes_with_plain_and_line_migrations() {
+        let verify_old = old_verify_line(false, "high");
+        let verify_new = new_verify_lines(false, "high");
+        let expected = format!("{OLD}\n{verify_old}\n{}\n", old_line("src/lib.py"));
+        let actual = format!("{NEW}\n{verify_new}\n  no repair start offered: {NEW_A}\n");
+        assert!(matches_with(ONE, RULE, "human.txt", &expected, &actual));
     }
 
     #[test]
