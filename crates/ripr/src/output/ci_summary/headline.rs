@@ -84,6 +84,17 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
             lines.push(format!("- Next step: {}", code_span(&command)));
         }
     }
+    // Cards with no test to suggest: counted apart, never as weak spots (#20318).
+    if let (Some(count), Some(row)) = (digest.no_suggestion_line(), digest.no_suggestion.first()) {
+        lines.push(format!("**{count}.**"));
+        let (file, line) = crate::output::review_comments::digest::row_location(row);
+        let place = code_span(&format!("{}:{line}", clean(&file)));
+        match row["owner"].as_str() {
+            Some(owner) => lines.push(format!("- First: {place} in {}", code_span(&clean(owner)))),
+            None => lines.push(format!("- First: {place}")),
+        }
+        lines.push("- Next step: review that change and its tests by hand; the reason is in the full report.".into());
+    }
     let notes = digest.notes();
     if digest.is_clean() {
         lines.push("No changed-behavior spot with weak test evidence (static and advisory; not a statement that the tests are sufficient).".into());
