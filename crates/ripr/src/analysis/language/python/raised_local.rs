@@ -20,8 +20,8 @@
 //! the existing reading: a `try` body, `finally` or `with` around the
 //! assignment or the raise (the function itself may catch it and return the
 //! text), a function with a `try` that also names itself (it may catch its own
-//! raise; the name on an attribute, as in `self.inner.pop(key)`, is another
-//! object's), a function inside another one (the outer one may catch it), a
+//! raise; the name on an attribute other than `__class__`, as in
+//! `self.inner.pop(key)`, is taken to be another object's), a function inside another one (the outer one may catch it), a
 //! function that declares a `global` or `nonlocal` name or holds a `lambda` or
 //! nested `def`, a value or raised expression outside [`inert_names`], a raised
 //! call that is not a class by its spelling (`self.error(msg)` may store the

@@ -659,8 +659,8 @@ changed line, not its strongest assertion overall (#5572):
    or `raise` in a `try` body, a `with`, or a `try` with `finally`; a
    function that declares a `global` or `nonlocal` name, holds a `lambda` or
    nested `def`, is itself nested in another function, or both holds a `try`
-   and names itself (except on an attribute, as in `self.inner.pop(key)`,
-   which is another object's); an old line that is not an assignment or a
+   and names itself (except on an attribute other than `__class__`, as in
+   `self.inner.pop(key)`, taken to be another object's); an old line that is not an assignment or a
    value on its own, such as one entry of a dict; a raised call not spelled
    as a class (`self.error(msg)`); and a value, condition or raised
    expression that is more than names, text, numbers, tuples, lists, dicts,
