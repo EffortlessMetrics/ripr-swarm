@@ -58,6 +58,7 @@ mod release_crates_io_transaction;
 mod release_github_transaction;
 mod source_package_contents;
 mod source_traceability;
+mod staged_clippy;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;

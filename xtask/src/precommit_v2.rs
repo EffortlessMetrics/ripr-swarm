@@ -184,9 +184,16 @@ pub(super) fn run_policy() -> Result<(), String> {
 
 fn run_composition(ci_policy: bool) -> Result<(), String> {
     let root = repository_root().map_err(|error| error.message)?;
-    run_composition_in(
+    // Hosted `ci-policy` runs no Clippy, so it never stages one.
+    let staged = if ci_policy {
+        None
+    } else {
+        crate::staged_clippy::host_plan(&root)
+    };
+    run_composition_with(
         root,
         ci_policy,
+        staged.as_ref(),
         &mut |ci_policy, coverage| {
             if ci_policy {
                 crate::precommit_policy(true, coverage)
@@ -211,9 +218,22 @@ type StatusRunner<'a> =
 /// The composition with its two process-spawning dependencies injected: the
 /// existing repository policy gate and the command runner used for the diff
 /// checks and Clippy. Production passes the real ones (#8939).
+#[cfg(test)]
 fn run_composition_in(
     root: PathBuf,
     ci_policy: bool,
+    policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
+    status: &mut StatusRunner<'_>,
+) -> Result<(), String> {
+    run_composition_with(root, ci_policy, None, policy, status)
+}
+
+/// [`run_composition_in`] with the host's staged `ripr` Clippy plan, if any
+/// (`staged_clippy`, #14201).
+fn run_composition_with(
+    root: PathBuf,
+    ci_policy: bool,
+    staged: Option<&crate::staged_clippy::Plan>,
     policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
     status: &mut StatusRunner<'_>,
 ) -> Result<(), String> {
@@ -470,13 +490,22 @@ fn run_composition_in(
     } else {
         let packages = report.impact_plan.impacted_packages.clone();
         for (index, package) in packages.iter().enumerate() {
-            run_clippy(
-                &root,
-                &mut report,
-                status,
-                package_clippy_args(&root, package),
-                &packages[index + 1..],
-            )?;
+            match staged.filter(|_| package == "ripr") {
+                Some(plan) => run_staged_ripr_clippy(
+                    &root,
+                    &mut report,
+                    status,
+                    plan,
+                    &packages[index + 1..],
+                )?,
+                None => run_clippy(
+                    &root,
+                    &mut report,
+                    status,
+                    package_clippy_args(&root, package),
+                    &packages[index + 1..],
+                )?,
+            }
         }
     }
     if !ci_policy && plan_lints_rust_only_ripr(&report.impact_plan) {
@@ -590,6 +619,118 @@ fn run_clippy(
             )
         }
     }
+}
+
+/// `clippy -p ripr --all-targets` in stages that fit a memory-constrained
+/// host: every other target first, then the lib-test unit once per area
+/// group (`staged_clippy`). A finding fails the run exactly when the whole
+/// unit would report it; an unreadable pass fails it too.
+fn run_staged_ripr_clippy(
+    root: &Path,
+    report: &mut PrecommitReport,
+    status: &mut StatusRunner<'_>,
+    plan: &crate::staged_clippy::Plan,
+    remaining_packages: &[String],
+) -> Result<(), String> {
+    use crate::staged_clippy::{Pass, compiled_since, failing_findings, pass_findings};
+
+    for args in crate::staged_clippy::other_target_args(root) {
+        run_clippy(root, report, status, args, remaining_packages)?;
+    }
+    let mut passes = Vec::new();
+    let mut unreadable = Vec::new();
+    let mut last = None;
+    for group in 0..plan.groups.len() {
+        let args = crate::staged_clippy::lib_test_pass_args(root, plan, group);
+        let command = format_command(
+            "cargo",
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            root,
+        );
+        let started = SystemTime::now();
+        let outcome = status("cargo", &args);
+        let compiled = compiled_since(&plan.target_dir, started);
+        let findings = match outcome {
+            Ok(diagnostic) => {
+                record_diagnostic_pass(report, &command, diagnostic, root);
+                None
+            }
+            Err(error) if matches!(error.kind, PrecommitFailureKind::SourceOrPolicy) => {
+                let findings = pass_findings(&error.message).unwrap_or_else(|reason| {
+                    unreadable.push(format!(
+                        "lib-test pass {} of {}: {reason}",
+                        group + 1,
+                        plan.groups.len()
+                    ));
+                    Default::default()
+                });
+                last = Some((command.clone(), error));
+                Some(findings)
+            }
+            Err(error) => {
+                for package in remaining_packages {
+                    report
+                        .skipped
+                        .push(format!("Clippy for {package} was not run"));
+                }
+                return fail_with_diagnostic_report(
+                    root,
+                    report,
+                    error.kind,
+                    command,
+                    error.message,
+                    error.diagnostic,
+                );
+            }
+        };
+        if findings.is_some()
+            && let Err(reason) = &compiled
+        {
+            unreadable.push(format!(
+                "lib-test pass {} of {}: {reason}",
+                group + 1,
+                plan.groups.len()
+            ));
+        }
+        passes.push(Pass {
+            findings,
+            compiled: compiled.ok(),
+        });
+    }
+    let Some((command, error)) = last else {
+        return Ok(());
+    };
+    let failing = if unreadable.is_empty() {
+        failing_findings(&passes)
+    } else {
+        unreadable
+            .into_iter()
+            .map(|reason| format!("staged Clippy could not judge its findings ({reason}); set {}=1 to lint the unit whole", crate::staged_clippy::WHOLE_UNIT_VARIABLE))
+            .collect()
+    };
+    if failing.is_empty() {
+        // Every finding was one a pass reports only because it leaves the
+        // other groups' tests out; the whole unit does not report it.
+        record_pass(report, &command);
+        return Ok(());
+    }
+    for package in remaining_packages {
+        report
+            .skipped
+            .push(format!("Clippy for {package} was not run"));
+    }
+    fail_with_diagnostic_report(
+        root,
+        report,
+        PrecommitFailureKind::SourceOrPolicy,
+        command,
+        format!(
+            "staged cargo clippy -p ripr (lib tests) failed with {} finding(s):\n{}",
+            failing.len(),
+            failing.join("\n\n")
+        ),
+        error.diagnostic,
+    )
 }
 
 fn repository_root() -> Result<PathBuf, PrecommitError> {
