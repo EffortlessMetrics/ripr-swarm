@@ -265,7 +265,8 @@ brackets, or the bracket closing around it). A later plain `let` of the name
 in that scope is the binding in force again. The reading only hides: every
 word of a pattern counts as a name it may bind, and nothing it reads can pair
 an assertion that did not pair before. A pattern or parameter list that
-spans lines is a known limit, as is a `match` arm pattern.
+spans lines is a known limit. A `match` arm pattern and a nested function's
+parameters are not read.
 
 Scope of a written binding (#20144). A write of any of these forms takes the
 boundary mark off the binding it lands on, the deepest same-named one in

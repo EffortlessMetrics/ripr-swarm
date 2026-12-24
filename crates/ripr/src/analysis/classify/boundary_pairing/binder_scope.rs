@@ -3,9 +3,10 @@
 //!
 //! `let got = over(10);` pairs the boundary call with `got`. A later
 //! `let (got, _n) = (true, 1);`, `for got in [true] { .. }`,
-//! `if let Some(got) = .. { .. }`, `|got| ..`, a `match` arm `Some(got) => ..`
-//! or a nested `fn check(got: bool) { .. }` binds the name again, and an
+//! `if let Some(got) = .. { .. }` or `|got| ..` binds the name again, and an
 //! assertion inside that scope reads the new value, not the call's result.
+//! A `match` arm and a nested `fn` bind too and are not read: an assertion
+//! under either does not pair today.
 //!
 //! This table only hides names. The scan keeps its own bindings exactly as
 //! before and asks, at the observation, which of its boundary names are
@@ -27,8 +28,8 @@ enum Scope {
     /// In scope inside the next block opened (`for a in ..  {`,
     /// `if let Some(a) = .. {`, `|a| {`).
     NextBlock,
-    /// In scope until the expression ends: a closure or `match` arm whose
-    /// body is not a block (`|a| assert_eq!(a, true);`).
+    /// In scope until the expression ends: a closure whose body is not a
+    /// block (`|a| assert_eq!(a, true);`).
     Expression,
 }
 
@@ -108,10 +109,13 @@ impl Hidden {
         self.names
             .iter()
             .filter(|(hidden, from, _)| hidden == name && *from <= depth)
-            .fold(None, |best: Option<(u32, bool)>, (_, from, hides)| match best {
-                Some((deepest, _)) if deepest > *from => best,
-                _ => Some((*from, *hides)),
-            })
+            .fold(
+                None,
+                |best: Option<(u32, bool)>, (_, from, hides)| match best {
+                    Some((deepest, _)) if deepest > *from => best,
+                    _ => Some((*from, *hides)),
+                },
+            )
             .is_some_and(|(_, hides)| hides)
     }
 }
@@ -174,12 +178,7 @@ fn pattern_end(text: &str) -> Option<usize> {
 /// plain name, which the scan reads itself.
 pub(super) fn binders(masked: &str, plain_let: bool) -> Vec<Binder> {
     let mut found = Vec::new();
-    if !(masked.contains("let")
-        || masked.contains("for")
-        || masked.contains("fn")
-        || masked.contains("=>")
-        || masked.contains('|'))
-    {
+    if !(masked.contains("let") || masked.contains("for") || masked.contains('|')) {
         return found;
     }
     let all = words(masked);
@@ -188,10 +187,8 @@ pub(super) fn binders(masked: &str, plain_let: bool) -> Vec<Binder> {
         let rest = &masked[at + word.len()..];
         match *word {
             "let" => {
-                let statement = *at == leading
-                    || masked[..*at]
-                        .trim_end()
-                        .ends_with(|ch: char| matches!(ch, ';' | '{' | '}'));
+                let statement =
+                    *at == leading || masked[..*at].trim_end().ends_with([';', '{', '}']);
                 if statement && *at == leading && plain_let {
                     continue;
                 }
@@ -228,46 +225,15 @@ pub(super) fn binders(masked: &str, plain_let: bool) -> Vec<Binder> {
                     scope: Scope::NextBlock,
                 });
             }
-            "fn" => {
-                // A nested function's parameters, and whatever else its
-                // signature spells, inside its body.
-                let signature = rest.split('{').next().unwrap_or(rest);
-                found.push(Binder {
-                    at: *at,
-                    names: pattern_names(signature),
-                    scope: Scope::NextBlock,
-                });
-            }
             _ => {}
         }
-    }
-    // A `match` arm: its pattern is what stands before `=>`, after the
-    // brace that opens the `match` when that is on the line and before the
-    // arm's `if` guard.
-    if let Some(arrow) = masked.find("=>") {
-        let block = masked[arrow + 2..].trim_start().starts_with('{');
-        let head = &masked[..arrow];
-        let head = head.rfind('{').map_or(head, |open| &head[open + 1..]);
-        let pattern = words(head)
-            .into_iter()
-            .find(|(_, word)| *word == "if")
-            .map_or(head, |(guard, _)| &head[..guard]);
-        found.push(Binder {
-            at: if block { arrow } else { arrow + 1 },
-            names: pattern_names(pattern),
-            scope: if block {
-                Scope::NextBlock
-            } else {
-                Scope::Expression
-            },
-        });
     }
     // Closure parameters: a `|` where an expression starts, up to the next.
     let mut bars = masked.match_indices('|').map(|(at, _)| at).peekable();
     while let Some(open) = bars.next() {
         let before = masked[..open].trim_end();
         let starts_expression = before.is_empty()
-            || before.ends_with(|ch: char| matches!(ch, '=' | '(' | ',' | '{' | ';' | '[' | ':'))
+            || before.ends_with(['=', '(', ',', '{', ';', '[', ':'])
             || before.ends_with("move")
             || before.ends_with("return");
         if !starts_expression {

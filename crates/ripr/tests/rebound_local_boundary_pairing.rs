@@ -1,6 +1,6 @@
 //! #20227: a local bound again by a form the pairing scan's `let name = ..`
-//! reader does not see (a pattern `let`, a `for` or `if let` pattern, a
-//! closure parameter) hides the boundary binding of the same name for as
+//! reader does not see (a pattern `let`, a `for` pattern, a closure
+//! parameter) hides the boundary binding of the same name for as
 //! long as it is in scope, and a write in a later line of a wrapped
 //! assertion is read.
 
@@ -114,9 +114,28 @@ fn an_assertion_on_a_rebound_local_does_not_pair_with_the_boundary_call() -> Res
         &[
             "let got = over(10);",
             "let _ = got;",
-            "if let Some(got) = Some(true) {",
-            "    assert_eq!(got, true);",
+            "struct P {",
+            "    got: bool,",
             "}",
+            "let P { got } = P { got: true };",
+            "assert_eq!(got, true);",
+        ],
+        &[
+            "let got = over(10);",
+            "let _ = got;",
+            "[true].iter().for_each(|got| assert_eq!(*got, true));",
+        ],
+        // The pattern `let` still hides inside a later block, and after an
+        // inner plain `let` of the name has ended.
+        &[
+            "let got = over(10);",
+            "let _ = got;",
+            "let (got, _n) = (true, 1);",
+            "{",
+            "    let got = over(10);",
+            "    let _ = got;",
+            "}",
+            "assert_eq!(got, true);",
         ],
         &[
             "let got = over(10);",
@@ -209,6 +228,25 @@ fn a_rebinding_that_has_ended_does_not_cost_the_boundary_binding_its_pairing() -
             "let _ = got;",
             "let got = over(10);",
             "assert_eq!(got, true);",
+        ],
+        // A write after a wrapped assertion's closing line runs after it.
+        &[
+            "let mut got = over(10);",
+            "assert_eq!(",
+            "    got,",
+            "    true",
+            "); got = false;",
+            "let _ = got;",
+        ],
+        // An inner plain `let` of the name is the binding in force in its
+        // block.
+        &[
+            "let (got, _n) = (false, 1);",
+            "let _ = got;",
+            "{",
+            "    let got = over(10);",
+            "    assert_eq!(got, true);",
+            "}",
         ],
         // A wrapped assertion that writes nothing.
         &[
