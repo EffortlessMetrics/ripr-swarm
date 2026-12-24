@@ -254,20 +254,26 @@ fn an_entry_that_crosses_into_another_package_keeps_the_reach_limit() -> Result<
 
 /// RIPR-SPEC-0407 reads a changed comparison across the step: a test that
 /// hands the entry the boundary input and pins the result is credited in every
-/// spelling, from the root package and from a member. An input off the
-/// boundary is not.
+/// spelling, from the root package and from a member, also when the entry
+/// imports the owner and calls it bare. An input off the boundary is not, and
+/// an entry that calls its own function of the same name keeps the limit.
 #[test]
 fn a_boundary_input_through_another_package_is_credited_in_every_spelling() -> Result<(), String> {
     let owner = "pub fn cut(price: u32) -> u32 {\n    if price >= 100 {\n        price - 10\n    } else {\n        price\n    }\n}\n";
-    let forward = "pub fn pay(price: u32) -> u32 {\n    tally::cut(price)\n}\n";
+    let spelled = "pub fn pay(price: u32) -> u32 {\n    tally::cut(price)\n}\n";
+    let imported = "use tally::cut;\n\npub fn pay(price: u32) -> u32 {\n    cut(price)\n}\n";
+    let own = "fn cut(price: u32) -> u32 {\n    price\n}\n\npub fn pay(price: u32) -> u32 {\n    cut(price)\n}\n";
     let diff = "diff --git a/tally/src/lib.rs b/tally/src/lib.rs\n--- a/tally/src/lib.rs\n+++ b/tally/src/lib.rs\n@@ -2,1 +2,1 @@\n-    if price > 100 {\n+    if price >= 100 {\n";
     for (manifest, name, package) in [
         (ROOT_WITH_MEMBER, "app", ""),
         (WORKSPACE, "ledger", "ledger/"),
     ] {
-        for (input, result, class) in [
-            (100, 90, ExposureClass::Exposed),
-            (50, 50, ExposureClass::WeaklyExposed),
+        for (forward, input, result, class) in [
+            (spelled, 100, 90, Some(ExposureClass::Exposed)),
+            (spelled, 50, 50, Some(ExposureClass::WeaklyExposed)),
+            (imported, 100, 90, Some(ExposureClass::Exposed)),
+            (imported, 50, 50, Some(ExposureClass::WeaklyExposed)),
+            (own, 100, 100, None),
         ] {
             for test in [
                 wrapper_test(&format!("assert_eq!({name}::pay({input}), {result});")),
@@ -284,8 +290,13 @@ fn a_boundary_input_through_another_package_is_credited_in_every_spelling() -> R
                 scratch.write("tally/Cargo.toml", TALLY_MANIFEST)?;
                 scratch.write("tally/src/lib.rs", owner)?;
                 scratch.write("change.diff", diff)?;
-                assert_every_class(&changed_line_findings(&scratch)?, class.clone())
-                    .map_err(|error| format!("{name}: {test}{error}"))?;
+                let found = changed_line_findings(&scratch)?;
+                let label = format!("{name}: {forward}{test}");
+                match &class {
+                    Some(class) => assert_every_class(&found, class.clone())
+                        .map_err(|error| format!("{label}{error}"))?,
+                    None => assert_every_limit(&label, &found)?,
+                }
             }
         }
     }

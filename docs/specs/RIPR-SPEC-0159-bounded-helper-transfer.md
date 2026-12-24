@@ -1033,8 +1033,9 @@ A free-function entry relates its tests to an owner in the entry's own
 package, whether the test spells the crate path (`ledger::heavy(5)`) or
 imports the entry (`use ledger::heavy; heavy(5)`). When the chain crosses into
 another package (`ledger::heavy` calling `tally::weight`), the only result read
-across that step is a comparison's boundary input through an exact cross-crate
-hop (RIPR-SPEC-0407), and only a changed comparison relates that way. Any other
+across that step is a comparison's boundary input, and only a changed comparison
+relates that way. The entry may spell the crate (`tally::weight(count)`,
+RIPR-SPEC-0407) or import the owner and call it bare (`weight(count)`). Any other
 change, a condition that compares nothing (`if open`) included, keeps
 `rust_integration_public_api_path_unresolved` rather than reporting the test's
 exact assertion as missing. This holds for an entry in the root package and in

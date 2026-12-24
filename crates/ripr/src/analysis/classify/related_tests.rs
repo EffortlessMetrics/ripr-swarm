@@ -1887,7 +1887,7 @@ fn find_related_tests_with_candidates<'a>(
             test.calls.iter().any(|call| {
                 chain.hops.iter().any(|hop| {
                     hop.caller.name == call.name
-                        && entry_result_is_read(index, chain, &hop.caller, owner_fn, probe)
+                        && entry_result_is_read(index, &hop.caller, owner_fn, probe)
                         && ((is_spaced_direct_call_site(
                             &masked_call_line_for(candidates, index, test, call.line, &call.text),
                             &hop.caller.name,
@@ -3396,12 +3396,12 @@ fn own_crate_qualified_entry_call(
 
 /// #20001/#20139: whether a helper chain's entry `caller` may relate its tests
 /// to `owner`. Inside one package it may. Across packages the only result this
-/// analysis reads is a comparison's boundary input through an exact
-/// cross-crate hop (RIPR-SPEC-0407). For any other change, relating the test
-/// would replace the named reach limit with a gap the test may already close.
+/// analysis reads is a comparison's boundary input, through a hop that spells
+/// the crate (RIPR-SPEC-0407) or a bare call of the imported owner. For any
+/// other change, relating the test would replace the named reach limit with a
+/// gap the test may already close.
 fn entry_result_is_read(
     index: &RustIndex,
-    chain: &super::helper_transfer::HelperChain,
     caller: &FunctionSummary,
     owner: Option<&FunctionSummary>,
     probe: &Probe,
@@ -3412,8 +3412,7 @@ fn entry_result_is_read(
     });
     same_package
         || (probe.family == crate::domain::ProbeFamily::Predicate
-            && super::infection::holds_a_comparison(&probe.expression)
-            && chain.hops.iter().any(|hop| hop.crate_qualifier.is_some()))
+            && super::infection::holds_a_comparison(&probe.expression))
 }
 
 /// [`own_crate_qualified_entry_call`] with the established spelling: the
