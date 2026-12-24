@@ -1701,8 +1701,7 @@ fn check_inner(
         // remains supported.
         if input.perl_facts_path.is_none()
             && config
-                .perl()
-                .producer()
+                .active_perl_producer()
                 .is_some_and(app::is_managed_perl_producer)
         {
             return Err(super::check_fanout::refuse(
