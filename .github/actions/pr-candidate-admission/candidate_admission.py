@@ -868,7 +868,7 @@ def decide(
     if current.get("state") != "open" or current.get("draft") is True:
         return refuse(
             "candidate_not_open_ready",
-            detail=f"PR state is {current.get('state')!r} and draft is {current.get('draft')!r}; admission requires an open, ready (non-draft) PR",
+            detail=f"PR #{current.get('number')} state is {current.get('state')!r} and draft is {current.get('draft')!r}; admission requires an open, ready (non-draft) PR",
         )
     if invalid(fields["claim"]) or invalid(fields["delta"]):
         return refuse("claim_identity_missing", detail=identity_detail(fields))
@@ -1495,10 +1495,10 @@ def self_test(
         assert not is_generated(kept, honesty_rules), kept
     assert check_generated_declarations("src/lib.rs linguist-generated=false linguist-generated\n")
     assert run(current, [current], "b" * 40)["reason"] == "candidate_head_moved"
-    assert (
-        run(fixture(body=fixture_body(), head=head, draft=True), [], head)["reason"]
-        == "candidate_not_open_ready"
-    )
+    not_ready = run(fixture(number=77, body=fixture_body(), head=head, draft=True), [], head)
+    assert not_ready["reason"] == "candidate_not_open_ready"
+    # #17200: a merge group has several constituents, so the refusal names its PR.
+    assert not_ready["detail"].startswith("PR #77 state is 'open' and draft is True;"), not_ready
     assert run(current, [], "short")["reason"] == "expected_head_missing"
     bump = {
         "login": "dependabot[bot]",
