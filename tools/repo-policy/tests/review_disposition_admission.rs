@@ -2964,3 +2964,20 @@ fn issue_14929_refusal_names_the_refusing_review_and_line() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn native_qualification_requires_current_attempt_and_each_planned_step() -> Result<(), String> {
+    let test = script()?.with_file_name("test_qualification_result.py");
+    let output = Command::new("python3")
+        .arg("-I")
+        .arg(test)
+        .output()
+        .map_err(|e| format!("spawn native plan controls: {e}"))?;
+    assert!(
+        output.status.success(),
+        "native plan controls failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
