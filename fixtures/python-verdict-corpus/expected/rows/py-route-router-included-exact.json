@@ -14,6 +14,7 @@
   "observed_classifications": [
     "weakly_exposed"
   ],
+  "stop_reasons": [],
   "outcome": "false_actionable",
   "contradictions": [],
   "findings_scored": 1,

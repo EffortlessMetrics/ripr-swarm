@@ -1,0 +1,16 @@
+# RIPR-SPEC-0260: a module constant bound to closed integer arithmetic (#17965).
+[[extend]]
+id = "RIPR-SPEC-0260"
+code = [
+  "crates/ripr/src/analysis/language/python/module_constants.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::a_module_constant_bound_to_arithmetic_is_read_as_its_value",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::an_input_below_an_arithmetic_module_constant_does_not_credit",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::an_input_at_an_arithmetic_module_constant_keeps_credit",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::an_arithmetic_module_constant_that_may_hold_another_value_keeps_credit",
+]
+fixtures = [
+  "fixtures/python_guard_arithmetic_constant_below_weakly_exposed",
+  "fixtures/python_guard_arithmetic_constant_reached_control",
+]
