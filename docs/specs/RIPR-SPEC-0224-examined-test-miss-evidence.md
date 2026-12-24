@@ -656,17 +656,19 @@ changed line, not its strongest assertion overall (#5572):
    function assigns the name once, and only `raise` statements read it (an
    attribute or keyword of the same name counts as another reader). Every
    other form keeps every shape: a value that no `raise` reads; an assignment
-   or `raise` in a `try` body, a `with`, or a `try` with `finally`; a function
-   that declares a `global` or `nonlocal` name, holds a `lambda` or nested
-   `def`, is itself nested in another function, or both holds a `try` and names
-   itself (alone, or on `self` or `cls`); an old line that is not an assignment
-   or a value on its own, such as one entry of a dict; a raised call not spelled as a class (`self.error(msg)`); and a
-   value, condition or raised expression that is more than names, text,
-   numbers, tuples, lists, dicts, attributes, subscripts, operators, formatting
-   and pure builtins. Attributes, subscripts and class calls are taken to store
-   nothing. Such a finding carries no missing discriminator from the shape of
-   the assignment itself, which would name a returned value, a call effect or a
-   boundary instead of the exception, and so has no repair card.
+   or `raise` in a `try` body, a `with`, or a `try` with `finally`; a
+   function that declares a `global` or `nonlocal` name, holds a `lambda` or
+   nested `def`, is itself nested in another function, or both holds a `try`
+   and names itself (except on an attribute, as in `self.inner.pop(key)`,
+   which is another object's); an old line that is not an assignment or a
+   value on its own, such as one entry of a dict; a raised call not spelled
+   as a class (`self.error(msg)`); and a value, condition or raised
+   expression that is more than names, text, numbers, tuples, lists, dicts,
+   attributes, subscripts, operators, formatting and pure builtins.
+   Attributes, subscripts and class calls are taken to store nothing. Such a
+   finding carries no missing discriminator from the shape of the assignment
+   itself, which would name a returned value, a call effect or a boundary
+   instead of the exception, and so has no repair card.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole

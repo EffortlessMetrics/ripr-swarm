@@ -19,13 +19,13 @@
 //! The answer only withholds, and any unread form gives `false`, which keeps
 //! the existing reading: a `try` body, `finally` or `with` around the
 //! assignment or the raise (the function itself may catch it and return the
-//! text), a function with a `try` that also names itself, alone or on `self` or
-//! `cls` (it may catch its own raise), a function inside another one (the outer
-//! one may catch it), a function that declares a `global` or `nonlocal` name or
-//! holds a `lambda` or nested `def`, a value or raised expression outside
-//! [`inert_names`], a raised call that is not a class by its spelling
-//! (`self.error(msg)` may store the text), or an old line that was something
-//! else.
+//! text), a function with a `try` that also names itself (it may catch its own
+//! raise; the name on an attribute, as in `self.inner.pop(key)`, is another
+//! object's), a function inside another one (the outer one may catch it), a
+//! function that declares a `global` or `nonlocal` name or holds a `lambda` or
+//! nested `def`, a value or raised expression outside [`inert_names`], a raised
+//! call that is not a class by its spelling (`self.error(msg)` may store the
+//! text), or an old line that was something else.
 
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
@@ -102,13 +102,13 @@ impl Words {
         let mut own_name = None;
         let mut own_mentions = 0;
         let mut catches = false;
-        // The last two tokens: whether an attribute is one of `self` or `cls`.
+        // The last two tokens: what the attribute being read belongs to.
         let (mut before, mut last) = (Read::Other, Read::Other);
         for token in lex(function, Mode::Module) {
             let token = token.ok()?.0;
             let read = match &token {
                 Tok::Dot => Read::Dot,
-                Tok::Name { name } if matches!(name.as_str(), "self" | "cls") => Read::Instance,
+                Tok::Name { name } if last == Read::Dot && name != "__class__" => Read::Attribute,
                 _ => Read::Other,
             };
             match token {
@@ -119,7 +119,7 @@ impl Words {
                         own_name = Some(word.clone());
                     }
                     // `self.inner.pop(key)` in `pop` calls another object.
-                    let elsewhere = last == Read::Dot && before != Read::Instance;
+                    let elsewhere = last == Read::Dot && before == Read::Attribute;
                     own_mentions += usize::from(!elsewhere && own_name.as_ref() == Some(&word));
                 }
                 Tok::String {
@@ -151,10 +151,10 @@ impl Words {
     }
 }
 
-/// What a token says about the attribute that follows it.
+/// What a token is to the attribute that follows it.
 #[derive(Clone, Copy, PartialEq)]
 enum Read {
-    Instance,
+    Attribute,
     Dot,
     Other,
 }

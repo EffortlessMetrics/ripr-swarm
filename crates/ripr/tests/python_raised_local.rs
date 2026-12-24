@@ -158,10 +158,21 @@ fn a_wrapper_that_translates_an_exception_is_not_taken_for_recursion() -> Result
     let source = "class Pool:\n    def __init__(self):\n        self.inner = {1: 1}\n\n    def pop(self, key):\n        try:\n            return self.inner.pop(key)\n        except KeyError:\n            msg = \"OLD\"\n            raise LookupError(msg)\n";
     let test = "from limits import Pool\n\n\ndef test_pop():\n    assert Pool().pop(1) == 1\n";
     assert_eq!(class_of(source, test)?, "weakly_exposed");
-    let recursive = source
-        .replace("self.inner.pop(key)", "self.pop(key - 1)")
-        .replace("KeyError", "KeyError as error");
-    assert_eq!(class_of(&recursive, test)?, "exposed");
+    // Every other receiver may be the function itself, which here returns the
+    // text it caught: the test passes only on the new text.
+    let test =
+        "from limits import Pool\n\n\ndef test_pop():\n    assert Pool().pop(1) == \"NEW\"\n";
+    for call in [
+        "self.pop(key - 1)",
+        "Pool.pop(self, key - 1)",
+        "type(self).pop(self, key - 1)",
+        "self.__class__.pop(self, key - 1)",
+    ] {
+        let source = format!(
+            "class Pool:\n    def pop(self, key):\n        if key:\n            try:\n                return {call}\n            except ValueError as error:\n                return str(error)\n        msg = \"OLD\"\n        raise ValueError(msg)\n"
+        );
+        assert_eq!(class_of(&source, test)?, "exposed", "{call}");
+    }
     Ok(())
 }
 
@@ -270,6 +281,10 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
         (
             "read after a brace inside a string of an f-string",
             "def limit(size):\n    msg = \"OLD\"\n    if not size:\n        raise ValueError(msg)\n    return 1 if f\"{'x}' + msg}\" else 2\n",
+        ),
+        (
+            "a name with a combining mark in an f-string",
+            "def limit(size):\n    \u{915}\u{94d}\u{937}\u{93f} = \"OLD\"\n    if not size:\n        raise ValueError(\u{915}\u{94d}\u{937}\u{93f})\n    return 1 if f\"{\u{915}\u{94d}\u{937}\u{93f}}\" else 2\n",
         ),
         (
             "read through locals in an f-string",
