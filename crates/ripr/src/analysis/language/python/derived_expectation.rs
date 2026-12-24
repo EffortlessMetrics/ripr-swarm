@@ -323,7 +323,7 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
             if sites.len() == 1 {
                 owner.name.clone()
             } else {
-                format!("{}::{}", super::normalized_path(&owner.file), owner.name)
+                located(owner)
             }
         })
     }
@@ -367,29 +367,17 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
             let last =
                 (first + owner.end_line.saturating_sub(owner.start_line) + 1).min(lines.len());
             let body = lines[first..last].join("\n");
-            for called in called_names(&body) {
-                let mut bindings = owner.imports.iter().filter(|import| import.alias == called);
-                if let Some(import) = bindings.next()
-                    && !import.source_module.is_empty()
-                    && (import.imported != called || self.has_rival(&called))
-                {
-                    if bindings.next().is_none()
-                        && owner.module_callees.contains(&called)
-                        && !owner
-                            .class_facts
-                            .module_rebound_names
-                            .iter()
-                            .any(|n| n == "*" || n == &called)
-                    {
-                        callees.extend(self.imported_function(import, &owner.file));
-                    }
-                } else if self.has_rival(&called)
-                    && owner.module_callees.contains(&called)
-                    && let Some(target) =
-                        self.function_in_module(&called, |other| other.file == owner.file)
-                {
+            for (called, dotted) in body_calls(&body) {
+                // An unplaced callee keeps the bare name, which stands for
+                // every definition of it (`holds`).
+                let placed = if dotted {
+                    None
+                } else {
+                    self.placed_callee(owner, &called)
+                };
+                if let Some(target) = placed {
                     callees.insert(target);
-                } else if called != owner.name && self.has_owner(&called) {
+                } else if self.has_owner(&called) {
                     callees.insert(called);
                 }
             }
@@ -401,6 +389,44 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
             memo.entry(name.to_owned())
                 .or_insert_with(|| Arc::new(callees)),
         )
+    }
+
+    /// The one function a bare call of `called` in `owner`'s body runs, when
+    /// the module's own bindings settle it.
+    fn placed_callee(&self, owner: &PythonOwner, called: &String) -> Option<String> {
+        if !owner.module_callees.contains(called) {
+            return None;
+        }
+        let mut bindings = owner
+            .imports
+            .iter()
+            .filter(|import| &import.alias == called);
+        if let Some(import) = bindings.next()
+            && !import.source_module.is_empty()
+            && (&import.imported != called || self.has_rival(called))
+        {
+            let rebound = &owner.class_facts.module_rebound_names;
+            if bindings.next().is_some() || rebound.iter().any(|n| n == "*" || n == called) {
+                return None;
+            }
+            return self.imported_function(import, &owner.file);
+        }
+        if !self.has_rival(called) {
+            return None;
+        }
+        self.function_in_module(called, |other| other.file == owner.file)
+    }
+
+    /// Whether `reached` holds the owner `name`. A bare name stands for every
+    /// definition of it, a `path::name` for one.
+    fn holds(&self, reached: &BTreeSet<String>, name: &str) -> bool {
+        reached.contains(name)
+            || match name.rsplit_once("::") {
+                Some((_, short)) => reached.contains(short),
+                None => self.sites.get(name).is_some_and(|sites| {
+                    sites.len() > 1 && sites.iter().any(|site| reached.contains(&located(site)))
+                }),
+            }
     }
 
     /// The lines of `file`, split once.
@@ -429,8 +455,10 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
     /// that distance of one of its members, so it is the union of the walks
     /// from each member, and each member's walk is computed once.
     fn reaches(&self, from: &BTreeSet<String>, to: &BTreeSet<String>) -> bool {
-        from.iter()
-            .any(|name| !to.is_disjoint(&self.reach_of(name)))
+        from.iter().any(|name| {
+            let reached = self.reach_of(name);
+            to.iter().any(|target| self.holds(&reached, target))
+        })
     }
 
     /// `name` and every owner it calls, transitively, up to
@@ -466,6 +494,37 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
                 .or_insert_with(|| Arc::new(reached)),
         )
     }
+}
+
+/// One definition of a name that several files define.
+fn located(owner: &PythonOwner) -> String {
+    format!("{}::{}", super::normalized_path(&owner.file), owner.name)
+}
+
+/// The names an owner's source calls, each with whether the call is made on
+/// something (`demo.f(v)`). The `f` of a `def f(` line is not a call.
+fn body_calls(text: &str) -> BTreeSet<(String, bool)> {
+    let mut calls = BTreeSet::new();
+    let mut defines = false;
+    for token in tokens(text) {
+        // Each name comes as a chain and then as an identifier.
+        let Token::Ident {
+            name,
+            called,
+            chain,
+            attr,
+        } = token
+        else {
+            continue;
+        };
+        let keyword = matches!(name.as_str(), "def" | "class");
+        if called && !defines {
+            let dotted = attr || chain != name;
+            calls.insert((name, dotted));
+        }
+        defines = keyword;
+    }
+    calls
 }
 
 /// The names `text` calls: every identifier directly followed by `(`, outside

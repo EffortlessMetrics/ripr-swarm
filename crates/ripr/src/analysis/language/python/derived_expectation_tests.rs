@@ -221,6 +221,32 @@ fn an_imported_forwarder_uses_the_defining_module_of_its_aliased_callee() {
             "from reference import local as read\ndef expected(value):\n    return read(value)\n",
             OracleStrength::Strong,
         ),
+        // A call the module does not place may run any definition of the name.
+        (
+            "import arrays\ndef expected(value):\n    return arrays.parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "from arrays import *\ndef expected(value):\n    return parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "def expected(value):\n    from arrays import parse\n    return parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "import arrays\nfrom reference import parse\ndef expected(value):\n    return arrays.parse(value) or parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        // A wrapper may carry the name of the function it wraps.
+        (
+            "import arrays\ndef parse(value):\n    return arrays.parse(value)\ndef expected(value):\n    return parse(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "def parse(value):\n    return 2\ndef expected(value):\n    return parse(value)\n",
+            OracleStrength::Strong,
+        ),
     ] {
         let files = [
             (Path::new("arrays.py"), actual),
