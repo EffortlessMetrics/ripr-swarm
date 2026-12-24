@@ -6908,3 +6908,22 @@ fn operator_edit_rows_at_equality_needs_a_row_off_equality() {
         None
     );
 }
+
+#[test]
+fn split_top_level_args_keeps_char_literals_whole_and_leaves_lifetimes() {
+    for (text, expected) in [
+        (r#"',', "punctuation""#, vec!["','", r#""punctuation""#]),
+        (r#"b',', b')', '(', 1"#, vec!["b','", "b')'", "'('", "1"]),
+        (
+            r#"'"', '\'', '\\', '\u{2C}', 1"#,
+            vec![r#"'"'"#, r#"'\''"#, r#"'\\'"#, r#"'\u{2C}'"#, "1"],
+        ),
+        (
+            "x as &'a str, Held::<'static>(y), z",
+            vec!["x as &'a str", "Held::<'static>(y)", "z"],
+        ),
+        ("first::<'a,'b>, ','", vec!["first::<'a", "'b>", "','"]),
+    ] {
+        assert_eq!(split_top_level_args(text), expected, "{text}");
+    }
+}

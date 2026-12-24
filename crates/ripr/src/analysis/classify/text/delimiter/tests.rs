@@ -15,3 +15,17 @@ fn delimited_contents_at_returns_none_for_non_delimiter_or_unclosed_text() {
     assert_eq!(delimited_contents_at("score(value)", 0), None);
     assert_eq!(delimited_contents_at("score(value", "score".len()), None);
 }
+
+#[test]
+fn delimited_contents_at_reads_char_literals_as_one_unit_and_leaves_lifetimes() {
+    for (text, expected) in [
+        (r#"check(')', "a")"#, r#"')', "a""#),
+        (r#"check(b'(', "a")"#, r#"b'(', "a""#),
+        (r#"check('"', '\'', ')')"#, r#"'"', '\'', ')'"#),
+        ("check(Held::<'a>(x), y)", "Held::<'a>(x), y"),
+    ] {
+        let contents = delimited_contents_at(text, "check".len());
+
+        assert_eq!(contents.as_deref(), Some(expected), "{text}");
+    }
+}

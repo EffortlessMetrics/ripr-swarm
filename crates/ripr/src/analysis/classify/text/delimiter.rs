@@ -1,3 +1,5 @@
+use super::super::activation::char_literal_close;
+
 pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) -> Option<String> {
     let bytes = text.as_bytes();
     if bytes.get(open_index) != Some(&b'(') {
@@ -6,7 +8,10 @@ pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) 
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
-    for (idx, ch) in text.char_indices().skip_while(|(idx, _)| *idx < open_index) {
+    let chars = text.char_indices().collect::<Vec<_>>();
+    let mut at = chars.partition_point(|(idx, _)| *idx < open_index);
+    while let Some(&(idx, ch)) = chars.get(at) {
+        at += 1;
         if in_string {
             if escaped {
                 escaped = false;
@@ -19,6 +24,13 @@ pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) 
         }
         match ch {
             '"' => in_string = true,
+            // A paren or quote spelled as a char literal (`')'`, `b'"'`) is
+            // not a delimiter (#7990).
+            '\'' => {
+                if let Some(close) = char_literal_close(&chars, at - 1) {
+                    at = close + 1;
+                }
+            }
             '(' => depth += 1,
             ')' => {
                 depth = depth.saturating_sub(1);

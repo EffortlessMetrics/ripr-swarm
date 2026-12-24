@@ -322,7 +322,9 @@ rejected alternative. Any can be reversed later without touching the rest.
    Only the scalar literals `loan_call_literals` reads are lent, and only
    when every argument of that helper call is one, so
    `check_color('S', want)` lends nothing; a variable, an expression or a
-   call argument lends nothing. This credits
+   call argument lends nothing. A char or byte literal argument is read
+   whole (`','`, `b')'`, `'"'`): its contents never separate or close the
+   call's arguments (#7990). This credits
    only: a helper call still blocks naming an arm as unselected
    (decision 3). A lending test that also names the owner must pass the
    direct path's identity gates (every mention a readable call, no owner
@@ -823,7 +825,8 @@ the diff changes `None => 1` to `None => 0`.
   the scan ignores order, and costs the arm its name, never credit).
 - `crates/ripr/tests/match_arm_helper_selection.rs` (decision 5): a
   helper-lent char literal that selects the changed arm credits it; a
-  literal for another arm and a variable argument do not. Verdict corpus
+  literal for another arm and a variable argument do not; punctuation char
+  and byte literals are read whole (#7990). Verdict corpus
   case `grid-match-helper`.
   A same-file `macro_rules!` that may define an item of the owner's name
   (#7985) makes the owner call ambiguous, so it credits nothing; a macro

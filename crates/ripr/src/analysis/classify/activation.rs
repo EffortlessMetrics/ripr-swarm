@@ -13686,7 +13686,10 @@ fn split_top_level_args(text: &str) -> Vec<String> {
     let mut depth = 0i32;
     let mut in_string = false;
     let mut escaped = false;
-    for (idx, ch) in text.char_indices() {
+    let chars = text.char_indices().collect::<Vec<_>>();
+    let mut at = 0usize;
+    while let Some(&(idx, ch)) = chars.get(at) {
+        at += 1;
         if in_string {
             if escaped {
                 escaped = false;
@@ -13699,6 +13702,13 @@ fn split_top_level_args(text: &str) -> Vec<String> {
         }
         match ch {
             '"' => in_string = true,
+            // A char or byte literal (`','`, `b')'`, `'"'`) is one unit,
+            // never a delimiter (#7990); a lifetime is not closed here.
+            '\'' => {
+                if let Some(close) = char_literal_close(&chars, at - 1) {
+                    at = close + 1;
+                }
+            }
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth -= 1,
             ',' if depth == 0 => {
@@ -13974,7 +13984,10 @@ fn structural_bytes(text: &str) -> Vec<u8> {
 /// The index of the quote closing a char literal opened at `open`
 /// (`'x'`, `'\n'`, `'\''`, `'\x41'`, `'\u{1F600}'`); `None` for a
 /// lifetime (`'a`).
-fn char_literal_close(chars: &[(usize, char)], open: usize) -> Option<usize> {
+pub(in crate::analysis) fn char_literal_close(
+    chars: &[(usize, char)],
+    open: usize,
+) -> Option<usize> {
     match chars.get(open + 1)?.1 {
         '\'' => None,
         '\\' => {
