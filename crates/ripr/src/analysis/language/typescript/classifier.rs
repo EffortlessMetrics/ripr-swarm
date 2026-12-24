@@ -6441,6 +6441,9 @@ fn test_file_names_owner_only_outside(
     {
         return false;
     }
+    // A suite title names nothing at run time (`describe('priceFor', ...)`,
+    // `describe(priceFor.name, ...)`), so it is not an owner reference.
+    outside_lines.retain(|line| describe_title_line(line.trim()).is_none());
     let outside = outside_lines.join("\n");
     !outside.contains("require(")
         && !outside.contains("import(")
@@ -6573,17 +6576,25 @@ fn is_inert_outside_line(line: &str) -> bool {
             None => true,
         };
     }
-    let Some(rest) = trimmed.strip_prefix("describe(") else {
-        return false;
+    describe_title_line(trimmed).is_some()
+}
+
+/// The title of a line that is exactly `describe(<title>, () => {`, where
+/// the title is a quoted string, a bare name or that name's `.name`.
+fn describe_title_line(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix("describe(")?;
+    let title_end = match rest.chars().next()? {
+        quote @ ('\'' | '"') => rest[1..].find(quote)? + 2,
+        _ => rest.find(',')?,
     };
-    let Some(quote) = rest.chars().next().filter(|ch| matches!(ch, '\'' | '"')) else {
-        return false;
-    };
-    let Some(name_end) = rest[1..].find(quote) else {
-        return false;
-    };
-    let tail = rest[1 + name_end + 1..].trim();
-    matches!(tail, ", () => {" | ", function () {" | ", function() {")
+    let (title, tail) = rest.split_at(title_end);
+    let names_a_value = || is_bare_identifier(title.strip_suffix(".name").unwrap_or(title));
+    ((title.starts_with(['\'', '"']) || names_a_value())
+        && matches!(
+            tail.trim(),
+            ", () => {" | ", function () {" | ", function() {"
+        ))
+    .then_some(title)
 }
 
 /// The test body's `const` integer constant names when the body is closed:
@@ -14403,6 +14414,7 @@ fn ts_apply_post_ladder_rules(
             .and_then(|old| ts_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
+            context.single_line_replacement,
             context.owner,
             context.candidates,
             context.all_tests,
@@ -14426,6 +14438,7 @@ fn ts_apply_post_ladder_rules(
         .and_then(|old| ts_operand_comparison_edit(old, context.line_text))
         && ts_comparison_witness(
             &edit,
+            context.single_line_replacement,
             context.owner,
             context.candidates,
             context.all_tests,
@@ -14454,6 +14467,7 @@ fn ts_apply_post_ladder_rules(
         )
     }) && ts_comparison_witness(
         &edit,
+        context.single_line_replacement,
         context.owner,
         context.candidates,
         context.all_tests,

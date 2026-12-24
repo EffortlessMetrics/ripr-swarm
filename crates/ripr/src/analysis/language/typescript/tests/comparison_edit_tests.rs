@@ -68,8 +68,9 @@ fn comparison_edit_refuses_everything_but_one_bare_condition() {
         ("return n === 1;", "return n <= 1;"),
         ("return n === 1 ?? a;", "return n <= 1 ?? a;"),
         ("return n === 1 ?.a : b;", "return n <= 1 ?.a : b;"),
-        // A non-literal or non-numeric right side.
-        ("return n === m ? a : b;", "return n <= m ? a : b;"),
+        // A right side that is neither a plain number nor a bare name.
+        ("return n === o.m ? a : b;", "return n <= o.m ? a : b;"),
+        ("return n === m() ? a : b;", "return n <= m() ? a : b;"),
         ("return n === \"1\" ? a : b;", "return n <= \"1\" ? a : b;"),
         ("return n === 0x1 ? a : b;", "return n <= 0x1 ? a : b;"),
         // The text sits inside a string, or after a line comment.
@@ -145,20 +146,50 @@ fn operand_comparison_edit_refuses_a_comparison_that_is_not_a_whole_operand() {
         ("return o.a >= 18;", "return o.a > 18;"),
         ("return ok & a >= 18;", "return ok & a > 18;"),
         ("return ok | a >= 18;", "return ok | a > 18;"),
-        // An arrow parameter may shadow the name.
-        (
-            "return xs.filter((x) => x >= 18);",
-            "return xs.filter((x) => x > 18);",
-        ),
         // Another part of the line changed, or two comparisons did.
         ("return ok && a >= 18;", "return no && a > 18;"),
         ("return a >= 18 && b >= 18;", "return a > 18 && b > 18;"),
-        // A non-literal right side, text in a string, a nullish chain.
-        ("return ok && a >= b;", "return ok && a > b;"),
+        // A computed side, text in a string, a nullish chain.
+        ("return ok && a >= b.c;", "return ok && a > b.c;"),
+        ("return ok && a >= b(1);", "return ok && a > b(1);"),
+        ("return ok && a - 18 <= b;", "return ok && a - 18 < b;"),
+        ("return ok && x.5 <= b;", "return ok && x.5 < b;"),
+        // No name on either side.
+        ("return ok && 1 <= 2;", "return ok && 1 < 2;"),
         ("return \"ok && a >= 18\";", "return \"ok && a > 18\";"),
         ("return a >= 18 ?? k;", "return a > 18 ?? k;"),
     ] {
         assert_eq!(operand_edit(old, new), None, "{old} -> {new}");
+    }
+}
+
+#[test]
+fn operand_comparison_edit_reads_a_name_on_either_side() {
+    for (old, new, subject) in [
+        (
+            "  return v <= t || \"no\";",
+            "  return v < t || \"no\";",
+            "v",
+        ),
+        ("  return v <= t ? 1 : 2;", "  return v < t ? 1 : 2;", "v"),
+        ("  return ok && 18 <= a;", "  return ok && 18 < a;", "a"),
+        ("  return ok && 1.5 <= a;", "  return ok && 1.5 < a;", "a"),
+        (
+            "  return ok && a >= LIMIT;",
+            "  return ok && a > LIMIT;",
+            "a",
+        ),
+        (
+            "export const f = (v: number, t: number) => v <= t || \"no\";",
+            "export const f = (v: number, t: number) => v < t || \"no\";",
+            "v",
+        ),
+    ] {
+        assert_eq!(
+            operand_edit(old, new).map(|(name, _, _)| name).as_deref(),
+            Some(subject),
+            "{old} -> {new}"
+        );
     }
 }
 
@@ -368,6 +399,33 @@ fn a_literal_beyond_i64_names_no_differing_input() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn a_comparison_of_two_names_says_how_they_must_relate() -> Result<(), String> {
+    for (old, new, advice) in [
+        ("v <= t", "v < t", "Add a case where `v` equals `t`."),
+        ("v !== t", "v < t", "Add a case where `v` is above `t`."),
+        ("v > t", "v !== t", "Add a case where `v` is below `t`."),
+        (
+            "v <= t",
+            "v <= u",
+            "Add a case where `v` separates the two.",
+        ),
+    ] {
+        let edit = ts_operand_comparison_edit(
+            &format!("return {old} || no;"),
+            &format!("return {new} || no;"),
+        )
+        .ok_or_else(|| format!("{old} -> {new} should read"))?;
+        let limitation = edit.limitation("max");
+        assert!(limitation.ends_with(advice), "{limitation}");
+        assert!(
+            limitation.contains("every tested call passes values of `v` and"),
+            "{limitation}"
+        );
+    }
+    Ok(())
+}
+
 fn continued_edit(above: &str, old: &str, new: &str, below: Option<&str>) -> bool {
     ts_continued_operand_comparison_edit(above, old, new, below)
         .is_some_and(|e| e.parameter == "a" && e.old_text == "a >= 60" && e.new_text == "a > 60")
@@ -398,6 +456,19 @@ fn continued_operand_edit_reads_a_comparison_the_line_above_leaves_open() {
             Some("    && on;"),
         ),
         ("  return ready &&", "    a >= 60 &&", "    a > 60 &&", None),
+        (
+            "export const f = (a: number) =>",
+            "  a >= 60 && ready;",
+            "  a > 60 && ready;",
+            None,
+        ),
+        // The changed line opens its own operand, and the line below ends it.
+        (
+            "export function f(ok: boolean, a: number) {",
+            "  return ok && a >= 60",
+            "  return ok && a > 60",
+            Some("}"),
+        ),
     ] {
         assert!(
             continued_edit(above, old, new, below),
@@ -437,6 +508,13 @@ fn continued_operand_edit_refuses_a_line_that_is_not_shown_to_be_a_whole_operand
             Some("    ?.x;"),
         ),
         ("  return ready &&", "    a >= 60", "    a > 60", None),
+        (
+            "export function f(ok: boolean, a: number) {",
+            "  return ok && a >= 60",
+            "  return ok && a > 60",
+            Some("    + 2"),
+        ),
+        ("  return ready >=", "    a >= 60;", "    a > 60;", None),
         // Something that binds tighter follows on the changed line.
         (
             "  return ready &&",

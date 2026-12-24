@@ -292,7 +292,7 @@ pub(super) fn witness(
                 return None;
             }
             let (input, expected, line) = direct_argument(root, test, &owner.name, &import.source)?;
-            let (old, new) = edit.results(input as f64);
+            let (old, new) = edit.results(input as f64)?;
             // A bundler or runner alias can load another module for the
             // written specifier (`resolve.alias` in vitest.config.ts), so
             // the assertion may never receive the changed boolean. Checked

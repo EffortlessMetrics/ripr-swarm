@@ -390,6 +390,21 @@ pub(crate) fn observed_call_arguments(
         ) {
             return None;
         }
+        // Another test of the file that names the owner without being related
+        // to it (`const g = priceFor; g(18)`) may pass an input not read here.
+        let read_elsewhere = |other: &TypeScriptTest| {
+            other.file == test.file
+                && !candidates
+                    .iter()
+                    .any(|known| known.test.body_text == other.body_text)
+                && names.iter().any(|name| {
+                    let masked = ts_mask_literals_and_comments(&other.body_text);
+                    !super::mock_payload_guard::identifier_offsets(&masked, name).is_empty()
+                })
+        };
+        if all_tests.iter().any(read_elsewhere) {
+            return None;
+        }
         // Match the original registration above, then read only calls the
         // test can execute, including calls through transparent wrappers.
         let body = test.execution_body();

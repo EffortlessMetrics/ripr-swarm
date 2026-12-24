@@ -41,16 +41,24 @@ fn change(body: &str) -> Result<Change, String> {
 /// `tail` is more module code after the owner, with no `>=` of its own.
 fn change_with_tail(body: &str, tail: &str) -> Result<Change, String> {
     let old = format!("export function f(a: number, ok = true) {{\n{body}\n}}\n{tail}");
+    module_change(&old)
+}
+
+/// The change that drops the `=` of the module's one `>=` or `<=`.
+fn module_change(old: &str) -> Result<Change, String> {
+    let old = old.to_string();
     let changed: Vec<usize> = old
         .lines()
         .enumerate()
-        .filter(|(_, line)| line.contains(">="))
+        .filter(|(_, line)| line.contains(">=") || line.contains("<="))
         .map(|(index, _)| index)
         .collect();
     let [changed] = changed.as_slice() else {
-        return Err(format!("the body needs `>=` on exactly one line: {body}"));
+        return Err(format!(
+            "the module needs `>=` or `<=` on exactly one line: {old}"
+        ));
     };
-    let new = old.replacen(">=", ">", 1);
+    let new = old.replacen(">=", ">", 1).replacen("<=", "<", 1);
     assert_ne!(old, new, "the seeded change must differ");
     let count = old.lines().count();
     let mut diff = format!(
@@ -68,6 +76,15 @@ fn change_with_tail(body: &str, tail: &str) -> Result<Change, String> {
 
 impl Workspace {
     fn new(change: &Change, assertion: &str) -> Result<Self, String> {
+        Self::with_test_file(
+            change,
+            &format!(
+                "import {{ expect, test }} from 'vitest';\nimport {{ f }} from '../src/f';\ntest('t', () => {{\n  {assertion}\n}});\n"
+            ),
+        )
+    }
+
+    fn with_test_file(change: &Change, test_file: &str) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = std::env::temp_dir();
         fs::create_dir_all(&parent)
@@ -86,15 +103,9 @@ impl Workspace {
             "package.json",
             r#"{"type":"module","devDependencies":{"vitest":"*"}}"#,
         )?;
-        assert!(change.old.contains(">="), "fixture construction");
+        assert_ne!(change.old, change.new, "fixture construction");
         write_file(root, "src/f.ts", &change.new)?;
-        write_file(
-            root,
-            "test/f.test.ts",
-            &format!(
-                "import {{ expect, test }} from 'vitest';\nimport {{ f }} from '../src/f';\ntest('t', () => {{\n  {assertion}\n}});\n"
-            ),
-        )?;
+        write_file(root, "test/f.test.ts", test_file)?;
         write_file(root, "change.diff", &change.diff)?;
         Ok(workspace)
     }
@@ -328,5 +339,117 @@ fn a_comparison_that_ends_the_line_is_not_read_as_an_operand() -> Result<(), Str
     // not expose the edit.
     let finding = finding_for("  return ok && a >= 1;", "expect(f(3)).toBe(true);")?;
     assert_eq!(class_of(&finding)?, "weakly_exposed");
+    Ok(())
+}
+
+/// `(module, assertion both versions pass, assertion only the old one passes)`.
+/// Each module holds `>=` or `<=` on one line, and the change drops its `=`.
+const NAMED_SIDES: [(&str, &str, &str); 9] = [
+    // Two parameters.
+    (
+        "export function f(v: number, t: number) {\n  return v <= t || `at most ${t}`;\n}\n",
+        "expect(f(3, 5)).toBe(true);",
+        "expect(f(5, 5)).toBe(true);",
+    ),
+    (
+        "export function f(v: number, t: number) {\n  return { v, ok: v <= t };\n}\n",
+        "expect(f(3, 5)).toEqual({ v: 3, ok: true });",
+        "expect(f(5, 5)).toEqual({ v: 5, ok: true });",
+    ),
+    // An arrow's expression body, on its line and below it.
+    (
+        "export const f = (v: number, t: number) => v <= t || 'no';\n",
+        "expect(f(3, 5)).toBe(true);",
+        "expect(f(5, 5)).toBe(true);",
+    ),
+    (
+        "export const f = (ready: boolean, a: number) =>\n  a >= 60 && ready;\n",
+        "expect(f(true, 100)).toBe(true);",
+        "expect(f(true, 60)).toBe(true);",
+    ),
+    (
+        "export const f = (ready: boolean, a: number) => ready && a >= 60\n",
+        "expect(f(true, 100)).toBe(true);",
+        "expect(f(true, 60)).toBe(true);",
+    ),
+    // The number on the left.
+    (
+        "export function f(ok: boolean, a: number) {\n  return ok && 18 <= a;\n}\n",
+        "expect(f(true, 50)).toBe(true);",
+        "expect(f(true, 18)).toBe(true);",
+    ),
+    // A module constant.
+    (
+        "const LIMIT = 18;\nexport function f(ok: boolean, a: number) {\n  return ok && a >= LIMIT;\n}\n",
+        "expect(f(true, 50)).toBe(true);",
+        "expect(f(true, 18)).toBe(true);",
+    ),
+    // No semicolon.
+    (
+        "export function f(ok: boolean, a: number) {\n  return ok && a >= 18\n}\n",
+        "expect(f(true, 50)).toBe(true);",
+        "expect(f(true, 18)).toBe(true);",
+    ),
+    // An argument held in a test constant.
+    (
+        "export function f(v: number, t: number) {\n  return v <= t || 'no';\n}\n",
+        "const v = 3;\n  expect(f(v, 5)).toBe(true);",
+        "const v = 5;\n  expect(f(v, 5)).toBe(true);",
+    ),
+];
+
+#[test]
+fn a_named_side_is_read_from_the_tested_call_or_the_module() -> Result<(), String> {
+    for (module, far, at_boundary) in NAMED_SIDES {
+        for (assertion, expected) in [(far, "weakly_exposed"), (at_boundary, "exposed")] {
+            let finding = Workspace::new(&module_change(module)?, assertion)?.finding()?;
+            assert_eq!(class_of(&finding)?, expected, "{module}{assertion}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_name_the_reader_cannot_place_keeps_the_ladder_result() -> Result<(), String> {
+    for (module, assertion) in [
+        // A default fills the omitted bound.
+        (
+            "export function f(v: number, t = 5) {\n  return v <= t || 'no';\n}\n",
+            "expect(f(5)).toBe(true);",
+        ),
+        // A local hides the module constant.
+        (
+            "const LIMIT = 18;\nexport function f(ok: boolean, a: number) {\n  const { LIMIT } = { LIMIT: 5 };\n  return ok && a >= LIMIT;\n}\n",
+            "expect(f(true, 5)).toBe(true);",
+        ),
+        // Not the whole operand.
+        (
+            "export function f(a: number, b: number) {\n  return b > 0 && a - 5 <= b;\n}\n",
+            "expect(f(8, 3)).toBe(true);",
+        ),
+    ] {
+        let finding = Workspace::new(&module_change(module)?, assertion)?.finding()?;
+        assert_eq!(class_of(&finding)?, "exposed", "{module}{assertion}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_suite_titled_with_the_owner_still_reads_the_tested_inputs() -> Result<(), String> {
+    let module = "export function f(ok: boolean, a: number) {\n  return ok && a >= 18;\n}\n";
+    for title in ["'f'", "f.name", "f"] {
+        for (input, expected) in [("50", "weakly_exposed"), ("18", "exposed")] {
+            let suite = format!(
+                "import {{ describe, expect, it }} from 'vitest';\nimport {{ f }} from '../src/f';\ndescribe({title}, () => {{\n  it('works', () => {{\n    expect(f(true, {input})).toBe(true);\n  }});\n}});\n"
+            );
+            let finding = Workspace::with_test_file(&module_change(module)?, &suite)?.finding()?;
+            assert_eq!(class_of(&finding)?, expected, "{title} {input}");
+        }
+    }
+    // Another test of the file reaches the boundary through an alias, which
+    // this reader does not follow.
+    let suite = "import { describe, expect, it } from 'vitest';\nimport { f } from '../src/f';\ndescribe('f', () => {\n  it('adult', () => {\n    const g = f;\n    expect(g(true, 18)).toBe(true);\n  });\n  it('works', () => {\n    expect(f(true, 50)).toBe(true);\n  });\n});\n";
+    let finding = Workspace::with_test_file(&module_change(module)?, suite)?.finding()?;
+    assert_eq!(class_of(&finding)?, "exposed");
     Ok(())
 }

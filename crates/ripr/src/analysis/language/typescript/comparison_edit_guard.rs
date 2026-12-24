@@ -37,24 +37,63 @@ impl Comparison {
     }
 }
 
-/// `param <op> literal` as written in a ternary condition.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Condition<'a> {
-    parameter: &'a str,
+/// One side of a comparison: a plain number, or a name that a tested call or
+/// the owner's module gives a number.
+#[derive(Clone, Debug, PartialEq)]
+enum Side {
+    Number(f64),
+    Name(String),
+}
+
+impl Side {
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Number(_) => None,
+            Self::Name(name) => Some(name),
+        }
+    }
+
+    fn value(&self, value_of: &impl Fn(&str) -> Option<f64>) -> Option<f64> {
+        match self {
+            Self::Number(number) => Some(*number),
+            Self::Name(name) => value_of(name),
+        }
+    }
+}
+
+/// `left <op> right` as written, with a name on at least one side.
+#[derive(Clone, Debug, PartialEq)]
+struct Condition {
+    left: Side,
     comparison: Comparison,
-    literal: f64,
+    right: Side,
+}
+
+impl Condition {
+    /// The name the comparison is about: its left name, else its right one.
+    fn subject(&self) -> Option<&str> {
+        self.left.name().or_else(|| self.right.name())
+    }
+
+    /// The comparison's result when `value_of` gives each name its number.
+    /// `None` when a name has no finite number.
+    fn holds(&self, value_of: &impl Fn(&str) -> Option<f64>) -> Option<bool> {
+        let left = self.left.value(value_of).filter(|v| v.is_finite())?;
+        let right = self.right.value(value_of).filter(|v| v.is_finite())?;
+        Some(self.comparison.holds(left, right))
+    }
 }
 
 /// One changed ternary-condition comparison on a changed line.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ComparisonEdit {
-    /// The owner parameter both comparisons read.
+    /// The name both comparisons are about.
     pub(crate) parameter: String,
     /// The old and new comparison as written (`n === 1`, `n <= 1`).
     pub(crate) old_text: String,
     pub(crate) new_text: String,
-    old: (Comparison, f64),
-    new: (Comparison, f64),
+    old: Condition,
+    new: Condition,
     /// Read as a whole operand (#17885) rather than a ternary condition.
     operand: bool,
 }
@@ -191,10 +230,51 @@ fn number_at(chars: &[char], at: usize) -> Option<(f64, usize)> {
     Some((text.parse::<f64>().ok()?, end))
 }
 
-/// Where on a line a `param <op> number` comparison is read.
+/// The number or name written just before `chars[end]` (spaces skipped), with
+/// the character range it covers.
+fn side_before(chars: &[char], mut end: usize) -> Option<(Side, usize, usize)> {
+    while end > 0 && chars[end - 1] == ' ' {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && is_identifier_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let text = |start: usize| chars[start..end].iter().collect::<String>();
+    if start == end {
+        return None;
+    }
+    if !chars[start].is_ascii_digit() {
+        return Some((Side::Name(text(start)), start, end));
+    }
+    while start > 0 && (chars[start - 1].is_ascii_digit() || chars[start - 1] == '.') {
+        start -= 1;
+    }
+    // A number that follows a name or a member read (`x1.5`) is not one.
+    let (number, number_end) = number_at(chars, start)?;
+    (number_end == end
+        && !start
+            .checked_sub(1)
+            .is_some_and(|at| is_identifier_char(chars[at])))
+    .then_some((Side::Number(number), start, end))
+}
+
+/// The number or name starting at `chars[at]` and the index just after it.
+fn side_at(chars: &[char], at: usize) -> Option<(Side, usize)> {
+    if let Some((number, end)) = number_at(chars, at) {
+        return Some((Side::Number(number), end));
+    }
+    let end = (at..chars.len())
+        .find(|index| !is_identifier_char(chars[*index]))
+        .unwrap_or(chars.len());
+    (end > at && !chars[at].is_ascii_digit())
+        .then(|| (Side::Name(chars[at..end].iter().collect()), end))
+}
+
+/// Where on a line a comparison is read.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Position {
-    /// The whole condition of a ternary: `param <op> number ?` (rule 11).
+    /// The whole condition of a ternary: `n <op> 1 ?` (rule 11).
     TernaryCondition,
     /// A whole operand anywhere a value is written (#17885): a returned
     /// expression, an operand of `&&` or `||`, a call argument, an array
@@ -203,45 +283,35 @@ enum Position {
     /// #19444: an [`Position::Operand`] that may also open the line, because
     /// the caller has shown that the line above leaves an operand open.
     ContinuedOperand,
+    /// An [`Position::Operand`] that may run to the end of the line, because
+    /// the caller checks that the line below ends it (`return ok && a >= 18`
+    /// written without a semicolon).
+    LineEndOperand,
 }
 
 impl Position {
     fn reads_operands(self) -> bool {
-        matches!(self, Self::Operand | Self::ContinuedOperand)
+        self != Self::TernaryCondition
     }
 }
 
-/// Every `param <op> number` comparison of `line` that is code and sits in
-/// `position`, with the character range it covers, in order.
-fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_>)> {
+/// Every comparison of two plain numbers or names in `line` that is code and
+/// sits in `position`, with the character range it covers, in order.
+fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition)> {
     let chars: Vec<char> = line.chars().collect();
     let mask = code_mask(&chars);
-    let byte_of: Vec<usize> = line
-        .char_indices()
-        .map(|(offset, _)| offset)
-        .chain(std::iter::once(line.len()))
-        .collect();
     let mut found = Vec::new();
     for at in 0..chars.len() {
         let Some((comparison, length)) = operator_at(&chars, at) else {
             continue;
         };
-        // `param` immediately before the operator.
-        let mut ident_end = at;
-        while ident_end > 0 && chars[ident_end - 1] == ' ' {
-            ident_end -= 1;
-        }
-        let mut ident_start = ident_end;
-        while ident_start > 0 && is_identifier_char(chars[ident_start - 1]) {
-            ident_start -= 1;
-        }
-        if ident_start == ident_end || chars[ident_start].is_ascii_digit() {
+        let Some((left, left_start, _)) = side_before(&chars, at) else {
             continue;
-        }
-        // What precedes the identifier must start a fresh operand, so that
+        };
+        // What precedes the left side must start a fresh operand, so that
         // the comparison is the whole condition: `(`, `{`, `,`, `:`, `?`, a
         // lone `=`, `return`, or the start of the line.
-        let mut before = ident_start;
+        let mut before = left_start;
         while before > 0 && chars[before - 1] == ' ' {
             before -= 1;
         }
@@ -249,7 +319,10 @@ fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_
             // A ternary condition may open the line. A bare operand may not:
             // the line can continue `base +` from the line above, where the
             // comparison is not the whole operand.
-            None => position != Position::Operand,
+            None => matches!(
+                position,
+                Position::TernaryCondition | Position::ContinuedOperand
+            ),
             Some('(' | '{' | ',' | ':') => true,
             Some('?') => before >= 2 && !matches!(chars[before - 2], '?' | '.'),
             Some('=') => before < 2 || !matches!(chars[before - 2], '=' | '!' | '<' | '>'),
@@ -265,20 +338,22 @@ fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_
             Some('&') => position.reads_operands() && before >= 2 && chars[before - 2] == '&',
             Some('|') => position.reads_operands() && before >= 2 && chars[before - 2] == '|',
             Some('[') => position.reads_operands(),
+            // `(v, t) => v <= t || "no"`: an arrow's expression body.
+            Some('>') => position.reads_operands() && before >= 2 && chars[before - 2] == '=',
             Some(_) => false,
         };
         if !starts_operand {
             continue;
         }
-        let mut number_start = at + length;
-        while chars.get(number_start) == Some(&' ') {
-            number_start += 1;
+        let mut right_start = at + length;
+        while chars.get(right_start) == Some(&' ') {
+            right_start += 1;
         }
-        let Some((literal, number_end)) = number_at(&chars, number_start) else {
+        let Some((right, right_end)) = side_at(&chars, right_start) else {
             continue;
         };
         // The comparison ends the condition: `?`, not `??` or `?.`.
-        let mut after = number_end;
+        let mut after = right_end;
         while chars.get(after) == Some(&' ') {
             after += 1;
         }
@@ -286,33 +361,35 @@ fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_
             chars.get(after) == Some(&'?') && !matches!(chars.get(after + 1), Some('?' | '.'));
         // As an operand the comparison must also end there: nothing that
         // binds tighter than it (`+`, `*`, a member read) may follow the
-        // number.
+        // right side.
         // The end of the line does not end it: the next line may continue
-        // the number with `+ 2`, which would move the boundary. The
-        // continued reading (#19444) is the exception, because its caller
-        // checks the line below.
+        // the right side with `+ 2`, which would move the boundary. The
+        // continued (#19444) and line-end readings are the exception,
+        // because their caller checks the line below.
         let ends_operand = match chars.get(after) {
             Some(')' | '}' | ']' | ',' | ';' | ':') => true,
             Some('&') => chars.get(after + 1) == Some(&'&'),
             Some('|') => chars.get(after + 1) == Some(&'|'),
-            None => position == Position::ContinuedOperand,
+            None => matches!(
+                position,
+                Position::ContinuedOperand | Position::LineEndOperand
+            ),
             Some(_) => false,
         };
         if !(ends_condition || position.reads_operands() && ends_operand) {
             continue;
         }
-        if !mask[ident_start..number_end].iter().all(|code| *code) {
+        if !mask[left_start..right_end].iter().all(|code| *code) {
             continue;
         }
-        found.push((
-            ident_start,
-            number_end,
-            Condition {
-                parameter: &line[byte_of[ident_start]..byte_of[ident_end]],
-                comparison,
-                literal,
-            },
-        ));
+        let condition = Condition {
+            left,
+            comparison,
+            right,
+        };
+        if condition.subject().is_some() {
+            found.push((left_start, right_end, condition));
+        }
     }
     found
 }
@@ -324,8 +401,7 @@ pub(crate) fn ts_comparison_edit(old_line: &str, new_line: &str) -> Option<Compa
 }
 
 /// #17885: `Some` when the two lines differ only in the operator or literal
-/// of one `param <op> number` comparison written as a whole operand: `return
-/// ok && a >= 1`, `Boolean(a >= 1)`, `[a >= 1]`, `ok: a >= 18,`. Whatever the
+/// of one comparison written as a whole operand: `return ok && a >= 1`, `Boolean(a >= 1)`, `[a >= 1]`, `ok: a >= 18,`. Whatever the
 /// comparison feeds, a call whose argument both comparisons treat alike gives
 /// the same result before and after the edit.
 pub(crate) fn ts_operand_comparison_edit(old_line: &str, new_line: &str) -> Option<ComparisonEdit> {
@@ -343,7 +419,7 @@ fn comparison_edit_in(
     if old.len() != new.len() || old.is_empty() {
         return None;
     }
-    let normalize = |line: &str, found: &[(usize, usize, Condition<'_>)]| {
+    let normalize = |line: &str, found: &[(usize, usize, Condition)]| {
         let mut chars: Vec<char> = line.chars().collect();
         for (start, end, _) in found.iter().rev() {
             drop(chars.splice(*start..*end, ['@']));
@@ -355,7 +431,8 @@ fn comparison_edit_in(
     }
     let mut differing = old.iter().zip(&new).filter(|((_, _, a), (_, _, b))| a != b);
     let ((old_start, old_end, before), (new_start, new_end, after)) = differing.next()?;
-    if differing.next().is_some() || before.parameter != after.parameter {
+    let subject = before.subject()?;
+    if differing.next().is_some() || after.subject() != Some(subject) {
         return None;
     }
     let text = |line: &str, start: usize, end: usize| {
@@ -365,11 +442,11 @@ fn comparison_edit_in(
             .collect::<String>()
     };
     Some(ComparisonEdit {
-        parameter: before.parameter.to_string(),
+        parameter: subject.to_string(),
         old_text: text(old_line, *old_start, *old_end),
         new_text: text(new_line, *new_start, *new_end),
-        old: (before.comparison, before.literal),
-        new: (after.comparison, after.literal),
+        old: before.clone(),
+        new: after.clone(),
         operand: position.reads_operands(),
     })
 }
@@ -393,11 +470,11 @@ fn code_text(line: &str) -> String {
 }
 
 /// Whether the line above ends by opening a fresh operand: a trailing `&&`,
-/// `||`, lone `?`, `(`, `[` or `,`. A trailing `+`, `=` or `return` does not:
-/// the next line then is not a whole operand, or never runs.
+/// `||`, `=>`, lone `?`, `(`, `[` or `,`. A trailing `+`, `=` or `return` does
+/// not: the next line then is not a whole operand, or never runs.
 fn leaves_operand_open(line_above: &str) -> bool {
     let code = code_text(line_above);
-    if code.ends_with("&&") || code.ends_with("||") {
+    if ["&&", "||", "=>"].iter().any(|end| code.ends_with(end)) {
         return true;
     }
     match code.strip_suffix('?') {
@@ -420,34 +497,32 @@ fn closes_operand(line_below: &str) -> bool {
     }
 }
 
-/// #19444: [`ts_operand_comparison_edit`] for a comparison that opens a
-/// continuation line (`return ready &&` above, `a > 60;` changed). The line
-/// above must leave an operand open, and when the comparison runs to the end
-/// of the changed line the line below must close it; `None` otherwise, which
-/// keeps the ladder verdict.
+/// [`ts_operand_comparison_edit`] for a comparison that needs the lines around
+/// it to show it is a whole operand. #19444: one that opens a continuation
+/// line (`return ready &&` above, `a > 60;` changed) needs a line above that
+/// leaves an operand open. One that runs to the end of the changed line
+/// (`return ok && a > 18` without a semicolon) needs a line below that closes
+/// it. `None` otherwise, which keeps the ladder verdict.
 pub(crate) fn ts_continued_operand_comparison_edit(
     line_above: &str,
     old_line: &str,
     new_line: &str,
     line_below: Option<&str>,
 ) -> Option<ComparisonEdit> {
-    if !leaves_operand_open(line_above) {
-        return None;
-    }
-    let edit = comparison_edit_in(old_line, new_line, Position::ContinuedOperand)?;
-    let code = code_text(new_line);
-    if code.ends_with(|c: char| c.is_ascii_digit() || c == '.')
-        && !line_below.is_some_and(closes_operand)
-    {
-        return None;
-    }
-    Some(edit)
+    let position = if leaves_operand_open(line_above) {
+        Position::ContinuedOperand
+    } else {
+        Position::LineEndOperand
+    };
+    let edit = comparison_edit_in(old_line, new_line, position)?;
+    let runs_to_line_end = new_line.trim_end().ends_with(&edit.new_text);
+    (!runs_to_line_end || line_below.is_some_and(closes_operand)).then_some(edit)
 }
 
 /// [`ts_continued_operand_comparison_edit`] for the changed `line` of
 /// `owner`, reading the lines around it from the owner's source. `None` when
-/// the changed line opens or closes the owner, the source does not hold the
-/// new line there, or a template literal is open across the line break.
+/// the source does not hold the new line there, or a template literal is open
+/// across the line break.
 pub(crate) fn ts_continued_operand_comparison_edit_at(
     line: usize,
     old_line: &str,
@@ -457,8 +532,13 @@ pub(crate) fn ts_continued_operand_comparison_edit_at(
 ) -> Option<ComparisonEdit> {
     let lines = owner_source_lines(owner, workspace_root)?;
     let at = line.checked_sub(owner.start_line)?;
-    let (above, here) = (lines.get(at.checked_sub(1)?)?, lines.get(at)?);
-    if here.trim() != new_line.trim() {
+    let above = match at.checked_sub(1) {
+        Some(at) => lines.get(at)?.as_str(),
+        None => "",
+    };
+    // An arrow owner's source stops before the `;` that ends its statement.
+    let statement = |line: &str| line.trim().trim_end_matches(';').to_string();
+    if statement(lines.get(at)?) != statement(new_line) {
         return None;
     }
     let backticks = |text: &String| text.matches('`').count();
@@ -469,7 +549,8 @@ pub(crate) fn ts_continued_operand_comparison_edit_at(
         above,
         old_line,
         new_line,
-        lines.get(at + 1).map(String::as_str),
+        // The owner ends with its last line, and so does an operand there.
+        Some(lines.get(at + 1).map_or(";", String::as_str)),
     )
 }
 
@@ -485,9 +566,9 @@ impl ComparisonEdit {
     /// one line before it relies on the edit.
     pub(super) fn returned(old: &str, new: &str) -> Option<Self> {
         let edit = comparison_edit_in(old, new, Position::ContinuedOperand)?;
-        for (line, text, (operator, _)) in [
-            (old, &edit.old_text, edit.old),
-            (new, &edit.new_text, edit.new),
+        for (line, text, operator) in [
+            (old, &edit.old_text, edit.old.comparison),
+            (new, &edit.new_text, edit.new.comparison),
         ] {
             let expression = line.trim().strip_prefix("return ")?.trim();
             if expression.strip_suffix(';').unwrap_or(expression).trim() != text
@@ -508,22 +589,69 @@ impl ComparisonEdit {
         Some(edit)
     }
 
-    pub(super) fn results(&self, value: f64) -> (bool, bool) {
-        (
-            self.old.0.holds(value, self.old.1),
-            self.new.0.holds(value, self.new.1),
-        )
+    /// The old and new results when the compared name holds `value`. `None`
+    /// when either comparison reads a second name.
+    pub(super) fn results(&self, value: f64) -> Option<(bool, bool)> {
+        self.results_with(&|name| (name == self.parameter).then_some(value))
     }
 
-    /// Whether the two comparisons give different answers for `value`.
-    fn differs_at(&self, value: f64) -> bool {
-        let (old, new) = self.results(value);
-        old != new
+    /// The old and new results when `value_of` gives each name its number.
+    fn results_with(&self, value_of: &impl Fn(&str) -> Option<f64>) -> Option<(bool, bool)> {
+        Some((self.old.holds(value_of)?, self.new.holds(value_of)?))
+    }
+
+    /// The names either comparison reads.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        [
+            &self.old.left,
+            &self.old.right,
+            &self.new.left,
+            &self.new.right,
+        ]
+        .into_iter()
+        .filter_map(Side::name)
+    }
+
+    /// How the two sides must relate for the two comparisons to disagree,
+    /// when only the operator changes between the same two names.
+    fn differing_relation(&self) -> Option<&'static str> {
+        let (Side::Name(_), Side::Name(_)) = (&self.new.left, &self.new.right) else {
+            return None;
+        };
+        if (&self.old.left, &self.old.right) != (&self.new.left, &self.new.right) {
+            return None;
+        }
+        [(0.0, "equals"), (-1.0, "is below"), (1.0, "is above")]
+            .into_iter()
+            .find(|(left, _)| {
+                self.old.comparison.holds(*left, 0.0) != self.new.comparison.holds(*left, 0.0)
+            })
+            .map(|(_, relation)| relation)
+    }
+
+    /// The input the edit needs, for the message.
+    fn differing_case(&self) -> String {
+        if let (Some(relation), Some(left), Some(right)) = (
+            self.differing_relation(),
+            self.new.left.name(),
+            self.new.right.name(),
+        ) {
+            return format!("Add a case where `{left}` {relation} `{right}`.");
+        }
+        match self.differing_value() {
+            Some(value) => format!("Add a case where `{}` is `{value}`.", self.parameter),
+            None => format!("Add a case where `{}` separates the two.", self.parameter),
+        }
     }
 
     /// A whole number where the two comparisons disagree, for the message.
     pub(crate) fn differing_value(&self) -> Option<i64> {
-        let center = self.new.1.round();
+        let center = [&self.new.left, &self.new.right]
+            .into_iter()
+            .find_map(|side| match side {
+                Side::Number(number) => Some(number.round()),
+                Side::Name(_) => None,
+            })?;
         // A literal beyond i64 cannot be named as a whole-number input.
         if !center.is_finite() || center < i64::MIN as f64 || center >= i64::MAX as f64 {
             return None;
@@ -532,15 +660,20 @@ impl ComparisonEdit {
         (0..=3i64)
             .flat_map(|step| [step, -step])
             .filter_map(|step| base.checked_add(step))
-            .find(|candidate| self.differs_at(*candidate as f64))
+            .find(|candidate| {
+                self.results(*candidate as f64)
+                    .is_some_and(|(old, new)| old != new)
+            })
     }
 
     /// The rule 11 limitation: what the change did and the input that would
     /// tell the two comparisons apart.
     pub(crate) fn limitation(&self, owner_name: &str) -> String {
-        let add = match self.differing_value() {
-            Some(value) => format!("Add a case where `{}` is `{value}`.", self.parameter),
-            None => format!("Add a case where `{}` separates the two.", self.parameter),
+        let add = self.differing_case();
+        let other = self.names().find(|name| *name != self.parameter);
+        let inputs = match other {
+            Some(other) => format!("values of `{}` and `{other}`", self.parameter),
+            None => format!("a `{}`", self.parameter),
         };
         let noun = if self.operand {
             "comparison"
@@ -548,8 +681,8 @@ impl ComparisonEdit {
             "condition"
         };
         format!(
-            "The change to `{owner_name}` only turns the {noun} `{}` into `{}`, and every tested call passes a `{}` the two comparisons treat alike, so the edit is not discriminated. {add}",
-            self.old_text, self.new_text, self.parameter
+            "The change to `{owner_name}` only turns the {noun} `{}` into `{}`, and every tested call passes {inputs} the two comparisons treat alike, so the edit is not discriminated. {add}",
+            self.old_text, self.new_text
         )
     }
 }
@@ -557,9 +690,11 @@ impl ComparisonEdit {
 /// Check every observed owner call. Any piece that cannot be read, from an
 /// unmapped relation to a non-literal argument or a call that leaves the
 /// compared parameter unbound, reads `Discriminates`, which keeps the ladder
-/// verdict.
+/// verdict. `only_change` says the edit is its file's only change, so a
+/// module constant the comparison reads had the same value before it.
 pub(crate) fn ts_comparison_witness(
     edit: &ComparisonEdit,
+    only_change: bool,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     all_tests: &[TypeScriptTest],
@@ -568,6 +703,7 @@ pub(crate) fn ts_comparison_witness(
 ) -> ComparisonWitness {
     witness_or_keep(
         edit,
+        only_change,
         owner,
         candidates,
         all_tests,
@@ -597,6 +733,7 @@ pub(crate) fn ts_unexercised_comparison_limitation(
     let edit = ts_comparison_edit(old_line_text, line_text)?;
     if ts_comparison_witness(
         &edit,
+        false,
         owner,
         candidates,
         all_tests,
@@ -611,19 +748,43 @@ pub(crate) fn ts_unexercised_comparison_limitation(
 
 fn witness_or_keep(
     edit: &ComparisonEdit,
+    only_change: bool,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     all_tests: &[TypeScriptTest],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<ComparisonWitness> {
-    if !owner.params.contains(&edit.parameter) {
+    // A name that is no parameter must be a numeric `const` of the owner's
+    // own module, which no declaration inside the owner hides.
+    let source = owner.source_text.as_deref()?;
+    let mut constants: Vec<(&str, f64)> = Vec::new();
+    for name in edit.names() {
+        if !owner.params.iter().any(|param| param == name) {
+            if !only_change || !ts_parameter_is_stable(source, name) {
+                return None;
+            }
+            let value = ts_owner_module_constant_value(name, owner, workspace_root)?;
+            constants.push((name, value.parse().ok()?));
+        }
+    }
+    if edit
+        .names()
+        .all(|name| constants.iter().any(|(constant, _)| *constant == name))
+    {
         return None;
     }
     for bindings in observed_numeric_calls(owner, candidates, all_tests, alias_map, workspace_root)?
     {
-        let (_, value) = bindings.iter().find(|(name, _)| *name == edit.parameter)?;
-        if !value.is_finite() || edit.differs_at(*value) {
+        let value_of = |name: &str| {
+            let argument = bindings.iter().find(|(param, _)| param == name);
+            argument.map(|(_, value)| *value).or_else(|| {
+                let constant = constants.iter().find(|(constant, _)| *constant == name);
+                constant.map(|(_, value)| *value)
+            })
+        };
+        let (old, new) = edit.results_with(&value_of)?;
+        if old != new {
             return Some(ComparisonWitness::Discriminates);
         }
     }
