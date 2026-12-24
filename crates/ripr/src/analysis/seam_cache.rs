@@ -1945,7 +1945,7 @@ type ClassifiedSeamsWithLimit = (Vec<ClassifiedSeam>, Option<CachedSeamLimitInfo
 fn read_classified_cache_file(path: &Path) -> std::io::Result<Vec<u8>> {
     let ceiling = classified_seam_cache_encoded_shard_ceiling_bytes()
         .unwrap_or(CLASSIFIED_SEAM_CACHE_ENCODED_SHARD_CEILING_BYTES);
-    let result = crate::bounded_input::read_with_limit(path, ceiling as u64);
+    let result = crate::bounded_input::read_cache_file_with_limit(path, ceiling as u64);
     #[cfg(test)]
     tests::record_classified_load(|work| work.reads_finished += 1);
     result
@@ -2476,7 +2476,7 @@ impl RepoCorpusFingerprintCache {
         fingerprint: &str,
     ) -> CorpusFingerprintLookup {
         let path = self.entry_path(fingerprint);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(bytes) => bytes,
             Err(_) => return CorpusFingerprintLookup::Missing,
         };
@@ -2672,7 +2672,8 @@ impl RepoModuleTreeScanCache {
         // An unparseable ceiling env falls back to the default ceiling.
         let ceiling =
             module_tree_scan_cache_max_bytes().unwrap_or(MODULE_TREE_SCAN_CACHE_MAX_BYTES);
-        let Ok(bytes) = crate::bounded_input::read_with_limit(self.entry_path(), ceiling as u64)
+        let Ok(bytes) =
+            crate::bounded_input::read_cache_file_with_limit(self.entry_path(), ceiling as u64)
         else {
             return BTreeMap::new();
         };
@@ -3684,7 +3685,7 @@ impl RepoFileFactCache {
             return CacheLoad::Miss;
         }
         let path = self.entry_path(key);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             // A path component that is a file is a missing entry, not a
@@ -3779,7 +3780,7 @@ impl RepoFileFactCache {
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
             }
-            let bytes = match std::fs::read(&path) {
+            let bytes = match crate::bounded_input::read_cache_file(&path) {
                 Ok(bytes) => bytes,
                 Err(err) => {
                     problems.push(format!("{}: read failed: {err}", path.display()));
@@ -3973,7 +3974,7 @@ impl RepoSeamCountCache {
 
     pub(crate) fn load_counts(&self, key: &RepoSeamCacheKey) -> CacheLoad<SeamGripClassCounts> {
         let path = self.entry_path(key);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(b) => b,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             Err(err) => {
@@ -4122,7 +4123,7 @@ const FILE_FACT_HEADER_PREFIX_BYTES: u64 = 8 * 1024;
 fn read_file_fact_header(path: &Path) -> Option<FileFactCacheHeader> {
     use std::io::Read as _;
     let mut prefix = Vec::new();
-    std::fs::File::open(path)
+    crate::bounded_input::open_cache_file(path)
         .ok()?
         .take(FILE_FACT_HEADER_PREFIX_BYTES)
         .read_to_end(&mut prefix)
@@ -4130,7 +4131,10 @@ fn read_file_fact_header(path: &Path) -> Option<FileFactCacheHeader> {
     if let Some(header) = header_from_prefix(split_framed_header(&prefix)) {
         return Some(header);
     }
-    serde_json::from_slice(split_framed_header(&std::fs::read(path).ok()?)).ok()
+    serde_json::from_slice(split_framed_header(
+        &crate::bounded_input::read_cache_file(path).ok()?,
+    ))
+    .ok()
 }
 
 /// The body after a framed entry's digest line, without verifying it: the
@@ -4203,15 +4207,18 @@ impl KnownFilePaths {
         let identity_path = file_fact_identity_path(file);
         self.candidates.get(&identity_path).is_some_and(|entries| {
             entries.iter().any(|entry| {
-                std::fs::read(entry).ok().is_some_and(|bytes| {
-                    codec::decode_file_facts(&bytes).is_ok_and(|decoded| {
-                        let envelope = &decoded.envelope;
-                        envelope.file_fact_cache_schema_version == FILE_FACT_CACHE_SCHEMA_VERSION
-                            && envelope.analyzer_version == identity
-                            && file_fact_paths_equal(&envelope.file_path, file)
-                            && decoded.digest_matches
+                crate::bounded_input::read_cache_file(entry)
+                    .ok()
+                    .is_some_and(|bytes| {
+                        codec::decode_file_facts(&bytes).is_ok_and(|decoded| {
+                            let envelope = &decoded.envelope;
+                            envelope.file_fact_cache_schema_version
+                                == FILE_FACT_CACHE_SCHEMA_VERSION
+                                && envelope.analyzer_version == identity
+                                && file_fact_paths_equal(&envelope.file_path, file)
+                                && decoded.digest_matches
+                        })
                     })
-                })
             })
         })
     }
@@ -5396,8 +5403,10 @@ fn read_workspace_input(path: &Path, lock: bool) -> Vec<u8> {
         MAX_WORKSPACE_MANIFEST_BYTES
     };
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => crate::bounded_input::read_with_limit(path, limit)
-            .unwrap_or_else(|_| b"<workspace input unreadable>".to_vec()),
+        Ok(metadata) if metadata.is_file() => {
+            crate::bounded_input::read_cache_file_with_limit(path, limit)
+                .unwrap_or_else(|_| b"<workspace input unreadable>".to_vec())
+        }
         Ok(metadata) if metadata.file_type().is_symlink() => {
             b"<workspace input is a symbolic link>".to_vec()
         }

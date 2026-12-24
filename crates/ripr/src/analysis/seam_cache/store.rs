@@ -1168,7 +1168,7 @@ fn read_previous_manifest(
     cache: &RepoSeamFactCache,
     key: &RepoSeamCacheKey,
 ) -> Option<ShardedCacheManifest> {
-    let bytes = std::fs::read(cache.sharded_manifest_path(key)).ok()?;
+    let bytes = crate::bounded_input::read_cache_file(cache.sharded_manifest_path(key)).ok()?;
     let manifest = codec::decode_sharded_manifest(&bytes).ok()?;
     // The digest is keyless, so it catches corruption, not a hostile writer; deletes
     // are bounded by only ever touching files under `g*/`.
@@ -1190,7 +1190,7 @@ fn sweep_orphan_generations(
     now: std::time::SystemTime,
     grace: std::time::Duration,
 ) -> usize {
-    let Ok(bytes) = std::fs::read(sharded_dir.join("manifest.json")) else {
+    let Ok(bytes) = crate::bounded_input::read_cache_file(sharded_dir.join("manifest.json")) else {
         return 0;
     };
     let Ok(manifest) = codec::decode_sharded_manifest(&bytes) else {
@@ -1335,7 +1335,7 @@ impl ParkedSingleEntry {
         if !original.exists() {
             return Ok(None);
         }
-        let manifest_at_park = match std::fs::read(&manifest) {
+        let manifest_at_park = match crate::bounded_input::read_cache_file(&manifest) {
             Ok(bytes) => Some(bytes),
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => {
@@ -1364,7 +1364,7 @@ impl ParkedSingleEntry {
     }
 
     fn manifest_unchanged_since_park(&self) -> bool {
-        match std::fs::read(&self.manifest) {
+        match crate::bounded_input::read_cache_file(&self.manifest) {
             Ok(bytes) => self.manifest_at_park.as_deref() == Some(bytes.as_slice()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => self.manifest_at_park.is_none(),
             Err(_) => false,
@@ -1710,7 +1710,7 @@ impl RepoSeamFactCache {
         key: &RepoSeamCacheKey,
         index: usize,
     ) -> Result<PathBuf, String> {
-        let bytes = std::fs::read(self.sharded_manifest_path(key))
+        let bytes = crate::bounded_input::read_cache_file(self.sharded_manifest_path(key))
             .map_err(|err| format!("read sharded manifest for shard path: {err}"))?;
         let manifest = codec::decode_sharded_manifest(&bytes)?;
         let shard = manifest

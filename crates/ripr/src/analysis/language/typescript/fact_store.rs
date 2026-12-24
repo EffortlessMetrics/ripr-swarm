@@ -358,7 +358,7 @@ impl TypeScriptFileFactStore {
             };
         }
         let path = self.dir.join(key.filename());
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             // A path component that is a file is a missing entry, not a
@@ -531,7 +531,7 @@ const ENTRY_HEADER_PREFIX_BYTES: u64 = 8 * 1024;
 fn read_entry_header(path: &Path) -> Option<EntryHeader> {
     use std::io::Read as _;
     let mut prefix = Vec::new();
-    std::fs::File::open(path)
+    crate::bounded_input::open_cache_file(path)
         .ok()?
         .take(ENTRY_HEADER_PREFIX_BYTES)
         .read_to_end(&mut prefix)
@@ -539,7 +539,7 @@ fn read_entry_header(path: &Path) -> Option<EntryHeader> {
     if let Some(header) = header_from_prefix(&prefix) {
         return Some(header);
     }
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    serde_json::from_slice(&crate::bounded_input::read_cache_file(path).ok()?).ok()
 }
 
 /// Parses keys from the start of the envelope object until the three header
