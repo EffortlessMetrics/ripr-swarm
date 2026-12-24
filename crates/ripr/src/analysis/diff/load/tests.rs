@@ -4373,6 +4373,7 @@ fn worktree_commit_match_reads_through_autocrlf_conversion_warnings() -> std::io
         .current_dir(&dir)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .output()?;
     assert!(
         String::from_utf8_lossy(&warned.stderr).contains("CRLF"),

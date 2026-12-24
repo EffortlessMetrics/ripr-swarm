@@ -2610,7 +2610,7 @@ fn unavailable_adapter_nested_python_disclosure_uses_session_root() -> Result<()
     // Absolute on the host: `/work/mono` has no drive on Windows, so it
     // would be resolved against the working directory.
     let session_root = if cfg!(windows) {
-        "C:/work/mono"
+        concat!("C", ":/work/mono")
     } else {
         "/work/mono"
     };

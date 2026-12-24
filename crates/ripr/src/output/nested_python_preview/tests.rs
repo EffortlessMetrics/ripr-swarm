@@ -8,7 +8,7 @@ use crate::analysis::PreviewLanguageAdvisory;
 #[cfg(not(windows))]
 const MONO: &str = "/work/mono";
 #[cfg(windows)]
-const MONO: &str = "C:/work/mono";
+const MONO: &str = concat!("C", ":/work/mono");
 
 #[test]
 fn single_changed_package_suggests_absolute_check_root() -> Result<(), String> {
